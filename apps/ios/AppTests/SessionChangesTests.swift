@@ -438,6 +438,17 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(SessionDiffWords.spoken(lead[0].lines[2]) == "Line 26, removed, let waiting: Bool")
     }
 
+    @Test func theAnswerShowsWhatItsTurnChanged() async throws {
+        let model = try await opened("changes"), files = model.turnChanges
+        #expect(files.map(\.file).prefix(3) == ["ActivityLead.swift", "PuzzleGlyph.swift", "DesignGallery.swift"] && files.count == 4)
+        #expect(files.reduce(0) { $0 + $1.added } == 149 && files.reduce(0) { $0 + $1.removed } == 105)
+        #expect(SessionChangeWords.spoken(try #require(files.first).changed) == "ActivityLead.swift, changed, 6 lines added, 2 removed")
+        // The file opens by the path the agent used.
+        await read(model)
+        let changes = try #require(model.work.changes.list.value)
+        #expect(SessionFilePath(files[0].path, in: model.row).file(in: changes)?.name == "ActivityLead.swift")
+    }
+
     @Test func whileItSleepsTheChatTellsWhatChanged() async throws {
         let model = try await opened("asleep-files")
         #expect(model.isAsleep)

@@ -34,12 +34,14 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         }
     }
 
-    /// The control plane's request body limit (CLOUD_V2_MAX_PROMPT_BYTES).
-    public static let maxRequestBytes = 8 * 1024 * 1024
+    /// The most the server takes in one request; it refuses a larger one with 413. Files go up on their own.
+    public static let maxRequestBytes = 256 * 1024
+    /// The most a new workspace's first message holds until its files can go up.
+    public static let maxHeldBytes = 8 * 1024 * 1024
     /// The most attachments one message bubble may list (the server's prompt contract).
     public static let maxCount = 100
     /// Room for the request's other fields.
-    static let requestReserve = 64 * 1024
+    static let requestReserve = 16 * 1024
 
     public var kind: CloudPromptAttachmentKind {
         switch content {
@@ -74,7 +76,7 @@ public struct PromptAttachment: Sendable, Equatable, Identifiable {
         var count = 0
         return attachments.map { attachment in
             let next = total.addingReportingOverflow(attachment.requestBytes)
-            guard count < maxCount, !next.overflow, next.partialValue <= maxRequestBytes else { return false }
+            guard count < maxCount, !next.overflow, next.partialValue <= maxHeldBytes else { return false }
             total = next.partialValue
             count += 1
             return true

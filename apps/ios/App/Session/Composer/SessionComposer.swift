@@ -220,7 +220,7 @@ struct SessionComposer: View {
     private var placeholder: String {
         if let asked = SessionAnswering.placeholder(model) { return asked }
         if model.agentMenu?.isPlan == true { return String(localized: "What should the agent plan?") }
-        let isNew = model.store.savedAgent == nil && model.page?.groups.isEmpty != false
+        let isNew = model.store.savedAgent == nil && SessionTimelineState.current(model) == .empty
         return isNew ? String(localized: "Plan, ask, build…") : String(localized: "Send follow up")
     }
 

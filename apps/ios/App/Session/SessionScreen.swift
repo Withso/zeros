@@ -18,7 +18,9 @@ struct SessionScreen: View {
 
     var body: some View {
         @Bindable var model = model
-        SessionTimeline(model: model)
+        // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
+        // field is made again, without its keyboard, when the chat was read.
+        ZStack { SessionTimeline(model: model) }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // iOS 27 draws a lighter band with a line under the bar otherwise.
             .scrollEdgeEffectStyle(.soft, for: .top)

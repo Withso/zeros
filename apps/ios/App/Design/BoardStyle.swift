@@ -341,40 +341,6 @@ struct NoticeCapsule<Message: View>: View {
     }
 }
 
-/// A quiet line above the composer, as the Send board writes what happened to a stop or a send: a 13pt icon with tone
-/// only on it, 14pt words, and at most one action in accent text right after them.
-struct QuietLine: View {
-    let text: Text
-    let image: String
-    var tone: Color = ZerosColor.quiet
-    var actionTitle: LocalizedStringKey?
-    var actionID = ""
-    var action: (() -> Void)?
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Image(image).font(.footnote).foregroundStyle(tone).accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                text.boardFont(14).foregroundStyle(ZerosColor.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let actionTitle, let action {
-                    Button(action: action) {
-                        Text(actionTitle).boardFont(14, weight: .medium).foregroundStyle(Color("accent-text"))
-                            .padding(.horizontal, 5).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier(actionID)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 7)
-        .frame(minHeight: 32)
-        // The action stays its own button for VoiceOver; a line without one reads as one sentence.
-        .accessibilityElement(children: action == nil ? .combine : .contain)
-    }
-}
-
 /// A place with nothing to show, as on the Home board: one quiet line at the same height on every screen, and at most one
 /// small button.
 struct QuietScreen<Control: View>: View {
@@ -463,36 +429,6 @@ struct QuietButtonWords: View {
         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ZerosColor.ink)
             .multilineTextAlignment(.center)
             .frame(minWidth: 112, minHeight: 28)
-    }
-}
-
-/// Home's one notice, as on the board: a small glass pill in the middle under the bar, which scrolls with the list.
-struct HomeNoticePill: View {
-    /// Its row in the list.
-    static let row = "home-notice"
-    static let height: CGFloat = 52
-    let notice: HomeNotice
-    let retry: () -> Void
-
-    var body: some View {
-        Group {
-            if notice == .notUpToDate {
-                Button(action: retry) { pill(.regular.interactive()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Not up to date. Try again")
-            } else {
-                pill(.regular)
-            }
-        }
-        .padding(EdgeInsets(top: 6, leading: 16, bottom: 2, trailing: 16))
-        .frame(maxWidth: .infinity)
-    }
-
-    private func pill(_ glass: Glass) -> some View {
-        NoticePill(words: notice.words, glass: glass)
-            // Lower than a touch target by itself.
-            .padding(.vertical, 4)
-            .contentShape(.rect)
     }
 }
 

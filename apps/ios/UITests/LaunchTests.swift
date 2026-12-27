@@ -129,10 +129,11 @@ final class LaunchTests: XCTestCase {
         let app = fixtureApp()
         app.launch()
         app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        type("Run the parity tests", into: composer)
+        let field = app.buttons["composer-field"], words = app.textViews["composer-text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        type("Run the parity tests", into: words)
         for _ in 0..<3 where !tab(app, "Home").isShown {
             backButton(app).tap()
             _ = tab(app, "Home").waitForExistence(timeout: 2)
@@ -145,9 +146,8 @@ final class LaunchTests: XCTestCase {
         choose(app, "Filter", "Has unsent draft")
         XCTAssertTrue(other.waitForNonExistence(timeout: 5))
         row.tap()
-        app.buttons["Planning session"].tap()
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertEqual(composer.value as? String, "Run the parity tests")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { field.value as? String == "Run the parity tests" })
     }
 
     /// Sections are dragged by their grip and hidden with a tap, and Home shows them that way once you are done.
@@ -437,15 +437,20 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Couldn’t load your workspaces"].waitForExistence(timeout: 10))
     }
 
-    /// A workspace that goes while it is open leaves one line and the way back to a Home without it.
+    /// A workspace that goes while you read a chat in it leaves one line and the way back to a Home without it, and so
+    /// does its link.
     @MainActor
     func testAWorkspaceThatIsGoneLeadsBackHome() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-workspace-removed")
         app.launch()
-        app.open(try XCTUnwrap(URL(string:
-            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        XCTAssertTrue(app.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 20))
+        let link = try XCTUnwrap(URL(string:
+            "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333"))
+        app.open(link)
+        XCTAssertTrue(app.staticTexts["This chat is no longer available"].waitForExistence(timeout: 20))
+        try auditNamingIssues(app)
+        app.open(link)
+        XCTAssertTrue(app.staticTexts["This workspace is no longer available"].waitForExistence(timeout: 10))
         try auditNamingIssues(app)
         app.buttons["Back to Home"].tap()
         waitForHome(app)
@@ -453,7 +458,7 @@ final class LaunchTests: XCTestCase {
     }
 
     /// No connection as the app opens: Home opens on what an earlier launch saved and says that it is offline (Access
-    /// board, Opening the app), and a workspace opened then opens on its saved sessions.
+    /// board, Opening the app), and a workspace opened then opens on what was said there.
     @MainActor
     func testOfflineLaunchOpensHomeOnTheSavedCopy() throws {
         let app = fixtureApp()
@@ -467,8 +472,9 @@ final class LaunchTests: XCTestCase {
         let row = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        XCTAssertTrue(app.buttons["Planning session"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Couldn’t load workspace. Try again"].exists)
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["session-timeline"].firstMatch.waitForExistence(timeout: 10), "The saved chat didn’t open")
+        XCTAssertFalse(app.buttons["Try again"].exists)
     }
 
     @MainActor
@@ -610,9 +616,7 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(create.isEnabled)
         create.tap()
         // The new workspace's first session opens with the message on its way.
-        let switcher = app.buttons["session-switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 10))
-        expect(switcher, label: "Untitled session")
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
         backButton(app).tap()
         waitForHome(app)
         app.buttons["New Workspace"].tap()
@@ -657,461 +661,10 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Plan the next change"))
             .firstMatch.exists)
         retry.tap()
-        let switcher = app.buttons["session-switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 10))
-        expect(switcher, label: "Untitled session")
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
         XCTAssertFalse(place.exists)
         backButton(app).tap()
         waitForHome(app)
-    }
-
-    @MainActor
-    func testTeamOwnedLinksRetainOnlyAuthorizedHistory() throws {
-        let app = fixtureApp()
-        let base = "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/"
-        for id in ["77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888"] {
-            app.launch()
-            app.open(try XCTUnwrap(URL(string: base + id)))
-            XCTAssertTrue(app.staticTexts["Not available in this version"].waitForExistence(timeout: 10))
-            XCTAssertTrue(app.buttons["Planning session"].exists)
-            XCTAssertFalse(app.buttons["Workspace status"].exists)
-            XCTAssertFalse(app.buttons["Try again"].exists)
-            app.buttons["Planning session"].tap()
-            // Your own message reads as who said it, as on the Accessibility board.
-            let asked = app.descendants(matching: .any)
-                .matching(NSPredicate(format: "label == %@", "You said: What changed in the notebook?")).firstMatch
-            XCTAssertTrue(asked.waitForExistence(timeout: 5))
-            XCTAssertTrue(app.staticTexts["Not available in this version"].exists)
-            // Nothing to offer: the ⋯ menu is left out, or holds no status.
-            if app.buttons["Workspace menu"].exists {
-                app.buttons["Workspace menu"].tap()
-                XCTAssertFalse(app.buttons["Workspace status"].exists)
-            }
-            app.terminate()
-        }
-    }
-
-    @MainActor
-    func testExpandToolsAndSwitchReadOnlyTranscripts() throws {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
-        // A loaded CI simulator can take longer than 5 s to lay out the transcript; the checks below are unchanged.
-        XCTAssertTrue(run.waitForExistence(timeout: 20))
-        try auditNamingIssues(app)
-        run.tap()
-        // The folded run lays out its steps after the tap; on a loaded runner that takes longer than tap's own retry.
-        let step = app.buttons["tool-plan-3"]
-        XCTAssertTrue(step.waitForExistence(timeout: 10))
-        step.tap()
-        let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
-        XCTAssertTrue(output.exists)
-        XCTAssertGreaterThanOrEqual(output.frame.height, 34)
-        XCTAssertLessThan(output.frame.maxY, app.buttons["tool-plan-4"].frame.minY)
-        let snapshot = XCTAttachment(screenshot: app.screenshot())
-        snapshot.name = "Fixture transcript with expanded tool"
-        snapshot.lifetime = .keepAlways
-        add(snapshot)
-        app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["Copy transcript"].waitForExistence(timeout: 5))
-        app.buttons["Long session"].tap()
-        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
-        app.scrollViews["transcript-timeline"].swipeDown()
-        let latest = app.buttons["Latest messages"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        latest.tap()
-        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
-        app.buttons["session-switcher"].tap()
-        XCTAssertTrue(app.buttons["Copy loaded transcript"].waitForExistence(timeout: 5))
-        app.buttons["Empty session"].tap()
-        XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["View only"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
-    }
-
-    /// Opening a session again puts you back where you left it, as on the Send board, not at its end.
-    @MainActor
-    func testReopeningASessionOpensWhereYouLeftIt() {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Long session"].tap()
-        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 20))
-        app.scrollViews["transcript-timeline"].swipeDown()
-        let latest = app.buttons["Latest messages"]
-        XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        backButton(app).tap()
-        let session = app.buttons["Long session"]
-        XCTAssertTrue(session.waitForExistence(timeout: 5))
-        session.tap()
-        // Still up in the history: the jump to the latest shows, as it does only away from the end.
-        XCTAssertTrue(latest.waitForExistence(timeout: 10), "The session opened at its end, not where you left it")
-    }
-
-    @MainActor
-    func testFinishedAnswerOffersCopyShareAndMessageMenu() {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Planning session"].tap()
-        let footer = app.descendants(matching: .any)["turn-footer"].firstMatch
-        XCTAssertTrue(footer.waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["Copy answer"].exists)
-        XCTAssertTrue(app.buttons["Share answer"].exists)
-        XCTAssertTrue(footer.staticTexts["3 tools"].exists)
-        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Here’s the result")).firstMatch
-        XCTAssertTrue(answer.exists)
-        answer.press(forDuration: 1.2)
-        XCTAssertTrue(app.buttons["Copy as Markdown"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Copy"].exists)
-        app.buttons["Select text"].tap()
-        let text = app.textViews["select-text"]
-        XCTAssertTrue(text.waitForExistence(timeout: 5))
-        XCTAssertTrue((text.value as? String)?.contains("Added a summary") == true)
-        app.buttons["Close"].tap()
-        XCTAssertTrue(footer.waitForExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testFinishedTurnListsItsChangesAndThePullRequest() {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["List every MCP server and where it is declared"].tap()
-        let changes = app.descendants(matching: .any)["finished-changes"].firstMatch
-        XCTAssertTrue(changes.waitForExistence(timeout: 20))
-        XCTAssertTrue(changes.staticTexts["ActivityLead.swift"].exists)
-        // The workspace's draft pull request sits above the composer once the turn is done.
-        XCTAssertTrue(app.descendants(matching: .any)["view-pr"].firstMatch.exists)
-    }
-
-    /// Start of the session and New activity, as on the board: the top of the history says when and where the session
-    /// began, and an answer that lands while you read up there brings a pill instead of moving your place.
-    @MainActor
-    func testChatStartsWithItsSessionAndShowsNewActivityWhileYouRead() throws {
-        let app = fixtureApp()
-        app.launchArguments.append("-fixture-new-activity")
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["List every MCP server and where it is declared"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["finished-changes"].firstMatch.waitForExistence(timeout: 20))
-        let timeline = app.scrollViews["transcript-timeline"]
-        let start = app.descendants(matching: .any)["session-start"].firstMatch
-        let bar = app.navigationBars.firstMatch
-        for _ in 0..<8 where !(start.exists && start.frame.minY > bar.frame.maxY) { timeline.swipeDown() }
-        XCTAssertTrue(start.exists)
-        XCTAssertTrue(start.label.hasPrefix("Session started"), start.label)
-        XCTAssertTrue(start.label.contains("In the cloud"), start.label)
-        waitUntilStill(start)
-        // Five seconds after the chat is first read, the fixture's last answer grows in place (same row, newer
-        // revision), as a tool finishing does; only a refresh brings it here.
-        // The timeline's identifier covers its overlay, so the pill is found by its words, like "Latest messages".
-        let pill = app.buttons["New activity"]
-        let deadline = Date().addingTimeInterval(30)
-        while !pill.exists, Date() < deadline {
-            pullToRefresh(timeline)
-            _ = pill.waitForExistence(timeout: 2)
-        }
-        XCTAssertTrue(pill.exists, "The answer growing in place never brought the New activity pill")
-        waitUntilStill(start)
-        XCTAssertGreaterThan(start.frame.minY, bar.frame.maxY, "Your place moved when the answer grew")
-        // No full-screen audit up here: the chat's top holds one-line rows that truncate by design and text under the
-        // bottom bar's scroll edge. The pill is a standard glass button; its target is checked instead.
-        XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
-        pill.tap()
-        let late = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "a second server")).firstMatch
-        XCTAssertTrue(late.waitForExistence(timeout: 10))
-        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testSetAsidePlanIsApprovedThroughTheSendQueue() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        let session = app.buttons["Plan review"]
-        XCTAssertTrue(session.waitForExistence(timeout: 10))
-        session.tap()
-        let card = app.descendants(matching: .any)["plan-card"].firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10))
-        // As on the Chat board: the plan card says Review, and the composer offers to change the plan.
-        XCTAssertTrue(app.staticTexts["Review"].exists)
-        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Change the plan…")
-        XCTAssertTrue(app.buttons["Edit plan"].exists)
-        let approve = app.buttons["Approve and build"]
-        XCTAssertTrue(approve.isEnabled)
-        // As with the approval below: the chat still settles at its end when the card appears, and it opens with text under the bar.
-        waitUntilStill(card)
-        try auditNamingIssues(app, textUnderBar: true)
-        approve.tap()
-        XCTAssertTrue(app.staticTexts["Approved the plan"].waitForExistence(timeout: 10))
-    }
-
-    @MainActor
-    func testLiveQuestionAndApprovalAreAnsweredFromThePhone() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        let session = app.buttons["Needs you"]
-        XCTAssertTrue(session.waitForExistence(timeout: 10))
-        session.tap()
-        // The newest ask is in view: the exact command, Deny, Allow once and the quieter lasting choice, as the provider names it.
-        let approval = app.descendants(matching: .any)["approval-card"].firstMatch
-        XCTAssertTrue(approval.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Run this command?"].exists)
-        XCTAssertTrue(app.staticTexts["rm -rf scripts/old-runner && pnpm test:parity"].exists)
-        XCTAssertTrue(app.staticTexts["Deletes the old runner, then runs the parity tests."].exists)
-        XCTAssertTrue(app.buttons["Deny"].exists)
-        XCTAssertTrue(app.buttons["Allow for this chat"].exists)
-        XCTAssertEqual(app.descendants(matching: .any)["composer"].firstMatch.placeholderValue, "Reply to the agent…")
-        // On a slow runner the chat is still settling at its end when the card appears; an audit taken then fails
-        // Contrast on whatever text is sliding under the View PR chip and the card's quieter lines.
-        waitUntilStill(approval)
-        try auditNamingIssues(app, textUnderBar: true)
-        app.buttons["Allow once"].tap()
-        XCTAssertTrue(approval.waitForNonExistence(timeout: 10))
-        // The question comes with the provider's pick already chosen, so it can be sent at once.
-        let question = app.descendants(matching: .any)["question-card"].firstMatch
-        XCTAssertTrue(question.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Which runner should the parity tests use?"].exists)
-        XCTAssertTrue(app.buttons["Something else…"].exists)
-        let send = app.buttons["Send answer"]
-        XCTAssertTrue(send.isEnabled)
-        send.tap()
-        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
-    }
-
-    @MainActor
-    func testViewOnlyPlanPointsToTheMac() {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        let session = app.buttons["Plan review"]
-        XCTAssertTrue(session.waitForExistence(timeout: 10))
-        session.tap()
-        XCTAssertTrue(app.staticTexts["Answer this plan in Zeros on your Mac."].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Approve and build"].exists)
-    }
-
-    @MainActor
-    func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["stop"].exists)
-        type("Run the parity tests", into: composer)
-        app.buttons["send"].tap()
-        let card = app.buttons["queue-card"]
-        // The workspace is running and nothing holds the message, so it shows in the chat at once and no card flashes.
-        let sent = app.descendants(matching: .any).matching(identifier: "outgoing-message").firstMatch
-        XCTAssertTrue(sent.waitForExistence(timeout: 5))
-        XCTAssertEqual(sent.label, "Run the parity tests")
-        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
-        XCTAssertFalse(card.exists)
-        // While Stop shows, what you write next joins the queue, so the composer says so, as on the Send board.
-        XCTAssertEqual(composer.placeholderValue, "Queue a message…")
-
-        type("Then open a PR", into: composer)
-        app.buttons["send"].tap()
-        expect(card, label: "1 queued")
-        // Scrolling the chat puts the keyboard away.
-        putKeyboardAway(app)
-        // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts. Once the timeline has
-        // scrolled, the audit flags varying transcript rows, so here only the composer area is judged for Dynamic Type.
-        let composerTop = card.frame.minY
-        try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: composerTop))
-
-        app.buttons["stop"].tap()
-        expect(card, label: "Paused after Stop")
-        // The chat marks where it stopped, as on the Send board.
-        let divider = app.descendants(matching: .any)["stopped-by-you"].firstMatch
-        XCTAssertTrue(divider.waitForExistence(timeout: 5))
-        XCTAssertTrue(divider.label.hasPrefix("Stopped by you"))
-        let resume = app.buttons["resume-queue"]
-        XCTAssertTrue(resume.exists)
-        let paused = XCTAttachment(screenshot: app.screenshot())
-        paused.name = "Queue paused after Stop"
-        paused.lifetime = .keepAlways
-        add(paused)
-        resume.tap()
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(resume.exists)
-
-        // A read that shows the turn ended lets the chat take the next message without queueing it.
-        pullToRefresh(app.scrollViews["transcript-timeline"])
-        type("And lint", into: composer)
-        app.buttons["send"].tap()
-        let next = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
-                                                                          "outgoing-message", "And lint")).firstMatch
-        XCTAssertTrue(next.waitForExistence(timeout: 5))
-        XCTAssertFalse(card.exists)
-    }
-
-    @MainActor
-    func testSendNowSendsAQueuedMessageIntoTheRunningTurn() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        type("Run the parity tests", into: composer)
-        app.buttons["send"].tap()
-        let card = app.buttons["queue-card"]
-        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
-        type("Also check the iOS build", into: composer)
-        app.buttons["send"].tap()
-        expect(card, label: "1 queued")
-        putKeyboardAway(app)
-
-        card.tap()
-        let sendNow = app.buttons["Send now"]
-        XCTAssertTrue(sendNow.waitForExistence(timeout: 5))
-        // As in the send test, only the composer area is judged for Dynamic Type once the timeline has scrolled.
-        try auditNamingIssues(app, dynamicTypeExcept: CGRect(x: 0, y: 0, width: app.frame.width, height: card.frame.minY - 1))
-        sendNow.tap()
-        // It joins the running turn, so nothing waits any more.
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(sendNow.exists)
-    }
-
-    /// Voice, as on the board: the mic turns the composer into a bar with the words live above it; the cross drops
-    /// them and the tick sends them.
-    @MainActor
-    func testDictatedWordsShowLiveAndTheTickSendsThem() throws {
-        let app = fixtureApp()
-        app.launchArguments.append("-fixture-voice")
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        let mic = app.buttons["voice"]
-        XCTAssertTrue(mic.waitForExistence(timeout: 10))
-        mic.tap()
-        let words = app.descendants(matching: .any)["voice-transcript"].firstMatch
-        XCTAssertTrue(words.waitForExistence(timeout: 5))
-        expect(words, label: "switch them", timeout: 10)
-        app.buttons["voice-cancel"].tap()
-        XCTAssertTrue(words.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(mic.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["send"].exists, "The cross left words in the composer")
-
-        mic.tap()
-        // The fixture has said the whole sentence after about three seconds; the audit then sees a still screen.
-        expect(words, label: "match the desktop", timeout: 15)
-        try auditNamingIssues(app)
-        app.buttons["voice-done"].tap()
-        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
-                                                                          "outgoing-message", "Yes, switch them")).firstMatch
-        XCTAssertTrue(sent.waitForExistence(timeout: 10))
-        XCTAssertTrue(words.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testANewSessionStartsWithItsFirstMessage() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        let start = app.buttons["new-session"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
-        start.tap()
-        let switcher = app.buttons["session-switcher"]
-        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
-        expect(switcher, label: "New session")
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        try auditNamingIssues(app)
-        type("Start the parity run", into: composer)
-        app.buttons["send"].tap()
-        // The server creates the session with its first message; it is then read like any other.
-        expect(switcher, label: "Untitled session")
-        // The message shows in the new chat at once. The fixture finishes the turn as soon as it is read and keeps no
-        // transcript for a new chat, so the bubble may already have given way to the empty chat.
-        let sent = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ AND label == %@",
-                                                                          "outgoing-message", "Start the parity run")).firstMatch
-        XCTAssertTrue(sent.waitForExistence(timeout: 5) || app.staticTexts["No messages yet"].exists)
-    }
-
-    @MainActor
-    func testAgentAndModelArePickedFromWhatTheWorkspaceOffers() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        let composer = app.descendants(matching: .any)["composer"].firstMatch
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        type("Plan the parity run", into: composer)
-        let chip = app.buttons["agent-chip"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        // A chat keeps its agent, so its chip names the model alone, as on the Chat board.
-        expect(chip, label: "Opus 5.5")
-        chip.tap()
-        XCTAssertTrue(app.buttons["model-claude-opus-5-5"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["model-claude-opus-5-5"].isSelected)
-        XCTAssertTrue(app.staticTexts["Not set up"].exists)
-        XCTAssertFalse(app.buttons["agent-cursor"].exists)
-        XCTAssertTrue(app.navigationBars["Agent"].waitForExistence(timeout: 5))
-        let settled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: app.buttons["Close"])
-        XCTAssertEqual(XCTWaiter().wait(for: [settled], timeout: 5), .completed)
-        // The system navigation bar's Close caps its text size and offers the large content viewer instead. The sheet
-        // opens short, as on the board, and iOS draws a short sheet inset and a little smaller, as with New Workspace.
-        let bar = app.navigationBars["Agent"].frame
-        let agentSheet = app.descendants(matching: .any)["agent-sheet"].firstMatch.frame.union(bar)
-        try auditNamingIssues(app, dynamicTypeExcept: bar, insetSheet: agentSheet, decorativeGlyphs: true)
-        app.buttons["agent-codex"].tap()
-        XCTAssertTrue(app.buttons["model-gpt-5.5"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["model-gpt-5.5"].isSelected)
-        // As on the board, the sheet offers agent and model only; effort and mode follow the chat's last run.
-        XCTAssertFalse(app.buttons["effort-high"].exists || app.buttons["mode-plan"].exists)
-        app.buttons["Close"].tap()
-        // A loaded runner takes over 4 s to read the screen once the sheet closes; the chip is right before then.
-        expect(chip, label: "GPT-5.5", timeout: 20)
-    }
-
-    @MainActor
-    func testPhotosAndFilesRideAboveTheTextAndSendWithIt() throws {
-        let app = fixtureApp()
-        app.launchArguments.append("-fixture-attachments")
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
-        app.buttons["Planning session"].tap()
-        func attachment(_ name: String) -> XCUIElement {
-            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'attachment' AND label == %@", name)).firstMatch
-        }
-        let photo = attachment("Photo")
-        XCTAssertTrue(photo.waitForExistence(timeout: 10))
-        XCTAssertTrue(attachment("notes").exists)
-        let send = app.buttons["send"]
-        XCTAssertTrue(send.waitForExistence(timeout: 5))
-        XCTAssertTrue(send.isEnabled)
-
-        app.buttons["add-attachment"].tap()
-        XCTAssertTrue(app.buttons["Photos"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Files"].exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
-        XCTAssertTrue(app.buttons["Photos"].waitForNonExistence(timeout: 5))
-        // The menu's fade-out still dims the tiles for a moment after it leaves; an audit then fails their contrast.
-        waitUntilStill(attachment("notes"))
-        // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts; here only the
-        // composer area is judged for it, as in the send test.
-        let transcript = CGRect(x: 0, y: 0, width: app.frame.width, height: photo.frame.minY - 20)
-        try auditNamingIssues(app, dynamicTypeExcept: transcript)
-
-        app.buttons["Remove notes.md"].tap()
-        XCTAssertTrue(attachment("notes").waitForNonExistence(timeout: 5))
-        send.tap()
-        XCTAssertTrue(photo.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(send.exists)
     }
 
     /// The full audit. Each issue is named in the test log with its element; it still fails the test.
@@ -1123,15 +676,7 @@ final class LaunchTests: XCTestCase {
     /// smaller (the CI shot measures its "Claude Opus 5.5" at 324 px against 337 px in the chat), so the audit reads its
     /// text as clipped and can't place the text it renders. Now and then it also fails the contrast of text there that
     /// the failure's own crop shows in ink on the dark sheet ("Claude Opus 5.5", run 50335355128).
-    /// `decorativeGlyphs` is a screen whose agent tiles and ticks are images hidden from VoiceOver, which the contrast
-    /// guideline leaves out; the audit reports their thin strokes with no element, while every text there measures
-    /// at least 6:1 (secondary text is 160 grey on the 20 grey canvas, 7:1).
-    /// `textUnderBar` is a screen that opens with a card's text scrolled under the bar: iOS draws a second, blurred copy of
-    /// it behind the clock, and at some scroll positions the audit reads that copy as text with no element (the videos of
-    /// runs 51212385219 and 51257232486 show the question there).
-    @MainActor private func auditNamingIssues(_ app: XCUIApplication, dynamicTypeExcept other: CGRect = .null,
-                                              insetSheet: CGRect = .null, decorativeGlyphs: Bool = false,
-                                              textUnderBar: Bool = false) throws {
+    @MainActor private func auditNamingIssues(_ app: XCUIApplication, insetSheet: CGRect = .null) throws {
         let bar = app.navigationBars.firstMatch
         // Each read once: on a loaded runner every read is a snapshot of the whole screen, and one has timed out.
         let barBottom = bar.exists ? bar.frame.maxY : nil
@@ -1142,7 +687,6 @@ final class LaunchTests: XCTestCase {
         let underBar = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 - above) } ?? .null
         // The bar's scroll edge effect fades a little further down than the bar itself.
         let faded = barBottom.map { CGRect(x: 0, y: above, width: width, height: $0 + 32 - above) } ?? .null
-        let skipped = other.union(underBar)
         // The audit also reads what the app hides from VoiceOver: the words of a Home row that an open menu covers.
         func behindMenu(_ element: XCUIElement) -> Bool {
             app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workspace-' OR identifier BEGINSWITH 'group-'"))
@@ -1159,15 +703,9 @@ final class LaunchTests: XCTestCase {
             if issue.auditType == .sufficientElementDescription,
                ["TUIPredictionViewCell", "UIAlternativeCandidatesButton", "UIScriptSwitcherButton"]
                 .contains(where: { issue.detailedDescription.contains($0) }) { return true }
-            guard let element = issue.element else {
-                switch issue.auditType {
-                case .elementDetection: return !insetSheet.isNull || textUnderBar
-                case .contrast: return decorativeGlyphs
-                default: return false
-                }
-            }
+            guard let element = issue.element else { return issue.auditType == .elementDetection && !insetSheet.isNull }
             switch issue.auditType {
-            case .dynamicType: return skipped.intersects(element.frame)
+            case .dynamicType: return underBar.intersects(element.frame)
             case .contrast:
                 return faded.intersects(element.frame) || insetSheet.intersects(element.frame)
                     || issue.readsWellOnGlass || behindMenu(element) || switchedOff(element)
@@ -1234,16 +772,6 @@ final class LaunchTests: XCTestCase {
         return "\(issue.auditType.rawValue) \(element.identifier) \(element.label)"
     }
 
-    /// A slow drag; a fast swipe doesn't always pull far enough to refresh.
-    /// The timeline runs under the system navigation bar, so the drag starts just below the bar, not on it.
-    @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
-        let bar = XCUIApplication().navigationBars.firstMatch
-        let frame = scrollView.frame
-        let startY = bar.exists ? max(bar.frame.maxY + 24 - frame.minY, frame.height * 0.1) : frame.height * 0.1
-        let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(startY / frame.height, 0.5)))
-        top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-    }
-
     /// Taps the field and types once it has focus. A busy simulator can drop the tap, and typing then fails.
     @MainActor private func type(_ text: String, into field: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         func focused() -> Bool { field.value(forKey: "hasKeyboardFocus") as? Bool == true }
@@ -1267,15 +795,6 @@ final class LaunchTests: XCTestCase {
         XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
     }
 
-    /// Scrolls the chat, which puts the keyboard away. A scroll while it is still coming doesn't, and on iOS 27 text that
-    /// the test types moves it below the screen, still listed, until the next tap.
-    @MainActor private func putKeyboardAway(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let keyboard = app.keyboards.firstMatch
-        _ = eventually { keyboard.exists && keyboard.frame.maxY <= app.frame.maxY }
-        app.scrollViews["transcript-timeline"].swipeUp()
-        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), file: file, line: line)
-    }
-
     @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
                                    file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(eventually(timeout: timeout) { element.exists && element.label.contains(label) },
@@ -1293,113 +812,6 @@ final class LaunchTests: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
         return condition()
-    }
-
-    @MainActor
-    func testTwoMegabyteToolCanExpandAndCopyWithoutLayingOutFullOutput() {
-        let app = fixtureApp()
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Output sample"].tap()
-        let tool = app.buttons["tool-large-tool"]
-        XCTAssertTrue(tool.waitForExistence(timeout: 5))
-        tool.tap()
-        XCTAssertTrue(app.staticTexts["Output truncated"].waitForExistence(timeout: 5))
-        app.buttons["Copy full output"].tap()
-        XCTAssertTrue(app.buttons["session-switcher"].isHittable)
-    }
-
-    @MainActor
-    func testMaximumTypeHeaderKeepsAllThreeActionsOnscreen() {
-        let app = fixtureApp()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Planning session"].tap()
-        let title = app.buttons["session-switcher"]
-        let menu = app.buttons["Workspace menu"]
-        let back = backButton(app)
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        // iOS 26 draws bar items as 36 pt glass shapes; the system keeps their touch area at 44 pt around them.
-        for button in [back, title, menu] {
-            XCTAssertTrue(button.isHittable && app.frame.contains(button.frame), button.label)
-            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 36)
-        }
-        XCTAssertTrue(app.links["Markdown reference"].exists || app.staticTexts["Markdown reference"].exists)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Transcript header at maximum text size"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-        menu.tap()
-        let status = app.buttons["Workspace status"]
-        // The ⋯ menu holds only workspace actions now, so its rows fit; a loaded CI simulator can still be slow.
-        XCTAssertTrue(status.waitForExistence(timeout: 20))
-        status.tap()
-        XCTAssertTrue(app.navigationBars["Workspace status"].exists)
-        app.buttons["Done"].tap()
-        title.tap()
-        let longSession = app.buttons["Long session"]
-        XCTAssertTrue(longSession.waitForExistence(timeout: 10))
-        longSession.tap()
-        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
-        back.tap()
-        XCTAssertTrue(app.navigationBars["Example workspace"].exists)
-    }
-
-    @MainActor
-    func testExpandedOutputAtAccessibilityTextSize() {
-        let app = fixtureApp()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launch()
-        waitForHome(app)
-        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
-        app.buttons["Planning session"].tap()
-        let run = app.buttons.containing(NSPredicate(format: "label BEGINSWITH %@", "Explored 2 files")).firstMatch
-        let timeline = app.scrollViews["transcript-timeline"]
-        // The timeline runs under the navigation bar: a row behind the bar reports hittable, but a tap there hits the bar.
-        let barBottom = app.navigationBars.firstMatch.frame.maxY
-        for _ in 0..<8 where !(run.isHittable && run.frame.minY >= barBottom) { timeline.swipeDown() }
-        run.tap()
-        XCTAssertTrue(app.buttons["tool-plan-3"].waitForExistence(timeout: 10))
-        app.buttons["tool-plan-3"].tap()
-        let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
-        XCTAssertTrue(output.waitForExistence(timeout: 5))
-        XCTAssertGreaterThan(output.frame.height, 100)
-        let viewport = timeline.frame.intersection(app.frame).insetBy(dx: 0, dy: 8)
-        for _ in 0..<5 where !viewport.contains(output.frame) {
-            let offset = output.frame.midY - viewport.midY
-            let step = min(abs(offset), viewport.height * 0.50)
-            let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: offset > 0 ? 0.85 : 0.15))
-            let end = start.withOffset(.init(dx: 0, dy: offset > 0 ? -step : step))
-            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        }
-        XCTAssertTrue(viewport.contains(output.frame), "\(output.frame) outside \(viewport)")
-        XCTAssertLessThan(output.frame.maxY, app.buttons["tool-plan-4"].frame.minY)
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Expanded tool at accessibility text size"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
-
-    @MainActor
-    func testArchivedTranscriptCanBeCopiedWithoutOfferingMutations() throws {
-        let app = fixtureApp()
-        app.launch()
-        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/22222222-aaaa-4222-8222-222222222222")))
-        app.buttons["Planning session"].tap()
-        XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Send"].exists)
-        app.buttons["session-switcher"].tap()
-        app.buttons["Copy transcript"].tap()
-        XCTAssertTrue(app.buttons["session-switcher"].isHittable)
-        app.buttons["Workspace menu"].tap()
-        app.buttons["Workspace status"].tap()
-        // The status sheet can still be presenting on a slow simulator.
-        let pullRequest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "View pull request")).firstMatch
-        XCTAssertTrue(pullRequest.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["Create PR"].exists)
     }
 
     /// Losing the organization on screen doesn't sign you out: the Access board's "No access to" screen replaces the
@@ -1436,16 +848,8 @@ final class LaunchTests: XCTestCase {
         home.lifetime = .keepAlways
         add(home)
         workspace.tap()
-        app.buttons["Planning session"].tap()
-        XCTAssertTrue(app.buttons["session-switcher"].exists)
+        XCTAssertTrue(app.buttons["session-title"].waitForExistence(timeout: 10))
         backButton(app).tap()
-        app.buttons["Workspace status"].tap()
-        let repository = app.descendants(matching: .any)["status-repository"].firstMatch
-        XCTAssertTrue(repository.waitForExistence(timeout: 5))
-        XCTAssertTrue([repository.label, repository.value as? String ?? ""].joined().contains("example/project"))
-        app.buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Example workspace"].exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         app.buttons["New Workspace"].tap()
         // A sheet over Home, as on the board; a swipe down puts it away.

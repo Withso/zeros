@@ -143,7 +143,7 @@ import ZerosCore
         #expect(model.isBlank)
         model.newChat()
         #expect(place.gone.isEmpty, "An empty new chat is there already")
-        model.store.draft = "Words"
+        model.store.composer.text = ComposerText("Words")
         #expect(!model.isBlank)
         model.newChat()
         #expect(place.gone.count == 1 && place.gone.first != "brand-new")

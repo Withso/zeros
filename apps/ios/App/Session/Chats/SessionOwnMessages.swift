@@ -24,8 +24,8 @@ nonisolated struct SessionOwnMessage: Identifiable, Equatable, Sendable {
     /// Those in the part of the chat that the phone holds, for when the server can't be asked.
     static func held(in page: TranscriptPage?) -> [Self] {
         (page?.groups.flatMap(\.entries) ?? []).compactMap { entry in
-            guard case .user(let text, _) = entry.content else { return nil }
-            return Self(id: entry.id, text: text.visible, date: entry.createdAt.map { Date(timeIntervalSince1970: Double($0) / 1000) })
+            guard case .user(let text) = entry.content else { return nil }
+            return Self(id: entry.id, text: text, date: entry.createdAt.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
 }

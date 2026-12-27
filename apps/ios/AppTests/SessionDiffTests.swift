@@ -96,6 +96,23 @@ struct SessionDiffTests {
         #expect(file?.shown.lines.allSatisfy { $0.text.count <= ToolDiff.lineLimit + 1 } == true)
     }
 
+    @Test("108: what a whole turn changed, one file each") func aTurnAddsItsStepsUp() {
+        let rows = Script.rows([
+            .tool("Write", "edit", ["file_path": "/w/New.swift", "content": "one\ntwo\n"], output: ["type": "create", "structuredPatch": []]),
+            .tool("Edit", "edit", ["file_path": "/w/New.swift", "old_string": "two", "new_string": "2"]),
+            .tool("Edit", "edit", ["changes": [
+                ["path": "/w/A.swift", "kind": ["type": "update", "move_path": "/w/B.swift"], "diff": "@@ -5,2 +5,2 @@\n keep\n-old\n+new\n"],
+                ["path": "/w/Old.swift", "kind": ["type": "delete"], "diff": "gone\n"],
+                ["path": "/w/Short.swift", "kind": ["type": "add"], "diff": "one\n"]]]),
+            .tool("Edit", "edit", ["changes": [["path": "/w/Short.swift", "kind": ["type": "delete"], "diff": "one\n"]]]),
+        ])
+        #expect(TurnChange.all(rows) == [
+            TurnChange(path: "/w/New.swift", kind: .added, added: 3, removed: 1),
+            TurnChange(path: "/w/B.swift", kind: .renamed, added: 1, removed: 1),
+            TurnChange(path: "/w/Old.swift", kind: .deleted, added: 0, removed: 1),
+        ])
+    }
+
     @Test func aRemovedLineThatLooksLikeAHeadStays() {
         let lines = SessionDiff.lines(patch: "@@ -1,2 +1 @@\n--- a comment\n keep")
         #expect(lines.map(\.text) == ["-- a comment", "keep"])

@@ -60,8 +60,8 @@ struct SessionTimelineScroll: View {
 
     var body: some View {
         let outgoing = SessionOutgoing.messages(model), page = page
-        let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: outgoing, files: extras.files,
-                                          stopped: extras.stopped, above: model.backgroundRows.helpers)
+        let rows = SessionTimelineRow.all(page.items, turns: page.turns, changes: model.turnChanges, outgoing: outgoing,
+                                          files: extras.files, stopped: extras.stopped, above: model.backgroundRows.helpers)
         let ids = outgoing.map(\.id)
         measured(chat(page, rows), rows)
             .onAppear(perform: appear)
@@ -104,7 +104,9 @@ struct SessionTimelineScroll: View {
         .defaultScrollAnchor(openedAt == nil ? UnitPoint.bottom : nil, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
-        .scrollDismissesKeyboard(.immediately)
+        // `scrolled` closes the field. Left to the scroll view, the field drops to the bottom in one step, with the
+        // keyboard still sliding down over it, and closes only after that.
+        .scrollDismissesKeyboard(.never)
     }
 
     /// What the chat learns from where it is scrolled to, and what moves it.
@@ -295,6 +297,7 @@ struct SessionTimelineScroll: View {
             track.stopFollowing()
             track.earlierFailed = false
             model.jumpTarget = nil
+            if model.fieldFocused { model.fieldFocused = false }
             loadEarlier()
         }
         // Your scroll, or one VoiceOver makes, reads where it takes the chat from now on.

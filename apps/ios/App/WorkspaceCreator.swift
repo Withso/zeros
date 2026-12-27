@@ -108,7 +108,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// session's composer, never to a later one's.
     @ObservationIgnored private var handedTo: [Int: ChatCacheKey] = [:]
     /// Photos and files still being read when they moved to that session's composer, where they land once read.
-    @ObservationIgnored private var moved: [String: ChatStore] = [:]
+    @ObservationIgnored private var moved: [String: ComposerModel] = [:]
     private var intent = CloudCreateIntent()
     /// Whether `intent` holds what was saved for this organization yet.
     private var restored = false
@@ -298,13 +298,17 @@ final class WorkspaceDraft: AttachmentComposer {
         // An unread list would send with the fallback agent, not the one picked here.
         let options = scope.workspaces.agentOptions(workspace)?.value.flatMap { store.sendOptions($0) }
         var left: [PendingMessage] = []
+        // Photos rarely fit inside a message: then they go up first, from the session's composer, and it goes by itself.
+        var goes = options != nil
         // Messages added while this ran go too, after the ones before them. After one that couldn't go, the rest wait
         // with it, so none goes ahead of it.
         while valid, let message = pending?.messages.first {
             pending?.messages.removeFirst()
-            if left.isEmpty, let options,
-               (try? await store.sender.send(message.text, attachments: message.attachments, options: options)) != nil {
-                continue
+            if left.isEmpty, let options {
+                do {
+                    try await store.sender.send(message.text, attachments: message.attachments, options: options)
+                    continue
+                } catch SendError.tooLarge where !message.attachments.isEmpty {} catch { goes = false }
             }
             left.append(message)
         }
@@ -316,8 +320,9 @@ final class WorkspaceDraft: AttachmentComposer {
         let files = left.flatMap(\.attachments)
         let held = !words.isEmpty || !files.isEmpty
         if held {
-            store.draft = (words + (store.draft.isEmpty ? [] : [store.draft])).joined(separator: "\n\n")
-            store.restore(files)
+            store.composer.restore(words.joined(separator: "\n\n"), files)
+            // What is written under them goes only when you send it, so then all of it waits for you.
+            goes = goes && !(showing && (!text.isEmpty || !attachments.isEmpty))
         }
         // What the composer under the waiting session holds, typed, edited back out of its card or still being read,
         // goes where that composer goes: into the session while its screen shows, otherwise it stays in the New
@@ -334,6 +339,14 @@ final class WorkspaceDraft: AttachmentComposer {
             handedTo[round] = chat
             opening = chat
         }
+        // Saved from here on, also while no screen shows it.
+        if !store.composer.isEmpty { Task { await store.composer.load() } }
+        if held, goes, let options {
+            store.composer.send { [weak store] content in
+                guard let store else { throw SendError.notSaved }
+                try await store.sender.send(content, options: options, waits: true)
+            }
+        }
         // Nothing lists the session until the server takes a message there, and one only saved on this iPhone may
         // never leave it. Until then what waits there, in its composer or saved for the server, keeps a way back, and
         // so do words spoken there that land later.
@@ -347,16 +360,14 @@ final class WorkspaceDraft: AttachmentComposer {
     /// The composer's words and files move into the session's composer, after any words already there. A photo or
     /// file still being read moves too, and lands there once read.
     private func handOver(to store: ChatStore) {
-        if !text.isEmpty { store.draft = store.draft.isEmpty ? text : store.draft + "\n\n" + text }
+        for attachment in attachments where attachment.state == .preparing { moved[attachment.id] = store.composer }
+        store.composer.add(text, attachments)
         text = ""
-        for attachment in attachments where attachment.state == .preparing { moved[attachment.id] = store }
-        store.attachments += attachments
         attachments = []
-        store.refit()
     }
 
     func imported(_ attachment: DraftAttachment) {
-        if let store = moved.removeValue(forKey: attachment.id) { store.imported(attachment) } else { place(attachment) }
+        if let composer = moved.removeValue(forKey: attachment.id) { composer.arrived(attachment) } else { place(attachment) }
     }
 
     /// Whether the session made for this send took its waiting screen's place.
@@ -367,7 +378,7 @@ final class WorkspaceDraft: AttachmentComposer {
     func keep(spoken words: String, in scope: OrganizationStores, from round: Int) {
         guard !words.isEmpty else { return }
         if let chat = handedTo[round], let store = scope.chats.store(for: chat) {
-            store.draft = VoiceText.join(store.draft, words)
+            store.composer.add(spoken: words)
             if Self.waits(in: store) { keepWayBack(to: chat, store: store) }
         } else {
             text = VoiceText.join(text, words)
@@ -387,7 +398,7 @@ final class WorkspaceDraft: AttachmentComposer {
     /// A session the server lists needs no way back, and nor does a session with nothing left to send.
     private static func waits(in store: ChatStore) -> Bool {
         let listed = store.metadata != nil || store.transcript.value?.groups.isEmpty == false
-        let held = !store.draft.isEmpty || !store.attachments.isEmpty || !store.sender.queue.entries.isEmpty
+        let held = !store.draft.isEmpty || store.hasFiles || !store.sender.queue.entries.isEmpty
         return !listed && held
     }
 
@@ -400,12 +411,13 @@ final class WorkspaceDraft: AttachmentComposer {
 
     /// A session's unsent words wait, and not only as messages on their way: the first posted with no answer yet,
     /// while the phone still finds out whether it arrived, and the rest queued behind it. One that comes back unsent,
-    /// or that the phone couldn't confirm, shows again, as its way back stays meanwhile.
+    /// or that the phone couldn't confirm, shows again, as its way back stays meanwhile. So does one whose files go up.
     private static func shows(_ store: ChatStore) -> Bool {
         let sender = store.sender
         let first = sender.queue.entries.first?.state
         let onTheirWay = first == nil || first == .sending || (first == .unconfirmed && sender.confirming)
-        return waits(in: store) && (!store.draft.isEmpty || !store.attachments.isEmpty || !onTheirWay)
+        let written = !store.composer.isLeaving && (!store.draft.isEmpty || store.hasFiles)
+        return waits(in: store) && (written || !onTheirWay)
     }
 
     /// Why the last workspace wasn't made, or else that a session's words weren't sent while they still wait, or that
@@ -413,7 +425,7 @@ final class WorkspaceDraft: AttachmentComposer {
     var shownFailure: CreateFailure? {
         if let failure { return failure }
         guard let store = shownWayBack else { return nil }
-        let onlyUnconfirmed = store.draft.isEmpty && store.attachments.isEmpty
+        let onlyUnconfirmed = store.draft.isEmpty && !store.hasFiles
             && store.sender.queue.entries.first?.state == .unconfirmed
         return onlyUnconfirmed ? .unconfirmed : .unsent
     }

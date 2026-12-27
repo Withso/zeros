@@ -140,7 +140,7 @@ private struct SessionChangedFileRow: View {
             : AnyLayout(HStackLayout(spacing: 10))
         HStack(spacing: 10) {
             Text(verbatim: SessionChangeWords.letter(file.kind)).boardFont(12, design: .monospaced, relativeTo: .caption)
-                .foregroundStyle(tone).frame(minWidth: 14)
+                .foregroundStyle(file.tone).frame(minWidth: 14)
             layout {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: file.name).font(.callout).foregroundStyle(ZerosColor.ink)
@@ -154,9 +154,12 @@ private struct SessionChangedFileRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: SessionChangeWords.spoken(file)))
     }
+}
 
-    private var tone: Color {
-        switch file.kind {
+extension ChangedFile {
+    /// Of its letter.
+    var tone: Color {
+        switch kind {
         case .added: ZerosColor.additionText
         case .deleted: ZerosColor.deletionText
         case .conflicted: Color("orange-text")

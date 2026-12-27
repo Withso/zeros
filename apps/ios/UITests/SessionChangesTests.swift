@@ -20,14 +20,27 @@ final class SessionChangesTests: SessionCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name + ",")).firstMatch
     }
 
-    /// 108: the finished chat with its pull request.
+    /// 108: the finished chat with the files it changed and its pull request.
     @MainActor func testFinishedChatShowsItsPullRequest() {
         let app = launch("changes")
         let pill = line(app, "Pull request open")
         XCTAssertTrue(pill.label.contains("1598"), pill.label)
         XCTAssertFalse(step(app).exists, "An open pull request has no next step here")
         XCTAssertGreaterThanOrEqual(pill.frame.height, 44)
+        let first = row(app, "ActivityLead.swift"), more = app.buttons["turn-changes-more"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "4 changed files").exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "turn-change").count, 3)
+        XCTAssertGreaterThan(app.buttons["copy-answer"].frame.minY, more.frame.minY, "The buttons stand under the files")
         shoot(app, "session-108-changes", settled: pill)
+
+        first.tap()
+        XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Lines 24 to 40"].waitForExistence(timeout: 10))
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForNonExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 5))
     }
 
     /// 109 and 110: every changed file, the lines of one, and the way from file to file.
@@ -148,7 +161,7 @@ final class SessionChangesTests: SessionCase {
     @MainActor func testAFileOfASleepingWorkspace() {
         let app = XCUIApplication()
         // Not `launch`: the sheet covers the chat's own buttons.
-        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "asleep-file"]
+        app.launchArguments = ["-fixture-account", "-session-sample", "asleep-file"]
         app.launch()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 15), "The file didn’t open")
         XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 5))
