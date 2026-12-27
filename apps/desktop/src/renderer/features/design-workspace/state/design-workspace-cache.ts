@@ -848,6 +848,7 @@ export const designWorkspaceSnapshotCache =
   });
 setDesignSelectionSnapshotReader(
   (workspaceId) => preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data),
+  (workspaceId) => pendingEditCountByWorkspace.has(workspaceId) ? localMutationTailByWorkspace.get(workspaceId) : undefined,
 );
 setDesignKnownPagesReader(
   (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.pageHashes,
