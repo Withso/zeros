@@ -87,10 +87,8 @@ async function grep(root: string, request: Request, git: NodeJS.ProcessEnv, push
   // Git puts each part of a line in a color. Nothing in a file starts like these two.
   const color = randomBytes(5), hex = color.toString("hex"), pair = `#${hex.slice(0, 6)} #${hex.slice(6)}`;
   const mark = `\x1b[38;2;${color.subarray(0, 3).join(";")};48;2;${color.subarray(3).join(";")};`;
-  // With more threads Git holds what it found in up to 128 files, which can be gigabytes. With one it keeps the first lines
-  // back until there are more, unless told otherwise (a developer's Mac has no stdbuf).
-  const [program, ...before] = process.platform === "linux" ? ["stdbuf", "-oL", "git"] as const : ["git"] as const;
-  const child = spawn(program, [...before, "--no-pager", ...CONFIG, "-c", `color.grep.selected=${pair}00`, "-c", `color.grep.match=${pair}01`,
+  // With more threads Git keeps what it found in up to 128 files in memory, which can be gigabytes.
+  const child = spawn("git", ["--no-pager", ...CONFIG, "-c", `color.grep.selected=${pair}00`, "-c", `color.grep.match=${pair}01`,
     "grep", "--color=always", "-z", "-n", "-I", "--threads=1", ...(request.matchCase ? [] : ["-i"]), "-P", ...find],
   { cwd: root, env: { ...commandEnvironment(git, true), LC_ALL: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"], signal });
   const closed = new Promise<number | null>((resolve, reject) => { child.once("close", resolve).once("error", reject); });
