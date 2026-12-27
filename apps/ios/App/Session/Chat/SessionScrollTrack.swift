@@ -16,6 +16,8 @@ import SwiftUI
     /// It is being brought there step by step, and how often that began anew after it already stood there.
     var isSettling = false
     var late = 0
+    /// What it is brought to by its opening, or as it grew long, is a row and not its end.
+    var isToRow = false
     /// How far the chat is scrolled.
     var offset: CGFloat?
     /// The step to the exact place that is being laid out, and how many it took so far.
@@ -68,6 +70,10 @@ import SwiftUI
         isFollowing = false
     }
 
+    /// On its way to that row it can stand at its end for a moment, which says nothing.
+    var isComing: Bool { isSettling && isToRow }
+    /// Nobody scrolled: it is held where it opened, or still brought to a place.
+    var isHeld: Bool { isOpening || isSettling }
     var isScrolling: Bool { phase != .idle }
     /// A finger moves the chat, or it still runs from one.
     var isByHandNow: Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
