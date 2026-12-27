@@ -75,7 +75,10 @@ BEGIN
       AND w.bot_parent->>'chatId'=coalesce(OLD.parent_chat_id,
         (SELECT chat_id FROM cloud_v2_bot_turns WHERE bot_id=OLD.id AND ordinal=1))::text
       AND w.execution_mode<>'active' AND w.project_id IS NOT DISTINCT FROM OLD.project_id
-      AND (w.state IN ('failed','deleted') OR (w.state IN ('running','stopped') AND w.archived_at IS NULL))
+      AND w.archived_at IS NULL AND (
+        w.state IN ('running','starting','stopping','stopped','failed','deleted')
+        OR (w.state='creating' AND NEW.agent=OLD.agent AND NEW.fast=OLD.fast)
+      )
     ) IS NOT TRUE
   ) OR EXISTS (
     SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=machine

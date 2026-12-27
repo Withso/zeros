@@ -96,13 +96,19 @@ export class CloudBotConversations {
   private async applyChoice(tx: Tx, bot: CloudBot, user: AuthedUser, parent: Parent | undefined,
     choice: BotChoice, source?: { head: string } | { retry: string }) {
     if (isDeepStrictEqual(choice, botChoice(bot))) return bot;
-    if (parent && !["running", "stopped", "failed"].includes(parent.state)) throw conflict();
+    const reboot = bot.fast !== choice.fast || bot.agent !== choice.agent;
+    if (parent?.state === "creating" && reboot)
+      throw new HttpError(409, "bot_waking", "Wait until the Bot is awake.");
+    if (parent && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1
+        AND state IN ('queued','inboxed','dispatching','accepted') AND user_message_id IS DISTINCT FROM $2 LIMIT 1`,
+      [parent.workspace, source && "retry" in source ? source.retry : null])).rowCount)
+      throw new HttpError(409, "bot_busy", "Wait until the previous request has stopped.");
     await tx.query("SELECT set_config('app.bot_queue_head',$1,true),set_config('app.bot_retry_turn',$2,true)",
       [source && "head" in source ? source.head : "", source && "retry" in source ? source.retry : ""]);
     const updated = await saveBotModel(tx, bot, choice);
-    if (parent && bot.fast !== choice.fast) {
+    if (parent && reboot) {
       // Stop before insertion. The new delivery is then durable wake-after-stop work.
-      if (parent.state === "running") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
+      if (parent.state === "running" || parent.state === "starting") await this.store.manage(parent.workspace, "stop", tx => checkUser(tx, user), undefined, tx);
       await tx.query("UPDATE cloud_v2_workspaces SET bot_parent=jsonb_set(bot_parent,'{fast}',to_jsonb($2::boolean)) WHERE id=$1",
         [parent.workspace, choice.fast]);
     }
