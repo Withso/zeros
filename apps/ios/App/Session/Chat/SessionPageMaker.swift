@@ -26,7 +26,7 @@ actor SessionPageMaker {
         let rows = read(snapshot)
         let before = parsed
         var after: [String: Parsed] = [:], count = 0
-        let page = SessionPage.make(rows, inputs, startsHere: snapshot.messageCount == 0 || snapshot.rows[0] != nil, memory: &memory) { id, text in
+        var page = SessionPage.make(rows, inputs, startsHere: snapshot.messageCount == 0 || snapshot.rows[0] != nil, memory: &memory) { id, text in
             var held = before[id]
             if held?.text != text {
                 held = Parsed(text: text, blocks: SessionBlock.parse(text))
@@ -34,6 +34,10 @@ actor SessionPageMaker {
             }
             after[id] = held
             return held?.blocks ?? []
+        }
+        if let last = page.items.last(where: { if case .words = $0 { true } else { false } }),
+           case .words(let words) = last, words.isAnswer, let turn = words.turn {
+            page.changes = TurnChangeReader.changes(rows, for: turn)
         }
         // Words that aren't on the page now can be again, when the messages in between are shown.
         parsed.merge(after) { $1 }

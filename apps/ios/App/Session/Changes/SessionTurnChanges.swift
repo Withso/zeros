@@ -88,11 +88,11 @@ struct SessionTurnChanges: View {
 nonisolated extension TurnChange {
     /// As the list of changes names it, for its letter and for VoiceOver.
     var changed: ChangedFile {
-        ChangedFile(repositoryPath: path, kind: kind, additions: added, deletions: removed)
+        ChangedFile(repositoryPath: path, oldPath: oldPath, kind: kind, additions: added, deletions: removed)
     }
 }
 
 extension SessionModel {
     /// What the last turn changed. Nothing while the agent works: the files still change.
-    var turnChanges: [TurnChange] { isWorking ? [] : page?.changes ?? [] }
+    var turnChanges: [TurnChange] { isWorking ? [] : chat.page?.changes ?? page?.changes ?? [] }
 }

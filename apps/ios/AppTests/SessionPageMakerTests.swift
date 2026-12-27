@@ -31,7 +31,7 @@ struct SessionPageMakerTests {
         return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)).changes
     }
 
-    @Test func recordedFilesFollowTheOpeningAcrossASteer() {
+    @Test func recordedFilesFollowTheOpeningAcrossASteer() async {
         let opening = Stored.you("Format it", id: "start", ["turnSummary": ["files": [
             ["path": "src/B.swift", "oldPath": "src/A.swift", "status": "renamed", "additions": 6, "deletions": 2],
             ["path": "C.swift", "status": "modified", "additions": 3, "deletions": 1]
@@ -42,7 +42,12 @@ struct SessionPageMakerTests {
             ChangedFile(repositoryPath: "src/B.swift", oldPath: "src/A.swift", kind: .renamed, additions: 6, deletions: 2),
             ChangedFile(repositoryPath: "C.swift", kind: .modified, additions: 3, deletions: 1)
         ])
-        #expect(changes(snapshot([opening] + tail + [.you("Next")])).isEmpty)
+        let maker = SessionPageMaker()
+        let visible = await maker.make(snapshot(tail, from: 40, opening: opening), .init())
+        #expect(visible.changes.map(\.changed) == files)
+        let next = snapshot([opening] + tail + [.you("Next")])
+        #expect(changes(next).isEmpty)
+        #expect(await maker.make(next, .init()).changes.isEmpty)
     }
 
     @Test func anEmptyRecordWinsOverEdits() {
