@@ -12,7 +12,8 @@ extension SessionModel {
 
     func makePicking() -> ComposerPicking? {
         makeLoader().map { loader in
-            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" }, live: { [] }, repository: nil)
+            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" }, live: { [] }, repository: nil,
+                            asleep: { [weak self] in self?.isAsleep == true || self?.work.starting == true })
         }
     }
 
@@ -160,8 +161,12 @@ private struct SessionToolsSheet: View {
     @State private var note: String?
 
     var body: some View {
-        ComposerToolsSheet(tools: tools, note: note, signIn: signIn)
-            .task { await read() }
+        if model.isAsleep || model.work.starting {
+            SessionSheet(title: String(localized: "Tools")) { SessionAsleep(model: model) {} }
+        } else {
+            ComposerToolsSheet(tools: tools, note: note, signIn: signIn)
+                .task { await read() }
+        }
     }
 
     private func read() async {

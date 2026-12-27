@@ -21,7 +21,9 @@ final class AsleepListsTests: SessionAsksCase {
         XCTAssertTrue(words(app, "The workspace is asleep").waitForExistence(timeout: 5))
         shoot(app, "session-151-files")
         press(app.buttons["Start"].firstMatch)
-        XCTAssertTrue(words(app, "ActivityLead.swift").waitForExistence(timeout: 10))
+        let file = app.buttons.matching(NSPredicate(format: "identifier == 'composer-list-row' AND label BEGINSWITH 'ActivityLead.swift'")).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        XCTAssertFalse(words(app, "The workspace is asleep").exists)
     }
 
     @MainActor func testCommandsRemainAvailable() {

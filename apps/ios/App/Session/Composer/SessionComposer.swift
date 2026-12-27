@@ -89,7 +89,7 @@ struct SessionComposer: View {
                 }
             }
         } else if let picking = field.picking, picking.isOpen {
-            ComposerListCard(picking: picking) { choose($0) }
+            ComposerListCard(picking: picking, model: model) { choose($0) }
         } else if let problem = voice.problem {
             ComposerDictationLine(problem: problem) { speak() }
         } else if let note = composer.note {

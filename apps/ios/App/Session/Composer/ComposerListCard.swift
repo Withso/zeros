@@ -5,20 +5,33 @@ import ZerosCore
 /// and the list grows upwards from there.
 struct ComposerListCard: View {
     let picking: ComposerPicking
+    var model: SessionModel? = nil
     let choose: (ComposerPicking.Row) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             if picking.list == .commands { ComposerListTabs(chosen: picking.tab) { picking.tab = $0 } }
-            // What the drawings show: four files, or the tabs and three commands.
-            UpToHeight(limit: picking.list == .commands ? 150 : 200) { scroller }
+            if picking.asleep, let model {
+                HStack(spacing: 12) {
+                    line(String(localized: "The workspace is asleep"))
+                    if model.canWrite {
+                        button("Start") { Task { _ = await model.wake() } }
+                            .disabled(model.work.starting)
+                    }
+                }
+                .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
+            }
+            if !picking.asleep || !picking.rows.isEmpty {
+                UpToHeight(limit: picking.list == .commands ? 150 : 200) { scroller }
+            }
         }
         .padding(.vertical, 6)
         .composerCard()
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picking.rows.count)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-list")
+        .onChange(of: picking.asleep) { picking.retry() }
         .onChange(of: spoken, initial: true) { _, now in
             if let now { AccessibilityNotification.Announcement(now).post() }
         }
@@ -52,7 +65,7 @@ struct ComposerListCard: View {
         case .failed:
             HStack(spacing: 12) {
                 line(failure)
-                tryAgain
+                button("Try again") { picking.retry() }.accessibilityIdentifier("composer-list-retry")
             }
             .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
         }
@@ -64,15 +77,14 @@ struct ComposerListCard: View {
             .accessibilityIdentifier("composer-list-line")
     }
 
-    private var tryAgain: some View {
-        Button { picking.retry() } label: {
-            Text("Try again").font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
+    private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(ZerosColor.ink)
                 .padding(.horizontal, 18).frame(minHeight: 34)
                 .background(ZerosColor.ink.opacity(0.10), in: .capsule)
                 .frame(minHeight: ComposerSize.touch).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("composer-list-retry")
     }
 
     // MARK: Words
@@ -82,7 +94,7 @@ struct ComposerListCard: View {
         switch picking.state {
         case .loading: nil
         case .rows(let rows): String(AttributedString(localized: "^[\(rows.count) match](inflect: true)").characters)
-        case .empty: nothing
+        case .empty: picking.asleep ? String(localized: "The workspace is asleep") : nothing
         case .failed: failure
         }
     }

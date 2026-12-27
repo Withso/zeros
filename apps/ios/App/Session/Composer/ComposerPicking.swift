@@ -43,6 +43,9 @@ final class ComposerPicking {
     /// The row that a real keyboard moved to.
     private var moved: Row.ID?
 
+    private let sleeps: () -> Bool
+    var asleep: Bool { list != .pullRequests && sleeps() }
+
     private let loader: ComposerListLoader
     private let agent: () -> String
     private let live: () -> [SlashCommand]
@@ -58,7 +61,8 @@ final class ComposerPicking {
     /// `live`: what Claude says it can do in this chat, from `SlashCommand.live`. `repository`: whose pull requests "#"
     /// lists in a workspace of several; nil for its first.
     init(loader: ComposerListLoader, agent: @escaping () -> String, live: @escaping () -> [SlashCommand],
-         repository: String?) {
+         repository: String?, asleep: @escaping () -> Bool = { false }) {
+        sleeps = asleep
         self.loader = loader
         self.agent = agent
         self.live = live
@@ -160,6 +164,13 @@ final class ComposerPicking {
     private func read(_ mention: ComposerText.Mention) {
         let before = reading
         before?.cancel()
+        if asleep {
+            known = list == .files ? .paths([]) : .skills([])
+            hasFailed = false
+            update()
+            isOpen = true
+            return
+        }
         reading = Task { [weak self, loader, repository, agent = agent()] in
             // Opening a list ends the one that was open, so that one has to be gone first.
             await before?.value

@@ -249,7 +249,7 @@ actor FixtureTransport: ShellTransport {
 
     private var started = false
 
-    func startWorkspace(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse {
+    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
         guard Self.asleep, !started, !Self.viewOnly, key.workspaceID == Self.writableID else { throw ShellError.missingFixture }
         started = true
         return try detail(key)
