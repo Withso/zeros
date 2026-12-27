@@ -13,11 +13,13 @@ import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.home.OpenWorkspaces
 import build.zeros.core.link.LinkPhone
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.NothingWaits
 import build.zeros.core.rooms.Rooms
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -277,15 +279,15 @@ class ChangesLinkTest {
             answers["github"] = { """{"authority":$authority,"result":{"state":"ok"}}""" }
             answers["repository-behavior"] =
                 { """{"settings":{},"prompts":{"create_pr":"Write in French.","fix_errors":"Run the tests."}}""" }
-            val job = backgroundScope.async { opened.changes.createPullRequest() }
+            var text = ""
+            backgroundScope.launch {
+                opened.changes.createPullRequest {
+                    text = it.text
+                    true
+                }
+            }
             answer()
-            assertTrue(
-                job
-                    .await()
-                    ?.text
-                    .orEmpty()
-                    .endsWith("instructions for this action:\nWrite in French."),
-            )
+            assertTrue(text.endsWith("instructions for this action:\nWrite in French."), text)
             assertEquals("Run the tests.", opened.instructions.fixErrors())
             assertTrue(
                 posted.last().endsWith("/repository-behavior?repository=${WORKSPACE.repository.replace("/", "%2F")}"),
@@ -340,6 +342,7 @@ class ChangesLinkTest {
                 workspace = { workspace },
                 agents = { agents },
                 waiting = NothingWaits,
+                edits = AccountEdits(client, test.backgroundScope),
                 scope = test.backgroundScope,
                 clock = Clock.systemUTC(),
             )

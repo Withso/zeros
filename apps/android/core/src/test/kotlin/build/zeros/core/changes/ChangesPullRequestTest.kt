@@ -3,6 +3,8 @@ package build.zeros.core.changes
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspacePullRequest
 import build.zeros.core.WorkspaceRepository
+import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.JobOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -67,7 +69,8 @@ class ChangesPullRequestTest {
             val phone = phone()
             phone.instructions = "  Use our template.\n"
 
-            val job = phone.opened().createPullRequest()
+            val changes = phone.opened()
+            val job = changes.job()
 
             assertEquals("Create a PR" to "create-pr", job?.let { it.shown to it.action })
             val text = assertNotNull(job).text
@@ -76,6 +79,31 @@ class ChangesPullRequestTest {
             assertEquals("github" to """{"op":"gh.repoAccess","params":{}}""", phone.posted.single())
             val status = phone.fields.last { "includeFirstPush" in it }
             assertEquals("true", status.text("includeFirstPush"))
+            assertEquals(JobOutcome(isGiven = true, createsPullRequest = true), changes.outcome.value)
+        }
+
+    @Test
+    fun `the button waits until a session has the job, and a screen hears what became of it`() =
+        runTest {
+            val changes = phone().opened()
+            val isTaken = CompletableDeferred<Boolean>()
+            val sent = mutableListOf<AgentJob>()
+            val asking = async { changes.createPullRequest { sent.add(it) && isTaken.await() } }
+            runCurrent()
+            assertEquals(1, sent.size)
+            assertTrue(changes.state.value.isAskingForPullRequest)
+            assertNull(changes.job(), "it is on its way to the session")
+            assertNull(changes.outcome.value)
+
+            isTaken.complete(false)
+            asking.await()
+            assertFalse(changes.state.value.isAskingForPullRequest)
+            assertEquals(JobOutcome(isGiven = false, createsPullRequest = true), changes.outcome.value)
+            changes.forgetOutcome()
+            assertNull(changes.outcome.value)
+
+            changes.giveJob { false }
+            assertEquals(JobOutcome(isGiven = false, createsPullRequest = false), changes.outcome.value)
         }
 
     @Test
@@ -86,7 +114,7 @@ class ChangesPullRequestTest {
             phone.refuse("git.status")
             phone.refuse("git.changeCounts")
 
-            val text = assertNotNull(changes.createPullRequest()).text
+            val text = assertNotNull(changes.job()).text
 
             assertTrue("The uncommitted change count could not be read." in text)
             assertTrue("Git status could not be read." in text)
@@ -101,7 +129,7 @@ class ChangesPullRequestTest {
 
             suspend fun reason(answer: suspend () -> String): PullRequestRefusal? {
                 phone.routes["github"] = answer
-                assertNull(changes.createPullRequest())
+                assertNull(changes.job())
                 return changes.state.value.refusal
             }
 
@@ -129,7 +157,7 @@ class ChangesPullRequestTest {
             assertEquals(PullRequestRefusal.NotVerified, code("cloud_workspace_unavailable"))
 
             phone.routes["github"] = { access() }
-            assertNotNull(changes.createPullRequest())
+            assertNotNull(changes.job())
             assertNull(changes.state.value.refusal, "it is allowed now")
         }
 
@@ -141,7 +169,7 @@ class ChangesPullRequestTest {
 
             suspend fun reason(extra: String): PullRequestRefusal? {
                 phone.answer("git.status", ChangesPhone.status(extra = extra))
-                assertNull(changes.createPullRequest())
+                assertNull(changes.job())
                 return changes.state.value.refusal
             }
 
@@ -163,16 +191,17 @@ class ChangesPullRequestTest {
             val changes = phone.opened()
             phone.answers["git.changeCounts"] = { counts.await() }
 
-            val job = async { changes.createPullRequest() }
+            val job = async { changes.job() }
             runCurrent()
             assertTrue(changes.state.value.isAskingForPullRequest)
-            assertNull(changes.createPullRequest(), "one tap is enough")
+            assertNull(changes.job(), "one tap is enough")
             phone.change { copy(branch = "zeros/other") }
             counts.complete("""{"uncommitted":2}""")
 
             assertNull(job.await())
             assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
             assertFalse(changes.state.value.isAskingForPullRequest)
+            assertNull(changes.outcome.value, "there was no job")
         }
 
     @Test
@@ -185,7 +214,7 @@ class ChangesPullRequestTest {
             phone.isWorking.value = true
             runCurrent()
             assertFalse(changes.state.value.offersPullRequest)
-            assertNull(changes.createPullRequest())
+            assertNull(changes.job())
 
             phone.isWorking.value = false
             phone.change { copy(github = pullRequest(412)) }
@@ -236,6 +265,16 @@ class ChangesPullRequestTest {
             answer("git.changeCounts", """{"uncommitted":2}""")
             routes["github"] = { access() }
         }
+
+    /** The one that a session gets. */
+    private suspend fun WorkspaceChanges.job(): AgentJob? {
+        var job: AgentJob? = null
+        createPullRequest {
+            job = it
+            true
+        }
+        return job
+    }
 
     private fun ChangesPhone.opened(): WorkspaceChanges = changes().also { it.open() }.also { test.runCurrent() }
 

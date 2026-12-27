@@ -4,6 +4,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.JobOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +34,7 @@ public data class ChangesState(
     /** The one that is open. */
     val file: OpenFile? = null,
     val offersPullRequest: Boolean = false,
-    /** The job for the agent is being written. */
+    /** The job for the agent is being written, and no session has it yet. */
     val isAskingForPullRequest: Boolean = false,
     /** Why the last job was not written. */
     val refusal: PullRequestRefusal? = null,
@@ -119,6 +120,14 @@ public class WorkspaceChanges(
 
     private val mutableState = MutableStateFlow(now())
     public val state: StateFlow<ChangesState> = mutableState.asStateFlow()
+
+    private val mutableOutcome = MutableStateFlow<JobOutcome?>(null)
+
+    /**
+     * What became of the last job for an agent, until a screen takes it with [forgetOutcome]. That can be another one
+     * than the one with the button, because the phone was turned.
+     */
+    public val outcome: StateFlow<JobOutcome?> = mutableOutcome.asStateFlow()
 
     init {
         scope.launch {
@@ -220,24 +229,34 @@ public class WorkspaceChanges(
         }
 
     /**
-     * What the agent is to do so that there is a pull request. Null when it can't be done now, and the state then says
-     * why. Whoever calls it sends the job to the session.
+     * Writes what the agent is to do so that there is a pull request, and lets [give] send it to a session, which is
+     * false if none took it. When there can be no job now, the state says why.
      */
-    public suspend fun createPullRequest(): AgentJob? =
+    public suspend fun createPullRequest(give: suspend (AgentJob) -> Boolean): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) {
-            if (isAsking || !mutableState.value.offersPullRequest) return@withContext null
+            if (isAsking || !mutableState.value.offersPullRequest) return@withContext
             isAsking = true
             refusal = null
             publish()
             try {
                 val result = job.write(instructions)
                 refusal = result.refusal
-                result.job
+                result.job?.let { mutableOutcome.value = JobOutcome(give(it), createsPullRequest = true) }
             } finally {
                 isAsking = false
                 publish()
             }
         }
+
+    /** Lets [give] send any other job to a session. */
+    public suspend fun giveJob(give: suspend () -> Boolean) {
+        mutableOutcome.value = JobOutcome(give(), createsPullRequest = false)
+    }
+
+    /** A screen has shown it. */
+    public fun forgetOutcome() {
+        mutableOutcome.value = null
+    }
 
     /** The person has read why there was no pull request. */
     public fun forgetRefusal(): Unit =

@@ -10,6 +10,9 @@
     <string name="workspace_chats_clear">Clear</string>
     <string name="workspace_chats_empty">No chats yet</string>
     <string name="workspace_chats_no_results">No results for “%1$s”</string>
+    <!-- Only for a screen reader. -->
+    <string name="workspace_chats_loading">Loading the chats</string>
+    <string name="workspace_chats_searching">Searching the messages</string>
     <string name="workspace_chats_missed">Couldn’t load the chats</string>
     <string name="workspace_chats_search_missed">Couldn’t search the messages</string>
     <string name="workspace_chats_search_offline">Messages can’t be searched offline</string>

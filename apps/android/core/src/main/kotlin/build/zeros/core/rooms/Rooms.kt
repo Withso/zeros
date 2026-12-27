@@ -29,6 +29,7 @@ public class Rooms internal constructor(
     /** What the agents of one workspace are at, by session. */
     private val agents: (workspaceId: String) -> Flow<Map<String, LiveState>>,
     private val waiting: WaitingMessages,
+    private val edits: AccountEdits,
     private val scope: CoroutineScope,
     private val clock: Clock,
 ) {
@@ -56,6 +57,7 @@ public class Rooms internal constructor(
             agents = agents(id),
             unread = unread,
             waiting = waiting,
+            edits = edits.open(address(id)),
             scope = scope + SupervisorJob(scope.coroutineContext.job),
             clock = clock,
         )

@@ -29,6 +29,7 @@ import build.zeros.core.home.OrganizationHome
 import build.zeros.core.link.FakeWorkspace
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
+import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.send.FakeSavedSends
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
@@ -168,12 +169,13 @@ internal class DeskPhone(
         scope = test.backgroundScope + SupervisorJob(test.backgroundScope.coroutineContext.job)
         val account = AccountKey("alpha", TroubledChat.ME)
         val saves = OrderedSaves(account, saved, scope, clock)
+        val client = CloudClient("https://api.example.com", ::send)
         home =
             OrganizationHome(
                 account = account,
                 organizationId = ORGANIZATION,
                 slug = null,
-                client = CloudClient("https://api.example.com", ::send),
+                client = client,
                 streams = machine.streams,
                 accountPictures = { null },
                 preferences = HomePreferences(account, saved, saves, scope),
@@ -183,6 +185,7 @@ internal class DeskPhone(
                 sends = true,
                 isOnline = hasNetwork,
                 saves = saves,
+                edits = AccountEdits(client, scope),
                 scope = scope,
                 clock = clock,
                 isCloudOff = isCloudOff,

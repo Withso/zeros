@@ -20,6 +20,7 @@ import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -125,6 +126,25 @@ class DetailsChangesTest {
 
             assertEquals(1, heard.size)
             assertEquals(DetailsProgress(), changes.state.value)
+        }
+
+    @Test
+    fun `what a menu asked for and didn't happen waits for a screen`() =
+        runTest {
+            val changes = changes()
+            changes.ask(DetailsChange.Unarchive, ownWorkspace(WorkspaceState.Stopped))
+            runCurrent()
+            assertEquals(1, heard.size)
+            assertNull(changes.missed.value)
+
+            isOnline = false
+            changes.ask(DetailsChange.Unarchive, ownWorkspace(WorkspaceState.Stopped))
+            assertNull(changes.missed.value)
+            runCurrent()
+            assertEquals(DetailsChange.Unarchive, changes.missed.value)
+            changes.forgetMissed()
+            assertNull(changes.missed.value)
+            assertEquals(DetailsProblem.Unreachable, changes.state.value.problem, "the details still say why")
         }
 
     @Test

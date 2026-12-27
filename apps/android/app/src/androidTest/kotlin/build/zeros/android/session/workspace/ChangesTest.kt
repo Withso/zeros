@@ -348,6 +348,56 @@ class ChangesTest {
         stage.save("changes-sideways")
     }
 
+    /** Drags all lines to the left, with one finger or with two that stay as far apart as they are. */
+    private fun dragToTheLeft(fingers: Int = 1) {
+        compose.onRoot().performTouchInput {
+            repeat(fingers) { down(it, Offset(width * .8f, height * (.4f + .2f * it))) }
+            repeat(10) {
+                repeat(fingers) { finger -> updatePointerBy(finger, Offset(-width * .06f, 0f)) }
+                move()
+            }
+            // Without speed, so that nothing goes on by itself.
+            advanceEventTime(500)
+            repeat(fingers) { up(it) }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun linesThatFitStayWhereTheyAre() {
+        val rows = ChangesSamples.lines(1, "short", "lines")
+        show { state = state.copy(file = ChangesSamples.open(0, FileContent.Lines(rows, "short".length))) }
+        val short = { compose.onNode(hasText("short", substring = true), useUnmergedTree = true) }
+        val before = short().getUnclippedBoundsInRoot()
+        dragToTheLeft()
+        assertEquals(before, short().getUnclippedBoundsInRoot())
+        dragToTheLeft(fingers = 2)
+        assertEquals(before, short().getUnclippedBoundsInRoot())
+        assertEquals(1f, changes.textSize.scale)
+        val range = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+        assertEquals(0f, range.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange].maxValue())
+    }
+
+    @Test
+    fun theLongestLineCanBeReadToItsEndAndNoFurther() {
+        val long = "x".repeat(97) + "END"
+        val rows = ChangesSamples.lines(1, long)
+        show { state = state.copy(file = ChangesSamples.open(0, FileContent.Lines(rows, long.length))) }
+        val page = compose.onRoot().getUnclippedBoundsInRoot()
+        for (fingers in listOf(1, 2)) {
+            repeat(6) { dragToTheLeft(fingers) }
+            val right =
+                compose
+                    .onNode(
+                        hasText("END", substring = true),
+                        useUnmergedTree = true,
+                    ).getUnclippedBoundsInRoot()
+                    .right
+            // The lines end as far from the edge as they begin.
+            assertEquals("$fingers", page.right.value - 12, right.value, 2f)
+        }
+    }
+
     @Test
     fun twoFingersChangeTheTextOfEveryFile() {
         show()

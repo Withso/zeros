@@ -6,14 +6,18 @@ import build.zeros.core.chat.FakeHistory
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Message
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -68,7 +72,11 @@ class MessagesWrittenTest {
             val kept = KeptChats(AccountKey("alpha", "me"), FakeSavedChats(), backgroundScope)
             val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.UTC)
             val chat = Chat(FakeHistory.CHAT, history.client, kept, backgroundScope, clock)
-            val written = chat.written().stateIn(backgroundScope, SharingStarted.Eagerly, null)
+            val written =
+                chat
+                    .written(
+                        StandardTestDispatcher(testScheduler),
+                    ).stateIn(backgroundScope, SharingStarted.Eagerly, null)
             runCurrent()
             assertNull(written.value?.messages)
 
@@ -95,5 +103,32 @@ class MessagesWrittenTest {
                     ?.text,
             )
             assertTrue(written.value?.failure != null)
+        }
+
+    @Test
+    fun `the thread that shows them doesn't read them`() =
+        runTest {
+            val history = FakeHistory()
+            history.add(1)
+            history.edit(0, """{"role":"user","text":"question"}""")
+            val kept = KeptChats(AccountKey("alpha", "me"), FakeSavedChats(), backgroundScope)
+            val chat = Chat(FakeHistory.CHAT, history.client, kept, backgroundScope, Clock.systemUTC())
+            chat.refresh()
+            val work = ArrayDeque<Runnable>()
+            val reader =
+                object : CoroutineDispatcher() {
+                    override fun dispatch(
+                        context: CoroutineContext,
+                        block: Runnable,
+                    ) {
+                        work += block
+                    }
+                }
+            val written = chat.written(reader).stateIn(backgroundScope, SharingStarted.Eagerly, null)
+            runCurrent()
+            assertNull(written.value)
+            while (work.isNotEmpty()) work.removeFirst().run()
+            runCurrent()
+            assertEquals(listOf("question"), written.value?.messages?.map { it.text })
         }
 }
