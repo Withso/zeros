@@ -192,9 +192,30 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertEqual(events(app), ["remove shot"])
         shoot("42-one-away")
         // A tap at the edge of the × is still the ×.
-        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6)).tap()
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.4)).tap()
         waitFor("the row is gone") { tiles(app).count == 0 }
         shoot("42-none")
+    }
+
+    /// A picture is small and its × is near everything: beside it and in the middle a tap opens.
+    @MainActor func testOnlyTheCrossTakesAPictureAway() {
+        let app = launch("41")
+        let first = tile(app, "Screenshot"), cross = app.buttons["Remove Screenshot"]
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        for (times, place) in [CGVector(dx: 0.22, dy: 0.8), CGVector(dx: 0.5, dy: 0.5)].enumerated() {
+            let finger = first.coordinate(withNormalizedOffset: place)
+            XCTAssertFalse(cross.frame.contains(finger.screenPoint), "\(place) is on the ×, \(cross.frame)")
+            finger.tap()
+            waitFor("\(place) opens it") { !first.isShown }
+            XCTAssertEqual(events(app), Array(repeating: "open shot", count: times + 1))
+            app.waitForTheViewersPicture()
+            app.closeOfTheViewer()?.tap()
+            waitFor("the viewer has closed") { first.isShown }
+            XCTAssertEqual(names(app), ["Screenshot", "Photo 1", "Photo 3"])
+        }
+        cross.tap()
+        waitFor("only the first goes") { names(app) == ["Photo 1", "Photo 3"] }
+        XCTAssertEqual(events(app).last, "remove shot")
     }
 
     @MainActor func testHoldingShowsWhatFits() {

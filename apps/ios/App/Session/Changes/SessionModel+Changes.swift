@@ -29,7 +29,7 @@ extension SessionModel {
     var changedFiles: Int? {
         if let list = work.changes.list.value { return list.files.count }
         guard !isViewOnly else { return nil }
-        return page?.footers.values.first { $0.isLast }?.changes.count
+        return page.map(\.changes.count)
     }
 
     func allows(_ step: SessionPullRequestFace.Step) -> Bool {

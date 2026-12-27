@@ -373,11 +373,11 @@ enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, h
 final class OrganizationStores {
     let key: OrganizationKey
     let generation: UUID
-    /// What you shared into this organization's chats; nil in a build without the share extension.
-    let shared: SharedMessages?
     let workspaces: WorkspaceStore
     let chats: ChatRegistry
     let icons: RepositoryIcons
+    /// What you shared into this organization's chats; nil in a build without the share extension.
+    let shared: SharedMessages?
     /// The organization as the account was last read: its name in links, and what it and you may do.
     var organization: @MainActor () -> CloudOrganizationSummary? = { nil }
     /// What the cards above a chat's message field ask of the server beside sending a message.

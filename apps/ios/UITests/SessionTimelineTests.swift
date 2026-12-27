@@ -61,7 +61,7 @@ final class SessionTimelineTests: SessionCase {
 
     @MainActor func testADeletedChatLeadsHome() {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-new-session", "-session-sample", "gone-6"]
+        app.launchArguments = ["-fixture-account", "-session-sample", "gone-6"]
         app.launch()
         wait(app.staticTexts["This chat is no longer available"], "A deleted chat has no words")
         shoot(app, "session-06-gone")

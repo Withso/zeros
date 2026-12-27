@@ -210,6 +210,16 @@ import ZerosCore
         #expect(post.sent.first?.names == [])
     }
 
+    @Test func aFileThatCannotGoDoesNotKeepTheMessage() async {
+        let model = model()
+        model.show(ComposerText("look"), [item("one", .preparing)])
+        model.send { try self.post.take($0) }
+        #expect(model.isLeaving && post.sent.isEmpty)
+        model.place(item("one", .notFound))
+        await until("it went without it") { self.post.sent.count == 1 && !model.isLeaving }
+        #expect(post.sent.first?.names == [] && model.items.map(\.id) == ["one"])
+    }
+
     @Test func aFailedFileHoldsTheMessageBack() {
         let model = model()
         model.show(ComposerText("look"), [item("one", .failed)])
@@ -253,6 +263,38 @@ import ZerosCore
         #expect(try await files.draft(key())?.text == ComposerText("my own words"))
         model.endEditing()
         #expect(!model.isChanging && model.text == ComposerText("my own words") && model.items.isEmpty)
+    }
+
+    @Test func aPhotoReadWhileYouChangeAWaitingMessageIsThereAfterwards() async {
+        let model = model()
+        await model.load()
+        #expect(model.hold(item("one", .preparing)))
+        model.beginEditing("a waiting message")
+        model.place(item("one"))
+        #expect(model.items.isEmpty)
+        model.endEditing()
+        #expect(model.items == [item("one")])
+    }
+
+    @Test func whatYouWroteForANewWorkspaceStandsBehindYourWords() async throws {
+        let model = model()
+        await model.load()
+        model.text = ComposerText("older")
+        let notes = PromptAttachment(id: "notes", name: "notes.txt", content: .text("notes"))
+        model.add("newer", [DraftAttachment(id: "photo", name: "Photo", state: .preparing),
+                            DraftAttachment(id: "notes", name: "notes.txt", state: .ready(notes)),
+                            DraftAttachment(id: "film", name: "film.mov", state: .unsupported)])
+        // Each has its place at once, so the message can't go without one.
+        #expect(model.text == ComposerText("older\n\nnewer") && model.items.map(\.id) == ["photo", "notes", "film"])
+        await until("the text lies on this iPhone") { model.items[1].file == "notes" }
+        #expect(model.items[0].state == .preparing && model.items[2].state == .notAllowed)
+        let url = try #require(model.url(of: model.items[1]))
+        #expect(try String(contentsOf: url, encoding: .utf8) == "notes")
+        // The photo couldn't be read: it says so and doesn't hold the message back.
+        model.arrived(DraftAttachment(id: "photo", name: "Photo", state: .failed))
+        #expect(model.items[0].state == .notFound && model.canSend)
+        model.add(spoken: " and more ")
+        #expect(model.text == ComposerText("older\n\nnewer and more"))
     }
 
     @Test func aMessageThatDidNotGoStandsBeforeYourWords() async {

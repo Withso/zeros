@@ -168,10 +168,11 @@ extension SessionModel {
             return composer.clear()
         }
         field.isFull = false
+        let asked = editing == nil && !composer.items.isEmpty ? desk.answering : nil
         composer.send { [weak self] content in
             guard let self, let options = self.sendOptions else { throw SendError.notSaved }
-            // The words answer what the agent asks, and what you brought follows right behind them.
-            if self.editing == nil, !composer.items.isEmpty,
+            // The words answer what the agent asked as you sent them, and what you brought follows right behind them.
+            if let asked, asked == self.desk.answering,
                SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }
             if case .queued(let id) = self.editing?.message {
                 try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)

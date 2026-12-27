@@ -5,7 +5,6 @@ import ZerosCore
 @MainActor @Observable
 final class ChatStore {
     let key: ChatCacheKey
-    private var markdown = TranscriptMarkdownCache()
     private(set) var requestedOlder = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
     private(set) var readAt: Date?
@@ -29,21 +28,12 @@ final class ChatStore {
     let asks: LiveAskConnection
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
     var picked: AgentChoice?
-    /// Text typed in this chat's composer and not sent yet.
-    var draft = "" {
-        didSet {
-            guard draft != oldValue else { return }
-            drafted(draft, hasFiles)
-            composer.adopt(draft)
-        }
-    }
-    /// The same message in the new session screen, with its pills and uploads. It keeps `draft` equal to its words.
+    /// The words in `composer`, which alone changes them: whatever you write for this chat goes there.
+    private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
+    /// The message you are writing in this chat, with its pills and uploads.
     let composer: ComposerModel
-    /// Photos and files in the composer. Kept only in memory, and dropped with the chat's access.
-    var attachments: [DraftAttachment] = [] {
-        didSet { if attachments.isEmpty != oldValue.isEmpty { drafted(draft, hasFiles) } }
-    }
-    private var hasFiles: Bool { !attachments.isEmpty || !composer.items.isEmpty }
+    /// Files wait beside the words.
+    var hasFiles: Bool { !composer.items.isEmpty }
     /// Keeps the text past this store and this launch, and says whether files wait beside it.
     @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
@@ -129,7 +119,7 @@ final class ChatStore {
             self.requestedOlder = older
             let base = try await self.cache.read(self.key)
             if base.snapshot != nil && self.transcript.value == nil {
-                self.transcript.retain(await self.markdown.prepare(base))
+                self.transcript.retain(await TranscriptPage.reading(base))
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
@@ -138,7 +128,7 @@ final class ChatStore {
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
-            return await self.markdown.prepare(next)
+            return await TranscriptPage.reading(next)
         }
         await sender.chatRead()
     }
@@ -188,10 +178,8 @@ final class ChatStore {
 
     func invalidate() {
         transcript.invalidate()
-        markdown = TranscriptMarkdownCache()
         queue.invalidate()
         picked = nil
-        attachments = []
         composer.invalidate()
         isVisible = false
         wantedRevision = 0
@@ -272,7 +260,7 @@ final class ChatRegistry {
                               bridge: bridges[key.workspace], now: now)
         store.place = places[key]?.id
         store.placeTop = places[key]?.top
-        store.draft = drafts.text(key)
+        store.composer.adopt(drafts.text(key))
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
         store.drafted = { [weak self, weak store] text, files in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
@@ -287,7 +275,7 @@ final class ChatRegistry {
             self.places[key] = place.map { ($0, top) }
         }
         store.sender.liveProven = { [weak self] in self?.provesLive(key.workspace.workspaceID) ?? false }
-        store.sender.pausesAfterError = SessionDesign.isOn
+        store.sender.pausesAfterError = true
         store.sender.machineStopped = { [weak self] in self?.machineStopped(key.workspace.workspaceID) ?? false }
         return store
     }
@@ -329,7 +317,7 @@ final class ChatRegistry {
         guard valid else { return }
         for (key, entry) in entries {
             guard let store = entry.store, store.draft.isEmpty else { continue }
-            store.draft = drafts.text(key)
+            store.composer.adopt(drafts.text(key))
         }
         // Files wait beside the words. What no message needs any more, an earlier launch left behind.
         for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
