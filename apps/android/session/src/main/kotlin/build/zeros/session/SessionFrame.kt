@@ -198,7 +198,7 @@ private fun TitleBlock(
                 if (mark != null) stateDescription = mark
             }.heightIn(min = 48.dp)
             .padding(start = 2.dp, end = 4.dp)
-            .padding(vertical = if (LocalDensity.current.isTitleLarge) 4.dp else 0.dp),
+            .padding(vertical = LocalDensity.current.titlePadding),
         Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -232,6 +232,7 @@ private fun TitleBlock(
 /** With the largest text the name keeps the room, and is a step smaller, or little of it would be left. */
 private val Density.isTitleLarge: Boolean get() = fontScale >= 1.5f
 
+internal val Density.titlePadding: Dp get() = if (isTitleLarge) 4.dp else 0.dp
 internal val Density.titleName: TextStyle get() = if (isTitleLarge) LARGE_NAME else ZerosType.barTitle
 internal val Density.titlePlace: TextStyle get() = if (isTitleLarge) LARGE_PLACE else ZerosType.note
 
