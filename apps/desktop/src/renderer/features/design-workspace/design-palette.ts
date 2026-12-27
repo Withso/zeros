@@ -8,6 +8,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { designCreateComponentBrief, type DesignAgentBrief } from "./design-agent-brief";
 import { designComponentCandidate } from "./design-component-candidate";
 import type { DesignCanvasZoomActions } from "./design-workspace-types";
+import { designLayersStand } from "./design-flow-wrap";
 import { designFrameDisplayName, designRuntimeLayerLabel, type DesignLayerLabel } from "./design-layer-label";
 import { designFrameLayerChildren } from "./design-layer-tree";
 import { saveDesignPicture } from "./design-picture";
@@ -33,10 +34,10 @@ interface DesignCommand {
   label: string;
   shortcut: string;
   press: DesignKeys;
-  /** What it needs: something, a layer, layers that stand free in one parent,
-   * those or frames, layers with an eye in Layers, one text or one frame
-   * selected. */
-  needs?: "selection" | "layer" | "free" | "stack" | "hide" | "text" | "frame";
+  /** What it needs: something, a layer, layers a group can take the place of,
+   * layers that stand free in one parent or frames, layers with an eye in
+   * Layers, one text or one frame selected. */
+  needs?: "selection" | "layer" | "wrap" | "stack" | "hide" | "text" | "frame";
   first?: true;
   keywords?: readonly string[];
 }
@@ -50,8 +51,8 @@ const COMMANDS: readonly DesignCommand[] = [
   { id: "style", label: "Style", shortcut: "S", press: { key: "s" }, needs: "selection", keywords: ["card", "color", "size", "font"] },
   { id: "agent", label: "Ask agent", shortcut: "⌘L", press: { key: "l", meta: true }, keywords: ["chat", "prompt"] },
   { id: "auto-layout", label: "Add auto layout", shortcut: "⇧A", press: { key: "A", shift: true }, needs: "layer", keywords: ["flex", "row", "column", "stack"] },
-  { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "free" },
-  { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "free", keywords: ["wrap", "group"] },
+  { id: "group", label: "Group", shortcut: "⌘G", press: { key: "g", meta: true }, needs: "wrap" },
+  { id: "frame-selection", label: "Put in a frame", shortcut: "⌥⌘G", press: { key: "g", meta: true, alt: true }, needs: "wrap", keywords: ["wrap", "group"] },
   { id: "front", label: "Bring to the front", shortcut: "]", press: { key: "]" }, needs: "stack", keywords: ["above", "top", "order"] },
   { id: "back", label: "Send to the back", shortcut: "[", press: { key: "[" }, needs: "stack", keywords: ["below", "behind", "order"] },
   { id: "hide", label: "Hide", shortcut: "⇧H", press: { key: "H", shift: true }, needs: "hide", keywords: ["show", "visible", "invisible", "eye"] },
@@ -79,13 +80,11 @@ const COMMANDS: readonly DesignCommand[] = [
 
 const DIGIT_CODES: Record<string, string> = { "!": "Digit1", "@": "Digit2", ")": "Digit0" };
 
-/** Whether the selected layers can be wrapped: a layer in a row or a column has
- * its place from its parent. */
-export function designSelectionStandsFree(workspaceId: string): boolean {
+/** How the selected layers stand in the parent they share. */
+export function designSelectionStands(workspaceId: string): ReturnType<typeof designLayersStand> {
   const targets = designWorkspaceView(workspaceId).selectedTargets, frames = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
-  const layers = targets.map(({ frame, nodeId }) => nodeId ? frames?.[frame]?.detailsByNode[nodeId] : undefined), parent = layers[0]?.layout?.parentId;
-  return Boolean(parent) && layers.every((layer, index) => layer?.styles.position === "absolute" && layer.layout?.parentId === parent &&
-    targets[index]!.frame === targets[0]!.frame);
+  if (targets.some(({ frame }) => frame !== targets[0]!.frame)) return null;
+  return designLayersStand(targets.map(({ frame, nodeId }) => nodeId ? frames?.[frame]?.detailsByNode[nodeId] : undefined));
 }
 
 /** A command as the right-click menu shows it. */
@@ -188,12 +187,12 @@ function paletteOf({ workspaceId, folder, viewport, zoomActions, main, showCode,
 
   const targets = view.selectedTargets, target = targets[0], targetFrame = target && byFile.get(target.frame);
   const node = target?.nodeId ? runtime?.[target.frame]?.detailsByNode[target.nodeId] : undefined;
-  const hiding = designSelectionHiding(workspaceId);
+  const hiding = designSelectionHiding(workspaceId), stands = designSelectionStands(workspaceId);
   const has = {
     selection: targets.length > 0,
     layer: Boolean(target?.nodeId),
-    free: designSelectionStandsFree(workspaceId),
-    stack: targets.length > 0 && (targets.every(({ nodeId }) => !nodeId) || designSelectionStandsFree(workspaceId)),
+    wrap: stands !== null,
+    stack: targets.length > 0 && (targets.every(({ nodeId }) => !nodeId) || stands === "free"),
     hide: hiding !== null,
     frame: targets.length === 1 && Boolean(target && !target.nodeId),
     text: targets.length === 1 && Boolean(node && designRuntimeLayerLabel(node) === "Text"),

@@ -2403,10 +2403,12 @@ async function main() {
             ),
           });
           let transactionSource = frameFile === "home.html" ? currentHomeSource : frameFile === "pricing.html" ? currentPricingSource : performanceSources.get(frameFile)!;
+          // Ungroup moves the layers out before it deletes their group.
+          const movesFirst = transaction?.operations?.some(({ type }) => type === "node.move");
           for (const operation of transaction?.operations ?? []) {
             if (operation.type === "node.duplicate" && operation.nodeId && operation.duplicateNodeId)
               transactionSource = mutateDesignNodeDuplicateSource(transactionSource, operation.nodeId, operation.duplicateNodeId);
-            if (operation.type === "node.delete" && operation.nodeId)
+            if (operation.type === "node.delete" && operation.nodeId && !movesFirst)
               transactionSource = mutateDesignNodeDeleteSource(transactionSource, operation.nodeId);
             if (
               operation.type === "keyframes.set" &&
@@ -2453,6 +2455,8 @@ async function main() {
               if (operation.value === null) target.removeAttribute(operation.attribute);
               else target.setAttribute(operation.attribute, operation.value ?? "");
             }
+            if (operation.type === "node.delete" && operation.nodeId && movesFirst)
+              parsed.querySelector(`[data-oid="${CSS.escape(operation.nodeId)}"]`)?.remove();
             if (
               operation.type === "node.move" &&
               operation.nodeId &&

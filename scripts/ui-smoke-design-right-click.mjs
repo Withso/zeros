@@ -51,7 +51,7 @@ export async function runDesignRightClickSmoke({ page, check }) {
   await shot("1-layer");
   check("a right-click selects the layer pointed at and marks it", (await selection()).layers.join() === "home-heading" &&
     await menu.locator('[data-design-menu-layer="home-heading"]').getAttribute("aria-current") === "true");
-  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Hide⇧H|Make component|Show the code|All commands⌘K"), await names());
+  check("the few usual things, and the way to all of them", (await names()).join("|").includes("Copy⌘C|Duplicate⌘D|Hide⇧H|Make component|Put in a frame⌥⌘G|Show the code|All commands⌘K"), await names());
   await row(/^Duplicate/).click();
   await expect.poll(async () => (await selection()).layers.join()).toMatch(/^home-heading-copy-/);
   await expect(canvas).toBeFocused();
