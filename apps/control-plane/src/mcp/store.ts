@@ -91,6 +91,8 @@ export interface McpRuntimeDelivery {
  * the turn finishes with them and the next turn resolves without them (D71).
  * A definition change or delete still ends the turn through its own fence. */
 export interface McpResolutionOptions extends McpRuntimeDelivery {
+  /** Inventory only. Leave every secret reference unexpanded. */
+  inventoryOnly?: true;
   startedWith?: ReadonlySet<string>;
   /** Each delivered server's `account` (mcp-tool-account-v1), for a Local
    * chat's Ask card. Never for sealed cloud material: a lease adds its own. */
@@ -178,7 +180,7 @@ const lastCheckSql = (user: string) => `(SELECT jsonb_build_object('status',c.st
   ORDER BY c.user_id=${user} DESC,c.checked_at DESC LIMIT 1) AS last_check`;
 /** Selects the server's chosen logo beside `e.*`. */
 const LOGO = `(SELECT l.logo FROM organization_mcp_logos l WHERE l.extension_id=e.id) AS logo`;
-const lastCheckOf = (row: McpRow): McpLastCheck | null => row.last_check ? {
+const lastCheckOf = (row: Pick<McpRow, "last_check">): McpLastCheck | null => row.last_check ? {
   status: row.last_check.status,
   ...(row.last_check.status === "connected" && row.last_check.tool_count !== null ? { toolCount: row.last_check.tool_count } : {}),
   ...(row.last_check.status !== "connected" && row.last_check.failed_stage ? { failedStage: row.last_check.failed_stage } : {}),
@@ -1132,7 +1134,7 @@ export class McpStore {
         // D81: a required server ignores the caller's turn-off and own off copy; Used in still applies.
         const reason = row.turned_off || (offByCopy.has(row.id) && !row.required) ? "turned_off" : row.excluded ? "excluded" : undefined;
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
-        result.servers.push(this.runtime(row, delivery));
+        result.servers.push(this.runtime(row, delivery, delivery.inventoryOnly));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.owner_user_id) result.mine.add(row.id);
         if (row.owner_user_id ? row.owner_user_id === userId : roleAtLeast(role, "admin")) result.editable.add(row.id);
@@ -1155,8 +1157,18 @@ export class McpStore {
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
-  runtime(row: McpRow, delivery: McpRuntimeDelivery = {}): RuntimeMcpServer {
-    const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row)), permissions = toolPermissionsOf(config);
+  /** Same revision and visibility as the settings list. No grant refresh or Default account creation. */
+  async inventoryChecks(tx: Tx, userId: string, ids: string[]) {
+    const { rows } = await tx.query<Pick<McpRow, "id" | "last_check"> & { legacy: boolean }>(
+      `SELECT e.id, ${lastCheckSql("$2")}, EXISTS(SELECT 1 FROM organization_mcp_oauth g
+         WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL AND g.binding=e.oauth_binding AND ${connected}) AS legacy
+       FROM organization_extensions e WHERE e.id=ANY($1::uuid[]) AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)`, [ids, userId]);
+    return new Map(rows.map(row => [row.id, { check: lastCheckOf(row), legacy: row.legacy }]));
+  }
+
+  runtime(row: McpRow, delivery: McpRuntimeDelivery = {}, inventoryOnly = false): RuntimeMcpServer {
+    const parsed = McpConfigSchema.parse(row.config);
+    const config = inventoryOnly ? parsed : materializeMcp(parsed, this.secrets(row)), permissions = toolPermissionsOf(config);
     // U9: the caller's own rules travel beside the admin's; each delivery
     // boundary folds them in for a consumer that cannot apply both.
     const member = row.owner_user_id === null ? memberRulesOf(row.member_tool_rules) : undefined;
