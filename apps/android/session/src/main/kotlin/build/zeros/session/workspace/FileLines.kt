@@ -93,16 +93,41 @@ public class FileTextSize internal constructor(
 
 /** How far the lines are moved to the side, which is the same for all of them. */
 private class Sideways {
-    var place by mutableFloatStateOf(0f)
+    private var longest by mutableFloatStateOf(0f)
+    private var width by mutableIntStateOf(0)
 
-    /** Where the longest line ends. */
-    var end by mutableFloatStateOf(0f)
+    var place by mutableFloatStateOf(0f)
+        private set
+
+    /** How much of the longest line doesn't fit. */
+    val end: Float get() = (longest - width).coerceAtLeast(0f)
+
+    /** The [longest] line, or the [width] that there is for it, is another one now. */
+    fun measured(
+        longest: Float = this.longest,
+        width: Int = this.width,
+    ) {
+        this.longest = longest
+        this.width = width
+        place = place.coerceAtMost(end)
+    }
 
     /** Moves with a finger and returns how far. */
     fun move(finger: Float): Float {
         val before = place
         place = (before - finger).coerceIn(0f, end)
         return before - place
+    }
+
+    /** What is at [middle] is [grown] times as large, and has moved with the fingers by [pan]. */
+    fun pinch(
+        middle: Float,
+        grown: Float,
+        pan: Float,
+    ) {
+        // The lines are only measured again when they are drawn.
+        longest *= grown
+        place = ((place + middle) * grown - middle - pan).coerceIn(0f, end)
     }
 }
 
@@ -117,7 +142,6 @@ internal fun FileLines(
 ) {
     val list = rememberLazyListState()
     val sideways = remember { Sideways() }
-    var width by remember { mutableIntStateOf(0) }
     val digits = remember(content) { content.digits }
     val scale = textSize.scale
     val style =
@@ -145,16 +169,13 @@ internal fun FileLines(
         }
     // Large sizes grow less than small ones when a person makes all text larger, but a line always fits its letters.
     val height = with(density) { style.fontSize.toPx() } * (style.lineHeight.value / style.fontSize.value)
-    SideEffect {
-        sideways.end = (longest - width).coerceAtLeast(0f)
-        sideways.place = sideways.place.coerceAtMost(sideways.end)
-    }
+    SideEffect { sideways.measured(longest = longest) }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         LazyColumn(
             modifier
                 .fillMaxSize()
                 .clipToBounds()
-                .onSizeChanged { width = it.width }
+                .onSizeChanged { sideways.measured(width = it.width) }
                 .pinch(textSize, sideways, list)
                 .scrollable(rememberScrollableState(sideways::move), Orientation.Horizontal)
                 .semantics { horizontalScrollAxisRange = ScrollAxisRange({ sideways.place }, { sideways.end }) },
@@ -328,7 +349,7 @@ private fun Modifier.pinch(
                 if (middle.isSpecified) {
                     val pan: Offset = event.calculatePan()
                     val grown = textSize.change(event.calculateZoom())
-                    sideways.place = ((sideways.place + middle.x) * grown - middle.x - pan.x).coerceAtLeast(0f)
+                    sideways.pinch(middle.x, grown, pan.x)
                     list.dispatchRawDelta(middle.y * (1 - 1 / grown) - pan.y)
                 }
                 event.changes.forEach { it.consume() }
