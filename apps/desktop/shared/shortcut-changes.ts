@@ -11,6 +11,11 @@ export interface ShortcutChange extends Partial<ShortcutKeys> {
   off?: true;
 }
 export type ShortcutChanges = Readonly<Record<string, ShortcutChange>>;
+/** What the main process has. `damaged`: the file can't be read, so the standard keys are on until it is or something is saved. */
+export interface SavedShortcuts {
+  changes: ShortcutChanges;
+  damaged: boolean;
+}
 /** null takes a change back. */
 export type ShortcutPatch = Readonly<Record<string, ShortcutChange | null>>;
 
@@ -28,6 +33,10 @@ export function sameShortcutKeys(chosen: ShortcutKeys, { row, standard }: Shortc
   return !(row.menu && !keys.code) && shortcutAnswers(keys, shortcutPress(chosen)) === "yes";
 }
 
+/** Whether two rows hear the same presses. A smaller place, such as a terminal, keeps its own keys, but the menu bar is everywhere. */
+export const sharePlace = (one: ShortcutDef, other: ShortcutDef): boolean =>
+  one.place === other.place || !!one.menu || !!other.menu;
+
 const SLOTS: readonly ShortcutSlot[] = SHORTCUT_CATEGORIES.flatMap(({ shortcuts }) => shortcuts).flatMap((row) =>
   row.keys.map((standard, index) => ({ id: index === 0 ? row.id : `${row.id}.${index + 1}`, row, standard })));
 
@@ -43,7 +52,7 @@ export function resolveShortcuts(changes: ShortcutChanges): ShortcutStates {
   const states = new Map<string, ShortcutState>();
   const chosen: ShortcutState[] = [];
   const taken = (slot: ShortcutSlot, keys?: ShortcutKeys) =>
-    chosen.some((other) => other.row.place === slot.row.place && sameShortcutKeys(other.now!, slot, keys));
+    chosen.some((other) => sharePlace(other.row, slot.row) && sameShortcutKeys(other.now!, slot, keys));
   const changeOf = ({ id, row }: ShortcutSlot) => (!row.fixed && Object.hasOwn(changes, id) ? changes[id] : null);
   for (const slot of SLOTS) {
     const change = changeOf(slot);

@@ -21,7 +21,7 @@ beforeEach(async () => {
       on: (_: string, handler: typeof fromMain) => { fromMain = handler; return () => {}; },
       invoke: async (command: string, args?: { patch: ShortcutPatch }) => {
         if (command === "shortcuts_save") saved = patchShortcutChanges(saved, args!.patch);
-        return saved;
+        return { changes: saved, damaged: false };
       },
     },
   });

@@ -42,6 +42,11 @@ describe("resolveShortcuts", () => {
     // ⌘T is New chat, and New terminal in a terminal.
     expect(now({ "search-files": { keys: "⌘T", code: "KeyT" } }, "new-terminal")).toEqual({ keys: "⌘T" });
   });
+
+  it("knows that the menu bar is everywhere", () => {
+    expect(now({ "attach-files": { keys: "⌘,", code: "Comma" } }, "open-settings")).toBeNull();
+    expect(now({ "open-settings": { keys: "⌘U", code: "KeyU" } }, "attach-files")).toBeNull();
+  });
 });
 
 describe("a saved change", () => {

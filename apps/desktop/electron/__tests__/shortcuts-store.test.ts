@@ -1,13 +1,14 @@
 import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetShortcutsStoreForTesting, saveShortcutChanges, shortcutChanges, SHORTCUTS_FILE, shortcutStates } from "../shortcuts-store";
+import { forgetShortcuts, savedShortcuts, saveShortcutChanges, shortcutChanges, SHORTCUTS_FILE, shortcutStates } from "../shortcuts-store";
 
 let folder: string;
 const file = () => path.join(folder, SHORTCUTS_FILE);
-const reopen = () => resetShortcutsStoreForTesting();
+const reopen = () => forgetShortcuts();
 beforeEach(() => {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-shortcuts-"));
   vi.stubEnv("ZEROS_DATA_DIR", folder);
@@ -31,7 +32,9 @@ describe("the shortcuts the person changed", () => {
 
   it("are kept for the next start, and only what differs from the standard", () => {
     saveShortcutChanges({ "search-files": { keys: "⌃⌘P", code: "KeyP" }, "open-folder": OFF });
+    expect(shortcutStates().get("open-folder")?.now).toBeNull();
     saveShortcutChanges({ "open-folder": null });
+    expect(shortcutStates().get("open-folder")?.now?.keys).toBe("⇧⌘O");
     reopen();
     expect(shortcutChanges()).toEqual({ "search-files": { keys: "⌃⌘P", code: "KeyP" } });
     expect(shortcutStates().get("search-files")?.now?.keys).toBe("⌃⌘P");
@@ -52,8 +55,10 @@ describe("the shortcuts the person changed", () => {
     (text) => {
       fs.writeFileSync(file(), text);
       expect(shortcutChanges()).toEqual({});
+      expect(savedShortcuts()).toEqual({ changes: {}, damaged: true });
       expect(fs.readFileSync(file(), "utf8")).toBe(text);
       saveShortcutChanges({ "open-folder": OFF });
+      expect(savedShortcuts()).toEqual({ changes: { "open-folder": OFF }, damaged: false });
       const kept = fs.readdirSync(folder).filter((name) => name !== SHORTCUTS_FILE);
       expect(kept).toEqual([expect.stringMatching(/^shortcuts\.json\.damaged-/)]);
       expect(fs.readFileSync(path.join(folder, kept[0]), "utf8")).toBe(text);
@@ -67,8 +72,64 @@ describe("the shortcuts the person changed", () => {
     reopen();
     expect(shortcutChanges()).toEqual({});
     fs.rmSync(file());
-    expect(saveShortcutChanges({ "open-folder": OFF })).toEqual({ "open-folder": OFF });
+    saveShortcutChanges({ "open-folder": OFF });
+    expect(shortcutChanges()).toEqual({ "open-folder": OFF });
     expect(fs.readdirSync(path.dirname(file()))).toEqual(["shortcuts.json"]);
+  });
+
+  it("are on again once the file can be read", () => {
+    fs.writeFileSync(file(), "{");
+    expect(savedShortcuts().damaged).toBe(true);
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, changes: { "open-folder": OFF } }));
+    expect(savedShortcuts().damaged).toBe(true);
+    forgetShortcuts();
+    expect(savedShortcuts()).toEqual({ changes: { "open-folder": OFF }, damaged: false });
+    expect(shortcutStates().get("open-folder")?.now).toBeNull();
+  });
+
+  it("take the first change too when the file was repaired meanwhile, and nothing is set aside", () => {
+    fs.writeFileSync(file(), "{");
+    expect(savedShortcuts().damaged).toBe(true);
+    fs.writeFileSync(file(), JSON.stringify({ version: 1, changes: { "open-folder": OFF } }));
+    saveShortcutChanges({ "search-files": OFF });
+    expect(savedShortcuts()).toEqual({ changes: { "open-folder": OFF, "search-files": OFF }, damaged: false });
+    expect(fs.readdirSync(folder)).toEqual([SHORTCUTS_FILE]);
+  });
+
+  it("leave a damaged file in its place when the new one can't be put there", () => {
+    fs.writeFileSync(file(), "{");
+    expect(savedShortcuts().damaged).toBe(true);
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(from).endsWith(".tmp")) throw new Error("disk full");
+      rename(from, to);
+    });
+    syncBuiltinESMExports();
+    expect(() => saveShortcutChanges({ "search-files": OFF })).toThrow("disk full");
+    spy.mockRestore();
+    syncBuiltinESMExports();
+    expect(savedShortcuts()).toEqual({ changes: {}, damaged: true });
+    expect(fs.readdirSync(folder)).toEqual([SHORTCUTS_FILE]);
+    expect(fs.readFileSync(file(), "utf8")).toBe("{");
+  });
+
+  it("are read where the folder itself is a link", () => {
+    const link = `${folder}-link`;
+    fs.symlinkSync(folder, link);
+    vi.stubEnv("ZEROS_DATA_DIR", link);
+    saveShortcutChanges({ "open-folder": OFF });
+    reopen();
+    expect(savedShortcuts()).toEqual({ changes: { "open-folder": OFF }, damaged: false });
+    fs.unlinkSync(link);
+  });
+
+  it("start over with an empty change", () => {
+    fs.writeFileSync(file(), "{");
+    saveShortcutChanges({});
+    expect(savedShortcuts()).toEqual({ changes: {}, damaged: false });
+    expect(fs.readdirSync(folder)).toHaveLength(2);
+    reopen();
+    expect(savedShortcuts()).toEqual({ changes: {}, damaged: false });
   });
 
   it("stay as they were when they can't be saved", () => {

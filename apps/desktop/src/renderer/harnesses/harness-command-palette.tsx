@@ -79,6 +79,9 @@ localStorage.setItem(
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
 let shortcutChanges: ShortcutChanges = {};
 let failShortcutSaves = false;
+/** Until Start over, or a second Try again. */
+let shortcutsDamaged = new URLSearchParams(location.search).has("damaged-shortcuts");
+let shortcutReads = 0;
 let cloudRows: readonly Workspace[] = [];
 const held = new Set<string>();
 const failed = new Set<string>();
@@ -121,10 +124,15 @@ Object.assign(window, {
           arch: "arm64",
         };
       if (op === "git_list_files") return listing(String(params?.cwd));
-      if (op === "shortcuts_get") return shortcutChanges;
+      if (op === "shortcuts_get") {
+        if (++shortcutReads > 2) shortcutsDamaged = false;
+        return { changes: shortcutChanges, damaged: shortcutsDamaged };
+      }
       if (op === "shortcuts_save") {
         if (failShortcutSaves) throw new Error("Fixture shortcuts can't be written");
-        return (shortcutChanges = patchShortcutChanges(shortcutChanges, params?.patch as ShortcutPatch));
+        shortcutChanges = patchShortcutChanges(shortcutChanges, params?.patch as ShortcutPatch);
+        shortcutsDamaged = false;
+        return { changes: shortcutChanges, damaged: false };
       }
       return null;
     },
