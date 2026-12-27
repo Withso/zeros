@@ -110,11 +110,13 @@ final class ChatStore {
         return value
     }
 
-    /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
-    /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
-        guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
-        return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
+        guard case .options(let options) = read else {
+            if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
+            return SendOptions(continuing: metadata)
+        }
+        guard !options.offeredAgents.isEmpty else { return nil }
+        return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {

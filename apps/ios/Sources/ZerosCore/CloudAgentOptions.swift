@@ -56,6 +56,19 @@ extension CloudAgentOptions {
     /// Agents the organization has but can't use from here, shown as not set up.
     public var unofferedAgents: [Agent] { agents.filter { agent in !offeredAgents.contains { $0.id == agent.id } } }
 
+    /// A missing explicit choice must reach the queue unchanged so it can ask before posting.
+    public func requested(_ preferred: AgentChoice?, keeping saved: String?) -> AgentChoice? {
+        if let preferred, saved == nil || saved == preferred.agent,
+           missing(agent: preferred.agent, model: preferred.model) != nil { return preferred }
+        return choice(preferring: preferred, keepingAgent: saved)
+    }
+
+    public func missing(agent: String, model: String?) -> String? {
+        guard let offered = offeredAgents.first(where: { $0.id == agent }) else { return ChatSendQueue.missingAgent }
+        if let model, !model.isEmpty, !offered.models.contains(where: { $0.id == model }) { return ChatSendQueue.missingModel }
+        return nil
+    }
+
     /// The nearest valid choice to `preferred`: each part is kept while the options still allow it, else falls back to
     /// the agent's or model's default. Nil when no agent can be offered.
     public func choice(preferring preferred: AgentChoice?) -> AgentChoice? {

@@ -18,6 +18,7 @@ final class SessionDesk {
         var edit: @MainActor (CloudPromptRequest) -> Void = { _ in }
         /// Opens a new chat of this workspace with this message sent in it. Nil where none can be started.
         var newChat: (@MainActor (SendContent, SendOptions) -> Void)?
+        var moveToNewChat: (@MainActor (String, SendContent, SendOptions) async -> Void)?
         /// Opens a web page.
         var open: @MainActor (URL) -> Void = { _ in }
         /// Puts the keyboard away and shows the cards whole, whatever stands in the field.
@@ -316,7 +317,7 @@ final class SessionDesk {
     }
 
     private func choice(of options: CloudAgentOptions) -> AgentChoice? {
-        options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent)
+        options.requested(store.picked ?? store.lastRun, keeping: store.savedAgent)
     }
 
     /// Hands the plan to a new chat; nil where none can be started.
@@ -585,7 +586,11 @@ final class SessionDesk {
 
     /// What the next message may run with: the models of the chat's agent, or of every agent while it has none.
     var offers: SessionOffers {
-        let agents = (agentOptions?.offeredAgents ?? []).filter { store.savedAgent == nil || $0.id == store.savedAgent }
+        offers(agentOptions, keeping: store.savedAgent)
+    }
+
+    private func offers(_ options: CloudAgentOptions?, keeping saved: String?) -> SessionOffers {
+        let agents = (options?.offeredAgents ?? []).filter { saved == nil || $0.id == saved }
         return SessionOffers(agents: agents.map { agent in
             SessionOffers.Agent(id: agent.id, name: agentName(agent.id), models: agent.models.map {
                 SessionOffers.Model(id: $0.id, name: AgentNames.model($0.label, agentName: agent.name))
@@ -602,7 +607,12 @@ final class SessionDesk {
     }
 
     /// Reads what the workspace offers once more.
-    func readOffers() { Task { await workspaces.loadAgentOptions(key) } }
+    func readOffers() {
+        Task {
+            await workspaces.loadAgentOptions(key, again: true)
+            if let options = agentOptions { sender.choices = options }
+        }
+    }
 
     // MARK: Messages that wait
 
@@ -614,9 +624,42 @@ final class SessionDesk {
     var why: String? {
         guard case .refused(let reason)? = queue?.wait else { return nil }
         let row = workspaces.document(key), entry = sender.queue.entries.first { $0.id == queue?.first }
-        let agent = entry.flatMap { try? JSONDecoder().decode(CloudPromptRequest.self, from: $0.body) }?.agentId.rawValue
-        return SessionTrouble.refusal(reason, agent: agent.map(agentName), creator: nil,
+        let request = entry.flatMap { try? JSONDecoder().decode(CloudPromptRequest.self, from: $0.body) }
+        if reason == ChatSendQueue.missingModel, let model = request?.model {
+            return String(localized: "\(AgentNames.model(id: model)) isn’t available")
+        }
+        let code = reason == ChatSendQueue.missingAgent ? "agent_credentials_unavailable" : reason
+        let agent = request?.agentId.rawValue
+        return SessionTrouble.refusal(code, agent: agent.map(agentName), creator: nil,
                                       mine: row?.creatorUserId == key.account.accountID)
+    }
+
+    func replacement(for id: String) -> SessionModelChoice? {
+        guard let entry = sender.queue.entries.first(where: { $0.id == id }),
+              entry.reason == ChatSendQueue.missingAgent || entry.reason == ChatSendQueue.missingModel,
+              let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
+        let list = sender.choices ?? agentOptions
+        let fixed = entry.reason == ChatSendQueue.missingModel ? request.agentId.rawValue : nil
+        let choices = offers(list, keeping: fixed)
+        return SessionModelChoice(offers: choices, startsChat: fixed == nil && store.savedAgent != nil) { model, agent in
+            guard self.starting == nil, self.sender.queue.entries.contains(entry),
+                  choices.agents.contains(where: { $0.id == agent && $0.models.contains(where: { $0.id == model }) }),
+                  let pick = list?.choice(preferring: AgentChoice(agent: agent, model: model, effort: request.effort,
+                                                                  permissionMode: request.permissionMode?.rawValue ?? "")),
+                  let options = SendOptions(pick) else { return }
+            self.starting = id
+            Task {
+                defer { self.starting = nil }
+                guard self.sender.queue.entries.contains(entry) else { return }
+                if let saved = self.store.savedAgent, saved != agent {
+                    let content = SendContent(text: entry.text, prompt: request.prompt, bubble: request.bubble, names: entry.attachments)
+                    await self.hooks.moveToNewChat?(id, content, options)
+                } else {
+                    self.store.picked = pick
+                    await self.sender.retry(id, with: options)
+                }
+            }
+        } read: { self.readOffers() }
     }
 
     /// The card's button is at work.

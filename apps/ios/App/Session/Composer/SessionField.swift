@@ -134,7 +134,7 @@ extension SessionModel {
     }
 
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
-    var sendOptions: SendOptions? { store.sendOptions(optionsRead?.value) }
+    var sendOptions: SendOptions? { store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value) }
 
     var agentMenu: ComposerAgentMenu? {
         ComposerAgentMenu(agentOptions, wanted: store.picked ?? store.lastRun, savedAgent: store.savedAgent,

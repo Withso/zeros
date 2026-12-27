@@ -40,7 +40,9 @@ nonisolated struct ComposerAgentMenu: Equatable, Sendable {
     var isTryingAgain = false
 
     /// What stands beside +: "Opus 5.6", or the agent's name while nobody has said which model.
-    var name: String { models.first { $0.id == now.model }?.name ?? agentName }
+    var name: String {
+        models.first { $0.id == now.model }?.name ?? (now.model.isEmpty ? agentName : AgentNames.model(id: now.model))
+    }
 
     var isPlan: Bool { now.permissionMode == CloudPromptPermissionMode.plan.rawValue }
 
@@ -68,13 +70,12 @@ extension ComposerAgentMenu {
     /// nothing says what that is.
     init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, couldntLoad: Bool = false,
           isTryingAgain: Bool = false) {
-        guard let now = options?.choice(preferring: wanted, keepingAgent: savedAgent) ?? wanted else { return nil }
+        guard let now = options?.requested(wanted, keeping: savedAgent) ?? wanted else { return nil }
         let agent = options?.agent(now.agent), model = options?.model(now), short = agent?.name ?? now.agent
         self.now = now
         agentName = AgentNames.product(agentID: now.agent, name: short)
         models = agent?.models.map { Item(id: $0.id, name: AgentNames.model($0.label, agentName: short)) } ?? []
-        // One the workspace doesn't list, or hasn't listed yet.
-        if model == nil, !now.model.isEmpty {
+        if options == nil, !now.model.isEmpty {
             models.insert(Item(id: now.model, name: AgentNames.model(id: now.model)), at: 0)
         }
         efforts = model?.effortLevels.map { Item(id: $0, name: Self.effort($0, agent: now.agent)) } ?? []

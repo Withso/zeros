@@ -1322,6 +1322,18 @@ import ZerosCore
         #expect(await server.log == ["post one", "post one"])
     }
 
+    @Test func anUnreadListPostsTheManualChoiceOnce() async throws {
+        let screen = try await screen()
+        screen.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
+        await server.failReads(true)
+        let options = try #require(screen.store.sendOptions(nil))
+        try await screen.sender.send("Keep this choice", options: options)
+        await screen.sender.posting?.value
+        #expect(await server.log == ["post Keep this choice"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.model == "retired" && sent.permissionMode == .plan)
+    }
+
     @Test(.timeLimit(.minutes(1))) func aMissingModelWaitsForOneChoiceBeforeTheFirstPost() async throws {
         let screen = try await screen()
         let file = PromptAttachment(id: UUID().uuidString.lowercased(), name: "rows.txt", content: .text("Keep me"))
@@ -1333,18 +1345,16 @@ import ZerosCore
         await screen.sender.drain()
         try await sessionWait { screen.desk.queue?.action != nil || screen.sender.queue.delivered != nil }
         #expect(await server.log.isEmpty)
-        let action = try #require(screen.desk.queue?.action)
+        let menu = try #require(screen.desk.replacement(for: id))
+        #expect(menu.offers.agents.map(\.id) == ["claude"])
         #expect(screen.desk.messages.first?.attachments == ["rows.txt"])
-        for _ in 0..<2 {
-            screen.desk.pick("sonnet", of: "claude")
-            screen.desk.act(action)
-        }
+        for _ in 0..<2 { menu.choose("sonnet", "claude") }
         try await sessionWait { screen.sender.queue.delivered != nil }
         await screen.sender.drain()
         #expect(await server.log.count == 1)
         let sent = try #require(await server.accepted.first)
         #expect(sent.userMessageId == id)
-        #expect(sent.agentId == .claude && sent.model == "sonnet")
+        #expect(sent.agentId == .claude && sent.model == "sonnet" && sent.permissionMode == .plan)
         let recovered = PromptAttachment.recover(sent)
         #expect(recovered.text == content.text)
         #expect(recovered.attachments.map(\.name) == [file.name])
@@ -1353,9 +1363,11 @@ import ZerosCore
 
     @Test(.timeLimit(.minutes(1))) func anotherAgentTakesTheMessageOnceYouChoseIt() async throws {
         let screen = try await screen(agent: "")
+        await server.failReads(true)
         await server.refuseNext(503, "agent_credentials_unavailable")
         try await screen.sender.send("one", options: SendOptions(agent: .cursor))
         try await sessionWait { screen.desk.queue?.wait == .refused("agent_credentials_unavailable") }
+        await server.failReads(false)
         #expect(screen.desk.why == "Cursor isn’t set up")
         guard case .chooseAgent? = screen.desk.queue?.action else { Issue.record("No choice of agent"); return }
         let action = try #require(screen.desk.queue?.action)
@@ -1641,7 +1653,8 @@ actor SessionTestServer {
     }
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
-        try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        if readsFail { throw URLError(.notConnectedToInternet) }
+        return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[
             {"id":"opus","label":"Claude Opus 5.5","effortLevels":[]},{"id":"sonnet","label":"Claude Sonnet 5.5","effortLevels":[]}]},
