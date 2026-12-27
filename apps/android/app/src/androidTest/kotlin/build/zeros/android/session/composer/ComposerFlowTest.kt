@@ -799,6 +799,9 @@ class ComposerFlowTest {
         rule.pressBack()
         assertNull(composer.look.value.list)
         assertEquals("@", composer.state.words.words.text)
+        assertTrue(composer.state.isFocused)
+        rule.pressBack()
+        assertFalse(composer.state.isFocused)
         assertFalse(rule.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
 

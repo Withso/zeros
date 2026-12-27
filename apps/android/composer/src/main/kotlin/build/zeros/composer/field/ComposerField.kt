@@ -115,6 +115,7 @@ private fun Field(
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
     CloseWithTheKeyboard(state)
+    CloseBeforeTheChat(state)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
             state.focus.requestFocus()
@@ -219,6 +220,16 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
             }
         }
     }
+}
+
+/**
+ * The keyboard closes itself when a person goes back. While it is still on its way, or stands on a desk, the swipe would
+ * leave the chat.
+ */
+@Composable
+private fun CloseBeforeTheChat(state: ComposerState) {
+    val focus = LocalFocusManager.current
+    BackHandler(state.isFocused && state.over == null) { focus.clearFocus() }
 }
 
 @Composable
