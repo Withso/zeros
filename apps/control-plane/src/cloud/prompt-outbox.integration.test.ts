@@ -643,6 +643,51 @@ suite("durable cloud prompt delivery", () => {
     });
   });
 
+  const targetedStop = (expectedSequence?: unknown, throughEpoch = "0", features = "prompt-stop-target-v1") =>
+    app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/stop`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features },
+      body: JSON.stringify({ chatId: "native-chat", throughEpoch, expectedSequence }) });
+
+  it("requires an exact opt-in and a receipt sequence, leaving untargeted Stop unchanged", async () => {
+    expect((await submit()).status).toBe(201);
+    for (const features of ["", "prompt-stop-target-v10"]) expect((await targetedStop("1", "0", features)).status).toBe(400);
+    for (const invalid of [1, "0", "01", "-1", null, "9223372036854775808"]) expect((await targetedStop(invalid)).status).toBe(400);
+    expect((await (await status()).json()).items[0].state).toBe("queued");
+    expect(await (await targetedStop()).json()).toEqual({ chatId: "native-chat", epoch: "1" });
+  });
+
+  it("stops only a pending target, and a retry of the Stop never consumes a later send", async () => {
+    const result = async (sequence: string) => (await targetedStop(sequence, "0", "other-v1, prompt-stop-target-v1")).json();
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "0", result: "already_finished" });
+    expect((await submit()).status).toBe(201);
+    expect(await result("2")).toMatchObject({ epoch: "0", result: "already_finished" });
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "already_finished" });
+    const newer = prompt();
+    expect((await submit(newer)).status).toBe(201);
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "newer_turn" });
+    expect(await result("2")).toMatchObject({ epoch: "1", result: "already_finished" });
+    expect((await pull()).prompts.map(item => item.payload)).toEqual([newer]);
+  });
+
+  it("does not advance the epoch after the targeted turn completes or when another already runs", async () => {
+    const dispatch = async () => {
+      expect((await submit()).status).toBe(201);
+      const item = await inbox(), input = { userMessageId: item.receipt.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...input, deliveryId: item.deliveryId })).status).toBe(200);
+      return input;
+    };
+    const first = await dispatch();
+    expect((await worker("outcome", { ...first, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "0", result: "already_finished" });
+    await dispatch();
+    expect(await (await targetedStop("1")).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await pull()).stops).toEqual([]);
+    expect((await (await status()).json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: false });
+    expect(await (await targetedStop("2")).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await pull()).stops).toEqual([{ chatId: "native-chat", epoch: "1" }]);
+  });
+
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {
     const input = prompt(); expect((await submit(input)).status).toBe(201);
     await stop();
