@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { zerosDataDir } from "../src/engine/db/paths";
 import { readBoundedUtf8FileSync } from "../src/engine/files/bounded-read-sync";
@@ -9,6 +9,7 @@ export interface SavedOpenApp {
   bundleId: string;
   name: string;
   path: string;
+  foundPath?: string;
 }
 
 export const MAX_ADDED_APPS = 50;
@@ -24,6 +25,7 @@ function validEntry(row: SavedOpenApp): boolean {
     /^(?:added:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|[a-z][a-z0-9-]*)$/.test(row.id) &&
     validBundleId(row.bundleId) &&
     typeof row.name === "string" && row.name.length > 0 &&
+    (row.foundPath === undefined || (typeof row.foundPath === "string" && path.isAbsolute(row.foundPath) && row.foundPath.endsWith(".app"))) &&
     typeof row.path === "string" && path.isAbsolute(row.path) && /\.app$/i.test(row.path);
 }
 
@@ -38,7 +40,14 @@ function read(): { apps: SavedOpenApp[]; status: "ok" | "newer" | "damaged" | "u
   try {
     text = readBoundedUtf8FileSync(file(), MAX_BYTES, { root: zerosDataDir(), noFollow: true });
   } catch (error) {
-    return { apps: [], status: (error as NodeJS.ErrnoException).code === "ENOENT" ? "ok" : "unreadable" };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { apps: [], status: "ok" };
+    try {
+      const info = lstatSync(file());
+      if (info.isFile() && info.size > MAX_BYTES) return { apps: [], status: "damaged" };
+    } catch {
+      // Other read failures must not authorize replacing the file.
+    }
+    return { apps: [], status: "unreadable" };
   }
   try {
     const data = JSON.parse(text);

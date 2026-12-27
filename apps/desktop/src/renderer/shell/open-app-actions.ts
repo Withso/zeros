@@ -1,5 +1,5 @@
 import {
-  chooseOpenApp, forgetOpenApp, openPathWithApp, removeOpenApp, type DetectedOpenApp,
+  chooseOpenApp, openPathWithApp, removeOpenApp, type DetectedOpenApp,
 } from "../platform/open-apps";
 import { canOpenPathLocally } from "../platform/app";
 import { toast } from "../shared/ui/primitives/elements";
@@ -29,7 +29,6 @@ export function openAppFailure(app: DetectedOpenApp, kind: "file" | "folder", er
     case "openTimeout":
       return toast.error(`${app.name} isn't responding.`);
     case "appGone":
-      forgetOpenApp(app.id);
       return toast.error(`${app.name} isn't on this Mac any more.`);
     default:
       return toast.error(`Couldn't open this ${kind} in ${app.name}.`, {

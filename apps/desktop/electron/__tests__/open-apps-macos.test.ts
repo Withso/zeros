@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -39,6 +39,10 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
     await vi.waitFor(async () => expect((await find())?.name).toBe("Moved"), { timeout: 10_000, interval: 500 });
     await openInApp({ appId: app.id, path: folder }, event);
     await vi.waitFor(() => expect(readFileSync(receipt, "utf8").replace(/\/$/, "")).toBe(folder), { timeout: 15000 });
+    // The chosen copy returns while the fallback is still registered.
+    cpSync(moved, path, { recursive: true });
+    expect((await find())?.name).toBe("Receiver");
+    rmSync(path, { recursive: true });
     execFileSync(register, ["-u", moved]);
     rmSync(moved, { recursive: true });
     expect(await find()).toBeUndefined();

@@ -121,3 +121,70 @@ it.each([["ownApp", "You can't add Zeros."], ["invalidApp", "That app can't be a
     expect(getOpenInDefaultId()).toBe("finder");
   },
 );
+
+it("drops a missing app when the choice is still current", async () => {
+  invoke.mockResolvedValueOnce({ app }).mockRejectedValueOnce(Error("NativeCommandError(appGone): missing"));
+  await addAppAndOpen("/original");
+  expect(getDetectedOpenApps()).not.toContainEqual(app);
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()).id).toBe("finder");
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example isn't on this Mac any more.");
+});
+
+it("ignores a late missing result after choosing the same app again", async () => {
+  let fail!: (error: Error) => void;
+  const started = new Promise<void>(resolve => {
+    invoke.mockResolvedValueOnce({ app }).mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = reject;
+      resolve();
+    }));
+  });
+  const first = addAppAndOpen("/first");
+  await started;
+  invoke.mockResolvedValueOnce({ app: { ...app, name: "Renamed" } });
+  await addAppAndOpen("/second");
+  fail(Error("NativeCommandError(appGone): missing"));
+  await first;
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()).name).toBe("Renamed");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+it.each(["zeros-open-in-added-apps", "zeros-open-in-default-app"])("reports a failed renderer write to %s after opening", async key => {
+  const write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(this: Storage, name, value) {
+    if (key === name) throw Error("Storage full");
+    write.call(this, name, value);
+  });
+  invoke.mockResolvedValueOnce({ app });
+  await addAppAndOpen("/original");
+  expect(invoke).toHaveBeenCalledWith("open_in_app", { appId: app.id, path: "/original" });
+  expect(toast.error).toHaveBeenCalledExactlyOnceWith("Example opened, but couldn't be added to the list.");
+});
+
+it("limits focus probes to once in ten minutes but still refreshes menus", async () => {
+  const { createElement } = await import("react");
+  const { flushSync } = await import("react-dom");
+  const { createRoot } = await import("react-dom/client");
+  const { useDetectedOpenApps } = await import("../../platform/open-apps");
+  const root = createRoot(document.createElement("div"));
+  function Rows() { useDetectedOpenApps(); return null; }
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(Date.now() + 700_000);
+    flushSync(() => root.render(createElement(Rows)));
+    const focus = async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    await focus();
+    await focus();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await refreshDetectedOpenApps();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await focus();
+    expect(invoke).toHaveBeenCalledTimes(3);
+  } finally {
+    root.unmount();
+    vi.useRealTimers();
+  }
+});

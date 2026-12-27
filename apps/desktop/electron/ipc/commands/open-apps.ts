@@ -8,8 +8,7 @@ import { changeOpenApps, MAX_ADDED_APPS, savedOpenApps, validBundleId, type Save
 import { pickApplication } from "./app-picker";
 import { execFile, spawn } from "node:child_process";
 import { withoutLocalDevelopment } from "../../../src/engine/env/local-development";
-import { existsSync, statSync } from "node:fs";
-import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -287,28 +286,23 @@ interface LaunchTarget {
   binPath?: string;
 }
 
-/** Last-probe launch targets, keyed by app id. open_in_app resolves from
- *  here (re-probing on a stale entry) so the renderer never supplies paths. */
-const launchTargets = new Map<string, LaunchTarget>();
-
-function isFile(p: string): boolean {
-  try {
-    return statSync(p).isFile();
-  } catch {
-    return false;
-  }
+async function isFile(p: string): Promise<boolean> {
+  return stat(p).then(info => info.isFile(), () => false);
 }
 
 /** Spotlight lookup by bundle id. Resolves [] on any failure (Spotlight
  *  disabled, timeout, non-darwin) — detection then just reports "not found". */
-function mdfind(bundleId: string): Promise<string[]> {
+function mdfind(bundleId: string, uncertain?: () => void): Promise<string[]> {
   return new Promise((resolve) => {
     execFile(
       "mdfind",
       [`kMDItemCFBundleIdentifier == '${bundleId}'`],
       { timeout: 2000 },
       (err, stdout) => {
-        if (err) return resolve([]);
+        if (err) {
+          uncertain?.();
+          return resolve([]);
+        }
         resolve(
           stdout
             .split("\n")
@@ -320,33 +314,28 @@ function mdfind(bundleId: string): Promise<string[]> {
   });
 }
 
-/** Probe one registry entry. Returns the launch target, or null when the
- *  app isn't installed. Never throws. */
+// Verify even a conventional install path on every launch. The bundle
+// occupying a path can change between detection and selection.
 async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null> {
-  for (const fixed of spec.fixedPaths ?? []) {
-    if (existsSync(fixed)) return { appPath: fixed };
+  const ids = spec.bundleIds ?? [];
+  const paths = [
+    ...(spec.fixedPaths ?? []),
+    ...APP_SEARCH_DIRS.flatMap(dir => (spec.bundleNames ?? []).map(name => path.join(dir, name))),
+  ];
+  for (const candidate of paths) {
+    if (!await access(candidate).then(() => true, () => false)) continue;
+    const actual = await appBundleIdentifier(candidate);
+    if (ids.some(id => id.toLowerCase() === actual?.toLowerCase())) return { appPath: candidate };
   }
-  for (const dir of APP_SEARCH_DIRS) {
-    for (const bundleName of spec.bundleNames ?? []) {
-      const candidate = path.join(dir, bundleName);
-      if (existsSync(candidate)) return { appPath: candidate };
-    }
-  }
-  if (
-    spec.bundleIds &&
-    spec.bundleIds.length > 0 &&
-    process.platform === "darwin"
-  ) {
-    const hits = await Promise.all(spec.bundleIds.map(mdfind));
-    const appHit = hits
-      .flat()
-      .find((candidate) => candidate.endsWith(".app") && existsSync(candidate));
-    if (appHit) return { appPath: appHit };
+  if (process.platform === "darwin") {
+    const hits = await Promise.all(ids.map(async id => verifiedBundlePath(id, await mdfind(id))));
+    const appPath = hits.find(Boolean);
+    if (appPath) return { appPath };
   }
   if (spec.binary) {
     for (const dir of cliSearchDirs()) {
       const candidate = path.join(dir, spec.binary);
-      if (isFile(candidate)) return { binPath: candidate };
+      if (await isFile(candidate)) return { binPath: candidate };
     }
   }
   return null;
@@ -451,7 +440,7 @@ export async function appIconDataUrl(appPath: string): Promise<string | null> {
 /** Resolve only a bundle identifier. Spotlight output is verified against the
  * bundle's Info.plist before it is used; no renderer-authored path or
  * executable is accepted and applications are never launched here. */
-async function appPathByBundleId(bundleId: string): Promise<string | null> {
+async function appPathByBundleId(bundleId: string, uncertain?: () => void): Promise<string | null> {
   if (process.platform !== "darwin" || !/^[\w-]+(?:\.[\w-]+)+$/.test(bundleId) || bundleId.length > 255) return null;
   // Spotlight can be disabled or omit system apps. Launch Services owns the
   // installed-app registry and this AppKit query neither launches an app nor
@@ -462,34 +451,41 @@ async function appPathByBundleId(bundleId: string): Promise<string | null> {
      function run(argv) {
        const urls = $.NSWorkspace.sharedWorkspace.URLsForApplicationsWithBundleIdentifier(argv[0]);
        const paths = [];
-       for (let i = 0; i < Math.min(urls.count, 8); i++) {
+       for (let i = 0; i < urls.count; i++) {
          paths.push(ObjC.unwrap(urls.objectAtIndex(i).path));
        }
        return paths.join("\\n");
      }`,
     "--", bundleId,
-  ], 2000).catch(() => "");
-  const match = await verifiedBundlePath(bundleId, registered.trim().split("\n"));
-  return match ?? verifiedBundlePath(bundleId, await mdfind(bundleId));
+  ], 2000).catch(() => { uncertain?.(); return ""; });
+  const match = await verifiedBundlePath(bundleId, registered.trim().split("\n"), uncertain);
+  return match ?? verifiedBundlePath(bundleId, await mdfind(bundleId, uncertain), uncertain);
 }
 
-async function verifiedBundlePath(bundleId: string, candidates: string[]) {
+async function verifiedBundlePath(bundleId: string, candidates: string[], uncertain?: () => void) {
+  if (candidates.length > 8) uncertain?.();
   for (const candidate of candidates.slice(0, 8)) {
     if (!candidate.endsWith(".app") || !path.isAbsolute(candidate)) continue;
-    const actual = await appBundleIdentifier(candidate);
+    const actual = await appBundleIdentifier(candidate, uncertain);
     if (actual?.toLowerCase() === bundleId.toLowerCase()) return candidate;
   }
   return null;
 }
 
 /** An .app bundle's CFBundleIdentifier, or null when it has none. */
-async function appBundleIdentifier(appPath: string): Promise<string | null> {
+async function appBundleIdentifier(appPath: string, uncertain?: () => void): Promise<string | null> {
   try {
     const value = (await execFileText("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", path.join(appPath, "Contents/Info.plist")], 2000)).trim();
     return value || null;
   } catch {
-    // The app was uninstalled, Spotlight returned a stale hit, or the bundle
-    // has no identifier.
+    if (uncertain) {
+      try {
+        await access(appPath);
+        uncertain();
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") uncertain();
+      }
+    }
     return null;
   }
 }
@@ -533,7 +529,8 @@ function registrations() {
 
 // A mounted network drive can outlive a child process timeout. Never wait
 // for its filesystem calls or icon extraction on the main thread.
-async function bounded<T>(work: Promise<T>, ms = 2500): Promise<T | null> {
+const PROBE_MS = 2500;
+async function bounded<T>(work: Promise<T>, ms = PROBE_MS): Promise<T | null> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([work, new Promise<null>(resolve => {
@@ -556,28 +553,56 @@ async function readBundle(location: string): Promise<SavedOpenApp | null> {
   return { id: knownBundle(bundleId)?.id ?? "added:" + randomUUID(), bundleId, name: appBundleName(location), path: location };
 }
 
-async function locate(row: SavedOpenApp): Promise<SavedOpenApp | null> {
+// A single Foundation query covers even a large Applications folder while
+// Launch Services still knows the old name. Only return a verified match.
+async function renamedBundle(row: SavedOpenApp, uncertain: () => void): Promise<string | null> {
+  const parent = path.dirname(row.path);
+  const candidate = (await execFileText("/usr/bin/osascript", [
+    "-l", "JavaScript", "-e",
+    `ObjC.import("Foundation");
+     function run(argv) {
+       const names = ObjC.deepUnwrap($.NSFileManager.defaultManager.contentsOfDirectoryAtPathError(argv[0], null));
+       let incomplete = false;
+       for (const name of names) {
+         if (!name.endsWith(".app")) continue;
+         const location = argv[0] + "/" + name;
+         try {
+           const id = ObjC.unwrap($.NSBundle.bundleWithPath(location).bundleIdentifier);
+           if (id && id.toLowerCase() === argv[1].toLowerCase()) return location;
+         } catch {
+           incomplete = true;
+         }
+       }
+       if (incomplete) throw Error("Incomplete folder lookup");
+       return "";
+     }`,
+    parent, row.bundleId,
+  ], 2000)).trim();
+  if (!candidate) return null;
+  const match = path.dirname(candidate) === parent && await verifiedBundlePath(row.bundleId, [candidate]);
+  if (!match) uncertain();
+  return match || null;
+}
+
+// undefined means confirmed absent. A timeout or inconclusive lookup (null)
+// hides the app for now, but must never authorize eviction at the limit.
+function locate(row: SavedOpenApp): Promise<SavedOpenApp | null | undefined> {
   return bounded((async () => {
-    const current = await appBundleIdentifier(row.path);
-    if (current?.toLowerCase() === row.bundleId.toLowerCase()) return row;
-    let location = await appPathByBundleId(row.bundleId);
-    if (!location) {
-      // Launch Services can still name the old path immediately after a rename,
-      // especially in a folder Spotlight doesn't index. Never search recursively.
-      const parent = path.dirname(row.path);
-      const names = await readdir(parent, { withFileTypes: true });
-      const neighbors = names.filter(entry => entry.isDirectory() && entry.name.endsWith(".app"));
-      location = await verifiedBundlePath(row.bundleId, neighbors.map(entry => path.join(parent, entry.name)));
-    }
-    return location ? { ...row, path: location, name: appBundleName(location) } : null;
+    let uncertain = false;
+    const markUncertain = () => { uncertain = true; };
+    const location = await verifiedBundlePath(row.bundleId, row.foundPath ? [row.path, row.foundPath] : [row.path], markUncertain)
+      ?? await appPathByBundleId(row.bundleId, markUncertain)
+      ?? await renamedBundle(row, markUncertain);
+    if (!location) return uncertain ? null : undefined;
+    return { ...row, path: location, name: appBundleName(location) };
   })());
 }
 
-async function publicRow(row: SavedOpenApp): Promise<DetectedOpenApp> {
+async function publicRow(row: SavedOpenApp, remaining = PROBE_MS): Promise<DetectedOpenApp> {
   const spec = knownBundle(row.bundleId);
   return {
     id: row.id, name: spec?.name ?? row.name, kind: spec?.kind ?? "ide",
-    iconDataUrl: await bounded(appIconDataUrl(row.path)),
+    iconDataUrl: await bounded(appIconDataUrl(row.path), remaining),
     ...(spec ? {} : { added: true }),
   };
 }
@@ -604,7 +629,7 @@ export const chooseOpenApp: CommandHandler = async (_, event): Promise<OpenAppCh
     if (isAdded(row) && previous.length >= MAX_ADDED_APPS &&
         !previous.some(entry => entry.bundleId.toLowerCase() === row.bundleId.toLowerCase())) {
       const available = await Promise.all(previous.map(locate));
-      evictedId = previous.find((_, index) => !available[index])?.id;
+      evictedId = previous.find((_, index) => available[index] === undefined)?.id;
     }
     try {
       changeOpenApps(apps => {
@@ -670,24 +695,31 @@ export const undoRemoveOpenApp: CommandHandler = async ({ token }) => {
 export const detectOpenApps: CommandHandler = async () => {
   if (process.platform !== "darwin") return [];
   const saved = registrations();
+  const deadline = Date.now() + PROBE_MS;
   const builtIns = Promise.all(OPEN_APPS.map(async spec => {
-    const target = await probeApp(spec);
-    if (target) launchTargets.set(spec.id, target);
+    if (saved.some(row => row.id === spec.id)) return null;
+    const target = await bounded(probeApp(spec));
     if (!target && spec.kind !== "system") return null;
-    const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath)) : null;
+    const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath), deadline - Date.now()) : null;
     return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
   }));
-  const resolved = await Promise.all(saved.map(locate));
-  const moved = resolved.filter((row, index): row is SavedOpenApp => !!row && row.path !== saved[index].path);
+  const resolved = await Promise.all(saved.map(async original => {
+    const row = await locate(original);
+    return row ? { row, original, app: await publicRow(row, deadline - Date.now()) } : null;
+  }));
+  const moved = resolved.filter(hit => hit && (hit.row.name !== hit.original.name ||
+    (hit.row.path !== hit.original.path && hit.row.path !== hit.original.foundPath)));
   if (moved.length) {
     try {
       changeOpenApps(apps => {
         let changed = false;
-        for (const row of moved) {
-          const original = saved.find(entry => entry.id === row.id);
-          const index = apps.findIndex(entry => entry.id === row.id && entry.path === original?.path);
-          if (index < 0) continue;
-          apps[index] = row;
+        for (const hit of moved) {
+          if (!hit) continue;
+          const { row, original } = hit;
+          const entry = apps.find(app => app.id === row.id && app.path === original.path && app.bundleId === original.bundleId);
+          if (!entry) continue;
+          entry.name = row.name;
+          if (row.path !== original.path) entry.foundPath = row.path;
           changed = true;
         }
         return changed;
@@ -696,10 +728,8 @@ export const detectOpenApps: CommandHandler = async () => {
       // Rediscover by bundle ID next time if the last location couldn't be updated.
     }
   }
-  const [known, picks] = await Promise.all([
-    builtIns,
-    Promise.all(resolved.map(row => row && publicRow(row))),
-  ]);
+  const known = await builtIns;
+  const picks = resolved.map(hit => hit?.app ?? null);
   const entries = OPEN_APPS.map((spec, index) => picks.find(row => row?.id === spec.id) ?? known[index]);
   entries.splice(-1, 0, ...picks.filter(row => row?.added));
   return entries.filter((entry): entry is DetectedOpenApp => entry !== null);
@@ -739,9 +769,9 @@ function openViaOpen(appPath: string, itemPath: string): Promise<void> {
 /** Xcode opens a folder's .xcworkspace, .xcodeproj or Package.swift through
  *  `xed`, which `open -a` does not. The detected bundle's own xed is used so
  *  Xcode-beta opens in Xcode-beta. Rejects when xed is missing or fails. */
-function openViaXed(appPath: string, itemPath: string): Promise<void> {
+async function openViaXed(appPath: string, itemPath: string): Promise<void> {
   const xed = path.join(appPath, "Contents", "Developer", "usr", "bin", "xed");
-  if (!isFile(xed)) return Promise.reject(new Error("xed not found"));
+  if (!await bounded(isFile(xed))) return Promise.reject(new Error("xed not found"));
   return new Promise<void>((resolve, reject) => {
     execFile(
       xed,
@@ -804,12 +834,8 @@ export const openInApp: CommandHandler = async (args, event) => {
   }
 
   const selected = saved && await locate(saved);
-  let target: LaunchTarget | null = selected ? { appPath: selected.path } : null;
-  if (!target && spec) {
-    target = launchTargets.get(spec.id) ?? null;
-    const cached = target?.appPath ?? target?.binPath;
-    if (!cached || !existsSync(cached)) target = await probeApp(spec);
-  }
+  const target: LaunchTarget | null = selected ? { appPath: selected.path }
+    : !saved && spec ? await bounded(probeApp(spec)) : null;
   const item = resolveItem();
   if (!target) throw new NativeCommandError("App unavailable.", "appGone");
   if (target.appPath) {
@@ -818,7 +844,9 @@ export const openInApp: CommandHandler = async (args, event) => {
       try {
         return await openViaXed(target.appPath, launchPath);
       } catch {
-        // Older or partial Xcode installs: open the folder as before.
+        // xed can take seconds to fail. Recheck before handing the folder to open.
+        const id = await bounded(appBundleIdentifier(target.appPath));
+        if (!id || knownBundle(id) !== spec) throw new NativeCommandError("App unavailable.", "appGone");
       }
     }
     try {

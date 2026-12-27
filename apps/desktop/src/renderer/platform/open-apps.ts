@@ -29,8 +29,10 @@ const REGISTRY_REVISION = 3;
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+let revision = 0;
 
 function notify(): void {
+  revision++;
   for (const fn of listeners) {
     try {
       fn();
@@ -52,14 +54,16 @@ export function getDetectedOpenApps(): DetectedOpenApp[] | null {
 }
 
 function cacheApps(apps: DetectedOpenApp[]) {
-  setSetting(DETECTED_KEY, apps.filter(app => !app.added));
-  setSetting(ADDED_KEY, apps.filter(app => app.added));
+  const known = setSetting(DETECTED_KEY, apps.filter(app => !app.added));
+  const added = setSetting(ADDED_KEY, apps.filter(app => app.added));
+  return known && added;
 }
 
 function publishChange(apps: DetectedOpenApp[]) {
   setSetting(CHANGE_KEY, crypto.randomUUID());
-  cacheApps(apps);
+  const stored = cacheApps(apps);
   notify();
+  return stored;
 }
 
 export function forgetOpenApp(id: string) {
@@ -73,8 +77,8 @@ export async function chooseOpenApp() {
     const index = apps.findIndex(row => row.id === result.app.id);
     if (index >= 0) apps[index] = result.app;
     else apps.splice(Math.max(0, apps.length - 1), 0, result.app);
-    publishChange(apps);
-    setOpenInDefaultId(result.app.id);
+    const stored = publishChange(apps);
+    if (!stored || !setOpenInDefaultId(result.app.id)) return { ...result, unsaved: true };
   }
   return result;
 }
@@ -92,6 +96,8 @@ export async function removeOpenApp(id: string) {
   };
 }
 
+const FOCUS_INTERVAL_MS = 10 * 60_000;
+let lastProbe = -Infinity;
 let refreshInFlight: Promise<void> | null = null;
 let refreshChange = "";
 
@@ -100,6 +106,7 @@ export function refreshDetectedOpenApps(): Promise<void> {
   const change = getSetting(CHANGE_KEY, "");
   if (refreshInFlight && change === refreshChange) return refreshInFlight;
   refreshChange = change;
+  lastProbe = Date.now();
   const pending = (async () => {
     try {
       const apps = await nativeInvoke<DetectedOpenApp[]>("detect_open_apps");
@@ -133,7 +140,8 @@ function otherWindow(event: StorageEvent) {
 }
 
 function refreshOnFocus() {
-  if (document.visibilityState === "visible") void refreshDetectedOpenApps();
+  if (document.visibilityState === "visible" && Date.now() - lastProbe >= FOCUS_INTERVAL_MS)
+    void refreshDetectedOpenApps();
 }
 
 function subscribe(sync: Listener) {
@@ -182,9 +190,10 @@ export function getOpenInDefaultId(): string {
   return typeof id === "string" && id ? id : FINDER_APP_ID;
 }
 
-export function setOpenInDefaultId(id: string): void {
-  setSetting(DEFAULT_KEY, id);
+export function setOpenInDefaultId(id: string): boolean {
+  const stored = setSetting(DEFAULT_KEY, id);
   notify();
+  return stored;
 }
 
 export function useOpenInDefaultId(): string {
@@ -206,13 +215,28 @@ export function resolveOpenInDefault(
   );
 }
 
-// For IDEs and CLIs, main resolves the installed launch target from the app ID.
+async function launch(appId: string, target: Record<string, unknown>) {
+  // The same ID can have been picked again (even for another copy) while
+  // the first launch was waiting for the Mac.
+  const started = revision;
+  const change = getSetting(CHANGE_KEY, "");
+  try {
+    await nativeInvoke<void>("open_in_app", { ...target, appId });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "appGone") {
+      if (started !== revision || change !== getSetting(CHANGE_KEY, "")) return;
+      forgetOpenApp(appId);
+    }
+    throw error;
+  }
+}
+
 export async function openPathWithApp(appId: string, path: string): Promise<void> {
   if (!canOpenPathLocally(path)) return;
   if (appId === FINDER_APP_ID) return revealInFinder(path, { open: true });
   if (appId === TERMINAL_APP_ID) return openInTerminal(path);
   if (!isNativeRuntime()) return;
-  await nativeInvoke<void>("open_in_app", { appId, path });
+  await launch(appId, { path });
 }
 
 export type OpenItemTarget = {
@@ -224,5 +248,5 @@ export async function openItemWithApp(appId: string, target: OpenItemTarget): Pr
   const args = { ...target, item: true };
   if (appId === FINDER_APP_ID) return nativeInvoke<void>("reveal_in_finder", args);
   if (appId === TERMINAL_APP_ID) return nativeInvoke<void>("open_in_terminal", args);
-  return nativeInvoke<void>("open_in_app", { ...args, appId });
+  return launch(appId, args);
 }

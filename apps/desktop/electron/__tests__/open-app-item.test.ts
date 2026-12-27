@@ -10,16 +10,18 @@ import { openInApp } from "../ipc/commands/open-apps";
 import { openInTerminal, openItemDefault, resolveOpenItem, revealInFinder, setCloudItemFolderResolver } from "../ipc/commands/shell";
 
 vi.mock("electron", () => ({ shell: { showItemInFolder: vi.fn(), openPath: vi.fn(async () => "") } }));
-vi.mock("node:fs", async (original) => {
-  const fs = await original<typeof import("node:fs")>();
-  return {
-    ...fs,
-    existsSync: (p: string) =>
-      p === "/Applications/Cursor.app" || fs.existsSync(p),
-  };
-});
+vi.mock("node:fs/promises", async original => ({
+  ...await original<typeof import("node:fs/promises")>(),
+  access: async (p: string) => {
+    if (p !== "/Applications/Cursor.app") throw Error("missing");
+  },
+}));
 vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
+  execFile: vi.fn((_cmd: string, args: string[], _: unknown, done: (err: Error | null, stdout?: string) => void) => {
+    if (args.includes("CFBundleIdentifier")) done(null, "com.todesktop.230313mzl4w4u92");
+    else done(Error("unavailable"));
+  }),
   spawn: vi.fn(() => {
     const child = Object.assign(new EventEmitter(), { unref() {} });
     queueMicrotask(() => {

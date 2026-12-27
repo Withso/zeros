@@ -9,20 +9,37 @@ import { setCloudItemFolderResolver } from "../ipc/commands/shell";
 
 const mac = vi.hoisted(() => ({
   bundles: new Map<string, string>(), registered: new Map<string, string>(),
-  picker: vi.fn(), exit: 0 as number | null,
+  slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
 }));
 vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: mac.picker } }));
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, existsSync: (p: string) => mac.bundles.has(p) || fs.existsSync(p) };
+});
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, access: async (p: string) => {
+    if (p === mac.stalled) { mac.slowStarted(); return new Promise(() => {}); }
+    if (!mac.bundles.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
+  } };
+});
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   execFile: vi.fn((cmd: string, args: string[], _: unknown, done: (err: Error | null, out: string) => void) => {
     const last = args.at(-1)!;
     const path = last.replace(/\/Contents\/Info.plist$/, "");
-    if (path.startsWith("/Volumes/slow")) return;
-    const id = mac.bundles.get(path);
+    if (path.startsWith("/Volumes/slow")) { mac.slowStarted(); return; }
+    if (cmd.endsWith("osascript") && args.some(arg => arg.includes("NSBundle"))) {
+      mac.folderQueries++;
+      const parent = args.at(-2)!;
+      const match = [...mac.bundles].find(([location, id]) => location.startsWith(parent + "/") && id === last);
+      return queueMicrotask(() => done(null, match?.[0] ?? ""));
+    }
+    const id = path === mac.unreadable ? undefined : mac.bundles.get(path);
     const value = cmd.endsWith("osascript") ? mac.registered.get(last)
       : args.includes("json") && id ? JSON.stringify({ CFBundleIdentifier: id, CFBundlePackageType: id === "org.example.Library" ? "BNDL" : "APPL", CFBundleExecutable: "app" })
       : args.includes("CFBundleIdentifier") ? id : undefined;
-    queueMicrotask(() => done(value ? null : Error("missing"), value ?? ""));
+    queueMicrotask(() => done(value || cmd.endsWith("osascript") || cmd === "mdfind" ? null : Error("missing"), value ?? ""));
   }),
   spawn: vi.fn(() => {
     const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
@@ -53,6 +70,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mac.bundles.clear();
   mac.registered.clear();
+  mac.stalled = "";
+  mac.unreadable = "";
+  mac.folderQueries = 0;
   mac.exit = 0;
 });
 afterEach(() => {
@@ -114,7 +134,7 @@ it("uses the selected copy and updates its name after a move, deletion and reins
   mac.registered.set(bundle, "/Moved/New.app");
   mac.bundles.set("/Moved/New.app", bundle);
   expect(await list()).toContainEqual(expect.objectContaining({ name: "New", id: app.id }));
-  expect(saved()[0].path).toBe("/Moved/New.app");
+  expect(saved()[0]).toMatchObject({ path: copy, foundPath: "/Moved/New.app" });
 });
 it("bounds an unavailable volume and discards the oldest missing app at capacity", async () => {
   vi.useFakeTimers();
@@ -220,4 +240,102 @@ it("finds a renamed app by bundle ID before Launch Services has indexed it", asy
   expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, name: "Renamed" }));
   await launch(app.id);
   expect(spawn).toHaveBeenCalledWith("open", ["-a", after, root], expect.anything());
+});
+
+it.each([true, false])("refuses a different bundle at a known app's path (picked=%s)", async picked => {
+  const location = "/Applications/Rider.app";
+  if (picked) await pick(location, "com.jetbrains.rider");
+  else mac.bundles.set(location, "com.jetbrains.rider");
+  await list();
+  mac.bundles.set(location, "com.example.Other");
+  await expect(launch("rider")).rejects.toMatchObject({ code: "appGone" });
+  expect(spawn).not.toHaveBeenCalled();
+  expect((await list()).some(row => row.id === "rider")).toBe(false);
+});
+
+it("uses only the chosen bundle ID even when another edition is installed", async () => {
+  const { app } = await pick("/Volumes/Disk/Zed.app", "dev.zed.Zed-Preview");
+  mac.bundles.delete("/Volumes/Disk/Zed.app");
+  mac.bundles.set("/Applications/Zed.app", "dev.zed.Zed");
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "appGone" });
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it("prefers the chosen copy after its drive comes back", async () => {
+  const selected = "/Volumes/Disk/Editor.app";
+  const { app } = await pick(selected);
+  mac.bundles.delete(selected);
+  mac.bundles.set(path, bundle);
+  mac.registered.set(bundle, path);
+  await list();
+  mac.registered.clear();
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", path, root], expect.anything());
+  mac.bundles.set(selected, bundle);
+  await list();
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", selected, root], expect.anything());
+});
+
+it("finds the renamed app after eight neighbors with one folder query", async () => {
+  const old = join(root, "Old.app");
+  const { app } = await pick(old);
+  mac.bundles.delete(old);
+  for (let i = 0; i < 20; i++) {
+    const other = join(root, "A" + i + ".app");
+    mkdirSync(other);
+    mac.bundles.set(other, "org.example.other" + i);
+  }
+  const renamed = join(root, "ZedFixture.app");
+  mkdirSync(renamed);
+  mac.bundles.set(renamed, bundle);
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, name: "ZedFixture" }));
+  expect(mac.folderQueries).toBe(1);
+});
+
+it("never evicts an app just because its drive timed out", async () => {
+  vi.useFakeTimers();
+  for (let i = 0; i < 50; i++) await pick("/App" + i + ".app", "org.app." + i);
+  const data = saved();
+  data[0].path = "/Volumes/slow/Old.app";
+  writeFileSync(file(), JSON.stringify({ version: 1, apps: data }));
+  let signal!: () => void;
+  const started = new Promise<void>(resolve => { signal = resolve; });
+  mac.slowStarted.mockImplementationOnce(signal);
+  const full = pick().catch(error => error);
+  await started;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await full).toMatchObject({ code: "appLimit" });
+  expect(saved()[0].id).toBe(data[0].id);
+});
+
+it("retains a renamed app at capacity if its ID cannot be rechecked", async () => {
+  for (let i = 0; i < 50; i++) await pick("/Apps/App" + i + ".app", "org.app." + i);
+  mac.bundles.delete("/Apps/App0.app");
+  mac.unreadable = "/Apps/Renamed.app";
+  mac.bundles.set(mac.unreadable, "org.app.0");
+  await expect(pick()).rejects.toMatchObject({ code: "appLimit" });
+  expect(saved()[0].bundleId).toBe("org.app.0");
+});
+
+it("bounds a stalled built-in probe and returns the healthy rows", async () => {
+  vi.useFakeTimers();
+  mac.stalled = "/Applications/Rider.app";
+  mac.bundles.set("/Applications/PhpStorm.app", "com.jetbrains.PhpStorm");
+  const complete = vi.fn();
+  const rows = list().then(complete);
+  await vi.advanceTimersByTimeAsync(2600);
+  expect(mac.slowStarted).toHaveBeenCalled();
+  expect(complete).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: "phpstorm" })]));
+  await rows;
+});
+
+it("keeps oversized damaged data beside the next save", async () => {
+  writeFileSync(file(), "x".repeat(600_000));
+  await list();
+  expect(readdirSync(root)).toHaveLength(1);
+  expect((await pick()).unsaved).not.toBe(true);
+  const backup = readdirSync(root).find(f => f.includes(".damaged-"))!;
+  expect(readFileSync(join(root, backup))).toHaveLength(600_000);
+  expect(saved()).toHaveLength(1);
 });
