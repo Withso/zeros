@@ -2,7 +2,7 @@
   {
     "msgId": "prompt",
     "kind": "text",
-    "payload": "{\"id\":\"prompt\",\"kind\":\"text\",\"createdAt\":1798103500000,\"role\":\"user\",\"text\":\"Format the sources.\",\"turnSummary\":{\"ord\":1,\"agentId\":\"claude\",\"summary\":null,\"startedAt\":1798103500000,\"endedAt\":1798103506000,\"stopReason\":\"end_turn\",\"status\":\"completed\",\"files\":[{\"path\":\"Sources/Lead.swift\",\"oldPath\":\"Sources/Old.swift\",\"status\":\"renamed\",\"additions\":6,\"deletions\":2},{\"path\":\"Glyph.swift\",\"status\":\"modified\",\"additions\":9,\"deletions\":4},{\"path\":\"Gallery.swift\",\"status\":\"added\",\"additions\":14,\"deletions\":0},{\"path\":\"Test.swift\",\"status\":\"deleted\",\"additions\":0,\"deletions\":3}]}}",
+    "payload": "{\"id\":\"prompt\",\"kind\":\"text\",\"createdAt\":1798103500000,\"role\":\"user\",\"text\":\"Format the sources.\",\"turnSummary\":{\"ord\":1,\"agentId\":\"claude\",\"summary\":null,\"startedAt\":1798103500000,\"endedAt\":1798103506000,\"stopReason\":\"end_turn\",\"status\":\"completed\",\"files\":[{\"path\":\"Sources/Lead.swift\",\"oldPath\":\"Sources/Old.swift\",\"status\":\"renamed\",\"additions\":6,\"deletions\":2},{\"path\":\"Left/Sources/Glyph.swift\",\"status\":\"modified\",\"additions\":9,\"deletions\":4},{\"path\":\"Right/Sources/Glyph.swift\",\"status\":\"added\",\"additions\":14,\"deletions\":0},{\"path\":\"Test.swift\",\"status\":\"deleted\",\"additions\":0,\"deletions\":3}]}}",
     "createdAt": 1798103500000
   },
   {

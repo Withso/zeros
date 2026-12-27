@@ -60,12 +60,27 @@ final class SessionFlowTests: SessionAsksCase {
             let files = app.buttons.matching(identifier: "turn-change")
             XCTAssertEqual(files.count, 3)
             XCTAssertEqual(files.element(boundBy: 0).label, "Lead.swift, renamed, was Old.swift, 6 lines added, 2 removed")
+            XCTAssertTrue(files.element(boundBy: 1).label.hasPrefix("Left/Sources/Glyph.swift,"))
+            XCTAssertTrue(files.element(boundBy: 2).label.hasPrefix("Right/Sources/Glyph.swift,"))
             if visit == 1 {
                 choose("Empty session", app)
                 XCTAssertTrue(more.waitForNonExistence(timeout: 5))
                 choose("Planning session", app)
             }
         }
+    }
+
+    @MainActor func testRecordedChangesLoadTheOpeningOfALongTurn() throws {
+        let app = try open("Long session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
+        XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["turn-changes-more"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testRecordedChangesStayOutOfAViewOnlyChat() throws {
+        let app = try open("Planning session", in: Self.readOnly, "-fixture-recorded-files")
+        XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
     }
 
     // MARK: Sending
