@@ -82,6 +82,34 @@ final class SessionFlowTests: SessionAsksCase {
         shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
     }
 
+    @MainActor func testMissingModelKeepsTheMessageUntilAPick() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-retired-model")
+        say("Format the notebook", app)
+        let choose = app.buttons["choose-agent"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Format the notebook").exists)
+        press(choose)
+        XCTAssertTrue(app.buttons["Sonnet 5.5"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Codex"].exists)
+        press(app.buttons["Sonnet 5.5"])
+        goes(app, "queue-card")
+        XCTAssertTrue(message(app, "Format the notebook").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testMissingAgentTakesTheMessageToANewChat() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-missing-agent")
+        say("Check the examples", app)
+        press(app.buttons["choose-agent"])
+        press(app.buttons["Codex"])
+        press(app.buttons["GPT-5.5"])
+        XCTAssertTrue(message(app, "Check the examples").waitForExistence(timeout: 10))
+        XCTAssertFalse((title(app).value as? String ?? "").contains("Planning session"))
+        choose("Planning session", app)
+        XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Check the examples").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
         let app = try open("Planning session")

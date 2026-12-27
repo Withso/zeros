@@ -36,14 +36,19 @@ struct AgentOptionsTests {
         #expect(options == SendOptions(agent: .claude, model: "sonnet", effort: "high", permissionMode: .bypass))
     }
 
-    @Test func yourPickWinsAndAModelItNoLongerOffersFallsBack() throws {
+    @Test func yourPickSurvivesAnUnreadListAndAMissingModel() throws {
         let store = store(try chat(#","agentId":"claude","model":"sonnet""#))
         store.picked = AgentChoice(agent: "claude", model: "opus", effort: "low", permissionMode: "plan")
         #expect(store.sendOptions(.options(try Self.options())) ==
                 SendOptions(agent: .claude, model: "opus", effort: "low", permissionMode: .plan))
         store.picked = AgentChoice(agent: "claude", model: "retired", effort: "low", permissionMode: "plan")
-        #expect(store.sendOptions(.options(try Self.options())) ==
-                SendOptions(agent: .claude, model: "opus", effort: "medium", permissionMode: .plan))
+        let wanted = SendOptions(agent: .claude, model: "retired", effort: "low", permissionMode: .plan)
+        #expect(store.sendOptions(.options(try Self.options())) == wanted)
+        #expect(store.sendOptions(nil) == wanted)
+        #expect(store.sendOptions(.notServed) == wanted)
+        let fresh = self.store(nil)
+        fresh.picked = AgentChoice(agent: "codex", model: "gpt", permissionMode: "plan")
+        #expect(fresh.sendOptions(.options(try Self.options())) == SendOptions(agent: .codex, model: "gpt", permissionMode: .plan))
     }
 
     @Test func aChatNeverSwitchesAgentBecauseTheServerRefusesIt() throws {
@@ -56,8 +61,8 @@ struct AgentOptionsTests {
         #expect(store.sendOptions(.options(both)) == SendOptions(agent: .codex, model: "gpt", permissionMode: .bypass))
         store.picked = AgentChoice(agent: "claude", model: "opus", permissionMode: "plan")
         #expect(store.sendOptions(.options(both)) == SendOptions(agent: .codex, model: "gpt", permissionMode: .plan))
-        // Once the workspace stops offering the chat's agent, the chat can't send rather than switch.
-        #expect(store.sendOptions(.options(try Self.options())) == nil)
+        store.picked = nil
+        #expect(store.sendOptions(.options(try Self.options()))?.agent == .codex)
         // A chat with no agent yet may take any offered one.
         let fresh = self.store(try chat(""))
         fresh.picked = AgentChoice(agent: "codex", model: "gpt", permissionMode: "bypass")

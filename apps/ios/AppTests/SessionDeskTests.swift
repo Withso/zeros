@@ -1322,6 +1322,35 @@ import ZerosCore
         #expect(await server.log == ["post one", "post one"])
     }
 
+    @Test(.timeLimit(.minutes(1))) func aMissingModelWaitsForOneChoiceBeforeTheFirstPost() async throws {
+        let screen = try await screen()
+        let file = PromptAttachment(id: UUID().uuidString.lowercased(), name: "rows.txt", content: .text("Keep me"))
+        screen.sender.live = .working
+        let content = SendContent(text: "Check these", attachments: [file])
+        let id = try await screen.sender.send(content, options: SendOptions(agent: .claude, model: "retired", permissionMode: .plan))
+        await screen.sender.posting?.value
+        screen.sender.live = nil
+        await screen.sender.drain()
+        try await sessionWait { screen.desk.queue?.action != nil || screen.sender.queue.delivered != nil }
+        #expect(await server.log.isEmpty)
+        let action = try #require(screen.desk.queue?.action)
+        #expect(screen.desk.messages.first?.attachments == ["rows.txt"])
+        for _ in 0..<2 {
+            screen.desk.pick("sonnet", of: "claude")
+            screen.desk.act(action)
+        }
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await screen.sender.drain()
+        #expect(await server.log.count == 1)
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.userMessageId == id)
+        #expect(sent.agentId == .claude && sent.model == "sonnet")
+        let recovered = PromptAttachment.recover(sent)
+        #expect(recovered.text == content.text)
+        #expect(recovered.attachments.map(\.name) == [file.name])
+        #expect(recovered.attachments.map(\.content) == [file.content])
+    }
+
     @Test(.timeLimit(.minutes(1))) func anotherAgentTakesTheMessageOnceYouChoseIt() async throws {
         let screen = try await screen(agent: "")
         await server.refuseNext(503, "agent_credentials_unavailable")

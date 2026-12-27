@@ -298,6 +298,7 @@ actor FixtureTransport: ShellTransport {
            let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
+            if let choice = Self.missingChoice, !chats.isEmpty { chats[0].merge(choice) { _, new in new } }
         }
         if workspace.workspaceID == Self.writableID, ProcessInfo.processInfo.arguments.contains("-fixture-retry") {
             chats = ["retry", "model"].map { id in
