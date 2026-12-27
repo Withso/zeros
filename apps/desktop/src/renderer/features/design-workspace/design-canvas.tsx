@@ -302,7 +302,7 @@ import {
 import { designRuntimeFrameState, useDesignRuntimeStore, waitForDesignRuntimeFrame } from "./state/design-runtime-store";
 import { cancelDesignFrameIntentDwell, clearDesignFrameIntent, noteDesignFrameIntent, noteDesignPointerMoved, primeDesignFrameIntent,
   useDesignFrameIntent } from "./state/design-frame-intent";
-import { readOpenedDesignFrame, useDesignFramesToRead } from "./state/design-frame-roots";
+import { readOpenedDesignFrame, useDesignFramesToRead, whileDesignFrameOpen } from "./state/design-frame-roots";
 import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
@@ -8423,7 +8423,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         ((clientX - frameBounds.left) * frame.width) / frameBounds.width;
       const y =
         ((clientY - frameBounds.top) * frame.height) / frameBounds.height;
-      void inspectDesignNodeAtLocation({ workspaceId, frame, x, y })
+      void whileDesignFrameOpen(workspaceId, frame.file, () => hitStackGenerationRef.current === generation, () => inspectDesignNodeAtLocation({ workspaceId, frame, x, y })
         .then(async (details) => {
           if (hitStackGenerationRef.current !== generation) return;
           const pointedPart = newDesignTab && details ? await inspectDesignPartAtLocation({ workspaceId, frame, host: details.oid, x, y }).catch(() => null) : null;
@@ -8470,7 +8470,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             anchor,
             layers,
           });
-        })
+        }))
         .catch(() => {
           // A source reload can invalidate a speculative context hit.
         });
