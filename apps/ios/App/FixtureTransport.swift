@@ -91,6 +91,7 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if ProcessInfo.processInfo.arguments.contains("-fixture-review-retry") { revisited["github"] = nil }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"

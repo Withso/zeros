@@ -9,12 +9,11 @@ struct SessionReviewComments: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        if let current = model.work.reviews.page(pull), held != nil || !current.rows.isEmpty {
-            let page = held ?? current
+        if let page = held ?? model.work.reviews.page(pull), !page.rows.isEmpty {
             Section {
                 ForEach(page.rows) { row in
                     NavigationLink {
-                        SessionReviewThread(model: model, row: row, pull: pull)
+                        SessionReviewThread(model: model, row: row)
                             .navigationTitle(Text(verbatim: row.title))
                             .onAppear { held = page }
                             .onDisappear { held = nil }
@@ -44,12 +43,9 @@ struct SessionReviewComments: View {
 
     @ViewBuilder private func actions(_ row: ReviewRow) -> some View {
         if model.canWrite {
-            Button {
-                guard model.work.reviews.page(pull) != nil else { return }
-                model.addReview(row)
-            } label: { Label("Add to chat", image: "lucide-message-square") }
+            Button { model.addReview(row) } label: { Label("Add to chat", image: "lucide-message-square") }
         }
-        Button { SessionClipboard.copy(ReviewComment.visibleBody(row.comment.first.body)) } label: { Label("Copy", image: "lucide-copy") }
+        Button { SessionClipboard.copy(row.comment.first.body) } label: { Label("Copy", image: "lucide-copy") }
         if let url = row.reference.url.flatMap(PullRequestWork.web) ?? pull.url {
             Divider()
             Button { openURL(url) } label: { Label("Open on GitHub", image: "lucide-arrow-up-right") }
@@ -106,7 +102,6 @@ private struct SessionReviewName: View {
 private struct SessionReviewThread: View {
     let model: SessionModel
     let row: ReviewRow
-    var pull: PullRequestWork?
 
     var body: some View {
         ScrollView {
@@ -119,7 +114,7 @@ private struct SessionReviewThread: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationSubtitle(row.comment.line.map { Text("line \($0)") } ?? Text(verbatim: ""))
         .safeAreaInset(edge: .bottom) {
-            if model.canWrite, pull.map({ model.work.reviews.page($0) != nil }) ?? true {
+            if model.canWrite {
                 SessionCardButton(title: Text("Add to chat"), bright: true) { model.addReview(row) }
                     .padding(.horizontal, SessionMetrics.margin).padding(.vertical, 12)
             }
@@ -152,21 +147,22 @@ extension SessionModel {
         composer.addReview(row.comment, reference: row.reference, label: row.label, detail: row.place)
     }
 
-    func openReview(_ item: ComposerItem) {
-        guard let reference = item.review else { return }
+    func openReview(_ reference: ReviewComment.Reference) {
         Task {
-            let staged = await composer.files.review(item.id, in: key)
-            guard composer.items.contains(where: { $0.id == item.id }), sheet == nil else { return }
-            if let staged, staged.reference == reference {
-                let row = ReviewRow(comment: staged.comment, reference: reference)
-                present("review-comment") {
-                    SessionSheet(title: row.title, detents: [.large]) { SessionReviewThread(model: self, row: row) }
+            if let pull = work.pulls.first(where: { ($0.repository ?? row?.repository) == reference.repository }) {
+                if pull.number == nil { await pull.read() }
+                if pull.number == reference.number, work.reviews.page(pull) == nil {
+                    await work.reviews.read(pull, transport: store.transport)
                 }
-            } else if composer.url(of: item) != nil {
-                field.viewing = item.id
-            } else if let url = reference.url.flatMap(PullRequestWork.web) {
-                await UIApplication.shared.open(url)
+                if let page = work.reviews.page(pull), page.number == reference.number, page.repository == reference.repository,
+                   let found = page.rows.first(where: { $0.id == reference.id }) {
+                    present("review-comment") {
+                        SessionSheet(title: found.title, detents: [.large]) { SessionReviewThread(model: self, row: found) }
+                    }
+                    return
+                }
             }
+            if let url = reference.url.flatMap(PullRequestWork.web) { await UIApplication.shared.open(url) }
         }
     }
 }

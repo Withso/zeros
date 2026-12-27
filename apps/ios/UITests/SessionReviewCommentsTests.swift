@@ -17,13 +17,17 @@ final class SessionReviewCommentsTests: SessionAsksCase {
             press(app.buttons["Try again"].firstMatch)
         }
         XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
+        expand(app)
+        return app
+    }
+
+    @MainActor private func expand(_ app: XCUIApplication) {
         // Drag by the title all the way up. A short swipe can leave the last comment below the half sheet.
         let corner = app.coordinate(withNormalizedOffset: .zero), middle = app.frame.width / 2
         let close = app.buttons["Close"].firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         corner.withOffset(CGVector(dx: middle, dy: close.frame.midY))
             .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: middle, dy: 40)))
-        return app
     }
 
     @MainActor func testAddThreadFromMenuAndPageThenOpenTheTileAndSend() {
@@ -84,6 +88,8 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Pull request"].firstMatch)
+        XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
+        expand(app)
         press(first)
         XCTAssertTrue(words(app, "Changed on GitHub").waitForExistence(timeout: 5))
         press(app.navigationBars["ActivityLead.swift"].buttons.element(boundBy: 0))
