@@ -73,7 +73,18 @@ internal class OpenComment(
     val page: PullRequestPageState,
     val comment: PullComment,
     val finger: Offset?,
-)
+    val attached: String?,
+) {
+    val changed =
+        attached?.let {
+            it !=
+                comment
+                    .tile()
+                    .source
+                    ?.document
+                    ?.commentVersion()
+        } == true
+}
 
 internal class CommentReading {
     var active: OpenComment? by mutableStateOf(null)
@@ -88,6 +99,7 @@ internal class CommentReading {
                     it.number,
                     it.id,
                     it.url,
+                    active?.attached,
                 )
             }
 
@@ -95,8 +107,9 @@ internal class CommentReading {
         page: PullRequestPageState,
         comment: PullComment,
         finger: Offset? = null,
+        attached: String? = null,
     ) {
-        active = OpenComment(page, comment, finger)
+        active = OpenComment(page, comment, finger, attached)
     }
 
     fun close() {
@@ -257,6 +270,7 @@ internal fun CommentOver(
             rows.open(item)
         }, icon = R.drawable.ic_workspace_browser)
     }
+    val changed = active?.changed == true
     val showing = active?.takeIf { it.finger == null }?.comment
     var wide by remember(showing) { mutableStateOf<Block?>(null) }
     val actions =
@@ -281,7 +295,7 @@ internal fun CommentOver(
             rows.add?.let { add ->
                 { comment ->
                     ZerosButton(
-                        stringResource(R.string.workspace_pull_add),
+                        stringResource(if (changed) R.string.workspace_pull_update else R.string.workspace_pull_add),
                         { add(comment) },
                         Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp),
                         height = 40.dp,
@@ -289,6 +303,16 @@ internal fun CommentOver(
                 }
             },
     ) { comment ->
+        if (changed) {
+            item {
+                Text(
+                    stringResource(R.string.workspace_pull_edited),
+                    Modifier.padding(bottom = 12.dp),
+                    color = ZerosColors.fg2,
+                    style = ZerosType.note,
+                )
+            }
+        }
         item { Message(comment.first, actions) }
         items(comment.replies) { Message(it, actions) }
     }

@@ -26,7 +26,11 @@ import java.util.UUID
 internal class SampleGithub(
     private val cloud: SampleCloud,
 ) {
-    private val pulls = mutableMapOf<SampleWorkspace, SamplePull>()
+    private val pulls = mutableMapOf<Pair<SampleWorkspace, String>, SamplePull>()
+
+    private fun SampleWorkspace.key(repository: String? = null) = this to (repository ?: this.repository).lowercase()
+
+    private fun JsonObject.repository(workspace: SampleWorkspace) = text("repository") ?: workspace.repository
 
     /** Each time the person connects GitHub again, it is another connection. */
     private var connection = 1
@@ -50,8 +54,15 @@ internal class SampleGithub(
     private val answers: Map<String, (SampleWorkspace, JsonObject) -> JsonElement> =
         mapOf(
             "gh.repoAccess" to { _, _ -> access() },
-            "gh.prList" to { workspace, request -> list(workspace, request.parameters.text("state")) },
-            "gh.prSync" to { workspace, _ -> pulls[workspace]?.document() ?: JsonNull },
+            "gh.prList" to
+                {
+                    workspace,
+                    request,
+                    ->
+                    list(workspace, request.repository(workspace), request.parameters.text("state"))
+                },
+            "gh.prSync" to
+                { workspace, request -> pulls[workspace.key(request.repository(workspace))]?.document() ?: JsonNull },
             "gh.prGet" to { workspace, request -> pull(workspace, request).wholeDocument() },
             "gh.prChecks" to { workspace, request -> pull(workspace, request).checks(hidden) },
             "gh.prInlineReview" to { workspace, request -> pull(workspace, request).inlineReview() },
@@ -67,15 +78,27 @@ internal class SampleGithub(
     }
 
     /** The pull request of [workspace], which has to have one. */
-    fun of(workspace: SampleWorkspace): SamplePull = pulls.getValue(workspace)
+    fun of(workspace: SampleWorkspace): SamplePull = pulls.getValue(workspace.key())
 
     /** The branch of [workspace] has [pull] from now on, and the workspace knows it. */
     fun open(
         workspace: SampleWorkspace,
         pull: SamplePull,
     ) {
-        pulls[workspace] = pull
-        workspace.fields["github"] = pull.known()
+        pulls[workspace.key(pull.repository)] = pull
+        if (workspace.repository.equals(pull.repository, true)) workspace.fields["github"] = pull.known()
+        val all = pulls.filterKeys { it.first == workspace }.values
+        if (all.size > 1) {
+            workspace.fields["repositories"] =
+                buildJsonArray {
+                    for (one in all) {
+                        addJsonObject {
+                            put("repository", one.repository)
+                            put("github", one.known())
+                        }
+                    }
+                }
+        }
     }
 
     private val SampleRequest.features get() = headers["X-Zeros-Client-Features"].orEmpty()
@@ -86,6 +109,7 @@ internal class SampleGithub(
         workspace: SampleWorkspace,
         sent: SampleRequest,
     ): JsonObject {
+        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
         val request = sent.body
         val name = request.text("op")
         if (name == "gh.prInlineReview") validateInline(request, workspace)
@@ -93,14 +117,20 @@ internal class SampleGithub(
         if (answer == null || request.parameters.keys != PARAMETERS[name].orEmpty()) {
             throw SampleRefusal(UNPROCESSABLE, "invalid_input", "No answer to $name with ${request.parameters.keys}")
         }
-        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
-        if (name == "gh.prInlineReview" && "repository" in request &&
-            !workspace.repository.equals(request.text("repository"), ignoreCase = true)
+        val repository = request.repository(workspace)
+        if (!workspace.repository.equals(repository, true) && workspace.key(repository) !in pulls &&
+            workspace.repositories.keys.none { it.equals(repository, true) }
         ) {
             throw SampleRefusal(404, "not_found")
         }
         if (!isConnected) throw SampleRefusal(CONFLICT, "github_connection_required")
-        if (name == "gh.prInlineReview" && "expected" in request && request["expected"] != authority(workspace)) {
+        val branch = workspace.document().text("branch")
+        if (branch.isNullOrEmpty()) {
+            throw SampleRefusal(CONFLICT, "github_checkout_unavailable")
+        }
+        if (name == "gh.prInlineReview" && "expected" in request &&
+            request["expected"] != authority(workspace, request.repository(workspace))
+        ) {
             throw SampleRefusal(CONFLICT, "github_authorization_changed")
         }
         // An app that doesn't know that some are missing would take the rest for all of them.
@@ -108,9 +138,9 @@ internal class SampleGithub(
             throw SampleRefusal(FORBIDDEN, "github_cloud_access_denied")
         }
         val result = answer(workspace, request)
-        if (name in REMEMBERED) remember(workspace)
+        if (name in REMEMBERED && repository.equals(workspace.repository, true)) remember(workspace)
         return buildJsonObject {
-            put("authority", authority(workspace))
+            put("authority", authority(workspace, request.repository(workspace)))
             put("result", result)
         }
     }
@@ -129,7 +159,11 @@ internal class SampleGithub(
             invalid()
         }
         val expected = request["expected"] ?: return
-        if (expected !is JsonObject || expected.keys != authority(workspace).keys) invalid()
+        if (expected !is JsonObject ||
+            expected.keys != authority(workspace, request.repository(workspace)).keys
+        ) {
+            invalid()
+        }
         for ((key, value) in expected) {
             if (value !is JsonPrimitive || !value.isString) invalid()
             val text = value.content
@@ -158,21 +192,23 @@ internal class SampleGithub(
 
     /** Everyone hears when the workspace knows something new of its pull request. */
     private fun remember(workspace: SampleWorkspace) {
-        val known = pulls[workspace]?.known() ?: return
+        val known = pulls[workspace.key()]?.known() ?: return
         if (workspace.fields["github"] == known) return
         workspace.fields["github"] = known
         cloud.change(workspace)
     }
 
-    private fun authority(workspace: SampleWorkspace) =
-        buildJsonObject {
-            put("connectionGeneration", "$connection")
-            put("repositoryId", "42")
-            put("repository", workspace.repository)
-            put("branch", workspace.branch)
-            put("baseBranch", "main")
-            put("contextRevision", "1")
-        }
+    private fun authority(
+        workspace: SampleWorkspace,
+        repository: String,
+    ) = buildJsonObject {
+        put("connectionGeneration", "$connection")
+        put("repositoryId", "42")
+        put("repository", repository)
+        put("branch", workspace.branch)
+        put("baseBranch", "main")
+        put("contextRevision", "1")
+    }
 
     private fun access() =
         buildJsonObject {
@@ -191,14 +227,18 @@ internal class SampleGithub(
         workspace: SampleWorkspace,
         request: JsonObject,
     ): SamplePull =
-        pulls[workspace]?.takeIf { "${it.number}" == request.parameters.text("prNumber") }
+        pulls[workspace.key(request.repository(workspace))]?.takeIf {
+            "${it.number}" ==
+                request.parameters.text("prNumber")
+        }
             ?: throw SampleRefusal(CONFLICT, "github_pr_identity_changed")
 
     private fun list(
         workspace: SampleWorkspace,
+        repository: String,
         state: String?,
     ) = JsonArray(
-        listOfNotNull(pulls[workspace])
+        listOfNotNull(pulls[workspace.key(repository)])
             .filter { state == "all" || (state == "open") == (it.mergedAt == null) }
             .map { it.document() },
     )
@@ -210,7 +250,11 @@ internal class SampleGithub(
     ): JsonElement {
         val pull = pull(workspace, request)
         val asked = request.parameters
-        if (request["expected"] != authority(workspace)) throw SampleRefusal(CONFLICT, "github_authorization_changed")
+        if (request["expected"] !=
+            authority(workspace, request.repository(workspace))
+        ) {
+            throw SampleRefusal(CONFLICT, "github_authorization_changed")
+        }
         if (asked.text("headSha") != pull.head || asked.text("baseSha") != pull.base) {
             throw SampleRefusal(CONFLICT, "github_pr_changed")
         }
@@ -252,6 +296,7 @@ internal class SamplePull(
     private val changedFiles: Int = 1,
     private val additions: Int = 1,
     private val deletions: Int = 0,
+    val repository: String = workspace.repository,
 ) {
     private class Check(
         val name: String,
@@ -272,12 +317,14 @@ internal class SamplePull(
         val kind: String,
     )
 
-    private val address = "https://github.com/${workspace.repository}"
+    private val address = "https://github.com/$repository"
     private val createdAt = Instant.now()
     private val checks = mutableListOf<Check>()
     private val asked = mutableSetOf<String>()
     private val reviews = mutableListOf<Review>()
     val threads = mutableListOf<JsonObject>()
+    var viewer: String? = null
+    val annotations = mutableListOf<JsonObject>()
     private var threadCount = 0
     private var latest = createdAt
 
@@ -361,7 +408,12 @@ internal class SamplePull(
     fun thread(
         path: String,
         line: Int?,
-        vararg messages: Pair<String, String>,
+        vararg messages: Pair<String?, String>,
+        bots: Set<String> = emptySet(),
+        side: String = "RIGHT",
+        startLine: Int? = null,
+        originalLine: Int? = line,
+        originalStartLine: Int? = startLine,
         resolved: Boolean = false,
         outdated: Boolean = false,
     ) {
@@ -382,9 +434,9 @@ internal class SamplePull(
                         put("id", "comment-$id")
                         put("databaseId", id)
                         putJsonObject("author") {
-                            put("login", author)
+                            put("login", author ?: "Deleted account")
                             put("avatarUrl", JsonNull)
-                            put("kind", if (author.endsWith("[bot]")) "bot" else "human")
+                            put("kind", if (author in bots || author?.endsWith("[bot]") == true) "bot" else "human")
                         }
                         put("body", text.take(60_000))
                         put("url", "$url#discussion_r$id")
@@ -401,11 +453,11 @@ internal class SamplePull(
             buildJsonObject {
                 put("id", "thread-$first")
                 put("path", path)
-                put("side", "RIGHT")
-                put("startLine", JsonNull)
+                put("side", side)
+                put("startLine", startLine)
                 put("line", line)
-                put("originalStartLine", JsonNull)
-                put("originalLine", line)
+                put("originalStartLine", originalStartLine)
+                put("originalLine", originalLine)
                 put("isResolved", resolved)
                 put("isOutdated", outdated)
                 put("canResolve", !resolved)
@@ -422,15 +474,29 @@ internal class SamplePull(
                 bytes += it.toString().encodeToByteArray().size
                 bytes <= 1536 * 1024
             }
+        var annotationBytes = 0
+        val included =
+            annotations.take(1000).takeWhile {
+                annotationBytes += it.toString().encodeToByteArray().size
+                annotationBytes <= 512 * 1024
+            }
         return buildJsonObject {
             put("headSha", head)
             put("baseSha", base)
             put("threads", JsonArray(shown))
             put("threadsTruncated", shown.size < threads.size)
-            putJsonArray("annotations") { }
-            put("annotationsTruncated", false)
+            put("annotations", JsonArray(included))
+            put("annotationsTruncated", included.size < annotations.size)
             put("annotationError", JsonNull)
-            put("viewer", JsonNull)
+            val login = viewer
+            if (login == null) {
+                put("viewer", JsonNull)
+            } else {
+                putJsonObject("viewer") {
+                    put("login", login)
+                    put("avatarUrl", JsonNull)
+                }
+            }
         }
     }
 
@@ -499,7 +565,7 @@ internal class SamplePull(
             put("headBranch", workspace.branch)
             put("headSha", head)
             put("baseSha", base)
-            put("headRepository", workspace.repository)
+            put("headRepository", repository)
             put("mergeableState", "unknown")
             put("isMergeable", JsonNull)
             put("createdAt", createdAt.toEpochMilli())

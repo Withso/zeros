@@ -132,8 +132,13 @@ private fun WorkspaceDesk.FollowChanges(
 
 @Composable
 private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
-    val current by around.pullRequest.collectAsState()
-    val page = current ?: return
+    val pages by around.pullRequests.collectAsState()
+    val repository = visit.repository
+    val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
+    if (page == null) {
+        LaunchedEffect(Unit) { closePage() }
+        return
+    }
     val state by page.state.collectAsState()
     val changes by around.changes.state.collectAsState()
     val conflicts =
@@ -346,11 +351,8 @@ private fun WorkspaceDesk.Messages(
     )
 }
 
-/** The page here is only about the main repository. The others open on GitHub. */
 private fun WorkspaceDesk.openPullRequest(repository: DetailsRepository) {
-    val url = repository.pullRequest?.url
-    val isMain = repository.repository.equals(workspace?.repository, ignoreCase = true)
-    if (isMain || url == null) openPullRequest() else browse(url)
+    openPullRequestFor(repository.repository)
 }
 
 @Composable

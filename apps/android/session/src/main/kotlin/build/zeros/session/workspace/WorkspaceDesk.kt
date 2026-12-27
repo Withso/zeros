@@ -236,19 +236,23 @@ public class WorkspaceDesk internal constructor(
         around?.let { WorkspaceAsleepPage(it.sleep) }
     }
 
-    public fun openPullRequest() {
+    public fun openPullRequest(): Unit = openPullRequestFor(null)
+
+    internal fun openPullRequestFor(repository: String?) {
         visit.begin(sessions.current?.id)
+        visit.repository = repository
         open(DeskPage.PullRequest)
     }
 
     internal fun openComment(tile: TileContent.Comment) {
         val source = tile.source
-        if (source == null || around?.pullRequest?.value == null) {
+        if (source == null || around?.pullRequests?.value?.get(source.repository.lowercase()) == null) {
             tile.url?.takeIf { it.startsWith("https://") }?.let(::browse)
             return
         }
-        openPullRequest()
-        visit.target = CommentLink(source.repository, source.number, tile.id, tile.url)
+        openPullRequestFor(source.repository)
+        visit.target =
+            CommentLink(source.repository, source.number, tile.id, tile.url, source.document.commentVersion())
     }
 
     /** All changes of the branch, or first the ones of one [turn]. */

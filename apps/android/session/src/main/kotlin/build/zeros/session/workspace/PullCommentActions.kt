@@ -39,11 +39,20 @@ import build.zeros.session.R
 import kotlinx.coroutines.delay
 import build.zeros.composer.R as ComposerR
 
+// Save a version in the visit without putting the whole attached thread into Android saved state.
+internal fun String.commentVersion(): String =
+    java.util.Base64.getEncoder().encodeToString(
+        java.security.MessageDigest
+            .getInstance("SHA-256")
+            .digest(encodeToByteArray()),
+    )
+
 internal class CommentLink(
     val repository: String,
     val number: Int,
     val id: String,
     val url: String?,
+    val attached: String? = null,
 )
 
 /** The destination belongs to the visit, even if the chat behind it changes. */
@@ -56,6 +65,7 @@ internal class PullVisit {
     val reading = CommentReading()
     var notice by mutableStateOf<Notice?>(null)
     var target by mutableStateOf<CommentLink?>(null)
+    var repository: String? by mutableStateOf(null)
     var chatId: String? = null
     var chosenWorkspace: String? = null
 
@@ -78,6 +88,8 @@ internal class PullVisit {
                 save = { visit: PullVisit ->
                     val link = visit.target ?: visit.reading.link
                     mapOf(
+                        "page" to visit.repository,
+                        "attached" to link?.attached,
                         "chat" to visit.chatId,
                         "workspace" to visit.chosenWorkspace,
                         "repository" to link?.repository,
@@ -88,11 +100,18 @@ internal class PullVisit {
                 },
                 restore = { saved ->
                     PullVisit().apply {
+                        repository = saved["page"] as String?
                         chatId = saved["chat"] as String?
                         chosenWorkspace = saved["workspace"] as String?
                         target =
                             (saved["repository"] as String?)?.let {
-                                CommentLink(it, saved["number"] as Int, saved["id"] as String, saved["url"] as String?)
+                                CommentLink(
+                                    it,
+                                    saved["number"] as Int,
+                                    saved["id"] as String,
+                                    saved["url"] as String?,
+                                    saved["attached"] as String?,
+                                )
                             }
                     }
                 },
@@ -163,7 +182,7 @@ public class PullCommentActions internal constructor(
         val row = pull?.comments?.items?.find { same && it.id == link.id }
         if (row != null) {
             desk.visit.target = null
-            reading.show(state, row)
+            reading.show(state, row, attached = link.attached)
             return
         }
         // A missing endpoint or a failed read says nothing about whether the comment still exists.
@@ -172,6 +191,7 @@ public class PullCommentActions internal constructor(
             if (same && link.id.startsWith("github:") && pull.comments?.inlineKnown != true) return
             if (same && !link.id.startsWith("github:") && pull.reviews == null) return
         }
+        if (same && link.id.startsWith("github:") && pull.comments?.threadsTruncated == true) return
         desk.visit.target = null
         link.url?.takeIf { it.startsWith("https://") }?.let {
             desk.closePage()

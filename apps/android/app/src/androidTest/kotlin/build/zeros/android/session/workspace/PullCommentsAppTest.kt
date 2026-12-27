@@ -1,7 +1,7 @@
 package build.zeros.android.session.workspace
 
 import android.content.ClipboardManager
-import android.os.SystemClock
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.UriHandler
@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -30,12 +31,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SamplePull
 import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.SampleRequest
 import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
+import build.zeros.android.session.composer.OtherApp
+import build.zeros.core.HttpRequest
+import build.zeros.core.WireJson
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -142,8 +154,8 @@ class PullCommentsAppTest {
         compose.onNode(hasSetTextAction()).performTextInput("can you fix this one?")
         app.keyboard = 281.dp
         save("composer-023-comment")
-        // Android may still be dismissing the previous keyboard just after focus.
-        SystemClock.sleep(1_000)
+        app.closeKeyboard()
+        app.waitUntil { compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().isEmpty() }
         app.keyboard = 0.dp
         tile.performClick()
         waitFor(LAST)
@@ -386,5 +398,301 @@ class PullCommentsAppTest {
         tap(location)
         waitFor("Add to chat")
         compose.onNodeWithText(location).assertIsDisplayed()
+    }
+
+    private fun sendOne(): String {
+        compose.onNode(hasSetTextAction()).performTextInput("fix")
+        compose.onNodeWithContentDescription("Send").performClick()
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        return sentDocument()
+    }
+
+    private fun sentDocument(): String {
+        val parts =
+            app.cloud.prompts.sent
+                .single()
+                .body
+                .getValue("prompt")
+                .jsonArray
+        val resource = parts.mapNotNull { it.jsonObject["resource"] }.single().jsonObject
+        return Base64.getDecoder().decode(resource.text("blob")).decodeToString()
+    }
+
+    private fun addFromHold() {
+        compose.onNodeWithText(PLACE).performTouchInput { longClick() }
+        tap("Add to chat")
+        waitFor("Added to chat")
+        compose.pressBack()
+    }
+
+    private val tile get() = compose.onNode(hasContentDescription(PLACE, substring = true))
+
+    @Test
+    fun reviewUndoAfterReadding() {
+        comments()
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        compose.onNodeWithContentDescription("Remove Maya: use the shared timing").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        tap("Workspace details")
+        tap("#412 · Open")
+        waitFor(PLACE)
+        addFromHold()
+        compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput("fix")
+        compose.onNodeWithContentDescription("Send").performClick()
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        assertEquals(
+            1,
+            app.cloud.prompts.sent.single().body.getValue("prompt").jsonArray.count {
+                "resource" in
+                    it.jsonObject
+            },
+        )
+    }
+
+    @Test
+    fun reviewLongThreadSend() {
+        pull.review("Maya", "changes_requested")
+        pull.becomeReady()
+        val body = "123456789 ".repeat(6000)
+        pull.thread("ActivityLead.swift", 42, "Maya" to body, "First" to body, "Second" to body, "Last" to body)
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        compose.onNode(hasSetTextAction()).performTextInput("fix")
+        compose.onNodeWithContentDescription("Send").performClick()
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty() ||
+                compose
+                    .onNodeWithText(
+                        "Too large to send",
+                    ).isDisplayed()
+        }
+        assertEquals(1, app.cloud.prompts.sent.size)
+        val document = sentDocument()
+        assertTrue(body.trim() in document)
+        assertTrue("1 earlier reply omitted" in document)
+        assertTrue("**First**" !in document && "**Second**" in document && "**Last**" in document)
+        assertTrue(
+            app.cloud.prompts.sent
+                .single()
+                .body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+    }
+
+    private fun openEditedComment() {
+        comments()
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        val row = pull.threads.first()
+        val messages = row.getValue("comments").jsonArray
+        val edited = JsonObject(messages.first().jsonObject + ("body" to JsonPrimitive("the newer words")))
+        pull.threads[0] = JsonObject(row + ("comments" to JsonArray(listOf(edited) + messages.drop(1))))
+        tile.performClick()
+        waitFor("the newer words")
+        compose.onNodeWithText("Update in chat").assertIsDisplayed()
+    }
+
+    @Test
+    fun reviewExplicitUpdate() {
+        openEditedComment()
+        tap("Update in chat")
+        waitFor("Added to chat")
+        compose.pressBack()
+        assertTrue("the newer words" in sendOne())
+    }
+
+    @Test
+    fun reviewEditedAfterAttach() {
+        openEditedComment()
+        compose.pressBack()
+        waitFor("Comments")
+        compose.pressBack()
+        assertTrue(sendOne().contains(FIRST))
+    }
+
+    @Test
+    fun reviewHtmlAndCode() {
+        pull.review("Maya", "changes_requested")
+        pull.becomeReady()
+        pull.thread(
+            "ActivityLead.swift",
+            42,
+            null to
+                "<details><summary>Fix this</summary>See below</details>\n\n```suggestion\n<!-- keep -->\n<img src=\"example.png\">\n```",
+        )
+        open()
+        tap(PLACE)
+        waitFor("Add to chat")
+        compose.waitForIdle()
+        app.waitUntil { compose.onNodeWithText("<!-- keep -->", substring = true).isDisplayed() }
+        compose.onNodeWithText("<img src=\"example.png\">", substring = true).assertIsDisplayed()
+        tap("Add to chat")
+        waitFor("Added to chat")
+        compose.pressBack()
+        assertTrue("<!-- keep -->\n<img src=\"example.png\">" in sendOne())
+    }
+
+    @Test
+    fun reviewFileInFlight() {
+        comments()
+        app.start()
+        waitFor(workspace.name)
+        val other = OtherApp(compose.activity.cacheDir.resolve("file-test"))
+        val src = other.offer("Sample text".encodeToByteArray(), "test.txt", "text/plain")
+        val write = app.cloud.operations.getValue("attachment.write")
+        app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
+        val intent =
+            Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_STREAM, src.uri)
+                .putExtra(Intent.EXTRA_TEXT, "read this")
+        compose.runOnUiThread { app.share.take(intent) }
+        tap("Working rows")
+        waitFor("zeros · Working rows")
+        app.waitUntil { compose.onNodeWithContentDescription("Send").isDisplayed() }
+        app.closeKeyboard()
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitForIdle()
+        assertTrue(
+            app.cloud.prompts.sent
+                .isEmpty(),
+        )
+        compose.onNodeWithContentDescription("More").performClick()
+        tap("Workspace details")
+        tap("#412 · Open")
+        waitFor(PLACE)
+        compose.onNodeWithText(PLACE).performTouchInput { longClick() }
+        tap("Add to chat")
+        waitFor("Added to chat")
+        app.cloud.operations["attachment.write"] = write
+        compose.mainClock.advanceTimeBy(15000)
+        compose.waitForIdle()
+        app.waitUntil {
+            app.cloud.prompts.sent
+                .isNotEmpty()
+        }
+        val payload =
+            app.cloud.prompts.sent
+                .single()
+                .body
+                .getValue("prompt")
+                .jsonArray
+        assertTrue(payload.none { "resource" in it.jsonObject })
+        compose.pressBack()
+        app.waitUntil { tile.isDisplayed() }
+    }
+
+    @Test
+    fun reviewSecondRepository() {
+        comments()
+        val other = SamplePull(599, workspace, "Docs", repository = "other/docs")
+        other.thread(
+            "ActivityLead.swift",
+            42,
+            "Reviewer" to "docs only",
+            null to "docs reply",
+            bots = setOf("Reviewer"),
+            side = "LEFT",
+            startLine = 40,
+        )
+        other.viewer = "reviewer"
+        other.annotations +=
+            buildJsonObject {
+                put("id", "1:0")
+                put("path", "ActivityLead.swift")
+                put("startLine", 40)
+                put("endLine", 42)
+                put("level", "notice")
+                put("title", "Hint")
+                put("message", "From a check")
+                put("source", "Checks")
+                put("url", JsonNull)
+                put("commitSha", other.head)
+            }
+        app.cloud.github.open(workspace, other)
+        app.start(browser = browser)
+        tap(workspace.name)
+        waitFor("zeros · Working rows")
+        compose.onNodeWithContentDescription("More").performClick()
+        tap("Workspace details")
+        tap("#599 · Open")
+        waitFor("docs only")
+        compose.onNodeWithText("From a check").assertDoesNotExist()
+        assertTrue(links.isEmpty())
+        tap(PLACE)
+        waitFor("docs reply")
+        waitFor("Deleted account")
+        tap("Add to chat")
+        waitFor("Added to chat")
+        compose.pressBack()
+        app.waitUntil { tile.isDisplayed() }
+        tile.performClick()
+        waitFor("docs reply")
+        assertTrue(links.isEmpty())
+        compose.pressBack()
+        waitFor("Comments")
+        compose.pressBack()
+        val document = sendOne()
+        assertTrue(document.startsWith("# GitHub PR other/docs#599 thread comment by Reviewer (bot)"))
+        assertTrue("ActivityLead.swift:40–42` (removed side)" in document)
+        assertTrue("**Deleted account**:" in document)
+    }
+
+    @Test
+    fun reviewCanonical() {
+        comments()
+        val get = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request ->
+            val result = get(request)
+            WireJson.parseToJsonElement(result.toString().replace("withso/zeros", "WithSo/Zeros")).jsonObject
+        }
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        assertTrue(sendOne().contains("WithSo/Zeros#412"))
+    }
+
+    private fun refusal(viewer: Boolean): String? {
+        val target = if (viewer) app.cloud.viewOnly else workspace
+        val params = if (viewer) "{}" else """{"prNumber":412}"""
+        val body = """{"op":"gh.prInlineReview","params":$params}"""
+        val request =
+            SampleRequest(
+                HttpRequest(
+                    "POST",
+                    "https://example.org/v1/cloud-v2/workspaces/${target.id}/github",
+                    body = body.encodeToByteArray(),
+                ),
+            )
+        return try {
+            runBlocking { app.cloud.routes.getValue(GITHUB)(request) }
+            null
+        } catch (refused: SampleRefusal) {
+            refused.code
+        }
+    }
+
+    @Test fun reviewViewerRefusal() {
+        assertEquals("workspace_read_only", refusal(true))
+    }
+
+    @Test fun reviewMissingCheckout() {
+        workspace.fields["branch"] = JsonNull
+        assertEquals("github_checkout_unavailable", refusal(false))
     }
 }
