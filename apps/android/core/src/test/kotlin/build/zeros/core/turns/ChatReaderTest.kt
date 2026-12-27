@@ -52,6 +52,7 @@ class ChatReaderTest {
             end
             > Stop
             [Ran 1] 1 failed
+            -- stopped Unknown
             """.trimIndent(),
             page.items.joinToString("\n") { it.sketch() },
         )

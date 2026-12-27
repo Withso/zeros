@@ -24,6 +24,7 @@ import {
 } from "../features/agent/sessions-context";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { loadProjects, upsertProject } from "../state/projects-store";
+import { loadShortcuts } from "../state/shortcuts";
 import { runSessionId } from "../platform/workspace-run-identity";
 import {
   selectWorkbench,
@@ -561,10 +562,17 @@ Object.assign(window, {
     },
     renameTerminal: (id: string, title: string) =>
       useTerminalStore.getState().renameSession(id, title),
-    shortcutListeners: () => nativeListeners.get("run-shortcut")?.size ?? 0,
+    /** ⌘R as the Mac app passes it on; false when nothing took it. */
     runShortcut: () => {
-      for (const callback of nativeListeners.get("run-shortcut") ?? [])
-        callback(undefined);
+      let taken = true;
+      const left = () => {
+        taken = false;
+      };
+      window.addEventListener("keydown", left);
+      for (const callback of nativeListeners.get("shortcut-pressed") ?? [])
+        callback({ key: "r", code: "KeyR", control: false, alt: false, shift: false, meta: true });
+      window.removeEventListener("keydown", left);
+      return taken;
     },
     runIdFor: (actionId: string) =>
       runSessionId(workbenchScopeKey(useWorkspaceStore.getState()), actionId),
@@ -723,6 +731,7 @@ function Harness() {
     </div>
   );
 }
+void loadShortcuts();
 createRoot(document.getElementById("root")!).render(
   <BridgeProvider>
     <ActionsCtx.Provider value={{} as SessionsCtx}>

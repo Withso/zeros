@@ -74,7 +74,7 @@ import {
   type PaletteWorkspaceFilter,
   type PaletteWorkspaceMeta,
 } from "./command-palette-model";
-import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
+import { isShortcut } from "../state/shortcuts";
 
 const ICONS: Record<PaletteIcon, LucideIcon | typeof CustomizeIcon | null> = {
   workspace: Folder,
@@ -281,8 +281,8 @@ export function CommandPalette({
           }
           // App shortcuts stand down inside dialogs, so ⌘N and ⇧⌘N would be
           // swallowed here. Run the palette's own Create action instead.
-          const kind = resolveNavigationShortcut(event.nativeEvent)?.kind;
-          if (kind !== "create-workspace" && kind !== "create-workspace-from-source") return;
+          const kind = (["create-workspace", "create-workspace-from-source"] as const).find((id) => isShortcut(event.nativeEvent, id));
+          if (!kind) return;
           const create = entries.find(
             (entry) => entry.target.type === "action" && entry.target.action === kind,
           );

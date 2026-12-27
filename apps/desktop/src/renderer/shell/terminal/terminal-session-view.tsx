@@ -36,7 +36,6 @@ import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { trackTerminalOutput } from "./terminal-chat-output";
-import { addTerminalSelectionToChat } from "./terminal-chat-attach";
 import { TerminalAddToChat } from "./terminal-add-to-chat";
 import { useTerminalFind } from "./terminal-find";
 import { WheelLineAccumulator } from "./wheel-scroll";
@@ -69,11 +68,11 @@ import {
 } from "./terminal-resize-scheduler";
 import { isContinuousLayoutResizeActive } from "./continuous-layout-resize";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
-import { matchesClearTerminalHotkey } from "./terminal-hotkeys";
 import {
   getTerminalScrollbackBytes,
   subscribeTerminalScrollbackBytes,
 } from "../../features/settings/terminal-scrollback";
+import { useShortcut } from "../../state/shortcuts";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
@@ -288,6 +287,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     const term = xtermRef.current;
     if (term) clearTerminal(term, () => localOutputRef.current?.clear());
   };
+  // Before the shell.
+  useShortcut("clear-terminal", () => {
+    // At once, because an older cloud or remote machine doesn't answer with the clear.
+    if (createOutputRef.current) createOutputRef.current.push({ data: "", clear: true });
+    else clearView();
+    void ptyClear({ sessionId }).catch(() => {});
+  }, {
+    enabled: clearable,
+    capture: true,
+    once: true,
+    when: ({ target }) => target instanceof Node && !!hostRef.current?.contains(target),
+  });
 
   // Mount xterm once and defer the PTY spawn until the host reports a real size
   // (see the header).
@@ -387,14 +398,6 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // keyup. Letting keyup through means xterm still gets it (we
       // return true), which is fine — it's a no-op for these chords.
       if (evt.type !== "keydown") return true;
-      if (clearable && matchesClearTerminalHotkey(evt)) {
-        evt.preventDefault();
-        // At once, because an older cloud or remote machine doesn't answer with the clear.
-        if (createOutputRef.current) createOutputRef.current.push({ data: "", clear: true });
-        else clearView();
-        void ptyClear({ sessionId }).catch(() => {});
-        return false;
-      }
       const mod = evt.metaKey || evt.ctrlKey;
       const shiftEnter = keyboard.shiftEnterSequence();
       if (
@@ -420,12 +423,6 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         // paste handler, which adds bracketed-paste markers, so calling it pasted a
         // second copy. Returning false only stops xterm from also sending Ctrl+V (0x16)
         // to the PTY; it does not preventDefault, so exactly one paste happens.
-        return false;
-      }
-      // With a selection, ⌘L adds it to the chat; without one it reaches the
-      // shell (Ctrl+L clears the screen).
-      if (key === "l" && !evt.shiftKey && chatOutput && term.hasSelection()) {
-        addTerminalSelectionToChat(sessionId, term);
         return false;
       }
       // ⌃⌘C is the workspace's Copy link.
@@ -1191,7 +1188,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
       <div ref={hostRef} data-clearable-terminal={clearable ? "" : undefined} className="size-full overflow-hidden" />
       {find.bar}
-      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible && !find.open} />
+      <TerminalAddToChat term={chatTerm} sessionId={sessionId} active={visible} finding={find.open} />
       {visible && linkDestination && (
         <div
           role="status"

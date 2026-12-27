@@ -1,5 +1,4 @@
 import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { matchesShortcutLetter } from "@/renderer/shared/lib/shortcut-letter";
 
 /** A folded step in a transcript: a work group, plus the Thinking rows it holds. */
 export interface StepDisclosure {
@@ -47,14 +46,6 @@ export function useStepDisclosure(entry: StepDisclosure | null): void {
       setOpen: (open) => latest.current?.setOpen(open),
     });
   }, [steps, present]);
-}
-
-/** ⌃O: Control alone, so ⌘O (open in default app) keeps its meaning. */
-export function isToggleStepsShortcut(
-  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing">,
-): boolean {
-  return event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing &&
-    matchesShortcutLetter(event, "o");
 }
 
 // The palette acts on the one chat whose transcript is active and visible.

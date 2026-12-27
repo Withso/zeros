@@ -26,6 +26,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { leavesBoldKeyToTheApp, refusesBoldText } from "@/renderer/shared/lib/plain-text-editor-keys";
 import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
+import { isShortcut } from "@/renderer/state/shortcuts";
 
 import {
   ANNOTATE_NOTE_TEXT_MAX,
@@ -195,7 +196,7 @@ export interface AnnotateNoteEditorProps {
   litItemId: string | null;
   autoFocus?: boolean;
   onChange: (segments: AnnotateSegment[]) => void;
-  /** ⌘↵/⌘L, and ↵ unless "Send messages with" is ⌘↵. */
+  /** ⌘↵ or the keys that add to the chat (⌘L), and ↵ unless "Send messages with" is ⌘↵. */
   onSubmit: () => void;
   onEscape: () => void;
   /** ↑/↓ with no words yet move the pick, like on the page. */
@@ -285,8 +286,8 @@ export const AnnotateNoteEditor = React.forwardRef<
           (event.metaKey || event.ctrlKey) &&
           !event.shiftKey &&
           !event.altKey &&
-          (event.key === "Enter" || event.key === "l" || event.key === "L");
-        if (submitChord || (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && enterSends(event))) {
+          event.key === "Enter";
+        if (submitChord || isShortcut(event, "add-selection-to-chat") || (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && enterSends(event))) {
           event.preventDefault();
           current.onSubmit();
           return true;

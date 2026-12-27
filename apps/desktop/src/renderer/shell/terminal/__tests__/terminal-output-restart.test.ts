@@ -48,10 +48,16 @@ vi.mock("@xterm/xterm", async () => {
       }
       keepsKey(options: KeyboardEventInit) {
         const event = new KeyboardEvent("keydown", { cancelable: true, ...options });
-        return { forwarded: this.keyHandler?.(event) !== false, event };
+        let forwarded = false;
+        const shell = () => { forwarded = this.keyHandler?.(event) !== false; };
+        this.host.addEventListener("keydown", shell);
+        this.host.dispatchEvent(event);
+        this.host.removeEventListener("keydown", shell);
+        return { forwarded, event };
       }
       refresh() {}
       focus() {}
+      hasSelection() { return false; }
       onKey(listener: () => void) {
         this.keys.add(listener);
         return { dispose: () => this.keys.delete(listener) };

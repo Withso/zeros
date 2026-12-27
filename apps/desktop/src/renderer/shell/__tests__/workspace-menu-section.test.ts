@@ -27,6 +27,7 @@ import { WorkspaceSectionMenu } from "../../shared/ui/workspace-section-menu";
 import { localMainWorkspaceId } from "../../state/local-main-workspace";
 import { pinnedWorkspaceIds, resetPinnedWorkspacesForTests, setLocalWorkspacePinned } from "../../state/pinned-workspaces";
 import { addToSection, placeNewWorkspace, saveNewSection, setShownSections, startNewSection, useNewSectionDraft, useSectionAnnouncement } from "../../state/sidebar-section-actions";
+import { resetSectionLayoutForTests, sectionLayout, setSectionLayout } from "../../state/sidebar-section-layout";
 import { createOwnSection, ownSections, resetOwnSectionsForTests, SECTION_LIMIT } from "../../state/sidebar-sections";
 
 const atlanta = { id: "ws_atlanta", path: "/fixture/.zeros/atlanta", repoRoot: "/fixture", repoSlug: "fixture", status: "in-progress",
@@ -51,6 +52,7 @@ beforeEach(() => {
   });
   resetPinnedWorkspacesForTests();
   resetOwnSectionsForTests();
+  resetSectionLayoutForTests();
   show("local");
 });
 
@@ -73,6 +75,15 @@ describe("Move to section", () => {
     expect(menu()).toEqual(["This week", "Waiting ✓", "New section…", "Remove from Waiting"]);
     choose("Remove from Waiting");
     expect(placed()).toEqual({ "This week": [], Waiting: [] });
+  });
+
+  it("lists the sections as the sidebar shows them, hidden ones too", () => {
+    const [week, waiting] = ["This week", "Waiting"].map(name => {
+      createOwnSection("local", name);
+      return ownSections("local").at(-1)!.id;
+    });
+    setSectionLayout("local", { order: [waiting!, "pinned", week!], hidden: [waiting!] });
+    expect(menu()).toEqual(["Waiting", "This week", "New section…"]);
   });
 
   it("unpins a pinned workspace that is moved, and shows no section for one that is only remembered", async () => {
@@ -164,6 +175,19 @@ describe("Add workspaces and Create", () => {
     expect(mocks.toast).toHaveBeenLastCalledWith("3 workspaces moved to This week", { description: "The sidebar's filters hide 2 of them." });
     addToSection("local", [atlanta], section("This week"), 1);
     expect(mocks.toast).toHaveBeenLastCalledWith("atlanta moved to This week", { description: "The sidebar's filters hide it." });
+  });
+
+  it("brings sections back when they are off, and names one that is hidden", () => {
+    createOwnSection("local", "This week");
+    const { id } = section("This week");
+    setSectionLayout("local", { off: true });
+    addToSection("local", [boston, seville], section("This week"));
+    expect(sectionLayout("local").off).toBe(false);
+    setSectionLayout("local", { off: true, hidden: [id] });
+    placeNewWorkspace({ owner: "local", sectionId: id }, "ws_new");
+    expect(sectionLayout("local").off).toBe(false);
+    addToSection("local", [lisbon, atlanta], section("This week"), 1);
+    expect(mocks.toast).toHaveBeenLastCalledWith("2 workspaces moved to This week", { description: "This week is hidden" });
   });
 
   it("moves nothing when it can't be saved, or the section is gone", () => {

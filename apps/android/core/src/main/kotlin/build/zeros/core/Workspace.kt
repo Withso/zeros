@@ -3,6 +3,9 @@ package build.zeros.core
 import build.zeros.core.trouble.LostWork
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.OffsetDateTime
 
 @Serializable
 public enum class WorkspaceState {
@@ -86,10 +89,17 @@ public data class Workspace(
     val chatEdits: Int? = null,
     /** It failed, and starting it can still bring it back. */
     val recoverable: Boolean? = null,
+    /** Where its first repository lies on its machine. */
+    val checkoutPath: String? = null,
+    /** Only this person sees it, though it belongs to an organization. Null where it isn't private. */
+    val privateOwnerUserId: String? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?
         get() = placement.known?.let { WorkspaceAddress(it, organizationId, id) }
+
+    /** Null where the server's words can't be read. */
+    public val madeAt: Instant? get() = instantOf(createdAt)
 
     /** The name a person gave it, or else its first one. */
     public val displayName: String get() = title ?: name
@@ -139,10 +149,19 @@ public data class WorkspacePullRequest(
     val baseBranch: String? = null,
 )
 
+/** Where the first repository lies in a workspace with several. The agent starts one folder above it there. */
+public val Workspace.sharedCheckoutPath: String?
+    get() = repositories.orEmpty().takeIf { it.size > 1 }?.firstNotNullOfOrNull { it.checkoutPath }
+
 @Serializable
 public data class WorkspaceRepository(
     val repository: String,
     val github: WorkspacePullRequest?,
+    /** Where it lies on the workspace's machine. */
+    val checkoutPath: String? = null,
+    /** The one that is checked out, and the one it goes back into. */
+    val branch: String? = null,
+    val baseBranch: String? = null,
 )
 
 @Serializable
@@ -166,3 +185,10 @@ public data class WorkspaceCapabilities(
 public data class WorkspaceResponse(
     val workspace: Workspace,
 )
+
+internal fun instantOf(text: String?): Instant? =
+    try {
+        text?.let { OffsetDateTime.parse(it).toInstant() }
+    } catch (_: DateTimeException) {
+        null
+    }

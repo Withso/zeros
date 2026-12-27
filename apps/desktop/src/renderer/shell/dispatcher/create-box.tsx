@@ -5,6 +5,7 @@ import type { ComposerEditorApi } from "../../features/agent/composer-editor";
 import { ComposerResizeEdge } from "../../features/agent/composer-resize-edge";
 import { COMPOSER_FILE_ACCEPT, COMPOSER_SURFACE_CLS, COMPOSER_SURFACE_RADIUS, ComposerDropVeil } from "../../features/agent/composer-shell";
 import { useAttachFilesShortcut } from "../../features/agent/use-attach-files-shortcut";
+import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { Button } from "../../shared/ui";
 import { cn } from "../../shared/ui/cn";
@@ -53,6 +54,7 @@ export interface CreateBoxProps {
  * Create does.
  */
 export function CreateBox({ composer, active, writable, focusOnReady = false, onFocused, attach, above, pills, instead, create, children }: CreateBoxProps) {
+  const attachKeys = useShortcutText("attach-files"), attachAriaKeys = useShortcutAriaKeys("attach-files");
   const { editor, focus, insertFiles, editorContent, suggestionPopup, imagePreviewOverlay, dragActive, dragHandlers } = composer;
   const sendKey = useSendKey(), cardRef = useRef<HTMLDivElement | null>(null), fileInputRef = useRef<HTMLInputElement | null>(null);
   const openFilePicker = useCallback(() => fileInputRef.current?.click(), []);
@@ -134,12 +136,12 @@ export function CreateBox({ composer, active, writable, focusOnReady = false, on
                     {attach.menu}
                     <DropdownMenuItem
                       data-initial-focus=""
-                      aria-keyshortcuts="Meta+U"
+                      aria-keyshortcuts={attachAriaKeys}
                       onSelect={() => window.setTimeout(openFilePicker, 0)}
                     >
                       <Paperclip size={14} />
                       Add attachment
-                      <DropdownMenuShortcut aria-hidden="true">⌘U</DropdownMenuShortcut>
+                      {attachKeys && <DropdownMenuShortcut aria-hidden="true">{attachKeys}</DropdownMenuShortcut>}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>

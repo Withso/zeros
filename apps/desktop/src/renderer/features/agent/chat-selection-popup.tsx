@@ -13,6 +13,7 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from "@/renderer/shared/ui/primitives/popover";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { useShortcut, useShortcutAriaKeys, useShortcutText } from "@/renderer/state/shortcuts";
 import type { AttachmentValidation } from "./agent-attachments";
 import { CHAT_SCROLL_NAVIGATION_EVENT } from "./chat-scroll-navigation";
 import { enterSends, useSendKey } from "../settings/send-key";
@@ -59,9 +60,6 @@ export function stageChatText(stage: StageText, kind: "selection" | "reply", tex
 
 const OFF_SCREEN = new DOMRect(-10_000, -10_000, 0, 0);
 const HIGHLIGHT = "zeros-chat-reply";
-
-const isAddToChatKey = (event: KeyboardEvent) =>
-  (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "l";
 
 const isEditableTarget = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])");
@@ -433,18 +431,13 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
 
   // ⌘L adds the selection. Capture, so an editor's own Mod-L never runs, and
   // only while the popup shows: a field elsewhere keeps its own selection.
-  useEffect(() => {
-    if (!active || !root || !shown || reply) return;
-    const keydown = (event: KeyboardEvent) => {
-      if (!isAddToChatKey(event) || isEditableTarget(event.target) || anchorRect() === OFF_SCREEN) return;
-      event.preventDefault();
-      event.stopPropagation();
-      addSelection();
-    };
-    const doc = root.ownerDocument;
-    doc.addEventListener("keydown", keydown, true);
-    return () => doc.removeEventListener("keydown", keydown, true);
-  }, [active, root, shown, reply, addSelection, anchorRect]);
+  const addKeys = useShortcutText("add-selection-to-chat");
+  const addAriaKeys = useShortcutAriaKeys("add-selection-to-chat");
+  useShortcut("add-selection-to-chat", () => addSelection(), {
+    enabled: active && !!root && !!shown && !reply,
+    capture: true,
+    when: (event) => !isEditableTarget(event.target) && anchorRect() !== OFF_SCREEN,
+  });
 
   const fieldKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.nativeEvent.isComposing || !enterSends(event)) return;
@@ -541,13 +534,13 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
             <Button
               variant="ghost"
               size="inline"
-              aria-keyshortcuts="Meta+L Control+L"
+              aria-keyshortcuts={addAriaKeys}
               onPointerDown={(event) => event.preventDefault()}
               onClick={addSelection}
             >
               <MessageSquarePlus />
               Add to chat
-              <ButtonShortcut keys="⌘L" />
+              {addKeys && <ButtonShortcut keys={addKeys} />}
             </Button>
             <Button
               variant="ghost"

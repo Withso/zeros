@@ -19,7 +19,7 @@
 //   deep-link          string
 //   local-navigation   string (validated Local chat/workspace, cloud workspace or Create link; navigation only)
 //   app-zoom-changed   number (window zoom factor from View or Settings)
-//   shortcut-pressed   { key, code, control, alt, shift, meta } (keys the window never sees, for a shortcut row that waits)
+//   shortcut-pressed   { key, code, control, alt, shift, meta } (a press the window never sees: ⌘R, and any reload key while a shortcut row waits)
 //   engine-restarted   { port: number }
 //   engine-crash       { ... } (watchdog could not respawn)
 //   data-problem       DataProblem | null (shared/data-problem.ts: this Mac's data can't be opened, or can again)

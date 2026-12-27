@@ -52,6 +52,15 @@ internal class Page(
             return if (tasks.running.isEmpty()) Now.WaitingForHelpers(background.tasks.size) else Now.WaitingForTasks
         }
 
+    /** What the line of the agent says instead of what it does. */
+    val interruption: Working?
+        get() =
+            when {
+                state.isStopping -> Working(WORKING, Now.Stopping, since = null)
+                state.reconnectingSince != null -> Working(WORKING, Now.Reconnecting, state.reconnectingSince)
+                else -> null
+            }
+
     fun steps(
         row: Row,
         isRunning: Boolean,

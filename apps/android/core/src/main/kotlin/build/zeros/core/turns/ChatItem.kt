@@ -1,6 +1,8 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.Answered
 import build.zeros.core.markdown.Block
+import build.zeros.core.trouble.Stopped
 
 /** One thing that a chat shows, in the order in which it stands there. */
 public sealed interface ChatItem {
@@ -14,10 +16,15 @@ public data class Asked(
     val text: String,
     val at: Long,
     val attachments: List<Attachment> = emptyList(),
-    /** Somebody else than the person who reads. */
+    /** Somebody else than the person who reads, or another chat whose agent wrote it. */
     val author: Author? = null,
     /** The agent doesn't have it yet. */
     val isOnItsWay: Boolean = false,
+    /**
+     * If the person can say it in another way, and the chat goes on from there. False for what Zeros or the agent of
+     * another chat wrote, and for what joined a turn that was running.
+     */
+    val canChange: Boolean = true,
 ) : ChatItem
 
 public data class Author(
@@ -104,6 +111,9 @@ public data class Turning(
         public data class Merged(
             val number: Int,
         ) : Change
+
+        /** Work that the agent had handed to another chat is over, and this chat goes on by itself. */
+        public data object ChatFinished : Change
     }
 
     public enum class Mode { FullAccess, Plan }
@@ -136,6 +146,12 @@ public sealed interface Now {
     ) : Now
 
     public data object WaitingForTasks : Now
+
+    /** The person tapped Stop, and the agent hasn't stopped yet. */
+    public data object Stopping : Now
+
+    /** The agent lost its connection to the model and tries again by itself. */
+    public data object Reconnecting : Now
 }
 
 /** Something that this version of the app can't show. */
@@ -171,3 +187,15 @@ public data class Details(
     val cost: Double?,
     val isCostEstimated: Boolean = false,
 )
+
+/** Questions of the agent with the answers to them, or a plan that the person approved or rejected. */
+public data class Decided(
+    override val id: String,
+    val answered: Answered,
+) : ChatItem
+
+/** Below the last thing that a turn did before somebody stopped it. */
+public data class StoppedTurn(
+    override val id: String,
+    val stopped: Stopped,
+) : ChatItem

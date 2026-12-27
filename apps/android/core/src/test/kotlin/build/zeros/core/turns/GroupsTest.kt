@@ -112,7 +112,7 @@ class GroupsTest {
             }
         assertEquals("[Explored 1, Ran 2…]", story.page().group("read-a.kt")?.sketch())
         story.turn("ask-go", "cancelled")
-        assertEquals("[Explored 1, Ran 2]", story.sketch().last())
+        assertEquals("[Explored 1, Ran 2]", story.sketch()[1])
     }
 
     @Test

@@ -146,6 +146,13 @@ public data class Plan(
     /** A plain no. Saying what to change is always possible. */
     val canReject: Boolean,
 ) : Ask {
+    /** The message that holds it. Null for a plan of Claude, which is no message. */
+    public val messageId: String? get() = id.removePrefix(MESSAGE).takeIf { source == Source.Codex }
+
+    internal companion object {
+        const val MESSAGE = "plan:"
+    }
+
     public enum class Source {
         /** Claude waits for the answer. */
         Live,

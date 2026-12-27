@@ -88,6 +88,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { useInstantViewSwitch } from "@/renderer/shared/ui/use-instant-view-switch";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { FileNoPreviewActions } from "./file-no-preview-actions";
+import { useShortcutText } from "@/renderer/state/shortcuts";
 import { useWorkspaceDispatch } from "@/renderer/state/workspace-store";
 import {
   useOpenFileInWorkbench,
@@ -107,7 +108,7 @@ import {
   setFileViewed,
   useViewedVersion,
 } from "./use-viewed-files";
-import { useViewedHotkey, VIEWED_SHORTCUT } from "./use-viewed-hotkey";
+import { useViewedHotkey } from "./use-viewed-hotkey";
 import { DiscardDialog, discardPath } from "./discard-file";
 import { resolveMissingFileDisposition } from "./file-lifecycle";
 import { changeAdvanceIntent } from "./changes-open-intent";
@@ -129,7 +130,7 @@ import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { FileMediaPreview } from "./file-media-preview";
 import { MarkdownPreview } from "./markdown-preview";
 import { HtmlPreview } from "./html-preview";
-import { PREVIEW_SHORTCUT, usePreviewHotkey } from "./use-preview-hotkey";
+import { usePreviewHotkey } from "./use-preview-hotkey";
 import { fileMediaType } from "@zeros/protocol/file-media";
 const FilePdfPreview = React.lazy(() => import("./file-pdf-preview").then(module => ({ default: module.FilePdfPreview })));
 const FileWordPreview = React.lazy(() => import("./file-word-preview").then(module => ({ default: module.FileWordPreview })));
@@ -710,6 +711,7 @@ export function FileViewer({
   }, [workspaceId, path, advance, onOpenPath]);
   const viewedShown = !!hasDiff && (diffShown || !!editorDiffView);
   useViewedHotkey(active && viewedShown, toggleViewed);
+  const viewedKeys = useShortcutText("toggle-file-viewed");
   const onDiscardConfirm = useCallback(() => {
     // A retained Changes viewer can switch paths while a dialog is open. The
     // dialog is rendered only for its captured path, and a late confirm can
@@ -809,6 +811,7 @@ export function FileViewer({
     [onViewerModeChange, mode],
   );
   usePreviewHotkey(active && showToggle && modeOptions.includes("preview"), togglePreview);
+  const previewKeys = useShortcutText("toggle-file-preview");
   const headerIconSize = denseHeader ? "dense" : "standard";
 
   // Changes hosts this row above its retained viewer deck and stable sidebar.
@@ -855,7 +858,7 @@ export function FileViewer({
         {viewedShown && (
           <Tooltip
             label={viewed ? "Mark unviewed" : "Mark viewed"}
-            shortcut={VIEWED_SHORTCUT}
+            shortcut={viewedKeys}
           >
             <span className="flex shrink-0">
               <Checkbox
@@ -909,7 +912,7 @@ export function FileViewer({
         {previewToggle && (
           <Tooltip
             label={mode === "preview" ? "Show code" : "Show preview"}
-            shortcut={PREVIEW_SHORTCUT}
+            shortcut={previewKeys}
           >
             <IconButton
               size={headerIconSize}

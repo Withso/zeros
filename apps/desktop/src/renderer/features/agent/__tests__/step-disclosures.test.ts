@@ -8,7 +8,6 @@ import type { RendererContext } from "../renderers/types";
 import { TurnDisclosureProvider } from "../turn-disclosures";
 import {
   createStepDisclosures,
-  isToggleStepsShortcut,
   setActiveChatSteps,
   StepDisclosuresContext,
   toggleActiveChatSteps,
@@ -121,14 +120,5 @@ describe("open or fold every step", () => {
     expect(groups()).toEqual(["true"]);
     release();
     expect(toggleActiveChatSteps()).toBe(false);
-  });
-
-  it("binds Control-O alone", () => {
-    const key = { key: "o", code: "KeyO", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, isComposing: false };
-    expect(isToggleStepsShortcut(key)).toBe(true);
-    expect(isToggleStepsShortcut({ ...key, metaKey: true })).toBe(false);
-    expect(isToggleStepsShortcut({ ...key, ctrlKey: false, metaKey: true })).toBe(false);
-    expect(isToggleStepsShortcut({ ...key, shiftKey: true })).toBe(false);
-    expect(isToggleStepsShortcut({ ...key, key: "p", code: "KeyP" })).toBe(false);
   });
 });

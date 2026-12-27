@@ -365,7 +365,8 @@ class IntakeFilesTest {
             val found = intake.look(listOf(other.offer(picture(), "shot.png", "image/png"))).single()
             val bringing = async(Dispatchers.IO) { intake.bring(found) }
             // Its folder is there, and it is whole before the old ones are deleted.
-            while (!folder.resolve(found.tile.id).exists()) delay(5)
+            while (bringing.isActive && !folder.resolve(found.tile.id).exists()) delay(5)
+            assertTrue("the other app gives it", bringing.isActive)
             bring = {
                 other.gate.countDown()
                 runBlocking { bringing.await() }
