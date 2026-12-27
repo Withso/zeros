@@ -29,7 +29,22 @@ internal class LiveRows(
     private val scope: CoroutineScope,
     private val askAgain: () -> Unit,
 ) {
-    private val transcript = LiveTranscript(askAgain)
+    private var retry: Channel<Unit>? = null
+    private var disputed: Long? = null
+    private var checkWindow = false
+    private val transcript =
+        LiveTranscript(askAgain) {
+            if (!checkWindow) {
+                val wishes = retry
+                if (wishes != null) {
+                    checkWindow = true
+                    wishes.trySend(Unit)
+                } else if (disputed != history.value.transcript?.revision) {
+                    disputed = history.value.transcript?.revision
+                    askAgain()
+                }
+            }
+        }
     private val changed = MutableStateFlow(0L)
     private val screens = mutableListOf<WorkspaceLink>()
     private var watching: WorkspaceLink? = null
@@ -40,18 +55,30 @@ internal class LiveRows(
 
     val size: Long get() = transcript.size
 
-    fun showing(link: WorkspaceLink): Flow<ChatState> =
+    val shown = MutableStateFlow<Transcript?>(null)
+
+    fun showing(link: WorkspaceLink?): Flow<ChatState> =
         channelFlow {
             withContext(scope.coroutineContext.minusKey(Job)) {
-                screens += link
+                if (link != null) screens += link
                 watch()
                 try {
                     combine(history, changed) { _, _ ->
                         val state = history.value
-                        state.copy(transcript = transcript.over(state.transcript))
-                    }.collect { send(it) }
+                        state.copy(
+                            transcript =
+                                transcript.over(
+                                    state.transcript,
+                                    watching?.state?.value == LinkState.Open,
+                                ),
+                        )
+                    }.collect {
+                        if (link != null) shown.value = it.transcript
+                        send(it)
+                    }
                 } finally {
-                    screens -= link
+                    if (link != null) screens -= link
+                    if (screens.isEmpty()) shown.value = null
                     watch()
                 }
             }
@@ -67,6 +94,9 @@ internal class LiveRows(
         generation++
         transcript.clear()
         last = null
+        checkWindow = false
+        disputed = null
+        shown.value = null
         if (end) {
             ended = true
             reader?.cancel()
@@ -78,12 +108,19 @@ internal class LiveRows(
         val link = screens.lastOrNull()
         if (ended || watching === link) return
         watching = link
+        retry = null
         reader?.cancel()
         reader =
             link?.let {
                 scope.launch {
                     link.state.collectLatest { state ->
-                        if (state == LinkState.Open) listen(link)
+                        if (state == LinkState.Open) {
+                            try {
+                                listen(link)
+                            } finally {
+                                if (watching === link) retry = null
+                            }
+                        }
                     }
                 }
             }
@@ -92,6 +129,7 @@ internal class LiveRows(
     private suspend fun listen(link: WorkspaceLink): Unit =
         coroutineScope {
             val wishes = Channel<Unit>(Channel.CONFLATED)
+            retry = wishes
             var refused = false
             launch {
                 link.frames.collect { frame ->
@@ -116,9 +154,11 @@ internal class LiveRows(
                 if (refused) continue
                 val began = generation
                 val previous = last
+                val checking = checkWindow
+                val revision = history.value.transcript?.revision
                 val next =
                     try {
-                        link.newest(chatId, previous)
+                        link.newest(chatId, previous.takeUnless { checking })
                     } catch (failure: CloudFailure) {
                         if (began == generation && failure.reason == CloudFailure.Reason.Refused) refused = true
                         null
@@ -137,7 +177,10 @@ internal class LiveRows(
                     continue
                 }
                 last = next
-                transcript.take(next)
+                val reset = previous != null && previous.feed.epoch != next.feed.epoch
+                val checked = (checking || reset) && revision == history.value.transcript?.revision
+                if (checking) checkWindow = false
+                transcript.take(next, checked)
                 changed.value++
             }
         }

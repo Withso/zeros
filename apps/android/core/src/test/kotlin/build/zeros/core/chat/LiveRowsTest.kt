@@ -370,6 +370,92 @@ class LiveRowsTest {
             assertEquals((0..3).map { "message-$it" }, phone.ids)
         }
 
+    @Test
+    fun aChangedRowMayShrinkOrReopenEvenWithinTheSameMillisecond() =
+        phone { phone ->
+            val before = """{"text":"Final draft","updatedAt":10}"""
+            val fresh = """{"text":"Final","updatedAt":10}"""
+            val done = """{"status":"completed","updatedAt":11,"settledAt":11}"""
+            val again = """{"status":"in_progress","updatedAt":12}"""
+            phone.watch()
+            runCurrent()
+            phone.window(row(1), row(2, done), row(3, before))
+            phone.change()
+            phone.answer(
+                """"ids":["message-1","message-2","message-3"],"messages":[${row(2,again)},${row(3,fresh)}]""",
+                2,
+            )
+            assertEquals(fresh, phone.words)
+            assertEquals(
+                again,
+                phone.shown
+                    ?.messages
+                    ?.get(2)
+                    ?.payload,
+            )
+            phone.history.add(2)
+            phone.history.edit(2, done)
+            phone.history.edit(3, """{"text":"Final draft","updatedAt":9}""")
+            phone.chat.refresh()
+            runCurrent()
+            assertEquals(fresh, phone.words)
+            assertEquals(
+                again,
+                phone.shown
+                    ?.messages
+                    ?.get(2)
+                    ?.payload,
+            )
+        }
+
+    @Test
+    fun anUnorderedWindowIsReadAgainAndACachedCopyCannotOverruleANewerMirror() =
+        phone { phone ->
+            val old = """{"text":"Old","updatedAt":20}"""
+            val new = """{"text":"New","updatedAt":20}"""
+            phone.history.edit(1, old)
+            phone.chat.refresh()
+            phone.watch()
+            runCurrent()
+            phone.window(row(1, new))
+            assertEquals(old, phone.words)
+            assertEquals(listOf("messages.window", "messages.window"), phone.ops)
+            phone.window(row(1, new))
+            assertEquals(new, phone.words)
+            phone.history.edit(1, """{"text":"N","updatedAt":21}""")
+            phone.chat.refresh()
+            runCurrent()
+            assertEquals(
+                phone.history.messages
+                    .last()
+                    .payload,
+                phone.words,
+            )
+            assertEquals(2, phone.calls.size)
+        }
+
+    @Test
+    fun anUnorderedReplacementWaitsForItsBlankedFragment() =
+        phone { phone ->
+            val fragment = """{"text":"Part","updatedAt":10}"""
+            val blank = """{"text":"","updatedAt":10}"""
+            phone.history.edit(1, fragment)
+            phone.chat.refresh()
+            phone.watch()
+            runCurrent()
+            phone.window(row(1, blank), row(2, fragment))
+            assertEquals(listOf("message-0", "message-1"), phone.ids)
+            phone.window(row(1, blank), row(2, fragment))
+            assertEquals(listOf("message-0", "message-1", "message-2"), phone.ids)
+            assertEquals(
+                blank,
+                phone.shown
+                    ?.messages
+                    ?.get(1)
+                    ?.payload,
+            )
+        }
+
     private companion object {
         val ready = LinkFrame("ENGINE_READY", json("{}"))
 

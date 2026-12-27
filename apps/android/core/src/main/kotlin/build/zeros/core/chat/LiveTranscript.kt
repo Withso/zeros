@@ -1,7 +1,6 @@
 package build.zeros.core.chat
 
 import build.zeros.core.WireJson
-import build.zeros.core.link.child
 import build.zeros.core.link.text
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +10,7 @@ private val HistoryState?.cuts: Long get() = this?.revision ?: 0
 
 internal class LiveTranscript(
     private val askAgain: () -> Unit,
+    private val recheck: () -> Unit,
 ) {
     private var history: Transcript? = null
     private var visible: Transcript? = null
@@ -34,32 +34,58 @@ internal class LiveTranscript(
         visible = visible?.before(id)
     }
 
-    fun take(next: MessageWindow) {
+    fun take(
+        next: MessageWindow,
+        checked: Boolean,
+    ) {
         if (removed?.let { next.contains(it) } == true) return
+        val prior = window
         window = next
-        join()
+        join(prior, checked)
     }
 
-    fun over(next: Transcript?): Transcript? {
+    fun over(
+        next: Transcript?,
+        connected: Boolean,
+    ): Transcript? {
         if (next == null) return null
         if (history !== next) {
             if (next.historyState.cuts > history?.historyState.cuts) removed = null
             val base = removed?.let { next.before(it) } ?: next
-            visible = base.keeping(visible)
+            visible = base.keeping(visible, connected)
             history = next
             join()
         }
         return visible
     }
 
-    private fun join() {
+    private fun join(
+        prior: MessageWindow? = null,
+        checked: Boolean = false,
+    ) {
         val base = visible ?: return
         val live = window ?: return
         if (live.historyState.cuts < base.historyState.cuts) {
             window = null
             return
         }
-        val joined = base.with(live)
+        val advanced = prior != null && prior.feed.epoch == live.feed.epoch && live.feed.sequence > prior.feed.sequence
+        val replacing = live.historyState.cuts > base.historyState.cuts
+        val joined =
+            base.with(live) { old, row ->
+                if (old.matches(row)) return@with old
+                val incoming = Message(old.index, row.id, row.kind, row.payload, row.createdAt)
+                if (replacing) return@with incoming
+                // A feed number orders edits within this worker, never relative to a different mirror version.
+                val previous = if (advanced) prior.row(old.id) else null
+                val changed = previous != null && !previous.same(row)
+                if (changed && old.matches(previous)) return@with incoming
+                old.newer(incoming, changed = changed)?.let { return@with it }
+                if (checked) return@with incoming
+                // A rewrite can blank one fragment and put its words in another row in the same window.
+                recheck()
+                return
+            }
         if (joined == null) {
             if (askedAt != base.revision) {
                 askedAt = base.revision
@@ -79,7 +105,10 @@ internal class LiveTranscript(
     }
 
     /** A moving window can pass the mirror before the mirror catches up. Keep the already joined rows between them. */
-    private fun Transcript.keeping(last: Transcript?): Transcript {
+    private fun Transcript.keeping(
+        last: Transcript?,
+        connected: Boolean,
+    ): Transcript {
         if (last == null || historyState.cuts > last.historyState.cuts) return this
         if (historyState.cuts < last.historyState.cuts) return last
         val overlap = maxOf(first, last.first)
@@ -90,20 +119,41 @@ internal class LiveTranscript(
         for (index in start until end) {
             val old = last.messages.getOrNull(index - last.first)
             val row = messages.getOrNull(index - first)
+            val confirmed = history?.let { it.messages.getOrNull(index - it.first) }
             joined +=
                 when {
-                    old == null -> row ?: return this
-                    row == null -> old
-                    old.id != row.id -> return this
-                    old === row || old.keeps(row.kind, row.payload, row.createdAt) -> old
-                    else -> row
+                    old == null -> {
+                        row ?: return this
+                    }
+
+                    row == null -> {
+                        old
+                    }
+
+                    old.id != row.id -> {
+                        return this
+                    }
+
+                    old == row || row == confirmed -> {
+                        old
+                    }
+
+                    else -> {
+                        old.newer(row, preferMirrorIdentity = connected)
+                            ?: if (old == confirmed) row else old.also { recheck() }
+                    }
                 }
         }
         return copy(messageCount = end, messages = joined, opening = if (start == first) opening else last.opening)
     }
 }
 
-private fun Transcript.with(live: MessageWindow): Transcript? {
+private fun MessageWindow.row(id: String): WindowRow? = opening?.takeIf { it.id == id } ?: rows.find { it.id == id }
+
+private inline fun Transcript.with(
+    live: MessageWindow,
+    update: (Message, WindowRow) -> Message,
+): Transcript? {
     val replacing = live.historyState.cuts > historyState.cuts
     val positions = live.rows.withIndex().associate { it.value.id to it.index }
     val anchor = messages.lastOrNull { it.id in positions }
@@ -123,14 +173,14 @@ private fun Transcript.with(live: MessageWindow): Transcript? {
         val row = messages[place]
         if (row.id in positions) return null
         val opening = live.opening
-        joined += if (opening != null && row.id == opening.id) row.updated(opening) else row
+        joined += if (opening != null && row.id == opening.id) update(row, opening) else row
     }
     for ((offset, row) in live.rows.withIndex()) {
         val index = start + offset
         val old = messages.getOrNull(index - first)
         if (!replacing && old != null && old.id != row.id) return null
         joined +=
-            if (old?.id == row.id) old.updated(row) else Message(index, row.id, row.kind, row.payload, row.createdAt)
+            if (old?.id == row.id) update(old, row) else Message(index, row.id, row.kind, row.payload, row.createdAt)
     }
     val turn =
         when {
@@ -141,34 +191,40 @@ private fun Transcript.with(live: MessageWindow): Transcript? {
     return copy(messageCount = end, messages = joined, opening = turn, historyState = live.historyState ?: historyState)
 }
 
-private fun Message.updated(row: WindowRow): Message {
-    if (keeps(row.kind, row.payload, row.createdAt)) return this
-    return Message(index, row.id, row.kind, row.payload, row.createdAt)
-}
+private fun WindowRow.same(row: WindowRow) =
+    this === row || (kind == row.kind && payload == row.payload && createdAt == row.createdAt)
 
-/** An earlier answer can arrive after a newer mirror read, even with more JSON around fewer words. */
-private fun Message.keeps(
-    nextKind: String,
-    nextPayload: String,
-    nextAt: Long,
-): Boolean {
-    if (kind == nextKind && payload == nextPayload && createdAt == nextAt) return true
-    val old = payload.fields() ?: return nextPayload.length < payload.length
-    val fresh = nextPayload.fields() ?: return false
+private fun Message.matches(row: WindowRow): Boolean =
+    kind == row.kind && payload == row.payload && createdAt == row.createdAt
 
-    fun shortens(field: String): Boolean {
-        val before = old.text(field) ?: return false
-        val after = fresh.text(field) ?: return false
-        return before.length > after.length && before.startsWith(after)
+/** The feed and the mirror have independent cursors. Only versions inside the same row cross that boundary. */
+private fun Message.newer(
+    next: Message,
+    preferMirrorIdentity: Boolean = false,
+    changed: Boolean = false,
+): Message? {
+    val before = payload.fields()
+    val after = next.payload.fields()
+    if (after?.text("retracted") == "true") return next
+    if (before?.text("retracted") == "true") return this
+
+    fun JsonObject?.number(key: String) = this?.text(key)?.toLongOrNull()
+    val result = (after.number("resultRevision") ?: 0).compareTo(before.number("resultRevision") ?: 0)
+    if (result != 0) return if (result > 0) next else this
+    val a = before.number("updatedAt")
+    val b = after.number("updatedAt")
+    if (a == null && b == null) {
+        // Different creation times do not describe the same row. Retain the confirmed identity.
+        if (createdAt != next.createdAt) return if (preferMirrorIdentity || changed) next else this
+        return null
     }
-    if (shortens("text") || shortens("rawOutput")) return true
-    if (old.finished && !fresh.finished) return true
-    val updated = old.text("updatedAt")?.toLongOrNull() ?: return false
-    return updated > (fresh.text("updatedAt")?.toLongOrNull() ?: nextAt)
+    val order = (b ?: next.createdAt).compareTo(a ?: createdAt)
+    return when {
+        order > 0 -> next
+        order < 0 -> this
+        else -> null
+    }
 }
-
-private val JsonObject.finished: Boolean get() =
-    child("turnSummary")?.text("status") in setOf("cancelled", "completed", "failed") || text("settledAt") != null
 
 private fun String.fields(): JsonObject? =
     try {
