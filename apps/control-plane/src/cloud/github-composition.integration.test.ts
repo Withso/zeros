@@ -221,10 +221,31 @@ database("cloud GitHub composition", () => {
       expect((await pool.query(`SELECT canonical_repository FROM cloud_github_source_verifications
         WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=42`, [organizationId, userId])).rows)
         .toEqual([{ canonical_repository: "current/project" }]);
-      expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain("/repositories/42/pulls/7");
+      expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith("/pulls/7"))).toBe(false);
     }
     expect(items).toMatchObject([{ repository: "current/project", number: 7 }]);
     expect((await workspaces.get(workspace.id, userId)).state).toBe("stopped");
+  });
+
+  it("orders verified names for a second repository independently of checkout updates", async () => {
+    const { workspace: { id }, token, boot } = await fixture();
+    const repository = "second/project";
+    await pool.query("UPDATE cloud_v2_workspaces SET source_repositories=array_append(source_repositories,$2) WHERE id=$1", [id, repository]);
+    await pool.query("INSERT INTO cloud_v2_github_sources(workspace_id,source_repository,repository_id) VALUES($1,$2,43)", [id, repository]);
+    await pool.query(`INSERT INTO cloud_v2_workspace_repositories(workspace_id,position,repository,repository_id,branch,base_branch)
+      VALUES($1,1,$2,43,'topic','main')`, [id, repository]);
+    await pool.query(`INSERT INTO cloud_v2_merged_pulls(workspace_id,repository_id,repository,pr_number,merged_at,head_sha)
+      VALUES ($1,43,$2,7,now(),$3)`, [id, repository, head]);
+    fetcher.mockImplementation(async (value, init) => new URL(String(value)).pathname === "/repositories/43"
+      ? Response.json({ ...repo(), id: 43, owner: { login: "moved" } }) : defaultFetch(value, init));
+    await services.mergedPulls(id, userId);
+    await services.metadata.checkout(token, boot, { repository, sequence: 1, branch: "topic", baseBranch: "main", headSha: head });
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [id]);
+    const read = async () => (await services.mergedPulls(id, userId, repository)).items;
+    expect(await read()).toMatchObject([{ repository: "moved/project", number: 7 }]);
+    const context = await services.metadata.context(id, userId, undefined, repository);
+    await services.metadata.repository(context, { repositoryId: "43", repository: "latest/project" });
+    expect(await read()).toMatchObject([{ repository: "latest/project", number: 7 }]);
   });
 
   it("removes merged records only when workspace history is revoked", async () => {
