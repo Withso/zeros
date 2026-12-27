@@ -25,6 +25,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     /// `-fixture-view-only`: you have no Pro seat, as on the Home board's View only.
+    static let quoteBack = ProcessInfo.processInfo.arguments.contains("-fixture-quote-back")
     static let viewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-view-only")
     /// `-fixture-unreachable`: Home's list never comes, as on the board's Couldn't load.
     static let unreachable = ProcessInfo.processInfo.arguments.contains("-fixture-unreachable")
@@ -330,6 +331,11 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if Self.quoteBack, key.chatID == "chat-1", index == 5 {
+                let text = "Beginning of the answer.\n\n" + String(repeating: "Another paragraph in the answer.\n\n", count: 32) + "End of the answer."
+                let payload = try JSONEncoder().encode(["role": "agent", "text": text])
+                return ["index": index, "msgId": "plan-6", "kind": "text", "createdAt": index, "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
@@ -490,6 +496,13 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
         switch type {
+        case "WORKSPACE_REQUEST" where FixtureTransport.quoteBack && frame["op"] as? String == "attachment.write":
+            guard let params = frame["params"] as? [String: Any], let name = params["filename"] as? String,
+                  let id = params["attachmentId"] as? String else { throw ShellError.missingFixture }
+            let path = AttachmentPolicy.path(id: id, name: name)
+            let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
+                : ["relativePath": path, "absolutePath": "/workspace/" + path]
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
