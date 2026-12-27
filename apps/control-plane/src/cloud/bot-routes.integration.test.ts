@@ -29,6 +29,7 @@ database("Cloud Bot identity before compute", () => {
     const base = `/v1/cloud-v2/organizations/${org}/bots`;
     expect((await f.call(base)).status).toBe(200);
     expect(f.cp.routes.projects).toBeUndefined();
+    expect(f.cp.routes.bots!.trialHandoff).toBe(true);
     expect(await f.cp.routes.bots!.listProjects(org, creator.id)).toEqual([]);
     expect(f.cp.routes.readyCopies).toBeUndefined();
     expect(await f.cp.routes.computers.ensureBase(org)).toEqual({ state: "unavailable" });
@@ -51,6 +52,63 @@ database("Cloud Bot identity before compute", () => {
     if (promptDelivery) expect((await send()).status).toBe(202);
     expect(await builds()).toEqual(promptDelivery ? [{ automatic: true, base_only: true, base_shared: false, source_targets: [], install_script: null }] : []);
     expect(await (await f.call(path)).json()).toMatchObject({ messages: promptDelivery ? [{ role: "user", text: "Hello" }] : [] });
+  });
+
+  it.each(["alpha", "production", "development"] as const)("rejects all agent switches without writing in %s", async deploymentChannel => {
+    f = await executionFixture(pool, { deploymentChannel, readyCopies: true, botsEnabled: true, lifecycle: true });
+    const { creator, organizationId: org } = f;
+    await f.login(creator, "cursor");
+    const { id } = await f.login(creator, "claude");
+    const choice = { agent: "claude", model: "claude-haiku-4-5", effort: null, fast: false };
+    await f.vault.setOrganizationConnection(creator.id, org, "claude", { expectedRevision: 1, credentialId: id,
+      credentialRevision: 1, models: [choice.model], consent: "zeros-managed" });
+    const base = `/v1/cloud-v2/organizations/${org}/bots`;
+    const options = await (await f.call(base + "/options")).json();
+    expect(options).not.toHaveProperty("agentChange");
+    expect(options.agents).toContainEqual(expect.objectContaining({ id: "claude", models: [expect.objectContaining({ id: choice.model })] }));
+    const post = (url: string, body: object) => f.call(url, "POST", body, creator, { "Idempotency-Key": randomUUID() });
+    const create = async (name: string) => {
+      const { bot } = await (await post(base, { name, agent: "cursor", model: "default",
+        avatar: { version: 1, type: "cog", color: "#59d2c4", shading: "plastic", glowColor: "#9fe8ff" } })).json();
+      return base + "/" + bot.id;
+    };
+    // Even a no-op UPDATE changes xmin. Compare only row versions, never prompt or login data.
+    const versions = async () => (await pool.query(`
+      SELECT 'bot' AS kind,id::text,xmin::text FROM cloud_v2_bots WHERE org_id=$1
+      UNION ALL SELECT 'turn',id::text,xmin::text FROM cloud_v2_bot_turns WHERE bot_id IN (SELECT id FROM cloud_v2_bots WHERE org_id=$1)
+      UNION ALL SELECT 'queue',id::text,xmin::text FROM cloud_v2_bot_queue WHERE bot_id IN (SELECT id FROM cloud_v2_bots WHERE org_id=$1)
+      UNION ALL SELECT 'machine',id::text,xmin::text FROM cloud_v2_workspaces WHERE org_id=$1 AND bot_parent IS NOT NULL
+      UNION ALL SELECT 'prompt',user_message_id,xmin::text FROM cloud_v2_prompt_outbox
+        WHERE workspace_id IN (SELECT id FROM cloud_v2_workspaces WHERE org_id=$1 AND bot_parent IS NOT NULL) ORDER BY 1,2`, [org])).rows;
+    const refused = async (url: string, body: object) => {
+      const before = await versions();
+      const response = await post(url, { ...body, choice });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({ error: { code: "bot_model_unavailable" } });
+      expect(await versions()).toEqual(before);
+    };
+    const bot = await create("Scout"), messages = bot + "/messages";
+    await refused(messages, { text: "First" });
+    const { receipt } = await (await post(messages, { text: "First" })).json();
+    const { queued } = await (await post(messages, { text: "Waiting" })).json();
+    await refused(messages, { text: "Next" });
+    const sendNow = bot + "/queue/" + queued.id + "/send";
+    await refused(sendNow, { expectedRevision: queued.revision });
+    const { workspace_id: machine } = (await pool.query("SELECT workspace_id FROM cloud_v2_bot_turns WHERE id=$1", [receipt.id])).rows[0];
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='failed',error_code='worker_boot_timeout',
+      access_epoch=access_epoch+1 WHERE id=$1 AND state='creating'`, [machine]);
+    const { bot: failed } = await (await f.call(bot)).json();
+    expect(failed.failureReason).toBe("start_failed");
+    await refused(bot + "/recover", { expectedRevision: failed.revision, retryMessageId: receipt.id });
+    expect((await (await f.call(messages)).json()).queue).toEqual([queued]);
+
+    const second = await create("Sage"), path = second + "/messages";
+    const first = await (await post(path, { text: "First" })).json();
+    const { queued: held } = await (await post(path, { text: "Held" })).json();
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET state='failed',terminal_at=now() WHERE user_message_id=$1", [first.receipt.id]);
+    await pool.query("UPDATE cloud_v2_bot_queue SET blocked_reason='model_unavailable' WHERE id=$1", [held.id]);
+    await refused(second + "/queue/" + held.id + "/send", { expectedRevision: held.revision });
+    expect((await (await f.call(path)).json()).queue).toEqual([{ ...held, blockedReason: "model_unavailable" }]);
   });
 
   it("answers only engineers outside hosted previews", async () => {

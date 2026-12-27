@@ -713,6 +713,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
       store: new CloudBots(pool),
+      // The menu stays closed. Only an isolated Dev preview can exercise the wire contract.
+      trialHandoff: !!verifiedPreview,
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
         if (!projects) noBotProject();

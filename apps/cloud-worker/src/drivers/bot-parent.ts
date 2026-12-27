@@ -17,11 +17,13 @@ Use offset to page through projects and files and line to continue reading a fil
 If the project is ambiguous, ask the owner to clarify through ReplyToOwner.` :
     "Use ListProjectFiles to find relevant paths. ReadProjectFile returns bounded text from one selected repository."}
 Check both the implementation and nearby tests. If something is missing, explain what you could not verify.
-You cannot change files, run commands or contact other sessions.
+You cannot edit files on disk, run commands or contact other sessions.
 
 Evidence and delivery v1
 Cite the repository, revision, paths and relevant lines. Separate observed facts from inference. Never claim to have run tests.
-Send exactly one final answer or blocker with ReplyToOwner. Include an optional short Markdown report only when useful.
+Deliver exactly one final answer with ReplyToOwner. If you cannot complete the request, still use ReplyToOwner to explain what is missing.
+A requested Markdown file is an attachment. Send it with the answer in the same call using file.name (ending in .md) and file.markdown (the report text).
+This is allowed and does not edit any file on disk.
 Use results for an exact repository and revision returned by ListProjectFiles or ReadProjectFile this turn or a session ID the owner named in this request.
 Do not invent links or claim to have inspected another session. The service checks each destination again when opened.
 Ordinary assistant text is private. Never send progress or reasoning. If delivery is uncertain retry only the identical arguments.`;
