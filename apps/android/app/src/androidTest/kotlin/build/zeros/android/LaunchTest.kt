@@ -157,9 +157,12 @@ class LaunchTest {
         intent: Intent,
         work: (ActivityScenario<MainActivity>) -> Unit,
     ) {
+        // A slow phone destroys the rule's own screen only when this one is up already.
+        val before = compose.activity
         val end =
             object : ActivityLifecycleCallbacks {
                 override fun onActivityDestroyed(activity: Activity) {
+                    if (activity === before) return
                     app.share.close()
                     app.hasOpened = false
                 }
