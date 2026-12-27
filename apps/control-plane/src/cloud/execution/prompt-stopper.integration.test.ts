@@ -58,7 +58,7 @@ database("the person who stopped a shared chat", () => {
       return route === "ordinary" ? leave().then(run) : Promise.resolve(run()).then(async page => { await leave(); return page; });
     } as typeof query);
     try {
-      const response = await f.call(`${path()}?chatId=chat&includePayload=false`, "GET", undefined, f.creator, {
+      const response = await f.call(`${path()}?chatId=chat&includePayload=${route === "team cache"}`, "GET", undefined, f.creator, {
         ...(route === "ordinary" ? {} : team), ...(route === "team cache" ? { "X-Zeros-Chat-Cache": "1" } : {}),
         "X-Zeros-Client-Features": "prompt-stopper-v1",
       });
