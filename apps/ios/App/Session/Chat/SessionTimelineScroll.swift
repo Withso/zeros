@@ -214,6 +214,7 @@ struct SessionTimelineScroll: View {
         track.stopFollowing()
         track.aim = nil
         track.isOpening = asLeft && openedTop != nil
+        track.isSettling = true
         if track.isOpening, track.opened != nil, track.offset != nil { lift() } else { bring(to: place) }
         track.settling?.cancel()
         track.settling = Task {
@@ -225,8 +226,9 @@ struct SessionTimelineScroll: View {
                 if track.isOpening, track.opened != nil { lift() } else { bring(to: place) }
             }
             try? await Task.sleep(for: .milliseconds(150))
-            track.isOpening = false
-            if !Task.isCancelled, !track.isScrolling { judge() }
+            guard !Task.isCancelled else { return }
+            track.isSettling = false
+            if !track.isScrolling { judge() }
         }
     }
 
@@ -237,21 +239,34 @@ struct SessionTimelineScroll: View {
     /// The row the chat opens at stands at the top now, and its first lines go above it again as far as they were. Whether
     /// they do is measured, not worked out, so a second step takes away what the first one missed.
     private func lift() {
-        guard track.isOpening, !track.byHand, let wanted = openedTop, let top = track.opened, abs(top - wanted) > 1,
-              let from = track.aim ?? track.offset else { return }
-        let aim = from + top - wanted
+        guard track.isOpening, !track.byHand, let missed, let from = track.aim ?? track.offset else { return }
+        let aim = from + missed
         track.aim = aim
         position.scrollTo(y: aim)
     }
 
-    /// The row it opens at was laid out somewhere else.
+    /// How far the row it opens at stands from where it was, if that is more than a point.
+    private var missed: CGFloat? {
+        guard let openedTop, let top = track.opened, abs(top - openedTop) > 1 else { return nil }
+        return top - openedTop
+    }
+
+    /// The row it opens at was laid out somewhere else. It is held where you left it until something else moves the chat:
+    /// the bar over the chat can take its room more than a second after it came in, and the chat went up by as much.
     private func liftAgain() {
-        if track.isOpening, track.limit.allows() { lift() }
+        guard track.isOpening, !track.byHand, missed != nil else { return }
+        if track.isSettling {
+            if track.limit.allows() { lift() }
+        } else if track.late < 5 {
+            track.late += 1
+            settle(at: openedAt, asLeft: true)
+        }
     }
 
     /// Leaving keeps the place you last stopped at for the next time. A chat you only looked at keeps the one it opened at.
     private func leave() {
         track.settling?.cancel()
+        track.isSettling = false
         track.stopFollowing()
         if track.isScrolling { keepPlace() }
         guard track.moved else { return }
@@ -271,6 +286,9 @@ struct SessionTimelineScroll: View {
     // MARK: Scrolling
 
     private func scrolled(_ phase: ScrollPhase) {
+        track.phase = phase
+        // A finger that only rests on the chat moves nothing.
+        if phase == .interacting || (phase != .idle && phase != .tracking && !track.isSettling) { track.letGo() }
         if phase == .interacting {
             track.byHand = true
             track.toLatest = false
@@ -279,7 +297,6 @@ struct SessionTimelineScroll: View {
             model.jumpTarget = nil
             loadEarlier()
         }
-        track.phase = phase
         // Your scroll, or one VoiceOver makes, reads where it takes the chat from now on.
         if phase != .idle, !track.toLatest, !targetsOn { targetsOn = true }
         // Read where it stops, not as the screen is taken away: by then it can report nothing in sight. A jump to the end
@@ -323,6 +340,7 @@ struct SessionTimelineScroll: View {
     /// Goes along with its end. A jump can get lost while something else moves the chat, and then nothing reports a new
     /// place, so it looks once more. `isLayout`: the rows are being laid out.
     private func follow(isLayout: Bool = false) {
+        track.letGo()
         if !isLayout || track.limit.allows() { position.scrollTo(edge: .bottom) }
         track.following?.cancel()
         track.isFollowing = true
@@ -350,6 +368,7 @@ struct SessionTimelineScroll: View {
 
     /// A new text size lays the whole chat out again.
     private func resized() {
+        track.letGo()
         if model.atEnd { settle(at: nil) }
     }
 

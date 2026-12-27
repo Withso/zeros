@@ -9,9 +9,13 @@ import SwiftUI
     var edge: (id: String, top: CGFloat)?
     /// Where the chat's first row begins, while it is laid out.
     var first: (id: String, top: CGFloat)?
-    /// Where the row begins that the chat opens at, while it is brought there.
+    /// Where the row begins that the chat opens at.
     var opened: CGFloat?
+    /// The chat is held there: from its opening until something else moves it.
     var isOpening = false
+    /// It is being brought there step by step, and how often that began anew after it already stood there.
+    var isSettling = false
+    var late = 0
     /// How far the chat is scrolled, and where the last step to the exact place went.
     var offset: CGFloat?
     var aim: CGFloat?
@@ -40,6 +44,14 @@ import SwiftUI
     var isFollowing = false
     /// The repeated jumps that bring the chat to where it opens, while rows settle. A jump you ask for ends them.
     var settling: Task<Void, Never>?
+
+    /// Something else moves the chat now, so it isn't held where it opened.
+    func letGo() {
+        guard isOpening else { return }
+        settling?.cancel()
+        isOpening = false
+        isSettling = false
+    }
 
     func stopFollowing() {
         following?.cancel()

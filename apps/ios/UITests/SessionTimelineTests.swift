@@ -322,6 +322,9 @@ final class SessionTimelineTests: SessionCase {
             let deadline = Date().addingTimeInterval(3)
             while Date() < deadline, abs(again.frame.minY - place) > 2 { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
             XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it stands somewhere else than you left it")
+            // The bar over the chat can take its room later, and the chat once went up by as much.
+            RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+            XCTAssertEqual(again.frame.minY, place, accuracy: 2, "Round \(round), \(words): it didn’t stay where you left it")
         }
     }
 
