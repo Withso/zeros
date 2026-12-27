@@ -1,5 +1,7 @@
 package build.zeros.android.session.above
 
+import android.os.Build
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -297,9 +299,13 @@ class QuestionCardTest {
 
         stage.icon("Show the value").performClick()
         compose.onNodeWithText(SECRET).assertIsDisplayed()
-        stage.screenshot("session-049-shown")
+        // Before Android 13 a phone takes no picture at all then, so this test gets none either.
+        val isOld = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+        assertEquals(isOld, takesNoPicture())
+        if (!isOld) stage.screenshot("session-049-shown")
         stage.icon("Hide the value").performClick()
         compose.onNodeWithText(SECRET).assertDoesNotExist()
+        assertFalse(takesNoPicture())
 
         draft.isWriting = true
         assertFalse("its field stays in the card", draft.isFolded || draft.takesFieldWords)
@@ -309,6 +315,8 @@ class QuestionCardTest {
         stage.press("Send")
         assertEquals(listOf(Answer.Picks(mapOf("key" to Pick(words = SECRET)))), answers)
     }
+
+    private fun takesNoPicture(): Boolean = compose.activity.window.attributes.flags and FLAG_SECURE != 0
 
     @Test
     fun aSecretWithOptions() {
