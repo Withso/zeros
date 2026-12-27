@@ -31,6 +31,7 @@ vi.mock("../../../platform/cloud-github-levels", () => projects);
 
 import type { BotSummary } from "../../../platform/cloud-bots";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import * as settingsNavigation from "../../settings/settings-navigation";
 import { ControlPlaneError } from "../../team/control-plane";
 import { AVATAR_COLORS } from "../avatar";
 import { BotView } from "../bot-view";
@@ -241,9 +242,9 @@ describe("BotView", () => {
   });
   const lostHistory = (recovery: "replace" | "restart" | null, queue: unknown[] = []) =>
     ({ messages: [], nextAfter: null, queue, lifecycle: "active", activity: recovery ? "failed" : "idle", recovery });
-  const renderView = async () => {
+  const renderView = async (onReconnect = vi.fn()) => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotView, {
-      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect: vi.fn(), onGone: vi.fn(),
+      scope, summary, active: true, onOpenGeneral: vi.fn(), onReconnect, onGone: vi.fn(),
     }))));
     await settle();
     return host.querySelector<HTMLTextAreaElement>("[data-bot-input]")!;
@@ -443,6 +444,36 @@ describe("BotView", () => {
   };
   const wakeCard = () => host.querySelector("[data-bot-pending='wake']");
   const wakeRetry = () => wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='retry']")!;
+
+  it("keeps the first request in the setup card and retries it by ID without a second send", async () => {
+    const request = { ...wakeRequest, failureReason: "start_failed" };
+    client.getBotMessages.mockResolvedValue({ ...lostHistory("replace", [heldElsewhere]), messages: [request],
+      hasRun: false, failureReason: "start_failed" });
+    const settings = vi.fn();
+    const input = await renderView(settings);
+    expect(wakeCard()?.textContent).toContain("Couldn’t set up");
+    const section = vi.spyOn(settingsNavigation, "requestUserSettingsSection").mockImplementation(() => {});
+    try {
+      const open = wakeCard()!.querySelector<HTMLButtonElement>("[data-bot-pending-action='review']")!;
+      expect(open.textContent).toBe("Open setup");
+      act(() => open.click());
+      expect(section).toHaveBeenCalledWith("cloud-computer");
+      expect(settings).toHaveBeenCalledOnce();
+    } finally {
+      section.mockRestore();
+    }
+    expect([...wakeCard()!.querySelectorAll("[data-bot-queue-row]")].map(row => row.textContent))
+      .toEqual([request.text, heldElsewhere.text]);
+    expect(host.querySelector("[data-bot-user-message]")).toBeNull();
+    typeInto(input, "Draft");
+    pressEnter(input);
+    act(() => { wakeRetry().click(); wakeRetry().click(); });
+    await settle();
+    expect(client.retryBotWake.mock.calls).toEqual([[ORG, BOT, 4, request.id]]);
+    expect(client.performBotAction).not.toHaveBeenCalled();
+    expect(client.sendBotMessage).not.toHaveBeenCalled();
+    expect(input.value).toBe("Draft");
+  });
 
   it("says that the Bot didn't wake and keeps the message in the card, where it can't be changed", async () => {
     wakeService([{ id: "66666666-6666-4666-8666-666666666666", text: "Then taxes", revision: 5, editing: false }]);
