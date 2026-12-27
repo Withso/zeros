@@ -696,6 +696,30 @@ describe("cloud GitHub API", () => {
       expect(confirmed.checks[0]?.required).toBe(true);
     });
 
+    it("leaves incomplete rule definitions unknown even if the branch read says unprotected", async () => {
+      const result = await read({ protected: false }, () => Response.json([
+        required("first"), { type: "required_status_checks" },
+      ]));
+      expect(result.expected).toEqual([{ name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("retains classic contexts when the sibling check list is unreadable", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: null } } },
+        () => Response.json([]));
+      expect(result.expected).toEqual([{ name: "classic" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("keeps valid requirements beside malformed entries in either source", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: [{}] } } },
+        () => Response.json([{ type: "required_status_checks", parameters: {
+          required_status_checks: [{ context: "first" }, {}],
+        } }]));
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
     it.each([undefined, {}, { required_status_checks: null }])("keeps missing definitions unknown (%j)", async parameters => {
       const result = await read(classic, () => Response.json([required("first"), { type: "required_status_checks", parameters }]));
       expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
