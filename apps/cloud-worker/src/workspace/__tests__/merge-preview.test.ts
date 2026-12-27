@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { mergePreview } from "../merge-preview";
@@ -35,6 +35,41 @@ it("compares two commits without using checkout drivers, refs, index, files or o
   expect(await preview()).toEqual({ state: "conflicts", baseSha, headSha, files: ["both 0.txt"], truncated: false });
   expect(await preview({ baseSha: ancestor })).toEqual({ state: "clean", baseSha: ancestor, headSha, files: [], truncated: false });
   expect(await state()).toEqual(before);
+});
+
+it.each(["binary", "union"])("honors the committed %s merge rule from the base alone", async rule => {
+  const { root, git } = await repositoryFixture();
+  const save = async (text: string) => {
+    await writeFile(join(root, "readme.txt"), text);
+    await git("add", ".");
+    await git("commit", "-m", text);
+    return git("rev-parse", "HEAD");
+  };
+  const headSha = await save("initial\ntopic\n");
+  await git("switch", "main");
+  await writeFile(join(root, ".gitattributes"), `*.txt merge=${rule}\n`);
+  const baseSha = await save(rule === "binary" ? "base\ninitial\n" : "initial\nbase\n");
+  await git("switch", "workspace/fixture");
+  expect(await mergePreview(root, { baseSha, headSha })).toEqual({
+    baseSha, headSha, truncated: false, state: rule === "binary" ? "conflicts" : "clean",
+    files: rule === "binary" ? ["readme.txt"] : [],
+  });
+});
+
+it("returns unknown instead of Git's temporary name for a file/directory conflict", async () => {
+  const { root, git } = await repositoryFixture();
+  await writeFile(join(root, "collision"), "file");
+  await git("add", ".");
+  await git("commit", "-m", "file");
+  const headSha = await git("rev-parse", "HEAD");
+  await git("switch", "main");
+  await mkdir(join(root, "collision"));
+  await writeFile(join(root, "collision", "child"), "child");
+  await git("add", ".");
+  await git("commit", "-m", "directory");
+  const baseSha = await git("rev-parse", "HEAD");
+  expect(await mergePreview(root, { baseSha, headSha })).toEqual({ state: "unknown" });
+  expect(await mergePreview(root, { baseSha: headSha, headSha: baseSha })).toEqual({ state: "unknown" });
 });
 
 it("reports unknown for a missing object, a tree, a tag or a symbolic revision", async () => {
