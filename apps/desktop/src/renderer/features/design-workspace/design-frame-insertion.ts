@@ -3,7 +3,7 @@ import type { DesignOperation } from "@zeros/design-core";
 import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
 import { borderSize, cssSize, designIntrinsicSizing, designLayoutConstraint, designLayoutMode } from "./design-layout-values";
 import { designComponentPartOf, designComponentSlotOf } from "@zeros/protocol/design-runtime";
-import { designLayersStand, designWrapFlowOperations } from "./design-flow-wrap";
+import { designLayersStand, designWrapFlowOperations, isDesignListEntry } from "./design-flow-wrap";
 import { designRelocatedBorderStyles } from "./design-movement-geometry";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 
@@ -75,6 +75,7 @@ export function designWrapSelectionOperations(
   /** All layers of the parent, for those that stand in its row or column. */
   siblings: readonly DesignRuntimeNodeDetails[] = nodes,
 ): DesignOperation[] {
+  if (nodes.some(isDesignListEntry)) throw new Error("Select the whole list or table, or layers inside one entry.");
   const stand = designLayersStand(nodes);
   if (
     stand === null ||

@@ -257,6 +257,7 @@ import { designCreateComponentBrief } from "./design-agent-brief";
 import { designComponentCandidate } from "./design-component-candidate";
 import { DesignCanvasMenu, designMenuTarget, type DesignCanvasMenuLayer } from "./design-canvas-menu";
 import { designLayersStand } from "./design-flow-wrap";
+import { designKeepLookOperations } from "./design-wrap-look";
 import { designSelectionStands, useDesignPalette } from "./design-palette";
 import { designMainComponentOf, openDesignMainComponent } from "./state/design-main-component";
 import { designCanvasStyleToolsBlocked, DesignComponentPartWriteError, designComponentIdentityLabel, designComponentInstanceIdentity, designComponentSelectionIdentity, designComponentPartHost, designComponentTextLock, designFrameComponentPresentation, designLayerDisplayName, isDesignComponentPartNodeId } from "./state/design-component-parts";
@@ -7475,8 +7476,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             const orderedNodes = [...(nodes as DesignRuntimeNodeDetails[])].sort(
               (first, second) => (siblingOrder.get(first.oid) ?? 0) - (siblingOrder.get(second.oid) ?? 0),
             );
-            const siblings = designLayersStand(orderedNodes) === "flow" ? await Promise.all([...siblingOrder.keys()].map(id => runtime.getNodeDetails(id))) : [];
-            operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind, siblings.flatMap(node => node ?? []));
+            const flows = designLayersStand(orderedNodes) === "flow";
+            const siblings = flows ? (await Promise.all([...siblingOrder.keys()].map(id => runtime.getNodeDetails(id)))).flatMap(node => node ?? []) : [];
+            operations = designWrapSelectionOperations(parent, orderedNodes, wrapperId!, kind, siblings);
+            if (flows) {
+              const { source, sourceVersion } = await designFrame(workspaceId, measuredFrame.file, 0);
+              if (sourceVersion !== measuredFrame.sourceVersion) throw new Error("The frame changed. Try again.");
+              operations.push(...await designKeepLookOperations(source, operations, wrapperId!, siblings, id => runtime.getNodeDetails(id)));
+            }
             selectId = wrapperId;
           }
           if (!current()) return;

@@ -42,6 +42,7 @@ describe("how layers stand", () => {
     expect(designLayersStand([box("a", 0, {}, { parentDisplay: "grid" })])).toBeNull();
     expect(designLayersStand([box("a", 0, { display: "inline" }, { parentDisplay: "block" })])).toBeNull();
     expect(designLayersStand([box("a", 0, { float: "left" }, { parentDisplay: "block" })])).toBeNull();
+    expect(designLayersStand([box("a", 0, {}, {}, { tag: "li" }), box("b", 60, {}, {}, { tag: "li" })])).toBeNull();
   });
 });
 
@@ -89,6 +90,10 @@ describe("a wrapper in a row", () => {
     const pushed = box("b", 550, { marginLeft: "480px" }, {}, { authoredStyles: { "margin-left": { value: "auto" } } });
     expect(wrapped(row(), [pushed], [other]).style["margin-left"]).toBe("auto");
   });
+  it("sees the push in a margin that is written in one", () => {
+    const pushed = box("b", 550, { marginLeft: "440px" }, {}, { authoredStyles: { margin: { value: "0 0 0 auto" } } });
+    expect(wrapped(row(), [pushed], [box("a", 0)]).style["margin-left"]).toBe("auto");
+  });
   it("follows the order and the direction of the row", () => {
     const { style, moves } = wrapped(row({ flexDirection: "column-reverse" }), [box("a", 0, { order: "2" }), box("b", 0, { order: "2" })]);
     expect(moves[0]).toEqual(["wrapper", "row", "b"]);
@@ -99,6 +104,16 @@ describe("a wrapper in a row", () => {
     expect(() => wrapped(parent, [a!, b!], [c!])).toThrow(/one line/i);
     expect(wrapped(parent, [a!, b!, c!]).style).toMatchObject({ "flex-wrap": "wrap", flex: "1 1 auto" });
   });
+});
+
+it("a share of a stack's height, or one less some pixels, keeps its size", () => {
+  const stack = (height: string) => node("row", { x: 0, y: 0, width: 200, height: 8 }, {}, { parentId: "body", parentDisplay: "block", heightValue: height });
+  const bar = (heightValue: string) => node("bar", { x: 0, y: 0, width: 120, height: 8 }, {}, { parentDisplay: "block", heightValue });
+  expect(wrapped(stack("8px"), [bar("100%")]).sizes).toEqual({ bar: { height: "8px" } });
+  expect(wrapped(stack("8px"), [bar("8px")]).sizes).toEqual({});
+  expect(wrapped(stack("auto"), [bar("100%")]).sizes).toEqual({});
+  const wide = node("a", { x: 0, y: 0, width: 50, height: 40 }, {}, { widthValue: "calc(10% - 10px)" });
+  expect(wrapped(row(), [wide], [box("z", 500)]).sizes).toEqual({ a: { width: "50px" } });
 });
 
 it("a wrapper in a stack lets the margins of its layers through", () => {

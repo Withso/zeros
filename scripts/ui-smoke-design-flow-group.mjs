@@ -18,6 +18,14 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
     const { x, y, width, height } = node.getBoundingClientRect();
     return [x, y, width, height].map((side) => Math.round(side * 2) / 2);
   })), ROW));
+  /** What the layers look like, and the words in them. */
+  const looks = read(() => layer("home-hero").evaluate((hero, ids) => JSON.stringify(ids.flatMap((id) => {
+    const node = hero.querySelector(`[data-oid="${id}"]`);
+    return [node, node.firstElementChild].map((each) => {
+      const { color, backgroundColor, padding, margin, borderLeft, borderTopLeftRadius } = getComputedStyle(each);
+      return [color, backgroundColor, padding, margin, borderLeft, borderTopLeftRadius];
+    });
+  })), ROW));
   /** What is in the row, a wrapper as brackets. */
   const tree = read(() => layer("home-hero").evaluate((hero) => {
     const names = (node) => [...node.children].map((child) => child.hasAttribute("data-zeros-selection-wrapper") ? `(${names(child)})` : child.getAttribute("data-oid").slice(5)).join();
@@ -71,6 +79,33 @@ export async function runDesignFlowGroupSmoke({ page, check }) {
     const [hero, heading] = JSON.parse(before);
     await expect.poll(async () => JSON.stringify(JSON.parse(await places() || "[]").slice(0, 2))).toBe(JSON.stringify([hero, heading]));
     check(`${tab}: layers with another one between them meet at the place of the first`, true);
+    await page.keyboard.press("ControlOrMeta+z");
+    await settled("heading,copy,action");
+
+    await page.evaluate(() => window.__zerosHarnessWriteHome((source) => source
+      .replace("</style>", `.row > *{padding:12px;background:teal}.row > .item{width:100px;height:80px;flex-shrink:0;color:white}
+        .row > .item:first-child{border-left:4px solid orange}.row > * + *{margin-left:8px}.row > .item > b{color:gold}.item:last-child{border-radius:9px}</style>`)
+      .replace('data-oid="home-hero"', 'data-oid="home-hero" class="row"')
+      .replace(/data-oid="home-(heading|copy|action)" style="[^"]*"><\/div>/g, 'data-oid="home-$1" class="item"><b data-oid="home-$1-word">$1</b></div>')));
+    await expect(layer("home-copy-word")).toHaveCount(1);
+    await quiet();
+    const [dressed, look] = [await places(), await looks()];
+    expect(look).toContain("rgb(255, 215, 0)");
+    for (const [ids, grouped] of [[["home-heading", "home-copy"], "(heading,copy),action"], [["home-copy", "home-action"], "heading,(copy,action)"]]) {
+      await select(...ids);
+      await page.keyboard.press("ControlOrMeta+g");
+      await settled(grouped);
+      await expect.poll(places).toBe(dressed);
+      expect(await looks()).toBe(look);
+      await page.keyboard.press("ControlOrMeta+z");
+      await settled("heading,copy,action");
+    }
+    check(`${tab}: layers that rules of the row dress keep their look and their place in a group`, true);
+    if (tab === "the new tab") {
+      await select("home-heading", "home-action");
+      await page.keyboard.press("ControlOrMeta+g");
+      await settled("(heading,action),copy");
+    }
   }
 
   await select("home-copy");

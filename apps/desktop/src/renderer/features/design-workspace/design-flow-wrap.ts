@@ -8,15 +8,18 @@ type Node = DesignRuntimeNodeDetails;
 type Styles = Record<string, string>;
 
 const px = (value: string | undefined) => Number.parseFloat(value ?? "") || 0;
+const isPart = (value: string | undefined) => !!value?.includes("%") && value !== "0%";
 const isFree = (node: Node) => node.styles.position === "absolute";
 const isOutOfFlow = (node: Node) => isFree(node) || node.styles.position === "fixed" || !["", "none", undefined].includes(node.styles.float);
+/** Entries of a list or a table: only their own kind may stand around them. */
+export const isDesignListEntry = ({ tag }: Pick<Node, "tag">) => /^(?:li|dt|dd|tr|td|th|thead|tbody|tfoot|caption|option)$/i.test(tag);
 const BLOCKS = ["block", "flow-root", "list-item"];
 
 /** How layers of one parent stand, as far as a group can take their place:
  * placed freely, or in its row, column or stack. */
 export function designLayersStand(nodes: readonly (Node | null | undefined)[]): "free" | "flow" | null {
   const parent = nodes[0]?.layout?.parentId;
-  if (!parent || nodes.some((node) => node?.layout?.parentId !== parent || node.shadow || designComponentPartOf(node.oid) !== null)) return null;
+  if (!parent || nodes.some((node) => node?.layout?.parentId !== parent || node.shadow || isDesignListEntry(node) || designComponentPartOf(node.oid) !== null)) return null;
   const layers = nodes as readonly Node[];
   if (layers.every(isFree)) return "free";
   if (layers.some(isOutOfFlow)) return null;
@@ -30,7 +33,7 @@ export function designLayersStand(nodes: readonly (Node | null | undefined)[]): 
  * `nodes` are in source order, `siblings` are all layers of the parent. */
 export function designWrapFlowOperations(parent: Node, nodes: readonly Node[], id: string, kind: "group" | "frame", siblings: readonly Node[]): DesignOperation[] {
   const flex = designLayoutMode(parent.styles.display ?? "") === "flex";
-  const { styles, sizes, before } = flex ? flexWrapper(parent, nodes, siblings.filter((node) => !isOutOfFlow(node) && node.styles.display !== "none")) : { styles: { display: "block" } as Styles, sizes: new Map<string, Styles>(), before: nodes[0]! };
+  const { styles, sizes, before } = flex ? flexWrapper(parent, nodes, siblings.filter((node) => !isOutOfFlow(node) && node.styles.display !== "none")) : { styles: { display: "block" } as Styles, sizes: stackSizes(parent, nodes), before: nodes[0]! };
   Object.assign(styles, {
     "box-sizing": "border-box", "background-color": "transparent",
     // "hidden" would let a flex item shrink below its content, and part the
@@ -48,6 +51,12 @@ export function designWrapFlowOperations(parent: Node, nodes: readonly Node[], i
   ];
 }
 
+/** A share of a parent's fixed height would be one of the wrapper, which has none. */
+function stackSizes(parent: Node, nodes: readonly Node[]): Map<string, Styles> {
+  if (designSizingMode(parent, "y") === "hug") return new Map();
+  return new Map(nodes.filter((node) => isPart(node.layout?.heightValue)).map((node) => [node.oid, { height: cssSize(node, "y", borderSize(node, "y")) }]));
+}
+
 function flexWrapper(parent: Node, sourceNodes: readonly Node[], siblings: readonly Node[]): { styles: Styles; sizes: Map<string, Styles>; before: Node } {
   const direction = parent.styles.flexDirection || "row", column = direction.startsWith("column"), reverse = direction.endsWith("reverse");
   const main = column ? "y" : "x", cross = column ? "x" : "y";
@@ -57,11 +66,13 @@ function flexWrapper(parent: Node, sourceNodes: readonly Node[], siblings: reado
   const first = nodes[0]!, last = nodes.at(-1)!;
   const box = (node: Node) => node.box ?? node.rect;
   const margin = (node: Node, side: string) => px(node.styles[`margin${side[0]!.toUpperCase()}${side.slice(1)}`]);
-  const isAuto = (node: Node, side: string) => node.authoredStyles?.[`margin-${side}`]?.value === "auto";
+  const isAuto = (node: Node, side: string) => {
+    const [top, right = top, bottom = top, left = right] = node.authoredStyles?.margin?.value.match(/[^\s(]+(?:\([^)]*\))?/g) ?? [];
+    return (node.authoredStyles?.[`margin-${side}`]?.value ?? { top, right, bottom, left }[side]) === "auto";
+  };
   const pushes = (node: Node, side: string) => isAuto(node, side) && margin(node, side) > 0.5;
   const lengthOf = (node: Node) => (main === "x" ? node.layout?.widthValue : node.layout?.heightValue) ?? "";
   const crossLengthOf = (node: Node) => (cross === "x" ? node.layout?.widthValue : node.layout?.heightValue) ?? "";
-  const isPart = (value: string | undefined) => (value ?? "").includes("%") && px(value) !== 0;
 
   const ids = new Set(nodes.map(({ oid }) => oid)), all = siblings.every(({ oid }) => ids.has(oid));
   const spreads = (parent.styles.justifyContent ?? "").startsWith("space-");
