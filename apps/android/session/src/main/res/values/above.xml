@@ -46,6 +46,9 @@
     <string name="above_trouble_tool">%1$s needs you to sign in</string>
     <string name="above_trouble_tool_unknown">A tool needs you to sign in</string>
     <string name="above_trouble_tool_waits">The agent waits for it</string>
+    <string name="above_compact_failed">Couldn’t make room</string>
+    <string name="above_continue_then">Continue then</string>
+    <string name="above_notice_attach_again">Attach the files again</string>
     <string name="above_trouble_too_long">This chat is too long</string>
     <string name="above_trouble_verify">%1$s needs a verification</string>
     <string name="above_trouble_verify_note">Complete it with the provider</string>
@@ -69,7 +72,4 @@
     <string name="above_stopped_elsewhere">Stopped on another device</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
-    <string name="above_compact_failed">Couldn’t make room</string>
-    <string name="above_continue_then">Continue then</string>
-    <string name="above_notice_attach_again">Attach the files again</string>
 </resources>

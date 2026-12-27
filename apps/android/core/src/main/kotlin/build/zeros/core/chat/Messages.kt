@@ -187,3 +187,12 @@ internal class HistoryReply<T>(
         val organizationId: String,
     )
 }
+
+/** Keep server evidence with the revision it describes, outside the provider payload. */
+@Serializable
+public data class CachedState(
+    val revision: Long,
+    val beforeEpoch: String?,
+    val missing: Boolean = false,
+    val evidence: Map<Int, Message> = emptyMap(),
+)
