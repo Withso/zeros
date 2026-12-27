@@ -1063,15 +1063,9 @@ export async function fetchDesignFoundation(
   ) {
     throw new Error("Invalid design foundation cache key.");
   }
-  const opened = await executeDesignReadWithTransientRetry(() =>
+  return executeDesignReadWithTransientRetry(() =>
     designFoundationOpen(workspaceId, frame),
   );
-  // The engine opens the current file. Don't keep its revision under a
-  // previous version's key if the frame changed while the read was in flight.
-  const snapshot = preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
-  if (snapshot && !snapshot.frames.some(item => item.file === frame && item.sourceVersion === sourceVersion))
-    throw new Error("Design frame changed while its document was opening.");
-  return opened;
 }
 
 function invalidateWorkspaceDesignFoundations(
@@ -2703,7 +2697,7 @@ async function applyPreparedDesignTransactionCached(
     };
     const revisionKey = frameMutationKey(workspaceId, frame);
     const execute = async (transaction: DesignTransaction) => {
-      const baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
+      let baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
         workspaceId,
         frame,
         transaction.baseRevision,
@@ -2718,9 +2712,28 @@ async function applyPreparedDesignTransactionCached(
       const beforeSnapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
       const beforeState = historyStateKey(beforeSnapshot);
       assertPreparedCurrent();
-      const result = measured
-        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) })
-        : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      const guard = measured && { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) };
+      let result: DesignApiMutationReplyWire;
+      try {
+        result = guard
+          ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, guard)
+          : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      } catch (error) {
+        // The document read can see an outside write before its notification.
+        // A revision refusal wrote nothing. Retry only that same guarded move.
+        if (!guard || !String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        const assertSameMove = () => {
+          assertPreparedCurrent();
+          if (currentFrameSourceVersion(workspaceId, frame) !== guard.sourceVersion) throw error;
+        };
+        assertSameMove();
+        const key = designFoundationKey(workspaceId, frame, guard.sourceVersion);
+        designFoundationCache.invalidate(key);
+        const fresh = await designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        assertSameMove();
+        baseRevision = fresh.summary.revision;
+        result = await designApplyTransaction(workspaceId, frame, { ...transaction, baseRevision }, false, guard);
+      }
       assertOwner();
       recordLocalGeneration(
         localFoundationRevisionByFrame,
