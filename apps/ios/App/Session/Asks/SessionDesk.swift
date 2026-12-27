@@ -169,6 +169,9 @@ final class SessionDesk {
 
     var state: LiveAskSession.AnswerState? { asks.waiting.first.flatMap(asks.state) }
 
+    /// While you write the front card is small, also when its answer is on its way. One that didn't arrive needs all of it.
+    var mayFold: Bool { state == nil || state == .sending }
+
     static func front(_ ask: LiveAsk) -> Front {
         switch ask {
         case .question(let question):

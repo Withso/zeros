@@ -85,6 +85,14 @@ extension ZerosColor {
     static let quietInRows: Color = if #available(iOS 27, *) { ink.opacity(0.64) } else { secondary }
 }
 
+extension AnyTransition {
+    /// A card that comes, goes or changes its size. What goes fades at once: the place above the message field shrinks from
+    /// its top, and would carry a slow one down behind the field and out below it.
+    static var sessionCard: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .opacity.animation(.easeOut(duration: 0.1)))
+    }
+}
+
 /// Apple's button in a card, 44 high: the bright one for the answer you most likely want, the quiet one for the others.
 struct SessionCardButton: View {
     let title: Text
