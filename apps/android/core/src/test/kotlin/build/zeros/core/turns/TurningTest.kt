@@ -25,6 +25,37 @@ class TurningTest {
     private fun line(change: Story.() -> Unit): List<String> = Story().apply(change).sketch()
 
     @Test
+    fun `only real changes between known runs get a line and an explicit switch already counts`() {
+        val opus = Story.summary("completed", 1)
+        val sonnet = opus.copy(model = "claude-sonnet-5-6")
+        val codex = opus.copy(agent = "codex", model = "gpt-6")
+        val story =
+            Story().apply {
+                asks("first", summary = opus)
+                asks("same", summary = opus.copy(model = "claude-opus-5-6", effort = "low"))
+                asks("model", summary = sonnet)
+                asks("steer", joins = "ask-model", summary = opus)
+                asks("agent", summary = codex)
+                asks("unknown", summary = null)
+                asks("again", summary = opus)
+                switchesTo(sonnet.model)
+                asks("explicit", summary = sonnet)
+            }
+        assertEquals(
+            listOf(
+                Turning.Change.ToModel("Sonnet 5.6"),
+                Turning.Change.ToAgent("Codex"),
+                Turning.Change.ToModel("Sonnet 5.6"),
+            ),
+            story
+                .page()
+                .items
+                .filterIsInstance<Turning>()
+                .map { it.what },
+        )
+    }
+
+    @Test
     fun `what the agent said to its plan can be copied, and is no part of the answer`() {
         val story =
             Story().apply {

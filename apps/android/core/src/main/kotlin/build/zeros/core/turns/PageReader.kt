@@ -20,10 +20,19 @@ internal class PageReader {
         val items = mutableListOf<ChatItem>()
         val inBackground = mutableListOf<Helper>()
         var isLive = false
+        var previous: Entry.Summary? = null
+        var explicit: Turning.Change? = null
         for (turn in turns) {
+            val change = turn.summary?.changeFrom(previous)
+            if (change != null && change != explicit) items += Turning("switch-${turn.id}", change)
+            previous = turn.summary
             items += merges.before(turn)
             val progress = turn.progress(if (turn === turns.last()) state.isWorking else false)
             val feed = FeedReader(page, turn.rows, progress).read(turn.begunAt)
+            explicit =
+                feed.items.asReversed().firstNotNullOfOrNull { item ->
+                    (item as? Turning)?.what?.takeIf { it is Turning.Change.ToModel || it is Turning.Change.ToAgent }
+                }
             val isOver = progress != Progress.Running
             items += feed.withEnd(turn, isOver, turn.stoppedBy(state).takeIf { isOver })
             inBackground += feed.helpers.filter { it.isInBackground }

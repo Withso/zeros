@@ -48,3 +48,16 @@ private val String.mode: Mode?
         }
 
 internal const val HARNESS_SWITCH = "harness_switch"
+
+/** Adjacent runs can reveal a switch made on another device. A different effort or context size is the same model. */
+internal fun Entry.Summary.changeFrom(before: Entry.Summary?): Change? {
+    if (before == null) return null
+    val was = before.agent?.takeIf { it.isNotBlank() }?.let(Names::agent)
+    val now = agent?.takeIf { it.isNotBlank() }?.let(Names::agent)
+    if (now != null && was != null && now != was) return Change.ToAgent(now)
+    val oldModel = before.model?.knownModel ?: return null
+    val newModel = model?.knownModel ?: return null
+    return Change.ToModel(newModel).takeIf { newModel != oldModel }
+}
+
+private val String.knownModel: String? get() = takeUnless { it.isBlank() || it == "default" }?.let(Names::model)
