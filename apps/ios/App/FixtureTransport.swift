@@ -293,6 +293,12 @@ actor FixtureTransport: ShellTransport {
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
         }
+        if workspace.workspaceID == Self.writableID, ProcessInfo.processInfo.arguments.contains("-fixture-retry") {
+            chats = ["retry", "model"].map { id in
+                ["id": id, "title": id == "retry" ? "Stopped session" : "Missing model",
+                 "agentId": "claude", "model": "claude-opus-5-5", "historyCache": ["revision": 1, "messageCount": 2]]
+            }
+        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
@@ -326,9 +332,14 @@ actor FixtureTransport: ShellTransport {
         func row(_ index: Int) throws -> [String: Any] {
             let place = index - (history.messageCount - own.count)
             if place >= 0 {
-                let payload = try JSONEncoder().encode(["role": "user", "text": own[place].text])
+                var fields = ["role": "user", "text": own[place].text]
+                fields["retryText"] = own[place].retryText
+                let payload = try JSONEncoder().encode(fields)
                 return ["index": index, "msgId": own[place].id, "kind": "text", "createdAt": 1_767_225_600_000 + place,
                         "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if key.chatID == "retry" || key.chatID == "model" {
+                return try failedTurn(index, missingModel: key.chatID == "model")
             }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -354,6 +365,28 @@ actor FixtureTransport: ShellTransport {
         return try decode(["result": result])
     }
 
+    private func failedTurn(_ index: Int, missingModel: Bool) throws -> [String: Any] {
+        let id = index == 0 ? "request" : "failure:request", kind = index == 0 ? "text" : "error_notice"
+        let time = 1_767_225_590_000 + index
+        var fields: [String: Any] = ["id": id, "kind": kind, "createdAt": time]
+        if index == 0 {
+            fields["role"] = "user"
+            fields["text"] = "Check the notebook"
+            fields["turnSummary"] = ["agentId": "claude", "status": "failed", "run": ["model": "claude-opus-5-5"],
+                                     "startedAt": time, "endedAt": time + 1]
+        } else {
+            fields["severity"] = "error"
+            fields["message"] = "The agent could not complete this request."
+            fields["turnFailure"] = ["turnId": "request", "kind": "protocol-error"]
+            if missingModel {
+                fields["cloud"] = ["source": "provider", "provider": "claude", "reason": "model-unavailable"]
+                fields["message"] = "This model is unavailable for the provider account. Choose another model."
+            }
+        }
+        return ["index": index, "msgId": id, "kind": kind, "createdAt": time,
+                "payload": String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)]
+    }
+
     func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
@@ -367,7 +400,7 @@ actor FixtureTransport: ShellTransport {
 
     private var sent: [CloudPromptReceipt] = []
     /// What you sent, which the chat's history keeps as the server's does.
-    private var written: [(workspace: String, chat: String, id: String, text: String)] = []
+    private var written: [(workspace: String, chat: String, id: String, text: String, retryText: String?)] = []
     /// Names of the photos and files each accepted message carried, in order.
     private(set) var sentAttachments: [[String]] = []
     private var epoch = 0
@@ -416,7 +449,7 @@ actor FixtureTransport: ShellTransport {
         sent.append(receipt)
         let text = prompt.bubble?.displayText ?? PromptAttachment.recover(prompt).text
         if !text.isEmpty {
-            written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text))
+            written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))
         }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
         return .accepted(receipt)

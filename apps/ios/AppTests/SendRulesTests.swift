@@ -508,6 +508,42 @@ import ZerosCore
         #expect(posts.map(\.words) == ["one", "one"] && posts[0].userMessageId != posts[1].userMessageId && posts[1].model == "other")
     }
 
+    @Test(arguments: ["Check this photo", ""]) func retryKeepsPhotosAcrossRelaunchAndALostReply(words: String) async throws {
+        let photo = ComposerItem(id: "photo", kind: .photo, name: "view.jpg", detail: "", mimeType: "image/jpeg",
+                                 size: 123, state: .uploaded(path: "view.jpg", absolutePath: "/project/view.jpg"))
+        let composed = ComposerMessage(ComposerText(words), items: [photo])
+        let first = sender()
+        let message = SendContent(text: composed.text, prompt: composed.prompt, bubble: composed.bubble, names: [photo.name])
+        let id = try await first.send(message, options: SendOptions())
+        try await waitUntil { first.queue.delivered != nil }
+        await server.end(id, "failed", ["begun": true])
+        await first.refreshDelivered()
+
+        let again = sender()
+        await again.load()
+        await server.loseNextAnswer(saved: true)
+        try await again.tryAgain(continuing: false, original: words, options: SendOptions(model: "other"))
+        try await waitUntil { again.queue.delivered != nil && !again.confirming }
+        let retry = try #require(again.queue.delivered)
+        #expect(retry.text == "Continue" && retry.id != id)
+        #expect(await server.posts.count == 2)
+        await server.end(retry.id, "failed", ["begun": true])
+        await again.refreshDelivered()
+        try await again.tryAgain(continuing: false, original: words, options: SendOptions(model: "other"))
+        try await waitUntil { again.queue.delivered != nil }
+
+        let sent = await server.accepted
+        #expect(sent.count == 3 && Set(sent.map(\.userMessageId)).count == 3)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for request in sent.dropFirst() {
+            #expect(try encoder.encode(request.prompt) == encoder.encode(message.prompt))
+            #expect(request.bubble?.displayText == "Continue" && request.bubble?.retryText == words)
+            #expect(request.bubble?.segments == nil)
+            #expect(PromptAttachment.recover(request).attachments == composed.attachments)
+        }
+    }
+
     @Test func goingOnTellsTheAgentNotToRepeatItsWorkAndShowsOneWord() async throws {
         let sender = try await waiting("fix the loader")
         sender.live = nil

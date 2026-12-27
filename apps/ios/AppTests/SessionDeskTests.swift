@@ -759,7 +759,38 @@ import ZerosCore
         #expect(screen.desk.trouble == nil && screen.cards.isEmpty)
         await sessionSettle()
         #expect(await server.accepted.map(\.said) == ["Fix the login page"])
+        #expect(screen.desk.outgoing.map(\.text) == ["Continue"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.bubble?.displayText == "Continue" && sent.bubble?.retryText == "Fix the login page")
         #expect(screen.said.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func retryingFromHistoryKeepsBothDeliberateMessagesAndSendsTheOriginalAgain() async throws {
+        let screen = try await screen([
+            .said("Check the notebook", id: "one"), .said("Check the notebook", id: "two"),
+            .said("Continue", id: "retry", more: #","retryText":"Check the notebook","turnSummary":{"status":"failed"}"#),
+        ])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == "Check the notebook" && sent.bubble?.retryText == sent.said)
+        #expect(sent.bubble?.displayText == "Continue")
+        await server.append(.said(try #require(sent.bubble?.displayText), id: sent.userMessageId))
+        await screen.store.open()
+        #expect(screen.desk.outgoing.isEmpty)
+        #expect(SessionOwnMessage.held(in: screen.store.transcript.value).map(\.text)
+            == ["Check the notebook", "Check the notebook", "Continue", "Continue"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFailureAheadOfHistoryDoesNotContinueAnOlderTurnsWork() async throws {
+        let screen = try await screen([.said("One"), .agent("Done")])
+        try await screen.sender.send("Two", options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.end(try #require(screen.sender.queue.delivered?.id), "failed", ["begun": true])
+        await screen.sender.refreshDelivered()
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.said == "Two")
     }
 
     /// The second tap of a person comes a tenth of a second later, while the card is fading away.
@@ -925,6 +956,9 @@ import ZerosCore
         try await sessionWait { await server.accepted.count == 1 && !screen.desk.acting }
         await sessionSettle()
         #expect(await server.accepted.map(\.model) == ["sonnet"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == "Fix the login page" && sent.bubble?.retryText == sent.said)
+        #expect(sent.bubble?.displayText == "Continue" && screen.desk.outgoing.map(\.text) == ["Continue"])
     }
 
     @Test func theOnlyModelStaysInTheMenu() {
@@ -1026,6 +1060,7 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: card)
         try await sessionWait { !screen.desk.acting && screen.sender.unreachable && screen.sender.queue.entries.count == 1 }
         #expect(screen.desk.trouble == nil && screen.cards == [.queue])
+        #expect(screen.desk.messages.map(\.text) == ["Continue"])
         screen.desk.act(.tryAgain, on: card)
         await sessionSettle()
         #expect(screen.sender.queue.entries.count == 1)
