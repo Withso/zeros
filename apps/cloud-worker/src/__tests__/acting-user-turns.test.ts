@@ -1055,6 +1055,45 @@ it.each(["different person", "different binding", "different model", "different 
     call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed").length).toBe(1);
 });
 
+it("reports the new login revision on a shared Claude follow-up with the same background lease", async () => {
+  const f = await setup();
+  const configure = (loginRevision: string) => f.relay.receive({ ...config, loginRevision,
+    workspace: { ...config.workspace, checkoutPath: f.root }, promptOutbox: 1, actingUser: 1, gitIdentity: null,
+    agents: {}, agentLogins: loginRevision === "4" ? { claude: true } : { claude: true, codex: true } });
+  const reportPlanUsage = vi.fn();
+  Object.assign(f.relay, { reportPlanUsage });
+  f.relay.leaseReply = body => ({ contextId: body.contextId, userId: ALEX, generation: body.generation,
+    expiresAt: Date.now() + 30_000, agents: { claude: { oauthToken: "offline-placeholder" } }, gitIdentity: null });
+  await configure("4");
+  f.relay.deliver(delivery(ALEX));
+  await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  const driver = f.drivers[0]!, contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
+  const observe = () => driver.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
+    windows: [{ id: "five-hour", usedPercent: 90, resetsAt: null }] });
+  observe();
+  Object.assign(driver, { backgroundWork: true });
+  driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+  await configure("5");
+  f.relay.beginReply = (request, reuseContextId) => {
+    expect(reuseContextId).toBe(contextId);
+    return { dispatch: true, state: "dispatching", actingUser: { userId: ALEX, generation: "1", userMessageId: request.userMessageId },
+      contextId, parentContextId: contextId, mode: "follow-up" };
+  };
+  f.relay.deliver(delivery(ALEX, "chat", "2"));
+  await until(() => driver.prompts.length).toBe(2);
+  observe();
+  expect(f.relay.calls.filter(call => call.op === "turn-lease")).toHaveLength(1);
+  expect(reportPlanUsage.mock.calls.map(([reading]) => reading)).toMatchObject([
+    { contextId, loginRevision: "4" }, { contextId, loginRevision: "5" },
+  ]);
+  Object.assign(driver, { backgroundWork: false });
+  driver.complete();
+  await until(() => driver.disposed).toBe(true);
+  observe();
+  expect(reportPlanUsage).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   { drainsDuringBegin: false }, { drainsDuringBegin: true }, { mode: "steer" as const, drainsDuringBegin: false },
   { outcome: "failed", drainsDuringBegin: false }, { outcome: "cancelled", drainsDuringBegin: false },

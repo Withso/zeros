@@ -111,6 +111,29 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("private plan usage through work
     expect((await read()).claude).toBeNull();
   });
 
+  it("accepts a newer workspace revision only for the original leased payer and connection", async () => {
+    await select("claude");
+    await f.activate();
+    const opening = await hello();
+    const { begun } = await f.dispatch(f.prompt(), f.viewer);
+    const revision = async () => {
+      const reply = await f.worker("config", undefined, { features: features(), method: "GET" });
+      return (await reply.json()).config.loginRevision as string;
+    };
+    await select("codex");
+    const current = await revision();
+    expect(current).not.toBe(opening);
+    const observe = (loginRevision: string) => report([{ ...snapshot(loginRevision), contextId: begun.contextId }]);
+    await observe(opening);
+    expect((await read()).claude).toBeNull();
+    await observe(current);
+    expect((await read()).claude?.windows?.[0]?.usedPercent).toBe(90);
+    expect((await read(f.viewer)).claude).toBeNull();
+    await select("claude", 1);
+    await observe(await revision());
+    expect((await read()).claude).toBeNull();
+  });
+
   it("keeps old shapes and treats a missing observation as unknown, including an old worker", async () => {
     await f.login();
     const revision = await hello(false);
