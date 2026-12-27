@@ -11,7 +11,7 @@ vi.mock("../../../platform/cloud-github-levels", async original => ({
   getCloudReadyCopyOutput: fixture.output,
 }));
 
-import { ReadyCopySection, readyCopyStatus } from "../ready-copy-section";
+import { prefetchReadyCopy, ReadyCopySection, readyCopyStatus } from "../ready-copy-section";
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const hour = 3_600_000, day = 24 * hour, iso = (offset: number) => new Date(Date.now() + offset).toISOString();
@@ -135,5 +135,116 @@ describe("a project's build status while it is in progress", () => {
     const before = await reads();
     await after(60_000);
     expect(await reads()).toBe(before);
+  });
+});
+
+describe("opening a project build", () => {
+  const ready = { status: { state: "ready", updatedAt: null, nextUpdateAt: null } };
+  const page = (projectId: string, organizationId = ORG, active = true) =>
+    act(async () => { root.render(createElement(ReadyCopySection, { organizationId, projectId, active })); });
+  const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const read = async () => vi.mocked((await import("../../../platform/cloud-github-levels")).getCloudReadyCopy);
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    (await read()).mockReset().mockResolvedValue(ready as never);
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("reserves the build while the first answer waits, then shows only the member status", async () => {
+    let finish!: () => void;
+    (await read()).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(ready as never); }));
+    await page("held");
+    expect(container.querySelector('[aria-busy="true"][aria-label="Loading build status"]')).toBeTruthy();
+    expect(container.querySelector("[data-slot=skeleton]")).toBeTruthy();
+    expect(container.querySelector("button")).toBeNull();
+    finish();
+    await settle();
+    expect(container.textContent).toContain("Ready");
+    expect(container.querySelector("[data-slot=skeleton],button")).toBeNull();
+  });
+
+  it("reserves only the status row when a member cannot see history", async () => {
+    (await read()).mockImplementationOnce(() => new Promise(() => {}));
+    await act(async () => {
+      root.render(createElement(ReadyCopySection, { organizationId: ORG, projectId: "member", active: true, canEdit: false }));
+    });
+    expect(container.querySelectorAll("[data-slot=skeleton]")).toHaveLength(2);
+  });
+
+  it("recovers once, then Retry fetches status without starting a build", async () => {
+    const get = await read();
+    get.mockRejectedValue(new Error("offline"));
+    await page("offline");
+    await settle(2000);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t load build status");
+    get.mockResolvedValue(ready as never);
+    await act(async () => { button("Retry")!.click(); });
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("Ready");
+    expect(fixture.build).not.toHaveBeenCalled();
+  });
+
+  it("shares prefetch and open, ignoring a late reply after switching projects and accounts", async () => {
+    const get = await read();
+    const { clearTeamStore } = await import("../../team/team-store");
+    let finish!: () => void;
+    get.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({
+      status: { ...ready.status, state: "failed" }, canBuild: true,
+    } as never); }));
+    prefetchReadyCopy(ORG, "first");
+    prefetchReadyCopy(ORG, "first");
+    await page("first");
+    expect(get).toHaveBeenCalledOnce();
+    await page("second");
+    expect(container.textContent).toContain("Ready");
+    clearTeamStore();
+    await page("first");
+    finish();
+    await settle();
+    expect(container.textContent).toContain("Ready");
+    expect(container.textContent).not.toContain("Update failed");
+    expect(button("Build now")).toBeUndefined();
+    await page("first", "another-organization");
+    expect(get).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps confirmed status on refresh failure and only retries the read", async () => {
+    const get = await read();
+    await page("cached");
+    await page("cached", ORG, false);
+    await settle(31_000);
+    get.mockRejectedValue(new Error("offline"));
+    await page("cached");
+    await settle(2000);
+    expect(container.textContent).toContain("Ready");
+    expect(container.querySelector("[data-slot=skeleton]")).toBeNull();
+    expect(button("Retry")).toBeDefined();
+    get.mockResolvedValue(ready as never);
+    await act(async () => { button("Retry")!.click(); });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(fixture.build).not.toHaveBeenCalled();
+  });
+
+  it("stops observing a build when its page is hidden", async () => {
+    const get = await read();
+    get.mockResolvedValue({ status: { ...ready.status, state: "updating" } } as never);
+    await page("running");
+    await settle(5000);
+    expect(get).toHaveBeenCalledTimes(2);
+    await page("running", ORG, false);
+    await settle(30_000);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows no empty section for an unavailable or unbuilt project", async () => {
+    const { ControlPlaneError } = await import("../../team/control-plane");
+    (await read()).mockRejectedValueOnce(new ControlPlaneError(404, "not_found", "Not found"))
+      .mockResolvedValueOnce({ status: { ...ready.status, state: "none" } } as never);
+    await page("unsupported");
+    expect(container.textContent).toBe("");
+    await page("no-status");
+    expect(container.textContent).toBe("");
+    expect(await read()).toHaveBeenCalledTimes(2);
   });
 });

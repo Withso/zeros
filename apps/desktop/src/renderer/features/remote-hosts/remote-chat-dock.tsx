@@ -1,3 +1,4 @@
+import { workspaceWork } from "../../state/create-draft-notes";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { BotOff } from "lucide-react";
 import { bareInlineSlashCommand } from "@zeros/protocol/builtin-commands";
@@ -251,6 +252,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
         // With its plan approved the chat has left Plan there, for a mode that this window may not have heard of yet.
         const left = plan !== null && decision === "allow";
         await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text, ...(files.length && { files }), ...rest, ...(modeId !== undefined && !left && { modeId }) });
+        workspaceWork(chat.folder);
       });
     });
   };
@@ -315,6 +317,7 @@ export function RemoteChatDock({ chat, surfaceActive, paneId = null }: { chat: C
     const message = failed.find(item => item.operationId === id);
     if (!queues || !message) return;
     await queues.act(chatId, { do: "save", operationId: crypto.randomUUID(), text: message.text, ...(message.files && { files: message.files }), ...(view.choice && sentChoice(agent, view.choice)) });
+    workspaceWork(chat.folder);
     await queues.act(chatId, { do: "dismiss", operationId: id });
   });
   const editAgain = (id: string) => {

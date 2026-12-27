@@ -11,7 +11,7 @@ import type {
   SidebarViewPreferences,
   SidebarWorkspaceSort,
 } from "../state/sidebar-list-preferences";
-import { SIDEBAR_VIEW_DEFAULTS } from "../state/sidebar-list-preferences";
+import { SIDEBAR_AGENT_STATUS_FILTERS, SIDEBAR_PR_FILTERS, SIDEBAR_VIEW_DEFAULTS } from "../state/sidebar-list-preferences";
 import { workspacePrTone } from "./workspace-glyph";
 import { reconcileSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
 
@@ -177,15 +177,17 @@ export function isCloudRow(workspace: Pick<Workspace, "placement" | "path">): bo
   return workspace.placement === "cloud" || isCloudWorkspace(workspace.path);
 }
 
+type SidebarRowFilters = Pick<SidebarViewPreferences, "statuses" | "prStates" | "owners" | "unreadOnly" | "draftOnly">;
+
 /** Whether the view narrows the list beyond the per-owner repository and
  * placement filters. */
-export function sidebarViewFilters(view: SidebarViewPreferences): boolean {
+export function sidebarViewFilters(view: SidebarRowFilters): boolean {
   return view.statuses.length > 0 || view.prStates.length > 0 || view.owners.length > 0 || view.unreadOnly || view.draftOnly;
 }
 
 export function filterSidebarWorkspaces(
   workspaces: readonly Workspace[],
-  view: SidebarViewPreferences,
+  view: SidebarRowFilters,
   signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
   ownerOf?: (workspace: Workspace) => SidebarOwnerFilter | null,
   islandOf?: (workspace: Workspace) => string | null,
@@ -206,6 +208,28 @@ export function filterSidebarWorkspaces(
     }
     return true;
   });
+}
+
+/** How many workspaces each choice of Filter › Status and Filter › PR state would show. */
+export interface SidebarFilterCounts {
+  statuses: Record<SidebarAgentStatusFilter, number>;
+  prStates: Record<SidebarPrFilter, number>;
+}
+
+export function sidebarFilterCounts(
+  workspaces: readonly Workspace[],
+  signalOf: (workspace: Workspace) => SidebarWorkspaceSignal,
+  islandOf: (workspace: Workspace) => string | null,
+): SidebarFilterCounts {
+  const statuses = Object.fromEntries(SIDEBAR_AGENT_STATUS_FILTERS.map(status => [status, 0])) as Record<SidebarAgentStatusFilter, number>;
+  const prStates = Object.fromEntries(SIDEBAR_PR_FILTERS.map(state => [state, 0])) as Record<SidebarPrFilter, number>;
+  for (const workspace of workspaces) {
+    statuses[agentStatusOf(workspace, signalOf(workspace))] += 1;
+    const tones = new Set(workspacePullRequests(workspace, islandOf(workspace)).map(pull => pull.tone));
+    if (tones.size === 0) prStates.none += 1;
+    for (const tone of tones) prStates[tone] += 1;
+  }
+  return { statuses, prStates };
 }
 
 const finite = (value: number | null | undefined) =>
