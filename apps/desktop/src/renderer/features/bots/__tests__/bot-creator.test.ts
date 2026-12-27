@@ -68,7 +68,7 @@ describe("BotCreator", () => {
     const onCreated = vi.fn();
     client.createBot.mockImplementation(async (_org: string, input: object) => ({ ...input, id: "b", projectId: null }));
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated,
+      scope, open: true, onOpenChange: vi.fn(), onCreated,
     }))));
     await settle();
     const creator = document.querySelector("[data-bots-creator]")!;
@@ -92,7 +92,7 @@ describe("BotCreator", () => {
 
   it("moves the gallery and keeps the preview on the selected tile's motion; Customize options stay still", async () => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
     }))));
     await settle();
     const preview = () => document.querySelector("[data-bots-creator-stage] canvas")!;
@@ -121,7 +121,7 @@ describe("BotCreator", () => {
     const order = async (random: number) => {
       vi.spyOn(Math, "random").mockReturnValue(random);
       act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-        scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+        scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
       }))));
       await settle();
       const shapes = [...document.querySelectorAll<HTMLElement>("[role='radiogroup'][aria-label='Shape'] [role='radio']")].map((tile) => tile.dataset.value);
@@ -135,7 +135,7 @@ describe("BotCreator", () => {
   it("explains an organization with no models instead of waiting on a project", async () => {
     client.getBotOptions.mockResolvedValue({ agents: [] });
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(),
     }))));
     await settle();
     const creator = document.querySelector("[data-bots-creator]")!;
@@ -144,9 +144,9 @@ describe("BotCreator", () => {
     expect(creator.textContent).not.toContain("Choose a project");
   });
 
-  const show = async (patch: { organizationName?: string | null; open?: boolean } = {}) => {
+  const show = async (patch: { open?: boolean } = {}) => {
     act(() => root.render(createElement(TooltipProvider, null, createElement(BotCreator, {
-      scope, organizationName: "Acme", open: true, onOpenChange: vi.fn(), onCreated: vi.fn(), ...patch,
+      scope, open: true, onOpenChange: vi.fn(), onCreated: vi.fn(), ...patch,
     }))));
     await settle();
   };
@@ -155,23 +155,22 @@ describe("BotCreator", () => {
   const create = () => creatorOf().querySelector<HTMLButtonElement>("[data-bots-create]")!;
   const connect = () => creatorOf().querySelector<HTMLButtonElement>("[data-bots-connect-agent]");
   const TODAY = "No models are available to this organization";
+  const NONE = "Bots run on Claude or Cursor.";
 
   describe("with no model for Bots", () => {
     beforeEach(() => { client.getBotOptions.mockResolvedValue({ agents: [] }); });
 
     it.each([
-      ["only Codex is connected", ["codex"], "Acme", "You have only Codex connected in Acme, and Bots don’t run on it."],
-      ["nothing is connected", [], "Acme", "You have no agent connected in Acme yet."],
-      ["only Codex is connected in Personal", ["codex"], null, "You have only Codex connected, and Bots don’t run on it."],
-      ["nothing is connected in Personal", [], null, "You have no agent connected yet."],
-    ])("says so when %s, and offers the one way out", async (_case, providers, organizationName, sentence) => {
+      ["only Codex is connected", ["codex"]],
+      ["nothing is connected", []],
+    ])("says what Bots run on when %s, and offers the one way out", async (_case, providers) => {
       connections.read.mockResolvedValue(connected(...providers));
-      await show({ organizationName });
+      await show();
       expect(connections.read).toHaveBeenCalledWith(ORG);
-      expect(hint()).toBe(sentence);
-      expect(connect()!.textContent).toBe("Connect Claude or Cursor");
+      expect(hint()).toBe(NONE);
+      expect(connect()!.textContent).toBe("Connect agents");
       expect(create().getAttribute("aria-disabled")).toBe("true");
-      expect(create().getAttribute("aria-description")).toBe(sentence);
+      expect(create().getAttribute("aria-description")).toBe(NONE);
     });
 
     it("counts an expired connection as not connected", async () => {
@@ -179,7 +178,7 @@ describe("BotCreator", () => {
       Object.assign(expired.connections[0]!, { credentialId: "66666666-6666-4666-8666-666666666666", connected: false });
       connections.read.mockResolvedValue(expired);
       await show();
-      expect(hint()).toBe("You have only Codex connected in Acme, and Bots don’t run on it.");
+      expect(hint()).toBe(NONE);
     });
 
     it("keeps today's words while the connections load, when they can't be read, and for any other reason", async () => {

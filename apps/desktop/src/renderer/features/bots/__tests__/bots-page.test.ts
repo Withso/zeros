@@ -206,6 +206,30 @@ describe("the sidebar beside an archived Bot", () => {
   });
 });
 
+describe("All Bots", () => {
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const tile = (id: string) => host.querySelector(`[data-bot-tile="${id}"]`)?.textContent;
+
+  it("shows the active Bots with nothing but the time", async () => {
+    await open([
+      bot(SCOUT, "Scout", { activity: "working", updatedAt: ago(3_600_000) }),
+      bot(HERALD, "Herald", { hasRun: false, updatedAt: ago(1_000) }),
+    ]);
+    act(() => slot.querySelector<HTMLButtonElement>("[data-bots-all-toggle]")!.click());
+    expect([...host.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Active 2", "Archived 0"]);
+    expect(host.querySelector("[role='tabpanel']")?.getAttribute("aria-label")).toBe("Active Bots");
+    expect(tile(SCOUT)).toBe("Scout1h ago");
+    expect(tile(HERALD)).toBe("HeraldJust now");
+  });
+
+  it("says only that no Bot is active when every Bot is archived", async () => {
+    await open([bot(SCOUT, "Scout", { lifecycle: "archived" })]);
+    expect([...host.querySelectorAll("[role='tab']")].map((tab) => tab.textContent)).toEqual(["Active 0", "Archived 1"]);
+    expect(host.querySelector("[role='tabpanel']")?.textContent).toBe("No active Bots");
+    expect(host.querySelector("[data-bots-empty]")).toBeNull();
+  });
+});
+
 describe("the top of the page", () => {
   it("leaves no empty strip above the Bot, and frames its settings button", async () => {
     await open([bot(SCOUT, "Scout")]);

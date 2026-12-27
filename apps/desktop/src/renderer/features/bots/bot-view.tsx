@@ -31,8 +31,9 @@ import { LocalLinkHtml } from "../agent/local-links/text";
 import { renderMarkdown } from "../agent/markdown";
 import { requestUserSettingsSection } from "../settings/settings-navigation";
 import { ControlPlaneError } from "../team/control-plane";
+import { openUpgradeToPro } from "../team/organization-plan";
 import { BotAvatar } from "./avatar";
-import { OfflineLine, PausedLine, PendingCard, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
+import { OfflineLine, PausedLine, PendingCard, ProEndedBar, RestoreBar, blockerLead, type PendingAction, type PendingRow } from "./bot-dock";
 import { BotComposer } from "./bot-composer";
 import { BotRetryLine } from "./bot-retry-line";
 import { allowFile, refuseFile, refusedFiles, useRefusedFiles } from "./bot-files";
@@ -53,6 +54,7 @@ import {
   liveActivity,
   offlineLabel,
   pausedLabel,
+  proEnded,
   profileModelSummary,
   queueAction,
   queueCountLabel,
@@ -70,11 +72,13 @@ export interface BotViewProps {
   scope: BotsScope;
   summary: BotSummary;
   active: boolean;
+  /** The account's word on Pro, until the conversation is read. */
+  needsPro?: boolean;
   onOpenGeneral: () => void;
   onReconnect: () => void;
 }
 
-export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: BotViewProps) {
+export function BotView({ scope, summary, active, needsPro = false, onOpenGeneral, onReconnect }: BotViewProps) {
   const id = summary.id;
   const key = botKey(scope, id);
   const profile = useBotProfile(scope, id);
@@ -105,7 +109,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
   const messages = history.data?.messages ?? NO_MESSAGES;
-  const proReason = history.data?.proRequired ? "Cloud workspaces need Pro. This workspace opens again when Pro is active." : undefined;
+  const withoutPro = proEnded(history.data, needsPro);
   const archived = lifecycle === "archived";
   const stop = useBotStop(key);
   const stopOverdue = !!stop?.overdue && !archived;
@@ -114,13 +118,13 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
   // former has a request that the service can safely retry on a new machine.
   const last = messages[messages.length - 1];
   const setupFailed = recovery === "replace" && history.data?.failureReason === "start_failed" && last?.failureReason === "start_failed";
-  const unanswered = !stopOverdue && !proReason && lifecycle === "active" && last?.role === "user" &&
+  const unanswered = !stopOverdue && !withoutPro && lifecycle === "active" && last?.role === "user" &&
     (setupFailed || recovery !== "replace" && wakeFailed(history.data) && wakeFailed(last)) ? last : null;
   const didntWake = !!unanswered;
   // A paused Bot, a lost machine, one that didn't wake and an unconfirmed Stop refuse new sends:
-  // the draft stays editable until Resume, Recover, Retry or Check again. A closed conversation takes none.
+  // the draft stays editable until Resume, Recover, Retry or Check again. A closed conversation and one without Pro take none.
   const refusesSendRef = useRef(false);
-  refusesSendRef.current = closed || !!proReason || lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
+  refusesSendRef.current = closed || withoutPro || lifecycle === "paused" || recovery !== null || didntWake || stopOverdue;
 
   // An accepted send stays as a bubble until history carries it.
   useEffect(() => {
@@ -372,10 +376,10 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
   // ── Dock: one surface above the composer (bots-model dockKind) ──
   const blocked = pending?.state === "blocked" && pending.blocker ? pending : null;
   const kind = closed ? (archived ? "restore" : stopOverdue ? "stop" : null)
-    : proReason && !stopOverdue ? (queue.length || blocked ? "queue" : null)
+    : withoutPro && !stopOverdue ? (queue.length || blocked ? "queue" : null)
       : setupFailed && unanswered ? "wake" : dockKind({ lifecycle, blocked: !!blocked, recovery, wakeFailed: didntWake, stopUnconfirmed: stopOverdue, queueLength: queue.length });
   const action = queueAction(queue, lifecycle, activity);
-  const editingReason = proReason ?? (editing ? "Finish editing first" : undefined);
+  const editingReason = editing ? "Finish editing first" : undefined;
   // Only the read profile confirms scope: undefined until then. A legacy project-scoped Bot names its
   // project; a confirmed project-free Bot never reads the project list.
   const projectScope = profile.data ? profile.data.projectId : undefined;
@@ -387,10 +391,11 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
   const scopeReason = recovery === "replace" && projectScope === undefined
     ? (profile.readError ? `Couldn’t load ${name}’s details` : `Loading ${name}’s details`)
     : undefined;
-  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: !proReason }));
+  const queueRows: PendingRow[] = queue.map((item) => ({ id: item.id, text: item.text, editable: !withoutPro }));
   const rowHandlers = {
-    editingId: editing?.id ?? null,
-    selectedId: selectedRow,
+    // A change begun before Pro ended waits with its text, and goes on with Pro.
+    editingId: withoutPro ? null : editing?.id ?? null,
+    selectedId: withoutPro ? null : selectedRow,
     onSelect: setSelectedRow,
     onEdit: startEdit,
     onSaveEdit: () => void endEdit(true),
@@ -400,7 +405,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
   // A message a blocker kept heads the queue in every card. While another row
   // is edited it stays put: taking it back would mix it into that row's text.
   const keptRows: PendingRow[] = blocked
-    ? [{ id: "held", text: blocked.text, editable: !proReason && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
+    ? [{ id: "held", text: blocked.text, editable: !withoutPro && !editing && blocked.blocker?.kind !== "unconfirmed" }, ...queueRows]
     : queueRows;
   const keptRowHandlers = {
     ...rowHandlers,
@@ -496,7 +501,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
     );
   } else if (kind === "queue") {
     const first = queue[0]!;
-    const pendingAction: PendingAction | null = proReason ? null : action === "resume" || lifecycle === "paused"
+    const pendingAction: PendingAction | null = withoutPro ? null : action === "resume" || lifecycle === "paused"
       ? { label: "Resume", icon: "resume", busy: busy === "resume", onClick: () => void runAction("resume") }
       : action === "send"
         ? {
@@ -526,9 +531,8 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
 
   // A turn that ended without an answer on a healthy machine: its outcome note
   // in the thread carries Retry, which sends the request again as a new send.
-  const retry = proReason ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
+  const retry = withoutPro ? null : retryableTurn(messages, { lifecycle, activity, queueLength: queue.length, recovery, pending: !!pending || didntWake });
 
-  const editingQueue = !!editing && !proReason;
   const recoverHint = recovery && !didntWake ? "Recover to send" : undefined;
   const wakeReason = didntWake ? `${failureTitle}.${recovery ? " Retry to send." : ""}` : undefined;
   const firstLoad = history.data === undefined;
@@ -565,7 +569,7 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
           messages={shownMessages}
           pending={pending}
           live={live}
-          emptyHint={archived ? undefined : `What should ${name} look into?`}
+          emptyHint={archived || withoutPro ? undefined : `What should ${name} look into?`}
           onOpenFile={openFile}
           onOpenResult={openResult}
           opening={opening}
@@ -581,7 +585,14 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
           <BotRetryLine cause="Couldn’t refresh" tone="yellow" onRetry={history.refresh} />
         ))}
         {dock}
-        {!archived && (
+        {withoutPro ? (
+          <ProEndedBar
+            running={botIsBusy(activity) && !stopOverdue}
+            stopping={!!stop}
+            onStop={() => void requestStop()}
+            onUpgrade={() => openUpgradeToPro(scope.organizationId)}
+          />
+        ) : !archived && (
           <BotComposer
             ref={inputRef}
             name={name}
@@ -593,19 +604,19 @@ export function BotView({ scope, summary, active, onOpenGeneral, onReconnect }: 
             running={botIsBusy(activity) && !stopOverdue}
             stopping={!!stop}
             onStop={() => void requestStop()}
-            editing={editingQueue}
+            editing={!!editing}
             onCancelEdit={() => void endEdit(false)}
             closed={closed}
             onArrowUpEmpty={queue.length ? () => setSelectedRow(queue[queue.length - 1]!.id) : undefined}
-            disabledReason={editingQueue ? undefined
+            disabledReason={editing ? undefined
               : stopOverdue ? "Stop not confirmed. Check it first."
-              : proReason ?? (lifecycle === "paused" ? `${name} is paused. Resume to send.`
-                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined))}
-            hint={stopOverdue ? undefined : proReason ?? recoverHint}
+              : lifecycle === "paused" ? `${name} is paused. Resume to send.`
+                : recoverHint ?? wakeReason ?? (blocked?.blocker?.kind === "unconfirmed" ? "Check the pending message first" : undefined)}
+            hint={stopOverdue ? undefined : recoverHint}
           />
         )}
       </div>
-      <FileDialog file={active && !proReason ? file : null} onClose={() => setFile(null)} />
+      <FileDialog file={active && !withoutPro ? file : null} onClose={() => setFile(null)} />
       <LifecycleConfirm
         kind={archiving ? "archive" : null}
         name={name}
