@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.CompositionLocalProvider
@@ -244,6 +245,22 @@ class OpenedChatTest {
         compose.waitUntil(TIMEOUT) { started.size == 1 }
         val file = sent()?.let { IntentCompat.getParcelableExtra(it, Intent.EXTRA_STREAM, Uri::class.java) }
         assertEquals("Run stream.png" to "image/png", file?.lastPathSegment to sent()?.type)
+    }
+
+    @Test
+    fun aPhotoIsSavedToThePicturesOfThePhone() {
+        sources = Workspace(mapOf("one.png" to PNG))
+        show(messages(said("Look", Block.Picture("one.png", "One"))))
+        compose.waitUntil(TIMEOUT) { isPictured("One") }
+        compose.onNodeWithContentDescription("One").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(TIMEOUT) { isShown("Saved") }
+        val ours = "${MediaStore.Images.Media.RELATIVE_PATH} = 'Pictures/Zeros/'"
+        // Robolectric has no pictures to delete.
+        runCatching {
+            compose.activity.contentResolver.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ours, null)
+        }
     }
 
     @Test

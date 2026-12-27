@@ -1,12 +1,9 @@
 package build.zeros.session.chat
 
 import android.content.ClipData
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.platform.ClipEntry
@@ -108,37 +105,7 @@ internal class Phone(
     suspend fun save(
         name: String,
         bytes: ByteArray,
-    ): Boolean =
-        withContext(Dispatchers.IO) {
-            val resolver = context.contentResolver
-            val entry =
-                ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, typeOf(name))
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Zeros")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            var place: Uri? = null
-            try {
-                place = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, entry) ?: return@withContext false
-                resolver.openOutputStream(place)?.use { it.write(bytes) }
-                    ?: throw IOException("No place for the picture")
-                resolver.update(place, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-                true
-            } catch (_: Exception) {
-                // No room, a kind of file that Android doesn't take, or too many of the same name.
-                place?.let(::remove)
-                false
-            }
-        }
-
-    private fun remove(place: Uri) {
-        try {
-            context.contentResolver.delete(place, null, null)
-        } catch (_: RuntimeException) {
-            // Android removes what stays pending by itself.
-        }
-    }
+    ): Boolean = withContext(Dispatchers.IO) { PhoneGallery(context.contentResolver).save(name, typeOf(name), bytes) }
 
     /** False if no app on this phone takes it. */
     private fun start(intent: Intent): Boolean =

@@ -114,8 +114,9 @@ class SaidPartsTest {
 
     private fun top(part: String) = text(part).getUnclippedBoundsInRoot().top.value
 
+    /** The list makes the next lines before they are seen. Until then they have no place. */
     private fun isThere(part: String) =
-        compose.onAllNodesWithText(part, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.onAllNodesWithText(part, substring = true).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
 
     /** The finger moves this many pixels of the design down, so the person reads further up. */
     private fun scrollUp(distance: Float) {

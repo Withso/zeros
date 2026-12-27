@@ -346,7 +346,8 @@ class ChatTextTest {
         words("docs · 4 KB").assertIsDisplayed()
         assertTrue(rows.fetchSemanticsNodes().size < 100)
         compose.onRoot().performTouchInput { swipeLeft() }
-        val starts = rows.fetchSemanticsNodes().map { it.positionInRoot.x }
+        // The next lines are there before they are seen, and have no place until then.
+        val starts = rows.fetchSemanticsNodes().filter { it.layoutInfo.isPlaced }.map { it.positionInRoot.x }
         assertEquals(starts.min(), starts.max(), 1f)
         assertTrue("$starts", starts.max() < -100)
         compose.onRoot().performTouchInput { swipeUp() }
