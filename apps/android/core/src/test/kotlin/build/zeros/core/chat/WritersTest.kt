@@ -97,7 +97,7 @@ class WritersTest {
             val hers = shared.person(ANN)
             shared.history.add(3)
             shared.open()
-            assertEquals(mapOf(hers to Writer("Ann Lee")), shared.shown)
+            assertEquals(mapOf(hers to Writer("Ann Lee", "https://a.example/$ANN")), shared.shown)
             // What the agent wrote is nobody's.
             assertEquals(2, shared.asked.single().size)
         }

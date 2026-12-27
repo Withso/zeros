@@ -8,9 +8,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration
@@ -20,6 +23,7 @@ import kotlin.time.Duration.Companion.seconds
 public data class Writer(
     /** Null for a person who isn't in the organization any more. */
     val name: String?,
+    val picture: String? = null,
 )
 
 /**
@@ -39,6 +43,7 @@ internal class Writers(
 
         /** The account of its writer. Null where the server doesn't know it, which is final. */
         val writers = mutableMapOf<String, String?>()
+        val reading = Mutex()
     }
 
     private val known = mutableMapOf<ChatAddress, Known>()
@@ -46,26 +51,66 @@ internal class Writers(
     /** By account. Null for one that isn't in the organization. */
     private val people = mutableMapOf<String, Writer?>()
 
-    /** The others who wrote in [chat], by the id of the message. */
-    @OptIn(ExperimentalCoroutinesApi::class)
+    private val readingMembers = Mutex()
+
+    /** A missing receipt never means that the viewer wrote the message. */
+    fun mine(chat: Chat): Flow<Set<String>> =
+        byPerson(chat) { known ->
+            known.writers.filterValues { it == viewerId }.keys
+        }
+
+    /** A parked plan no longer has a live turn to tell us who asked. */
+    suspend fun isMine(
+        chat: ChatAddress,
+        turn: String,
+    ): Boolean =
+        retry {
+            val known = known.getOrPut(chat, ::Known)
+            known.reading.withLock { read(chat, known, listOf(turn)) }
+            known.writers[turn] == viewerId
+        }
+
     fun of(chat: Chat): Flow<Map<String, Writer>> =
+        byPerson(chat) { known ->
+            readMembers(known.writers.values.filterNotNull())
+            others(known)
+        }
+
+    fun name(id: String): Flow<String?> =
+        flow {
+            retry { readMembers(listOf(id)) }
+            emit(people[id]?.name)
+        }.flowOn(scope.coroutineContext.minusKey(Job))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> byPerson(
+        chat: Chat,
+        select: suspend (Known) -> T,
+    ): Flow<T> =
         chat.state
             .mapNotNull { it.transcript }
             .distinctUntilChanged()
             .transformLatest { transcript ->
                 val known = known.getOrPut(chat.address, ::Known)
                 val ids = known.asked(transcript)
-                while (true) {
-                    try {
-                        read(chat.address, known, ids)
-                        break
-                    } catch (_: CloudFailure) {
-                        delay(RETRY)
+                val result =
+                    retry {
+                        known.reading.withLock { read(chat.address, known, ids) }
+                        select(known)
                     }
-                }
-                emit(others(known))
+                emit(result)
             }.distinctUntilChanged()
             .flowOn(scope.coroutineContext.minusKey(Job))
+
+    private suspend fun <T> retry(read: suspend () -> T): T {
+        while (true) {
+            try {
+                return read()
+            } catch (_: CloudFailure) {
+                delay(RETRY)
+            }
+        }
+    }
 
     private fun Known.asked(transcript: Transcript): List<String> {
         val messages = transcript.messages.filter { isByPerson.getOrPut(it.id) { it.isByPerson } }
@@ -81,12 +126,17 @@ internal class Writers(
             val senders = client.senders(chat, part)
             part.forEach { known.writers[it] = senders[it]?.userId }
         }
-        val missing = ids.mapNotNull { known.writers[it] }.filter { it != viewerId && it !in people }
-        if (missing.isEmpty()) return
-        val members = client.members(organizationId)
-        missing.forEach { people[it] = null }
-        members.forEach { people[it.id] = it.writer }
     }
+
+    private suspend fun readMembers(ids: List<String>) =
+        readingMembers.withLock {
+            val missing = ids.filter { it != viewerId && it !in people }
+            if (missing.isEmpty()) return@withLock
+            val members = client.members(organizationId)
+            people.clear()
+            missing.forEach { people[it] = null }
+            members.forEach { people[it.id] = it.writer }
+        }
 
     private fun others(known: Known): Map<String, Writer> =
         buildMap {
@@ -124,7 +174,13 @@ internal class MembersReply(
         val email: String?,
         @SerialName("display_name")
         val name: String?,
+        @SerialName("avatar_url")
+        val picture: String? = null,
     ) {
-        val writer: Writer get() = Writer(name?.trim()?.ifEmpty { null } ?: email?.substringBefore('@').orEmpty())
+        val writer: Writer get() =
+            Writer(
+                name?.trim()?.ifEmpty { null } ?: email?.substringBefore('@'),
+                picture?.takeIf { it.startsWith("https://") || it.startsWith("data:image/") },
+            )
     }
 }

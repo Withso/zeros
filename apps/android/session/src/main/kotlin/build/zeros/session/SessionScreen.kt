@@ -239,7 +239,7 @@ public fun SessionScreen(
 @Composable
 private fun authors(writers: Map<String, Writer>): Map<String, Author> {
     val former = stringResource(R.string.session_former_member)
-    return remember(writers, former) { writers.mapValues { (_, it) -> Author(it.name ?: former) } }
+    return remember(writers, former) { writers.mapValues { (_, it) -> Author(it.name ?: former, it.picture) } }
 }
 
 /** The session on screen, for what opens around it. */

@@ -30,6 +30,8 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.Rooms
 import build.zeros.core.rooms.WaitingMessages
+import build.zeros.core.rooms.WrittenMessages
+import build.zeros.core.rooms.written
 import build.zeros.core.send.AttachedChats
 import build.zeros.core.send.ChatSenders
 import build.zeros.core.send.MessageContent
@@ -284,6 +286,33 @@ public class OrganizationHome internal constructor(
             .map { it?.following != null }
             .distinctUntilChanged()
             .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+
+    /** Only messages with a receipt for this account can be its own in a shared chat. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public fun yourMessages(chat: Chat): Flow<WrittenMessages> =
+        workspace(chat.address.workspace.workspaceId)
+            .map { workspace -> workspace?.let { it.following != null } }
+            .distinctUntilChanged()
+            .flatMapLatest { shared ->
+                when (shared) {
+                    null -> {
+                        flowOf(WrittenMessages())
+                    }
+
+                    false -> {
+                        chat.written()
+                    }
+
+                    true -> {
+                        combine(chat.written(), writers.mine(chat)) { written, mine ->
+                            written.copy(messages = written.messages?.filter { it.id in mine })
+                        }
+                    }
+                }
+            }
+
+    /** The name of another member, when they still belong to this organization. */
+    public fun memberName(id: String): Flow<String?> = writers.name(id)
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =
