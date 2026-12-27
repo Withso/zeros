@@ -30,6 +30,7 @@ import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import java.net.URI
 import java.net.URISyntaxException
@@ -128,8 +129,8 @@ private fun Address(page: Page) {
         }
         Text(
             buildAnnotatedString {
-                withStyle(SpanStyle(ZerosColors.fg1)) { append(page.host) }
-                append(page.rest)
+                withStyle(SpanStyle(ZerosColors.fg1)) { append(page.host.withShortWords()) }
+                append(page.rest.withShortWords())
             },
             color = ZerosColors.fg3,
             style = ZerosType.small,

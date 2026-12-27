@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.zeros.design.ZerosColors
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import build.zeros.design.R as DesignR
 
@@ -53,7 +54,7 @@ public fun DecidedPlanCard(
         Icon(painterResource(mark), null, Modifier.size(17.dp), ZerosColors.fg2)
         Column(Modifier.weight(1f)) {
             Text(
-                title,
+                title.withShortWords(),
                 color = ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,
                 maxLines = lines,

@@ -50,6 +50,7 @@ import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import kotlinx.coroutines.delay
 import java.time.Duration
@@ -168,7 +169,7 @@ private fun Answers(
     draft.secret?.let { state -> SecretField(state, item.prompt, { draft.isTypingSecret = it }) }
     if (item.isSecret) {
         val note = stringResource(R.string.above_secret_note)
-        Text(note, Modifier.padding(horizontal = 12.dp), ZerosColors.fg3, style = ZerosType.small)
+        Text(note.withShortWords(), Modifier.padding(horizontal = 12.dp), ZerosColors.fg3, style = ZerosType.small)
     }
 }
 
@@ -192,7 +193,7 @@ private fun OwnWords(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                words ?: stringResource(R.string.above_question_write),
+                words?.withShortWords() ?: stringResource(R.string.above_question_write),
                 Modifier.weight(1f),
                 if (words == null) ZerosColors.fg3 else ZerosColors.fg1,
                 overflow = TextOverflow.Ellipsis,

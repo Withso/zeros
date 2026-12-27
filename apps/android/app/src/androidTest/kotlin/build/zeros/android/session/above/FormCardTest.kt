@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.core.AgentId
@@ -227,6 +228,15 @@ class FormCardTest {
         stage.press("Send")
         assertEquals(2, answers.size)
         assertEquals(1, retries)
+    }
+
+    @Test
+    fun aHugeWordIsBroken() {
+        val text = Input.Text(null, takesEmpty = false, keepsBlanks = true)
+        show(ISSUE.copy(message = HUGE_WORD, fields = listOf(Field("a", "Title", HUGE_WORD, isRequired = true, text))))
+        field("Title").performTextInput(HUGE_WORD)
+        compose.assertHugeWordIsBroken()
+        send("a" to Words(HUGE_WORD))
     }
 
     @Test

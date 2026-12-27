@@ -263,8 +263,23 @@ class ApprovalCardTest {
 
         val long = added("x".repeat(300_000), "end")
         show(approval(Action.Changes(listOf(FileChange("min.js", FileChange.Kind.Write, long)), null, null)))
+        compose.assertHugeWordIsBroken()
         assertShows("min.js", "Allow once")
         stage.screenshot("session-054-long-line")
+    }
+
+    @Test
+    fun aHugeWordIsBroken() {
+        show(approval(Action.Command(HUGE_WORD, HUGE_WORD, null)))
+        compose.assertHugeWordIsBroken()
+        compose.onNode(hasText("a,b;a,b;", substring = true) and hasClickAction()).performClick()
+        assertShows("Do you want to run this command?", "Allow once")
+        show(approval(LINEAR.copy(values = listOf(Approval.Value("text", HUGE_WORD)))))
+        compose.assertHugeWordIsBroken()
+        assertShows("Text", "Allow once")
+        show(approval(Action.OutsideWrite("/$HUGE_WORD", null, null, HUGE_WORD)))
+        compose.assertHugeWordIsBroken()
+        assertShows("Allow once")
     }
 
     @Test

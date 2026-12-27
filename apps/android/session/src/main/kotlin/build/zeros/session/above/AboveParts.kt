@@ -102,6 +102,7 @@ import build.zeros.design.ZerosMenuItem
 import build.zeros.design.ZerosMenuLine
 import build.zeros.design.ZerosMenuRole
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.design.zerosMenuButton
 import build.zeros.design.zerosMenuClears
 import build.zeros.session.R
@@ -262,8 +263,8 @@ internal fun CardTitle(
             }
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-            Text(text, Modifier.semantics { heading() }, color, style = AboveType.title)
-            if (note != null) Text(note, color = noteColor, style = noteStyle)
+            Text(text.withShortWords(), Modifier.semantics { heading() }, color, style = AboveType.title)
+            if (note != null) Text(note.withShortWords(), color = noteColor, style = noteStyle)
         }
         content?.invoke(this)
         if (onClose != null) {
@@ -333,7 +334,7 @@ internal fun CardLine(
             }
             Column(Modifier.weight(1f)) {
                 Text(
-                    title,
+                    title.withShortWords(),
                     color = if (red == RedPart.Title) ZerosColors.redText else ZerosColors.fg1,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = titleLines,
@@ -365,7 +366,7 @@ private fun LineNote(
     val label = stringResource(if (isUnfolded) R.string.chat_show_less else R.string.above_show_all)
     val touch = Modifier.clickable(onClickLabel = label) { isUnfolded = !isUnfolded }
     Text(
-        text,
+        text.withShortWords(),
         if (canUnfold && (isCut || isUnfolded)) touch else Modifier,
         color = if (isRed) ZerosColors.redText else ZerosColors.fg3,
         overflow = TextOverflow.Ellipsis,
@@ -730,13 +731,13 @@ internal fun ChoiceRow(
     ) {
         Text(
             buildAnnotatedString {
-                append(text)
+                append(text.withShortWords())
                 if (isRecommended) withStyle(SpanStyle(quiet)) { append(" · $recommended") }
             },
             color = ZerosColors.fg1,
             style = AboveType.choice,
         )
-        if (note != null) Text(note, color = quiet, style = AboveType.choiceNote)
+        if (note != null) Text(note.withShortWords(), color = quiet, style = AboveType.choiceNote)
     }
 }
 
@@ -796,7 +797,7 @@ internal fun CodeBox(
     val canUnfold = isWrapped || scroll.maxValue in 1..<Int.MAX_VALUE
     Row(modifier.fillMaxWidth().clip(BoxShape).background(ZerosColors.bg1)) {
         Text(
-            text,
+            text.withShortWords(),
             Modifier
                 .weight(1f)
                 .then(if (canUnfold) Modifier.clickable(onClickLabel = label) { isWrapped = !isWrapped } else Modifier)
@@ -868,8 +869,8 @@ private fun Value(
     value: String,
     modifier: Modifier,
 ) {
-    Text(name, modifier, ZerosColors.fg3, style = ZerosType.small)
-    Text(value, color = ZerosColors.fg1, style = ZerosType.small)
+    Text(name.withShortWords(), modifier, ZerosColors.fg3, style = ZerosType.small)
+    Text(value.withShortWords(), color = ZerosColors.fg1, style = ZerosType.small)
 }
 
 /** The sizes that only these cards have. */

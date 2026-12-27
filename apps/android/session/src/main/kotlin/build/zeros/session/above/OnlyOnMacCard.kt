@@ -11,6 +11,7 @@ import build.zeros.core.asks.Unknown
 import build.zeros.core.asks.WaitingAsk
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 
 /** What this phone can't answer, or what this version of the app doesn't know. It only says where to answer. */
@@ -42,7 +43,12 @@ public fun OnlyOnMacCard(
     ) {
         if (command != null) CodeBox("$ $command")
         if (reason != null) {
-            Text(reason, Modifier.padding(horizontal = 12.dp), ZerosColors.fg2, style = ZerosType.small)
+            Text(
+                reason.withShortWords(),
+                Modifier.padding(horizontal = 12.dp),
+                ZerosColors.fg2,
+                style = ZerosType.small,
+            )
         }
     }
 }

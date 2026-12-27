@@ -51,6 +51,7 @@ import build.zeros.core.asks.FileChange
 import build.zeros.core.asks.FileChange.Line
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import build.zeros.design.R as DesignR
 
@@ -185,10 +186,15 @@ private fun FileName(
         ).joinToString(" · ")
     Column(modifier, Arrangement.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(place.name, Modifier.weight(1f, fill = false), ZerosColors.fg1, style = ZerosType.note)
+            Text(
+                place.name.withShortWords(),
+                Modifier.weight(1f, fill = false),
+                ZerosColors.fg1,
+                style = ZerosType.note,
+            )
             Counts(file)
         }
-        if (note.isNotEmpty()) Text(note, color = ZerosColors.fg3, style = ZerosType.caption)
+        if (note.isNotEmpty()) Text(note.withShortWords(), color = ZerosColors.fg3, style = ZerosType.caption)
     }
 }
 
@@ -345,7 +351,7 @@ private class LinesText(
         }
     }
 
-    private val Line.plain: String get() = text.replace("\t", "    ").replace("\r", "")
+    private val Line.plain: String get() = text.replace("\t", "    ").replace("\r", "").withShortWords()
 }
 
 /** A path as a person reads it: from the workspace's folder on, or all of it when it lies elsewhere. */

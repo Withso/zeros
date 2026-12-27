@@ -270,6 +270,14 @@ class QuestionCardTest {
     }
 
     @Test
+    fun aHugeWordIsBroken() {
+        val option = Question.Option("a", HUGE_WORD, HUGE_WORD, null, false, false, false, null)
+        show(question(item("a", HUGE_WORD, option)))
+        compose.assertHugeWordIsBroken()
+        compose.onAllNodesWithText("a,b;a,b;", substring = true).assertCountEquals(2)
+    }
+
+    @Test
     fun aSecret() {
         val draft = QuestionDraft(KEY)
         stage.show(keyboard = AboveStage.KEYBOARD, field = { if (!draft.isTypingSecret) SessionSamples.Field() }) {

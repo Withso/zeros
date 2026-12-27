@@ -55,9 +55,11 @@ import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FieldValue
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.WaitingAsk
+import build.zeros.design.ShortWords
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosSwitch
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 import build.zeros.design.R as DesignR
 
@@ -256,7 +258,7 @@ private fun Beside(
     isHidden: Boolean = false,
 ) {
     val spoken = if (isHidden) Modifier.clearAndSetSemantics {} else Modifier
-    Text(text, modifier.then(spoken).padding(horizontal = 12.dp), color, style = ZerosType.note)
+    Text(text.withShortWords(), modifier.then(spoken).padding(horizontal = 12.dp), color, style = ZerosType.note)
 }
 
 @Composable
@@ -278,6 +280,7 @@ private fun WordsField(
         textStyle = AboveType.choice.copy(color = ZerosColors.fg1),
         // The words can be a name or an address, which nobody may correct.
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = keyboard, imeAction = action),
+        outputTransformation = ShortWords,
         lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = LINES),
         interactionSource = touches,
         cursorBrush = SolidColor(ZerosColors.accent),
@@ -313,7 +316,7 @@ private fun MenuField(
                 },
     ) {
         Text(
-            shown,
+            shown.withShortWords(),
             Modifier.weight(1f),
             if (value == null) ZerosColors.fg3 else ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
@@ -339,7 +342,7 @@ private fun SwitchField(
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
-        Text(name, Modifier.weight(1f), ZerosColors.fg1, style = AboveType.choice)
+        Text(name.withShortWords(), Modifier.weight(1f), ZerosColors.fg1, style = AboveType.choice)
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             ZerosSwitch(isOn, onChange, Modifier.clearAndSetSemantics {})
         }

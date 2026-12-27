@@ -32,6 +32,7 @@ import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.known
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 
 /**
@@ -327,7 +328,7 @@ private fun SmallText(
     text: String,
     color: Color = ZerosColors.fg2,
 ) {
-    Text(text, Modifier.padding(horizontal = 12.dp), color, style = ZerosType.small)
+    Text(text.withShortWords(), Modifier.padding(horizontal = 12.dp), color, style = ZerosType.small)
 }
 
 private val String.asCommand: String get() = "$ $this"

@@ -19,6 +19,7 @@ import build.zeros.core.asks.Answered
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
+import build.zeros.design.withShortWords
 import build.zeros.session.R
 
 /** What was asked and what the person said. It stands in the chat, where the question was. */
@@ -67,9 +68,13 @@ private fun Said(
         Arrangement.spacedBy(2.dp),
     ) {
         for (question in questions.filter { it.isNotBlank() }) {
-            Text(question, color = ZerosColors.fg3, style = ZerosType.small)
+            Text(question.withShortWords(), color = ZerosColors.fg3, style = ZerosType.small)
         }
-        Text(answer, color = if (isAnswer) ZerosColors.fg1 else ZerosColors.fg2, style = AboveType.choice)
+        Text(
+            answer.withShortWords(),
+            color = if (isAnswer) ZerosColors.fg1 else ZerosColors.fg2,
+            style = AboveType.choice,
+        )
     }
 }
 
