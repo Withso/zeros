@@ -1632,8 +1632,8 @@ function PathsSection({ project }: { project: Project }) {
     <div className="flex flex-col gap-8">
       <SettingsSection title="Identity">
         <SettingsList>
-          <SettingsRow label="Name">
-            <span className="text-fg2 text-sm">{project.name}</span>
+          <SettingsRow label="Name" className="grid grid-cols-[auto_minmax(0,1fr)]">
+            <span className="text-fg2 ml-auto wrap-anywhere select-text text-sm">{project.name}</span>
           </SettingsRow>
           {project.isGitRepository !== false && (
             <SettingsRow label="Slug">
