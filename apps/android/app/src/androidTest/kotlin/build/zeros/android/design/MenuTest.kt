@@ -1,6 +1,7 @@
 package build.zeros.android.design
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.endSwipe
 import build.zeros.android.pressBack
 import build.zeros.android.swipeBack
+import build.zeros.android.tellKeyboard
 import build.zeros.android.useAppWindow
 import build.zeros.design.R
 import build.zeros.design.ZerosColors
@@ -69,6 +71,10 @@ class MenuTest {
     private var page by mutableStateOf<Page?>(null)
     private var isFast by mutableStateOf(false)
     private var side by mutableStateOf(Alignment.BottomStart)
+
+    /** Something of the app lies over the menu, and takes Back. */
+    private var isCovered by mutableStateOf(false)
+    private var uncovered = 0
 
     @Before
     fun show() {
@@ -105,6 +111,7 @@ class MenuTest {
                         Page.Effort -> Effort()
                     }
                 }
+                if (isCovered) BackHandler { uncovered++ }
             }
         }
     }
@@ -197,6 +204,38 @@ class MenuTest {
         compose.pressBack()
         assertEquals(null, page)
         row("Remove").assertDoesNotExist()
+    }
+
+    /** Android asks what comes before the keyboard, and only then the rest. */
+    @Test
+    fun overTheKeyboardItTakesBackFirst() {
+        compose.tellKeyboard(isShown = true)
+        open(Page.Effort)
+        isCovered = true
+        compose.swipeBack(.6f)
+        save("swiping-keyboard")
+        compose.endSwipe(turnsRound = true)
+        assertEquals(Page.Effort, page)
+        compose.swipeBack(.6f)
+        compose.endSwipe()
+        assertEquals(Page.Model, page)
+        compose.pressBack()
+        assertEquals(null, page)
+        assertEquals(0, uncovered)
+        compose.pressBack()
+        assertEquals(1, uncovered)
+    }
+
+    @Test
+    fun belowSomethingWithItsOwnKeyboardItWaits() {
+        compose.tellKeyboard(isShown = true)
+        open()
+        isCovered = true
+        compose.tellKeyboard(isShown = false)
+        compose.tellKeyboard(isShown = true)
+        compose.pressBack()
+        assertEquals(1, uncovered)
+        assertEquals(Page.Model, page)
     }
 
     @Test
