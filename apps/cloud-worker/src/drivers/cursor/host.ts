@@ -100,7 +100,7 @@ export class CursorHost {
         if (!this.agent.summarize) throw new Error("Cursor cannot compact this session.");
         turn.run = await this.agent.summarize();
       } else {
-        const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context), record = this.models!.nativeRecord(model);
+        const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context, params.frozenSpeed), record = this.models!.nativeRecord(model);
         // The SDK retries a dropped connection inside send and the run. The
         // worker shows it and holds its request timeout until `connected`.
         const onConnectionStateChange = (state: { state: string }) => {
