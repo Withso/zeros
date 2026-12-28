@@ -49,7 +49,10 @@ final class SessionModel {
     /// The id of a message the chat should go to. The timeline clears it once it is there.
     var jumpTarget: String?
 
-    var sheet: SessionDestination?
+    @ObservationIgnored var pillReturn: (text: ComposerText, selection: NSRange, editing: SessionEditing?)?
+    var sheet: SessionDestination? {
+        didSet { if sheet != nil { pillReturn = nil } }
+    }
     var pushed: SessionDestination?
     /// Pictures over the whole screen.
     var cover: SessionPictureShow?

@@ -422,6 +422,43 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(SessionPullRequestPill.isShown(model))
     }
 
+    @Test func onlyTheRequestOfThisBranchOpensHere() async throws {
+        let model = try await opened("changes")
+        await read(model)
+        let repository = try #require(model.row?.repository)
+        #expect(model.hasPullRequest("1598", repository: repository))
+        #expect(!model.hasPullRequest("1599", repository: repository))
+        #expect(!model.hasPullRequest("1598", repository: "someone/else"))
+        model.opening(ComposerPill(kind: .pullRequest, value: "1598"))?()
+        #expect(model.sheet?.id == "pull-request")
+    }
+
+    @Test func theSelectionReturnsOnlyToTheSameDraftWithNothingOverIt() async throws {
+        let model = try await opened("changes")
+        model.composer.show(ComposerText("one two"), [])
+        let range = NSRange(location: 1, length: 2)
+        let open = try #require(model.opening(ComposerPill(kind: .file, value: "a.swift")))
+        model.fieldFocused = true
+        model.composer.selection = range
+        open()
+        #expect(!model.fieldFocused && model.sheet != nil)
+        model.composer.selection = NSRange()
+        model.sheet = nil
+        model.closedPill()
+        #expect(model.fieldFocused && model.composer.selection == range)
+        open()
+        model.showChanges()
+        model.closedPill()
+        #expect(!model.fieldFocused)
+        model.sheet = nil
+        model.closedPill()
+        #expect(!model.fieldFocused)
+        open()
+        model.sheet = nil
+        model.closedPill()
+        #expect(!model.fieldFocused)
+    }
+
     @Test func theSevenFilesAndTheirLines() async throws {
         let model = try await opened("changes-list")
         await read(model)
