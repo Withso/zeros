@@ -45,10 +45,7 @@ class ChatVisitFlowTest : AboveFlow() {
         waitFor(hasText("This workspace"))
         val inputs = compose.onAllNodes(hasSetTextAction())
         inputs[inputs.fetchSemanticsNodes().lastIndex].performTextInput(name.take(4))
-        waitFor(hasText(name))
-        compose.onNodeWithText(name).performClick()
-        press("Add 1 chat")
-        waitFor(hasText(name))
+        selectFilteredChat(name)
     }
 
     private fun visit() {

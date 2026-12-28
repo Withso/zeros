@@ -1,6 +1,5 @@
 package build.zeros.android.session.above
 
-import android.Manifest
 import android.app.AppComponentFactory
 import android.app.Notification
 import android.app.NotificationManager
@@ -17,6 +16,7 @@ import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.android.session.composer.grantUploadNotifications
 import build.zeros.android.session.composer.runUploadJob
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.composer.AttachmentPolicy
@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -46,6 +47,9 @@ class ResumeUploadFlowTest : AboveFlow() {
     init {
         app.resolver = other.resolver
     }
+
+    @Before
+    fun allowUploadNotifications() = grantUploadNotifications()
 
     private fun share(big: Boolean) {
         val film =
@@ -267,12 +271,6 @@ class ResumeUploadFlowTest : AboveFlow() {
     fun cancellingTheTwoFileNotificationStopsBothUploads() {
         val activity = compose.activity
         val device = Build.FINGERPRINT != "robolectric"
-        if (device && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            InstrumentationRegistry
-                .getInstrumentation()
-                .uiAutomation
-                .grantRuntimePermission(activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        }
         val answer = app.cloud.answers.getValue("WORKSPACE_REQUEST")
         app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
             if (frame.text("op") != "attachment.write" || frame.getValue("params").jsonObject.offset != chunk) {

@@ -2,10 +2,13 @@ package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -101,6 +104,18 @@ abstract class AboveFlow {
                 }
             }
         prompts += SamplePrompts.Prompt(chat, body, prompts.size + 1, 0, workspace.state).also { it.state = state }
+    }
+
+    protected fun selectFilteredChat(name: String) {
+        // The same row can already be in the unfiltered list, below the sheet's button.
+        val row = hasText(name) and isToggleable()
+        waitFor(row)
+        waitUntilGone(isToggleable() and !hasText(name))
+        compose.onNode(row).performClick().assertIsOn()
+        waitFor(hasText("Add 1 chat") and isEnabled())
+        press("Add 1 chat")
+        waitUntilGone(hasText("Add 1 chat"))
+        waitFor(hasText(name) and !isToggleable())
     }
 
     protected fun write(words: String) {
