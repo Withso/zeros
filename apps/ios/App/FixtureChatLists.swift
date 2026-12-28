@@ -1,0 +1,123 @@
+#if DEBUG
+import Foundation
+import ZerosCore
+
+extension FixtureTransport {
+    static let listExample = ProcessInfo.processInfo.environment["CHAT_LIST_EXAMPLE"]
+    static var holdsList: Bool { ["opening", "failure", "viewer"].contains(listExample ?? "") }
+
+    /// A previous visit saved this draft but the phone has no saved chat list.
+    func seedListDraft(in workspace: ChatCacheKey.Workspace) async throws {
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let files = GRDBChatCache().attachments
+        if try await files.draft(key) == nil {
+            try await files.save(ComposerDraft(text: ComposerText("Already here"), changedAt: .now), for: key)
+        }
+    }
+
+    func listWorkspace(_ row: inout [String: Any]) {
+        guard let example = listScenario else { return }
+        row["github"] = nil
+        row["chatEdits"] = 1
+        if example == "viewer" {
+            row["readOnly"] = true
+            row["canExecute"] = false
+        }
+        if example == "setup" {
+            row["setup"] = ["state": "failed", "startedAt": 1_800_000_000_000, "finishedAt": 1_800_000_001_000, "exitCode": 1]
+        }
+    }
+
+    func listChats(_ chats: inout [[String: Any]]) {
+        guard let example = listScenario else { return }
+        let count = ["mine", "held"].contains(example) ? 205 : 2
+        chats = [["id": "chat-1", "title": "Planning session", "updatedAt": 1700000000000,
+                  "historyCache": ["messageCount": count, "revision": 1]],
+                 ["id": "chat-3", "title": "Empty session"]]
+    }
+
+    func listRow(_ index: Int) throws -> [String: Any]? {
+        guard let example = listScenario else { return nil }
+        var fields: [String: Any]
+        if ["mine", "held"].contains(example) {
+            fields = ["role": "user", "text": Self.message(index)]
+            if index == 201 { fields["display"] = "quiet" }
+            if index == 202 { fields["retracted"] = true }
+        } else if example == "file", index == 0 {
+            fields = ["role": "user", "text": "Read the note", "attachments": [
+                ["name": "notes.md", "kind": "file", "mimeType": "text/markdown", "diskPath": "notes.md", "attachmentId": "notes"]]]
+        } else { return nil }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return ["index": index, "msgId": "note-\(index)", "kind": "text", "createdAt": 1700000000000 + index,
+                "payload": String(decoding: data, as: UTF8.self)]
+    }
+
+    private static func message(_ index: Int) -> String {
+        switch index {
+        case 0: "My first note"
+        case 200: "Another writer"
+        case 201: "Quiet context"
+        case 202: "Retracted context"
+        case 203: "My latest note"
+        case 204: "Unknown writer"
+        default: "Other note \(index)"
+        }
+    }
+
+    func sentMessages(_ key: ChatCacheKey) async throws -> [CloudSentMessage] {
+        if listScenario == "held" { throw URLError(.notConnectedToInternet) }
+        guard listScenario == "mine" else { throw ShellError.missingFixture }
+        let prompts: [[String: Any]] = (0..<205).map {
+            ["msgId": "note-\($0)", "text": Self.message($0), "createdAt": 1700000000000 + $0]
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["prompts": prompts])
+        return try JSONDecoder().decode(CloudSentMessages.self, from: data).prompts
+    }
+
+    static let teammate = "11111111-aaaa-4111-8111-111111111111"
+
+    func listSenders(_ messages: [String]) throws -> [String: String] {
+        guard messages.count <= 200 else { throw ShellError.missingFixture }
+        var result: [String: String] = [:]
+        for id in messages where id != "note-204" {
+            result[id] = ["note-0", "note-201", "note-202", "note-203"].contains(id) ? Self.account.accountID : Self.teammate
+        }
+        return result
+    }
+
+    func memberNames(_ owner: OrganizationKey) async throws -> [String: String] {
+        guard ["mine", "held"].contains(listScenario ?? "") else { throw ShellError.missingFixture }
+        return [Self.account.accountID: "Alex", Self.teammate: "Alex"]
+    }
+
+    func useListExample(_ example: String) { listScenario = example }
+
+    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
+        guard listScenario != nil, case .rename(let name) = edit else { throw ShellError.missingFixture }
+        listNames[key.chatID] = name
+        return try JSONDecoder().decode(CloudChatEditReply.Chat.self, from: JSONEncoder().encode(["id": key.chatID, "title": name]))
+    }
+}
+
+extension FixtureBridge {
+    static func listAnswer(_ frame: [String: Any], _ answered: Answered) -> [String: Any]? {
+        guard let op = frame["op"] as? String, let id = frame["id"] as? String,
+              let params = frame["params"] as? [String: Any] else { return nil }
+        let result: [String: Any]
+        switch (FixtureTransport.listExample, op) {
+        case ("setup", "workspace.rerunSetup"):
+            guard params["repository"] as? String == "example/project", params["expectedStartedAt"] as? Int == 1_800_000_000_000
+            else { return nil }
+            answered.insert("rerun")
+            result = ["startedAt": 1_800_000_002_000]
+        case ("setup", "workspace.setupInfo"):
+            result = ["hasCommand": true, "command": "pnpm install", "state": "failed", "truncated": false,
+                      "log": answered.contains("rerun") ? "Second attempt failed" : "First attempt failed"]
+        case ("file", "file.read"):
+            result = ["kind": "error", "path": "notes.md", "bytes": 0, "error": "file no longer exists on disk"]
+        default: return nil
+        }
+        return ["type": "WORKSPACE_RESPONSE", "requestId": id, "op": op, "result": result]
+    }
+}
+#endif

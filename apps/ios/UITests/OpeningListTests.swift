@@ -1,0 +1,139 @@
+import XCTest
+
+final class OpeningListTests: SessionAsksCase {
+    override func setUp() { continueAfterFailure = false }
+
+    @MainActor private func home(_ example: String, cache: String? = nil) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account"]
+        app.launchEnvironment["CHAT_LIST_EXAMPLE"] = example
+        app.launchEnvironment["OPENING_CACHE"] = cache
+        app.launch()
+        press(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].firstMatch)
+        return app
+    }
+
+    @MainActor private func waiting(_ app: XCUIApplication) -> XCUIElement {
+        let event = app.buttons["opening-event"].firstMatch
+        XCTAssertTrue(element(app, "session-skeleton").waitForExistence(timeout: 5))
+        XCTAssertTrue(eventually { event.exists && event.value as? String == "online 1" })
+        return event
+    }
+
+    @MainActor private func write(_ words: String, in app: XCUIApplication) {
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type(words, into: app.textViews["composer-text"].firstMatch)
+    }
+
+    @MainActor func testWritingBeforeTheListArrivesKeepsTheKeyboardAndBothDrafts() {
+        let app = home("opening", cache: UUID().uuidString)
+        let event = waiting(app)
+        write("New words", in: app)
+        let send = app.buttons["composer-send"].firstMatch
+        XCTAssertTrue(send.exists && !send.isEnabled)
+        press(event)
+        let field = app.textViews["composer-text"].firstMatch
+        XCTAssertTrue(eventually(10) { field.exists && field.value as? String == "Already here\n\nNew words" })
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true)
+        field.typeText(" here")
+        XCTAssertEqual(field.value as? String, "Already here\n\nNew words here")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertFalse(words(app, "You said: New words").exists)
+    }
+
+    @MainActor func testAnOpeningFailureKeepsTheWordsForNextLaunch() {
+        let cache = UUID().uuidString
+        let app = home("failure", cache: cache)
+        let event = waiting(app)
+        write("Keep through restart", in: app)
+        press(event)
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10))
+        app.terminate()
+        let next = home("ready", cache: cache)
+        XCTAssertTrue(words(next, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        press(next.buttons["composer-field"])
+        let field = next.textViews["composer-text"].firstMatch
+        XCTAssertTrue(eventually { field.exists && field.value as? String == "Keep through restart" })
+    }
+
+    @MainActor func testAViewerHasNoFieldWhileChoosingAChat() {
+        let app = home("viewer")
+        let event = waiting(app)
+        XCTAssertFalse(app.buttons["composer-field"].exists || app.textViews["composer-text"].exists)
+        press(event)
+        XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["composer-field"].exists || app.textViews["composer-text"].exists)
+    }
+
+    @MainActor func testTheFirstAcceptedWordsNameTheNewChatInTheList() {
+        let app = home("ready")
+        let title = app.buttons["session-title"].firstMatch
+        press(title)
+        press(app.buttons["New chat"].firstMatch)
+        XCTAssertTrue(eventually { title.label == "New chat" })
+        write("Check the notebook and the tests again", in: app)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually(12) { (title.value as? String)?.contains("Check the notebook and the tests") == true })
+        press(title)
+        press(app.buttons["All chats"].firstMatch)
+        XCTAssertTrue(words(app, "Check the notebook and the tests").waitForExistence(timeout: 5))
+    }
+
+    @MainActor private func mine(_ example: String) {
+        let app = home(example)
+        XCTAssertTrue(words(app, "You said: Unknown writer").waitForExistence(timeout: 15))
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Your messages"].firstMatch)
+        let latest = words(app, "My latest note")
+        XCTAssertTrue(latest.waitForExistence(timeout: 12))
+        XCTAssertFalse(words(app, "Unknown writer").exists)
+        XCTAssertFalse(words(app, "Another writer").exists)
+        XCTAssertFalse(words(app, "Quiet context").exists || words(app, "Retracted context").exists)
+        let first = words(app, "My first note")
+        press(first)
+        XCTAssertTrue(app.navigationBars["Your messages"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(eventually(10) { self.words(app, "You said: My first note").isHittable })
+    }
+
+    @MainActor func testOnlyMyMessagesAcrossTwoSenderBatches() { mine("mine") }
+    @MainActor func testOnlyMyMessagesWhenThePromptIndexIsOffline() { mine("held") }
+
+    @MainActor func testBothChatListsMarkTheDraftUntilItIsSent() {
+        let app = home("ready")
+        let title = app.buttons["session-title"].firstMatch
+        XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        write("Check tomorrow", in: app)
+        press(title)
+        let marked = element(app, "chat-draft-chat-1")
+        XCTAssertTrue(marked.waitForExistence(timeout: 5))
+        XCTAssertTrue(marked.label.contains("Planning session"))
+        press(app.buttons["All chats"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 5))
+        XCTAssertTrue(marked.exists && marked.isSelected)
+        press(app.navigationBars["Chats"].buttons.firstMatch)
+        press(app.buttons["composer-send"].firstMatch)
+        XCTAssertTrue(words(app, "You said: Check tomorrow").waitForExistence(timeout: 10))
+        press(title)
+        XCTAssertTrue(words(app, "Planning session").waitForExistence(timeout: 5))
+        XCTAssertFalse(marked.exists)
+    }
+
+    @MainActor func testAnotherFailedSetupStaysAndShowReadsTheLatestAttempt() {
+        let app = home("setup")
+        let show = app.buttons["setup-show"].firstMatch
+        press(show)
+        XCTAssertTrue(app.staticTexts["First attempt failed"].waitForExistence(timeout: 5))
+        press(app.navigationBars["Setup"].buttons.firstMatch)
+        press(app.buttons["setup-again"].firstMatch)
+        press(show)
+        XCTAssertTrue(app.staticTexts["Second attempt failed"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["First attempt failed"].exists)
+    }
+
+    @MainActor func testAMissingFileExplainsTheEmptyPreview() {
+        let app = home("file")
+        press(app.buttons["session-file"].firstMatch)
+        XCTAssertTrue(app.staticTexts["This file no longer exists"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["file-share"].isEnabled)
+    }
+}
