@@ -95,6 +95,7 @@ describe("control-plane MCP network boundary", () => {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const request = vi.fn(((url: string | URL, options: import("node:https").RequestOptions, callback: (res: import("node:http").IncomingMessage) => void) => {
       expect(new URL(String(url)).hostname).toBe("example.test");
+      expect(options.headers).toEqual({ accept: "application/json", "x-test": "one, two" });
       const lookup = options.lookup as (host: string, options: object, callback: (error: unknown, address: string, family: number) => void) => void;
       lookup("example.test", {}, (_error: unknown, address: string, family: number) => {
         expect([address, family]).toEqual(["8.8.8.8", 4]);
@@ -102,7 +103,9 @@ describe("control-plane MCP network boundary", () => {
       return httpRequest({ ...options, hostname: "127.0.0.1", host: "127.0.0.1", port: (server.address() as { port: number }).port, path: "/" }, callback);
     }) as typeof httpsRequest);
     try {
-      const response = await safeMcpFetch("https://example.test/mcp", { signal: controller.signal }, { request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
+      const response = await safeMcpFetch("https://example.test/mcp", {
+        signal: controller.signal, headers: [["Accept", "application/json"], ["X-Test", "one"], ["x-test", "two"]],
+      }, { request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
       if (action === "abort") {
         const body = response.text();
         controller.abort();
