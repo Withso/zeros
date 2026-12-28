@@ -3,6 +3,76 @@ import Testing
 import ZerosCore
 @testable import Zeros
 
+@MainActor struct SessionSharedTurnTests {
+    private let server = SessionTestServer()
+    private var worker: SessionTestWorker { server.worker }
+    private let me = SessionTestServer.owner.account.accountID
+    private let other = "99999999-9999-4999-8999-999999999999"
+
+    private func replay(_ ask: SessionTestAsk) async throws -> SessionTestScreen {
+        await server.begin([], more: #","teamWriting":1"#)
+        let settings = try #require(UserDefaults(suiteName: "turn-\(UUID().uuidString)"))
+        let screen = try SessionTestScreen(server, settings: settings, agent: "claude", mode: "bypass", messages: 0)
+        await screen.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        worker.ask(ask)
+        try await screen.listen()
+        try await sessionWait { !screen.asks.waiting.isEmpty }
+        return screen
+    }
+
+    @Test func onlyTheActingUserCanAnswerAReplayedQuestion() async throws {
+        let screen = try await replay(.question("q", .item("route")))
+        let desk = screen.desk
+        #expect(desk.shown.contains(.ask) && !desk.takesWords)
+        worker.turn(me, execution: "old")
+        worker.turn(me, chat: "elsewhere")
+        await sessionSettle()
+        #expect(!desk.take("too soon"))
+        worker.turn(other)
+        await sessionSettle()
+        #expect(desk.shown.contains(.ask) && !desk.take("not mine"))
+        #expect(worker.answers.isEmpty)
+        worker.turn(me)
+        try await sessionWait { desk.takesWords }
+        #expect(desk.take("the coast"))
+        try await sessionWait { worker.answers.count == 1 }
+        #expect(worker.answers.first?.ask == "q")
+    }
+
+    @Test func aSavedAllowanceWaitsForTheActingUserOnEverySocket() async throws {
+        let screen = try await replay(.approval("first"))
+        worker.turn(me)
+        await sessionSettle()
+        guard case .approval(let approval)? = screen.desk.front else { throw SessionTestError.noAsk }
+        screen.desk.choose(.chat, for: approval)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        try await sessionWait { screen.asks.asks.isEmpty }
+        await screen.stopListening()
+        worker.ask(.approval("second"))
+        try await screen.listen()
+        try await sessionWait { !screen.asks.asks.isEmpty }
+        await sessionSettle()
+        #expect(worker.answers.count == 1 && screen.desk.shown.contains(.ask))
+        worker.turn(other)
+        await sessionSettle()
+        guard case .approval(let next)? = screen.asks.asks.first else { throw SessionTestError.noAsk }
+        screen.desk.choose(.chat, for: next)
+        screen.asks.answer(.approve(next, optionId: "once"))
+        await sessionSettle()
+        #expect(worker.answers.count == 1 && screen.desk.shown.contains(.ask))
+        worker.turn(me)
+        try await sessionWait { worker.answers.count == 2 }
+        #expect(worker.answers.last?.ask == "second" && screen.asks.waiting.isEmpty)
+        worker.take("second")
+        worker.turn(nil, state: "completed")
+        worker.ask(.approval("third"))
+        try await sessionWait { screen.asks.asks.first?.id == "p:third" }
+        await sessionSettle()
+        #expect(worker.answers.count == 2 && screen.desk.shown.contains(.ask))
+    }
+}
+
 /// The cards above the message field: which ones stand there, and what their buttons and your words do. The server keeps
 /// messages as the real one does, and the worker at the other end of the socket answers only when a test says so. Whatever goes
 /// wrong, your words are in the queue, at the agent once, or back in the field.
@@ -576,6 +646,49 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func editingARefusedGoAheadCannotApproveThePlan() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let id = try #require(screen.sender.queue.entries.first?.id)
+        try #require(screen.sender.edit(id) != nil)
+        try await screen.sender.change(id, to: SendContent(text: "Do not implement."))
+        try await sessionWait { screen.sender.newest != nil }
+        #expect(await server.accepted.map(\.said) == ["Do not implement."])
+        let again = try await codex()
+        #expect(again.store.planDecisions.approved("p1") == nil)
+    }
+
+    @Test func aCodexApprovalSurvivesAReopenOnlyAfterTheServerTakesIt() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let fresh = try await codex()
+        #expect(fresh.desk.front != nil)
+        fresh.desk.answer(try plan(fresh), .approve, note: "Keep the old API")
+        try await sessionWait { fresh.sender.newest != nil }
+        let again = try await codex()
+        #expect(again.desk.front == nil)
+        #expect(again.store.planDecisions.approved("p1") == true)
+        let next = try await codex(more: .codexPlan("p2", "# Another plan"))
+        #expect(try plan(next).source == .written("p2"))
+    }
+
+    @Test func onlyTheReceiptForThisAccountsGoAheadConfirmsAPlan() {
+        let chat = SessionTestServer.key
+        let other = ChatCacheKey(environment: chat.workspace.account.environment, accountID: "another",
+                                 organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID, chatID: chat.chatID)
+        SessionPlanDecisions(chat, settings: settings).keep(.sending("go"), for: "p")
+        let plans = SessionPlanDecisions(chat, settings: settings)
+        plans.accepted("something-else")
+        #expect(plans.approved("p") == nil && !plans.closed("p"))
+        plans.accepted("go")
+        #expect(SessionPlanDecisions(chat, settings: settings).approved("p") == true)
+        #expect(!SessionPlanDecisions(other, settings: settings).closed("p"))
+    }
+
     @Test(.timeLimit(.minutes(1))) func approvingCodexPlanTellsItToGoAheadOnceAndLeavesPlanMode() async throws {
         let screen = try await codex()
         let shown = try plan(screen)
@@ -682,6 +795,7 @@ import ZerosCore
             #expect(options.agent == .codex && options.permissionMode == .bypass, "The new chat plans again")
         }
         screen.desk.newChat?(try plan(screen))
+        #expect(screen.store.planDecisions.approved("p1") == nil)
         #expect(started.map(\.text) == ["Implement the attached approved plan."] && started.first?.names == ["plan.md"])
         #expect(screen.desk.front == nil)
         #expect(await server.accepted.isEmpty)
@@ -830,6 +944,8 @@ import ZerosCore
     @Test func aSteerAtThePageBoundaryDoesNotReplaceTheOriginalRequest() async throws {
         let steer = SessionTestRow.said("Also this", id: "steer", more: #","steeredTurnId":"yours""#)
         let work = (1...498).map { SessionTestRow.tool("tool-\($0)", #""status":"completed","rawInput":{}"#) }
+        // The reader fetches the opening for a steer. Lose that read so Try again must recover it.
+        await server.loseNextOpening()
         let screen = try await screen([.failed("First request"), steer] + work + [.notice("protocol-error")])
         #expect(screen.store.transcript.value?.read.snapshot?.rows[0] == nil)
         screen.desk.act(.tryAgain, on: try trouble(screen))
@@ -849,8 +965,13 @@ import ZerosCore
         let screen = try await screen([.failed("Check the notebook")])
         let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
                                        cache: screen.journal, isPersonal: false, now: Date.init)
-        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
         let model = SessionModel(store: screen.store, scope: scope)
+        #expect(model.desk.trouble == nil)
+        await scope.workspaces.openWorkspace(model.workspace)
+        try #require(model.desk.canAct)
+        #expect(model.chat.page == nil)
         let rows = [SessionTestRow.failed("Check the notebook"), .agent("Done")].map { row in
             CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
                                    "payload": .string(row.payload)])
@@ -859,7 +980,7 @@ import ZerosCore
         model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
             .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
         model.desk.act(.tryAgain, on: try #require(model.desk.trouble))
-        try await sessionWait { await server.accepted.count == 1 }
+        try await sessionWait { await server.accepted.count == 1 && !model.desk.acting }
         #expect(await server.accepted.first?.said == ChatSender.continuation + "Check the notebook")
     }
 
@@ -1611,6 +1732,11 @@ actor SessionTestServer {
         try JSONDecoder().decode(CloudWorkspaceResponse.self, from: Data(#"{"workspace":\#(document)}"#.utf8))
     }
 
+    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
+        guard workspace == Self.key.workspace else { throw ShellError.mismatchedOwner }
+        return try decode(["result": ["chats": [["id": Self.key.chatID]], "chatDeletions": []]])
+    }
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
@@ -1624,8 +1750,15 @@ actor SessionTestServer {
     /// The chat has one revision more with every row since the screen was opened.
     private var revision: Int { 1 + rows.count - first }
 
+    private var losesOpening = false
+    func loseNextOpening() { losesOpening = true }
+
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
+        if from == 0, losesOpening {
+            losesOpening = false
+            throw URLError(.networkConnectionLost)
+        }
         let bounds = min(from, rows.count)..<min(to, rows.count)
         return try decode(["result": ["revision": revision, "messageCount": rows.count, "fromIndex": bounds.lowerBound,
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
@@ -1670,7 +1803,6 @@ actor SessionTestServer {
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         throw ShellError.missingFixture
     }
-    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> { throw ShellError.missingFixture }
 }
 
 /// The phone's own store, whose saves of the queue can be held back or fail as on a full iPhone.

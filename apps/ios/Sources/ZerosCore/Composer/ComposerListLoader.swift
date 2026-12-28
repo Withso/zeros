@@ -119,9 +119,14 @@ public final class ComposerListLoader: Sendable {
 
     /// For signing out, or when the workspace is gone. Every open list ends.
     public func forget() async {
+        await forgetWorkspace()
+        await pullRequests.forget()
+    }
+
+    /// The server can still answer for pull requests while the workspace sleeps.
+    public func forgetWorkspace() async {
         await files.forget()
         await skills.forget()
-        await pullRequests.forget()
         await tools.forget()
     }
 

@@ -10,9 +10,14 @@ extension ComposerPasteOffer {
 extension SessionModel {
     // MARK: Lists
 
+    var listsAsleep: Bool {
+        isAsleep || work.starting || row?.state == .known(.starting) || row?.state == .known(.stopping)
+    }
+
     func makePicking() -> ComposerPicking? {
         makeLoader().map { loader in
-            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" }, live: { [] }, repository: nil)
+            ComposerPicking(loader: loader, agent: { [weak self] in self?.agent ?? "" }, live: { [] }, repository: nil,
+                            asleep: { [weak self] in self?.listsAsleep == true })
         }
     }
 
@@ -160,8 +165,13 @@ private struct SessionToolsSheet: View {
     @State private var note: String?
 
     var body: some View {
-        ComposerToolsSheet(tools: tools, note: note, signIn: signIn)
-            .task { await read() }
+        if model.listsAsleep {
+            SessionSheet(title: String(localized: "Tools")) { SessionAsleep(model: model) {} }
+                .onAppear { tools = []; note = nil }
+        } else {
+            ComposerToolsSheet(tools: tools, note: note, signIn: signIn)
+                .task { await read() }
+        }
     }
 
     private func read() async {
@@ -171,6 +181,7 @@ private struct SessionToolsSheet: View {
         }
         guard let loader = model.makeLoader() else { return }
         for await state in await loader.tools(agent: agent, execution: run) {
+            guard !Task.isCancelled else { return }
             switch state {
             case .loading: continue
             case .rows(let list), .empty(let list): (tools, note) = (list.tools.map(ComposerTool.init), list.note)

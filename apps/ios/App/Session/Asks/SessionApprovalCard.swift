@@ -18,19 +18,21 @@ struct SessionApprovalCard: View {
     /// The call's row in the history, where Codex puts the lines of an edit.
     let row: [String: CloudJSONValue]?
     var maxHeight: CGFloat = 380
-    let choose: (SessionApprovalChoice) -> Void
-    let again: () -> Void
+    let choose: ((SessionApprovalChoice) -> Void)?
+    let again: (() -> Void)?
 
     var body: some View {
         let face = SessionApprovalFace(approval, workspace: workspace, row: row)
-        if face.answerable {
+        if choose == nil || face.answerable {
             SessionCard {
                 SessionCardFit(maxHeight: maxHeight) {
                     SessionCardTitle(title: Text(verbatim: face.title)) { place }
-                    SessionApprovalSubject(subject: face.subject)
+                    SessionApprovalSubject(subject: face.subject, reading: choose == nil)
                     SessionApprovalNotes(face: face, state: state)
                 } buttons: {
-                    SessionApprovalButtons(face: face, unconfirmed: state == .unconfirmed, choose: choose, again: again)
+                    if let choose, let again {
+                        SessionApprovalButtons(face: face, unconfirmed: state == .unconfirmed, choose: choose, again: again)
+                    }
                 }
             }
             .sessionAnswering(state)
@@ -41,15 +43,29 @@ struct SessionApprovalCard: View {
     }
 }
 
+extension SessionApprovalCard {
+    /// Reuse the live card's words for the stored call. History carries no execution or answer options.
+    init(reading row: SessionRow, chat: String, workspace: String?, place: Text?, maxHeight: CGFloat) {
+        let call = LiveApproval.Call(id: row.callID, title: row.title, kind: row.toolKind, input: row.input)
+        let command = row.input["command"]?.text
+        let approval = LiveApproval(id: row.callID, chatId: chat, executionId: "", title: row.title,
+                                    detail: command, isCommand: command != nil, summary: row.input.words("description"),
+                                    options: [], call: call)
+        self.init(approval: approval, state: nil, place: place, workspace: workspace, row: row.fields,
+                  maxHeight: maxHeight, choose: nil, again: nil)
+    }
+}
+
 /// What the approval is about: the command or path in its box, the changed files, or a tool's values.
 private struct SessionApprovalSubject: View {
     let subject: SessionApprovalFace.Subject
+    let reading: Bool
 
     var body: some View {
         switch subject {
         case .box(let text): SessionCodeBox(text: text).accessibilityIdentifier("ask-detail")
-        case .files(let preview): SessionChangeFiles(preview: preview)
-        case .values(let values): SessionValueRows(values: values)
+        case .files(let preview): SessionChangeFiles(preview: preview, showAll: reading)
+        case .values(let values): SessionValueRows(values: values, showAll: reading)
         }
     }
 }
@@ -150,10 +166,11 @@ private struct SessionWayButton: View {
 /// What a connected tool is called with, one row per value. Past the first six the rest opens in place.
 struct SessionValueRows: View {
     let values: [SessionCallValue]
+    var showAll = false
     @State private var all = false
 
     var body: some View {
-        let shown = all ? values : Array(values.prefix(SessionCallValue.shown))
+        let shown = showAll || all ? values : Array(values.prefix(SessionCallValue.shown))
         SessionCardRows {
             ForEach(shown) { SessionValueRow(value: $0, widest: values.map(\.name.count).max() ?? 0) }
             if shown.count < values.count {

@@ -1096,6 +1096,16 @@
                 "state": {
                   "type": "string"
                 },
+                "teamWriting": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "title": {
                   "anyOf": [
                     {
@@ -2003,6 +2013,16 @@
                 "state": {
                   "type": "string"
                 },
+                "teamWriting": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "title": {
                   "anyOf": [
                     {
@@ -2899,6 +2919,16 @@
               "state": {
                 "type": "string"
               },
+              "teamWriting": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "title": {
                 "anyOf": [
                   {
@@ -3788,6 +3818,16 @@
               },
               "state": {
                 "type": "string"
+              },
+              "teamWriting": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "title": {
                 "anyOf": [
@@ -4716,7 +4756,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.sessions",
@@ -4815,7 +4855,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.range",
@@ -4879,6 +4919,24 @@
                     },
                     "payload": {
                       "type": "string"
+                    },
+                    "permission": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "state": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -4974,7 +5032,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.since",
@@ -5041,6 +5099,24 @@
                     },
                     "payload": {
                       "type": "string"
+                    },
+                    "permission": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "state": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "state"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -5102,7 +5178,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.prompts",
@@ -6091,6 +6167,16 @@
               },
               "state": {
                 "type": "string"
+              },
+              "teamWriting": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "title": {
                 "anyOf": [

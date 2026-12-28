@@ -162,6 +162,7 @@
         "viewerRole": "creator",
         "readOnly": false,
         "canExecute": true,
+        "teamWriting": 1,
         "canManage": true,
         "following": true,
         "pinned": true,
@@ -296,6 +297,7 @@
         "viewerRole": "creator",
         "readOnly": false,
         "canExecute": true,
+        "teamWriting": 1,
         "canManage": true,
         "following": true,
         "pinned": true,
@@ -429,6 +431,7 @@
       "viewerRole": "creator",
       "readOnly": false,
       "canExecute": true,
+      "teamWriting": 1,
       "canManage": true,
       "following": true,
       "pinned": true,
@@ -560,6 +563,7 @@
       "viewerRole": "creator",
       "readOnly": false,
       "canExecute": true,
+      "teamWriting": 1,
       "canManage": true,
       "following": true,
       "pinned": true,
@@ -771,7 +775,8 @@
           "kind": "text",
           "payload": "{}",
           "createdAt": 1,
-          "index": 0
+          "index": 0,
+          "permission": { "state": "waiting" }
         }
       ],
       "historyState": {
@@ -802,7 +807,8 @@
           "kind": "text",
           "payload": "{}",
           "createdAt": 1,
-          "index": 0
+          "index": 0,
+          "permission": { "state": "waiting" }
         }
       ],
       "historyState": {
@@ -923,6 +929,7 @@
       "viewerRole": "creator",
       "readOnly": false,
       "canExecute": true,
+      "teamWriting": 1,
       "canManage": true,
       "following": true,
       "pinned": true,

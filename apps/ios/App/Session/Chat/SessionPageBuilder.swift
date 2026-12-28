@@ -119,6 +119,19 @@ nonisolated struct SessionPageBuilder {
             if scope.isHelper, row.words == scope.prompt { return }
             return feed.add(.message(SessionTurnReader.message(row)))
         }
+        if !scope.isHelper, place.stretch == scope.stretches.last, let turn = place.stretch.turn {
+            if row.isAgentText, row.fields["codexPlanReady"] == .bool(true) { page.planTurns[row.id] = turn }
+            if let review = row.output.words("zerosPlanReview"), row.plan != nil { page.planTurns[review] = turn }
+            if let ask = SessionStoredAsk(row, opening: scope.rows[place.stretch.rows.lowerBound]) {
+                // Like LiveAsk.rank, approvals (including plans) first, oldest first within a kind.
+                if page.pendingAsk == nil || (page.pendingAsk?.isQuestion == true && !ask.isQuestion) {
+                    page.pendingAsk = ask
+                    page.pendingID = row.id
+                }
+                page.pendingCount += 1
+                return
+            }
+        }
         if let line = SessionLineReader.text(row) { return feed.add(.line(SessionLine(id: row.id, text: line))) }
         if SessionLineReader.isCompaction(row) {
             if let line = SessionLineReader.compaction(row, working: place.isWorking) { feed.add(.line(line)) }
@@ -128,6 +141,10 @@ nonisolated struct SessionPageBuilder {
         case "text" where row.isNotice && !row.isFeedback:
             if let words = SessionStepWords.firstLine(row.words) { feed.add(.note(id: row.id, text: words)) }
         case "text" where row.isAgentText:
+            if !scope.isHelper, row.fields["codexPlanReady"] == .bool(true), !row.words.isEmpty {
+                if row.id != inputs.waitingPlan { feed.add(.plan(row)) }
+                return
+            }
             say(row, at: index, place, into: &feed)
         case "text", "thinking":
             guard row.isThought else { return feed.add(.unknown(id: row.id)) }
@@ -277,7 +294,7 @@ nonisolated struct SessionPageBuilder {
             return SessionLive(text: SessionStepWords.waitingForTasks, since: start, waits: true)
         }
         let newest = scope.rows[place.stretch.rows].last
-        if !scope.isHelper, inputs.waitsForYou || newest.map(waitsForYou) == true {
+        if !scope.isHelper, inputs.waitsForYou || page.pendingAsk != nil || newest.map(waitsForYou) == true {
             feed.leaveOutRunning()
             return nil
         }

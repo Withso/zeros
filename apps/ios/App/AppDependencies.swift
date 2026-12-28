@@ -113,7 +113,7 @@ struct AppDependencies {
             ? OfflineLaunchTransport(saving: fixture, into: cache)
             : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
         return Self(transport: transport, credentials: { FixtureTransport.account },
-                    cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
+                    cache: FixtureTransport.changeCount ? GRDBChatCache() : cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
                         return UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                            UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16),
@@ -138,6 +138,7 @@ final class SessionStore {
     private let now: () -> Date
     private let uuid: () -> UUID
     private var account: ChatCacheKey.Account?
+    @ObservationIgnored private var choices: [OrganizationKey: ChatAllowances.Choices] = [:]
     /// The signed-in account's View menu, shared by its organizations.
     private var views: ViewPreferences?
     private(set) var identity = Resource<CloudMeResponse>()
@@ -303,6 +304,9 @@ final class SessionStore {
         // was only saved can be older than what was saved after it.
         let answered = !request.failed && native?.unverified != true && !outdated
         if answered, let me = request.value {
+            let writable = Set(organizations.filter { $0.workspaceCapabilities.cloud && !$0.viewOnly }.map(\.id))
+            choices = choices.filter { writable.contains($0.key.organizationID) }
+            if let scope, scope.organization()?.viewOnly != false || scope.isCloudOff { scope.chats.allowances.forgetAll() }
             let cache = cache, at = now()
             identitySaves.enqueue { await SavedIdentity.save(me, cache, current, at: at) }
         }
@@ -333,6 +337,7 @@ final class SessionStore {
     func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
+        choices.removeAll()
         scope?.invalidate()
         scope = nil
         removed = nil
@@ -357,12 +362,14 @@ final class SessionStore {
             settings = .standard
         }
         guard let account, let organization = organizations.first(where: { $0.id == id }), scope?.key.organizationID != id else { return }
+        if let scope { choices[scope.key] = scope.chats.allowances.choices }
         scope?.invalidate()
         removed = nil
         let key = OrganizationKey(account: account, organizationID: id)
         let next = OrganizationStores(key: key, generation: uuid(), transport: transport, cache: cache,
                                       isPersonal: organization.isPersonal, now: now, views: views, settings: settings)
         next.organization = { [weak self] in self?.organizations.first { $0.id == id } }
+        if let saved = choices.removeValue(forKey: key) { next.chats.allowances.choices = saved }
         next.workspaces.accessRefused = { [weak self] in
             Task { await self?.accessMayHaveEnded(key) }
         }
@@ -419,6 +426,12 @@ final class OrganizationStores {
         let bridges = chats.bridges
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
+        chats.mayAllow = { [weak self] chat in
+            guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }
+            return mayWrite(in: chat.workspace) && workspaces.hasConfirmedSession(chat) && !workspaces.isClosed(chat)
+        }
+        workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
+        workspaces.chatEnded = { [weak chats] in chats?.allowances.forget($0) }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }

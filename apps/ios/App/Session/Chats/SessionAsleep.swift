@@ -11,7 +11,7 @@ struct SessionAsleep: View {
     var body: some View {
         Group {
             if model.canWrite {
-                QuietScreen(line: "The workspace is asleep", button: "Start", busy: model.work.starting) {
+                QuietScreen(line: "The workspace is asleep", button: "Start", busy: model.work.starting || model.row?.state == .known(.starting)) {
                     Task { if await model.wake() { await awake() } }
                 }
             } else {

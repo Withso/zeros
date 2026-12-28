@@ -63,10 +63,11 @@ struct SessionScreen: View {
     }
 
     private var bottom: some View {
-        VStack(spacing: SessionMetrics.dockGap) {
+        let showsField = model.canWrite && !model.desk.blocksWriting
+        return VStack(spacing: SessionMetrics.dockGap) {
             // The field takes the whole height while it is large.
-            if !model.field.isFull { SessionDock(model: model) }
-            if model.canWrite { SessionComposer(model: model) }
+            if !showsField || !model.field.isFull { SessionDock(model: model) }
+            if showsField { SessionComposer(model: model) }
         }
         .padding(.horizontal, model.fieldIsOpen ? SessionMetrics.dockMarginWriting : SessionMetrics.dockMargin)
         .padding(.top, model.field.isFull ? SessionField.edge : SessionMetrics.dockGap)

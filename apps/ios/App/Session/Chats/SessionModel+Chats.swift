@@ -34,6 +34,11 @@ extension SessionModel {
 
     /// How a chat is doing. The one on screen knows by itself that a message is on its way, and is never "Done".
     func status(of chat: String) -> WorkspaceChatStatus {
+        if chat == key.chatID, desk.hasAsk { return .needsYou }
+        return activity(of: chat)
+    }
+
+    private func activity(of chat: String) -> WorkspaceChatStatus {
         let status = workspaces.status(of: chat, in: workspace)
         guard chat == key.chatID else { return status }
         if status == .needsYou || store.sender.shownLive == .waiting { return .needsYou }
@@ -94,7 +99,7 @@ extension SessionModel {
         return sender.atWork || !sender.queue.entries.isEmpty
     }
 
-    func hasAgentAtWork(_ chat: WorkspaceChat) -> Bool { [.working, .needsYou].contains(status(of: chat.id)) }
+    func hasAgentAtWork(_ chat: WorkspaceChat) -> Bool { [.working, .needsYou].contains(activity(of: chat.id)) }
 
     /// After a yes, or where nothing had to be asked: stops the agent, closes the chat, and goes to the next one when it
     /// was the one on screen.

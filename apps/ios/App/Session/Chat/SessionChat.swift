@@ -19,6 +19,7 @@ final class SessionChat {
     var newest = SessionNewestRows()
     /// Who wrote a message that isn't yours, by the message's id.
     var senders: [String: String] = [:]
+    private(set) var mine: Set<String> = []
     /// How a message is changed that the agent has already.
     var change = SessionChange()
 
@@ -67,6 +68,7 @@ final class SessionChat {
         let book = senderBook ?? SessionSenderBook(key: model.key, reads: model.store.transport)
         senderBook = book
         if let names = await book.look(up: messages), !Task.isCancelled, names != senders { senders = names }
+        if !Task.isCancelled { mine = book.mine }
     }
 
     /// The ids of the messages on your side of the chat.
@@ -106,7 +108,7 @@ extension SessionPageSource {
             working: sender.atWork, delivered: delivered?.id,
             deliveredAt: delivered.map { Int($0.deliveredAt.timeIntervalSince1970 * 1000) },
             showsNotes: chat.showsNotes, tasks: chat.tasks, awaitsTasks: model.awaitsTasks, waitsForTasks: chat.waitsForTasks,
-            waitsForYou: sender.shownLive == .waiting)
+            waitsForYou: sender.shownLive == .waiting, waitingPlan: model.desk.waitingPlanID)
         guard let snapshot = model.store.transcript.value?.read.snapshot ?? model.store.openingRows else { return nil }
         self.init(history: snapshot, newest: chat.newest, cut: chat.change.cut, inputs: inputs)
     }

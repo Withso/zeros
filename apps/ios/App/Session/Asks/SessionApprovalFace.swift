@@ -142,7 +142,7 @@ nonisolated struct SessionApprovalFace: Equatable, Sendable {
             deny = stop
             allow = approval.allowOnce.map { Answer(option: $0) }
             // Write access outside the workspace is given once, or not at all.
-            let longer = access != nil ? [] : approval.offered.filter { $0.id != stop?.option.id }.map { option in
+            let longer = access != nil || approval.redactedCommand ? [] : approval.offered.filter { $0.id != stop?.option.id }.map { option in
                 Way(option: option, kind: Self.kind(of: option, in: approval))
             }
             ways = longer.filter(\.isPlace)

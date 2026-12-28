@@ -52,6 +52,8 @@ final class WorkspaceStore {
     private var removals: UInt64 = 0
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
+    @ObservationIgnored var writingEnded: @MainActor (ChatCacheKey.Workspace) -> Void = { _ in }
+    @ObservationIgnored var chatEnded: @MainActor (ChatCacheKey) -> Void = { _ in }
     private var unread = WorkspaceUnread()
     /// The read of what an earlier launch kept as unread, until it ends.
     @ObservationIgnored private var unreadRead: Task<Void, Never>?
@@ -290,11 +292,16 @@ final class WorkspaceStore {
         return (rows, isPersonal || reply.teamSharing == nil ? nil : reply.nextCursor)
     }
 
-    private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) {
-        guard confirmed[row.id].map({ $0.order <= order }) ?? true else { return }
+    /// Home and the open workspace share the newest read, even if an older request finishes last.
+    @discardableResult private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) -> CloudWorkspaceDocument {
+        if let current = confirmed[row.id], current.order > order { return current.document }
+        if row.archivedAt != nil || !row.access(for: owner.account.accountID).allowsExecution { writingEnded(owner.workspace(row.id)) }
         let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
         confirmed[row.id] = Record(order: order, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
                                    creation: creation)
+        let key = owner.workspace(row.id)
+        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
+        return row
     }
 
     /// The server says that a workspace changed. As on the Mac, what a burst of hints names is read once: the workspace
@@ -330,14 +337,17 @@ final class WorkspaceStore {
         let order = order
         guard let row = try? await transport.detail(key).workspace, row.id == key.workspaceID,
               row.organizationId == owner.organizationID, valid, revoked[id] == nil else { return false }
-        confirm(row, order)
+        let newest = confirm(row, order)
+        if let copy = savedReads {
+            let at = now()
+            saves.enqueue { await copy.save([newest], at: at) }
+        }
         for (filter, list) in pages {
             // Each list shows only the archived or active ones of its ids.
             guard let page = list.value, !page.ids.contains(row.id), !filter.mine || row.creatorUserId == owner.account.accountID
             else { continue }
             list.retain(WorkspacePage(ids: page.ids + [row.id], confirmedAt: page.confirmedAt))
         }
-        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
         return true
     }
 
@@ -603,12 +613,15 @@ final class WorkspaceStore {
                 try Task.checkCancellation()
                 let detail: WorkspaceDetail
                 do {
+                    self.order += 1
+                    let order = self.order
                     let row = try await transport.detail(key).workspace
                     guard row.id == key.workspaceID, row.organizationId == key.organizationID else {
                         throw ShellError.mismatchedOwner
                     }
+                    guard self.valid, !Task.isCancelled, self.details[key] === resource else { throw CancellationError() }
                     detail = row.access(for: key.account.accountID) == .unavailableInThisVersion
-                        ? .unavailableInThisVersion : .available(row)
+                        ? .unavailableInThisVersion : .available(self.confirm(row, order))
                 } catch let refusal as CloudRefusal where refusal.status == 409 && refusal.code == "team_ownership_required" {
                     detail = .unavailableInThisVersion
                 } catch {
@@ -721,6 +734,9 @@ final class WorkspaceStore {
                 throw error
             }
             self.savedSessions.remove(key)
+            for id in reply.result.chatDeletions + reply.result.chats.filter(\.isClosed).map(\.id) {
+                self.chatEnded(ChatCacheKey(workspace: key, chatID: id))
+            }
             if let copy = self.savedReads {
                 let at = self.now(), result = reply.result
                 self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
@@ -741,6 +757,12 @@ final class WorkspaceStore {
 
     func isClosed(_ key: ChatCacheKey) -> Bool { session(key)?.isClosed == true }
 
+    /// An earlier launch's saved copy can show a plan while the workspace and chat rights are still unknown.
+    func hasConfirmedSession(_ key: ChatCacheKey) -> Bool {
+        !savedDetails.contains(key.workspace) && !savedSessions.contains(key.workspace) &&
+            (session(key) != nil || isStarted(key))
+    }
+
     /// Renames, closes or reopens a chat. The lists show it at once, and take it back when the server refuses.
     /// `patience`: how long to ask again while the server says that the chat's agent still works.
     func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit, patience: Duration = .zero, pause: Duration = .milliseconds(700)) async throws {
@@ -753,6 +775,7 @@ final class WorkspaceStore {
             while true {
                 do {
                     _ = try await transport.editChat(key, edit)
+                    if case .closed(true) = edit { chatEnded(key) }
                     break
                 } catch let refusal as CloudRefusal where refusal.code == "session_busy" && clock.now < end {
                     try await Task.sleep(for: pause)
@@ -784,7 +807,8 @@ final class WorkspaceStore {
     /// Everything a session shows beside the chat, kept while the app runs.
     func work(_ key: ChatCacheKey.Workspace) -> WorkspaceWork {
         if let work = works[key] { return work }
-        let work = WorkspaceWork(workspace: key, transport: transport, now: now, document: { [weak self] in self?.document(key) },
+        let work = WorkspaceWork(workspace: key, transport: transport, now: now, saved: savedReads, saves: saves,
+                                 document: { [weak self] in self?.document(key) },
                                  ask: { [weak self] op, params in
                                      guard let self else { throw CancellationError() }
                                      return try await self.ask(key, op, params)
@@ -803,7 +827,6 @@ final class WorkspaceStore {
         let row = try await transport.archiveWorkspace(key, idempotencyKey: uuid().uuidString.lowercased())
         guard valid, !isRevoked(key.workspaceID) else { return }
         confirm(row, order)
-        if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
     }
 
     /// Starts a workspace that sleeps, and says when its computer runs. Nil when that took too long or failed.
@@ -816,7 +839,6 @@ final class WorkspaceStore {
             guard valid, !isRevoked(key.workspaceID) else { return }
             order += 1
             confirm(row, order)
-            if case .available = details[key]?.value { details[key]?.retain(.available(row)) }
         }
         let clock = ContinuousClock(), end = clock.now + patience
         var asked = false

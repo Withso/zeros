@@ -4,6 +4,7 @@ import ZerosCore
 /// One line per file with what comes and goes, and under the opened one its lines. One is open at a time.
 struct SessionChangeFiles: View {
     let preview: SessionChangePreview
+    var showAll = false
     /// The file you opened; before that, the first one that has lines.
     @State private var picked: Int?
 
@@ -18,8 +19,8 @@ struct SessionChangeFiles: View {
         let open = picked ?? files.first { $0.lines != nil }?.id
         VStack(alignment: .leading, spacing: 2) {
             ForEach(files) { drawn in
-                SessionFileRow(file: drawn.file, lines: drawn.lines, open: drawn.id == open) { picked = drawn.id }
-                if drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines, isOne: files.count == 1) }
+                SessionFileRow(file: drawn.file, lines: drawn.lines, open: showAll || drawn.id == open) { picked = drawn.id }
+                if showAll || drawn.id == open, let lines = drawn.lines { SessionLinesBox(lines: lines, isOne: files.count == 1) }
             }
         }
     }

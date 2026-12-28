@@ -39,9 +39,13 @@ struct SessionItemView: View, Equatable {
         }
     }
 
-    private func plan(_ row: SessionRow) -> some View {
-        SessionPlanRecord(plan: SessionPlan(markdown: row.fields["rawInput"]?.objectValue?["plan"]?.text ?? ""),
-                          approved: row.fields["status"]?.text == "completed")
+    @ViewBuilder private func plan(_ row: SessionRow) -> some View {
+        if row.isAgentText {
+            SessionPlanRecord(plan: SessionPlan(markdown: row.words), approved: model.store.planDecisions.approved(row.id))
+        } else {
+            SessionPlanRecord(plan: SessionPlan(markdown: row.fields["rawInput"]?.objectValue?["plan"]?.text ?? ""),
+                              approved: row.fields["status"]?.text == "completed")
+        }
     }
 }
 
