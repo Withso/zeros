@@ -11,6 +11,7 @@ public data class AsksState(
     val hiddenPlans: Set<String> = emptySet(),
     /** Nothing else waits. Until the workspace has told all of it, what isn't in [waiting] can still wait. */
     val isComplete: Boolean = false,
+    val canCompact: Boolean? = null,
 )
 
 public data class WaitingAsk(

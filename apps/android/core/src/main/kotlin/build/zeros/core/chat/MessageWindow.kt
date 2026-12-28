@@ -30,10 +30,11 @@ internal class WindowRow(
     val payloadLength: Long?,
     val permission: JsonObject? = null,
     val result: JsonObject? = null,
+    val contextFull: Boolean? = null,
 ) {
-    fun message(index: Int) = Message(index, id, kind, payload, createdAt, permission, result)
+    fun message(index: Int) = Message(index, id, kind, payload, createdAt, permission, result, contextFull)
 
-    fun asOpening() = TurnOpening(id, kind, payload, createdAt)
+    fun asOpening() = TurnOpening(id, kind, payload, createdAt, contextFull)
 }
 
 /** The running workspace numbers changes independently of the history server. */

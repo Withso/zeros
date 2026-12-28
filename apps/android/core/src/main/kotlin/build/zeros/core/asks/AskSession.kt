@@ -331,6 +331,7 @@ public class AskSession(
                 turnExecution = null
                 turnActor = null
                 entries.values.forEach { it.actor = null }
+                mutableState.update { it.copy(canCompact = null) }
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -342,6 +343,7 @@ public class AskSession(
                 turnExecution = frame.fields.words("executionId")
                 turnActor = frame.fields.words("actingUserId")
                 entries.values.toList().forEach(::answerRemembered)
+                mutableState.update { it.copy(canCompact = frame.fields.flag("canCompact")) }
                 isLoaded = true
                 if (listing != null) waitForMore()
             }

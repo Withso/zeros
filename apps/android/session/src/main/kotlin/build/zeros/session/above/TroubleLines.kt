@@ -36,6 +36,7 @@ public enum class AboveNotice(
 
     /** The button of a card did nothing. */
     NotDone(R.string.above_notice_not_done),
+    AttachAgain(R.string.above_notice_attach_again),
     ;
 
     public val words: String

@@ -247,7 +247,7 @@ public class CloudClient(
                 "history",
                 WireJson.encodeToString(request),
                 HistoryReply.serializer(result),
-                feature = "interaction-result-v1",
+                feature = "interaction-result-v1, context-compact-v1",
             )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
@@ -344,7 +344,8 @@ public class CloudClient(
         val PROMPT_ENDS =
             mapOf(
                 FEATURES to
-                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
+                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, " +
+                    "model-overload-v1",
             )
 
         /** Without it, a workspace of several repositories refuses the connection. */

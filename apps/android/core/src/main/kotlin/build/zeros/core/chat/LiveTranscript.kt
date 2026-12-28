@@ -195,12 +195,12 @@ private fun WindowRow.same(row: WindowRow) =
     this === row ||
         (
             kind == row.kind && payload == row.payload && createdAt == row.createdAt && permission == row.permission &&
-                result == row.result
+                result == row.result && contextFull == row.contextFull
         )
 
 private fun Message.matches(row: WindowRow): Boolean =
     kind == row.kind && payload == row.payload && createdAt == row.createdAt && permission == row.permission &&
-        result == row.result
+        result == row.result && contextFull == row.contextFull
 
 /** The feed and the mirror have independent cursors. Only versions inside the same row cross that boundary. */
 private fun Message.newer(
@@ -212,6 +212,7 @@ private fun Message.newer(
     if (payload == next.payload && createdAt == next.createdAt) {
         if (result != null && next.result == null) return this
         if (next.result != null && result == null) return next
+        if (contextFull != next.contextFull) return if (next.contextFull != null) next else this
     }
     val before = payload.fields()
     val after = next.payload.fields()

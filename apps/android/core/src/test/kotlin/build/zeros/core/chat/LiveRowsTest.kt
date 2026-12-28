@@ -136,6 +136,21 @@ class LiveRowsTest {
         }
 
     @Test
+    fun aLiveRowKeepsTheFullContextSignal() =
+        phone { phone ->
+            phone.watch()
+            runCurrent()
+            phone.window(row(1), row(2, "failure").dropLast(1) + ""","contextFull":true}""")
+            assertEquals(
+                true,
+                phone.shown
+                    ?.messages
+                    ?.last()
+                    ?.contextFull,
+            )
+        }
+
+    @Test
     fun oneReaderCoalescesNewsUntilTheLastScreenLeaves() =
         phone { phone ->
             phone.change()

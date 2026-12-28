@@ -96,6 +96,28 @@ class SavedChatsTest {
         }
 
     @Test
+    fun aFullContextIsRememberedForTheMessageAndTheOpening() =
+        runBlocking {
+            val store = store()
+            val first = transcript(3..5).copy(historyState = null)
+            val message =
+                first.messages.first().copy(
+                    contextFull = true,
+                )
+            val part =
+                first.copy(
+                    messages = listOf(message) + first.messages.drop(1),
+                    opening = first.opening?.copy(contextFull = true),
+                )
+            store.save(dana, chat, part, last = null)
+            val later = AccountStore(context)
+            later.eraseAll(except = dana)
+            assertEquals(part, later.transcript(dana, chat))
+            later.save(dana, chat, first, last = part)
+            assertEquals(first, later.transcript(dana, chat))
+        }
+
+    @Test
     fun nothingStaysOfMessagesThatTheSessionNoLongerHas() =
         runBlocking {
             val store = store()

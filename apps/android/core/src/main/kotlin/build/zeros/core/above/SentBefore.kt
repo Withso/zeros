@@ -50,7 +50,40 @@ internal class SentBefore(
     val content: MessageContent?
         get() {
             val text = text ?: return null
-            val attachments = read<List<PromptAttachment>>("attachments")
+            val segments = read<List<PromptSegment>>("segments")
+            if (segments == null && (fields?.get("segments") as? JsonArray)?.any {
+                    (it as? JsonObject)?.text("type") == "attachment"
+                } == true
+            ) {
+                return null
+            }
+            val named = read<List<PromptAttachment>>("attachments")
+            if (hasFiles && named == null) return null
+            val inline =
+                segments.orEmpty().filterIsInstance<PromptSegment.Attachment>().map {
+                    PromptAttachment(
+                        it.name,
+                        it.mimeType,
+                        it.kind,
+                        it.delivery,
+                        it.size,
+                        it.thumbnailUri,
+                        it.diskPath,
+                        it.attachmentId,
+                    )
+                }
+            val attachments =
+                if (inline.isEmpty()) {
+                    named
+                } else {
+                    named.orEmpty() +
+                        inline.filterNot { file ->
+                            named.orEmpty().any {
+                                (it.diskPath != null && it.diskPath == file.diskPath) ||
+                                    (it.attachmentId != null && it.attachmentId == file.attachmentId)
+                            }
+                        }
+                }
             val files = attachments.orEmpty().map { it.reference ?: return null }
             if (hasFiles && files.isEmpty()) return null
             val bubble =
@@ -58,7 +91,7 @@ internal class SentBefore(
                     retryText = request,
                     displayText = text.takeIf { request != null },
                     attachments = attachments,
-                    segments = read<List<PromptSegment>>("segments"),
+                    segments = segments,
                     autoAction = fields?.text("autoAction"),
                 )
             val words = listOf(request ?: text).filter { it.isNotBlank() }
@@ -111,3 +144,23 @@ internal val ServerValue<AgentId>.wireName: String
             is ServerValue.Known -> AgentId.serializer().descriptor.getElementName(value.ordinal)
             is ServerValue.Unknown -> raw
         }
+
+/** Keep the failed turn in place and give its retry a short bubble of its own. */
+internal fun MessageContent.continued(
+    worked: Boolean,
+    shown: String,
+): MessageContent {
+    val first = parts.firstOrNull() as? PromptPart.Text
+    val original = bubble?.retryText ?: text
+    val prefix = TurnRecord.CONTINUATION
+    val words = if (worked && !original.startsWith(prefix)) prefix + original else original
+    val prompt =
+        when {
+            !worked -> parts
+            first == null -> listOf(PromptPart.Text(words)) + parts
+            first.text.startsWith(prefix) -> parts
+            else -> listOf(first.copy(text = prefix + first.text)) + parts.drop(1)
+        }
+    val next = PromptBubble(retryText = words, displayText = shown, attachments = bubble?.attachments)
+    return copy(text = shown, parts = prompt, bubble = next)
+}

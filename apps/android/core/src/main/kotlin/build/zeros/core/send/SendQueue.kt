@@ -362,7 +362,25 @@ public data class SendQueue internal constructor(
     internal fun restored(editedId: String? = null): SendQueue {
         val restored =
             copy(
-                messages = messages.map { if (it.state == State.Sending) it.copy(state = State.Unsure) else it },
+                messages =
+                    messages.map {
+                        when {
+                            it.state == State.Sending -> {
+                                it.copy(state = State.Unsure)
+                            }
+
+                            it.state == State.Waiting && it.notBefore != null -> {
+                                it
+                                    .failed(
+                                        SendProblem.NotDelivered,
+                                    ).copy(notBefore = null)
+                            }
+
+                            else -> {
+                                it
+                            }
+                        }
+                    },
                 editing = editedId?.takeIf { get(it)?.isHere == true },
             )
         // What the person wanted to say differently doesn't go by itself.

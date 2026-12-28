@@ -426,7 +426,7 @@ class DeskTroubleTest {
         }
 
     @Test
-    fun `a tool without a sign-in is put away for its turn`() =
+    fun `a tool without a sign-in is put away for its chat`() =
         desk { phone ->
             phone.begins {
                 prompt("u1")
@@ -443,7 +443,10 @@ class DeskTroubleTest {
                 prompt("u2")
                 signIn("mcp-tool-call")
             }
-            assertIs<Trouble.ToolSignIn>(screen.trouble)
+            assertNull(screen.trouble)
+            phone.start()
+            phone.live(LiveState.Idle)
+            assertNull(phone.opens().trouble)
         }
 
     @Test

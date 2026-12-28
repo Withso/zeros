@@ -114,11 +114,8 @@ internal class OpenSession(
         scope.launch {
             desk.events.collect {
                 // Words come back also when nobody looks.
-                if (it is DeskEvent.Returned) {
-                    giveBack(Draft(Words(it.text), handoff = it.handoff))
-                } else {
-                    asking.send(it)
-                }
+                if (it is DeskEvent.Returned) giveBack(Draft(Words(it.text), handoff = it.handoff))
+                asking.send(it)
             }
         }
     }

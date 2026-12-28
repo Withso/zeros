@@ -196,7 +196,10 @@ private fun Transcript.cachedState(): String? {
 private const val OPENING = -1
 
 private val Transcript.all: List<Message>
-    get() = listOfNotNull(opening?.let { Message(OPENING, it.id, it.kind, it.payload, it.createdAt) }) + messages
+    get() {
+        val first = opening?.let { Message(OPENING, it.id, it.kind, it.payload, it.createdAt, contextFull = it.contextFull) }
+        return listOfNotNull(first) + messages
+    }
 
 /** In characters. Each takes at most three bytes. */
 private const val MOST_CHARACTERS = 300_000
@@ -239,7 +242,7 @@ private fun transcript(
         revision = chat.revision,
         messageCount = chat.messageCount,
         messages = messages,
-        opening = openings.firstOrNull()?.let { TurnOpening(it.id, it.kind, it.payload, it.createdAt) },
+        opening = openings.firstOrNull()?.let { TurnOpening(it.id, it.kind, it.payload, it.createdAt, it.contextFull) },
         historyState = cached?.takeUnless { it.missing }?.let { HistoryState(it.revision, it.beforeEpoch) },
     )
 }

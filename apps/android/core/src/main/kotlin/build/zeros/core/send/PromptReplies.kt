@@ -83,6 +83,7 @@ public data class PromptStatus(
     val cancelCause: ServerValue<CancelCause>?,
     /** It failed after an agent had begun with it. */
     val begun: Boolean?,
+    val modelOverloaded: Boolean? = null,
 )
 
 /** One page of a chat's messages from everyone, the oldest first. */

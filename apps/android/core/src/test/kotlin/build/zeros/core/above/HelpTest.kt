@@ -35,6 +35,43 @@ private val TOO_LONG: TroubledChat.() -> Unit = { prompt("u1", stopReason = "pro
 
 /** What a tap on the card does. */
 class HelpTest {
+    @Test
+    fun aFailedManualCompactionSupersedesTheProviderFailure() =
+        desk { phone ->
+            val screen =
+                phone.shown {
+                    prompt("u1", status = "failed")
+                    failure("u1", provider("provider-error"))
+                    tool("compaction", "failed", extra = ""","rawInput":{"trigger":"manual"}""", at = now + 120_000)
+                }
+            val card = assertIs<Trouble.TooLong>(screen.trouble)
+            assertEquals(true, card.failed)
+            assertEquals(listOf(Action.Compact), card.actions)
+        }
+
+    @Test
+    fun aLongPromptStillFitsAfterChoosingAModel() =
+        desk { phone ->
+            val words = "abc ".repeat(35000)
+            val screen =
+                phone.shown {
+                    row(
+                        "u1",
+                        "text",
+                        """{"id":"u1","role":"user","text":"$words","createdAt":$now,
+                "turnSummary":{"status":"failed","agentId":"claude","endedAt":$now}}""",
+                    )
+                    failure("u1", provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertEquals(1, phone.chat.prompts.items.size)
+            assertEquals(
+                words,
+                phone.chat.prompts.texts
+                    .single(),
+            )
+        }
+
     private fun DeskPhone.shown(
         options: () -> SendOptions? = { null },
         build: TroubledChat.() -> Unit,
@@ -392,7 +429,7 @@ class HelpTest {
         desk { phone ->
             val screen = phone.shown(build = TOO_LONG)
             phone.connects()
-            val trouble = assertNotNull(screen.trouble)
+            val trouble = assertIs<Trouble.TooLong>(screen.trouble)
             phone.taps(screen, Action.Compact)
             phone.hears("AGENT_LOAD_SESSION", """"code":"session-expired","message":"Over"""", "AGENT_ERROR")
             phone.pass()
@@ -402,14 +439,15 @@ class HelpTest {
             phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
             phone.hears("AGENT_COMPACT", """"code":"VALIDATION_FAILED","message":"Nothing to compact"""", "AGENT_ERROR")
             phone.pass()
-            assertEquals(2, screen.events.size)
+            assertEquals(1, screen.events.size)
+            assertEquals(trouble.copy(failed = true), screen.trouble)
 
             // A workspace that says nothing.
             phone.taps(screen, Action.Compact)
             phone.hears("AGENT_LOAD_SESSION", """"sessionId":"exec-1","executionId":"exec-1"""", "AGENT_SESSION_LOADED")
             phone.pass(2.minutes)
-            assertEquals(3, screen.events.size)
-            assertEquals(trouble, screen.trouble)
+            assertEquals(2, screen.events.size)
+            assertEquals(trouble.copy(failed = true), screen.trouble)
             assertEquals(emptyList(), phone.chat.prompts.items)
         }
 

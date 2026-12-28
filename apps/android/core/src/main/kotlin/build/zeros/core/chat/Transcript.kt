@@ -29,7 +29,7 @@ public data class Transcript(
                 when {
                     messages[gone].beginsTurn -> null
                     before == null -> opening
-                    else -> TurnOpening(before.id, before.kind, before.payload, before.createdAt)
+                    else -> TurnOpening(before.id, before.kind, before.payload, before.createdAt, before.contextFull)
                 },
         )
     }
@@ -74,7 +74,9 @@ public data class Transcript(
             when {
                 // Any other one is read later, together with its page.
                 place < 0 -> {
-                    if (row.id == opening?.id) opening = TurnOpening(row.id, row.kind, row.payload, row.createdAt)
+                    if (row.id == opening?.id) {
+                        opening = TurnOpening(row.id, row.kind, row.payload, row.createdAt, row.contextFull)
+                    }
                 }
 
                 place < next.size -> {
