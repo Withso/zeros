@@ -85,6 +85,8 @@ const STOP_READ_MS = 2_000;
 export interface BotViewProps {
   scope: BotsScope;
   summary: BotSummary;
+  /** When the list that `summary` is from was read. */
+  summaryAt?: number;
   active: boolean;
   /** The account's word on Pro, until the conversation is read. */
   needsPro?: boolean;
@@ -92,7 +94,7 @@ export interface BotViewProps {
   onReconnect: () => void;
 }
 
-export function BotView({ scope, summary, active, needsPro = false, onOpenGeneral, onReconnect }: BotViewProps) {
+export function BotView({ scope, summary, summaryAt = 0, active, needsPro = false, onOpenGeneral, onReconnect }: BotViewProps) {
   const id = summary.id;
   const key = botKey(scope, id);
   const profile = useBotProfile(scope, id);
@@ -119,6 +121,8 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
   const closed = history.data === null;
   const lifecycle = history.data?.lifecycle ?? summary.lifecycle;
   const activity = history.data?.activity ?? summary.activity;
+  // Only the Bot on screen is followed: of one that went to sleep meanwhile, the list can know it before its conversation is read again.
+  const machineActivity = summaryAt > history.updatedAt ? summary.activity : activity;
   // Lifecycle writes carry the confirmed profile revision, never a guess at a newer one.
   const revision = profile.data?.revision ?? summary.revision;
   const queue = history.data?.queue ?? [];
@@ -647,7 +651,7 @@ export function BotView({ scope, summary, active, needsPro = false, onOpenGenera
           </IconButton>
         </Tooltip>
       </div>
-      <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={activity} lifecycle={lifecycle} modelText={modelText} />
+      <BotIdentity scope={scope} profile={profile.data} profileError={profile.readError} onRetryProfile={profile.refresh} name={name} avatar={avatar} activity={machineActivity} lifecycle={lifecycle} modelText={modelText} />
       {closed ? (
         <div className="mx-auto flex w-full max-w-3xl flex-1 items-center px-6" data-bot-closed="">
           <BotRetryLine cause={history.unverified ? "Couldn’t verify repository access" : `You don’t have access to a repository ${name} has read from.`} busy={askingAccess} onRetry={() => void askAccess()} className="justify-center" />
