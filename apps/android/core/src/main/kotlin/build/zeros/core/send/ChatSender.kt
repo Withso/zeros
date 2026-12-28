@@ -688,7 +688,7 @@ public class ChatSender internal constructor(
             // Delete publishes once its Undo entry is installed.
             if (!isNew) {
                 publish()
-            } else if (isLast) {
+            } else if (isLast || moved != null) {
                 look()
             }
             isSaved

@@ -119,6 +119,7 @@ class SideChatPromptTest {
                 val base = Draft(Words("independent"))
                 val move = DraftMove(original, destination, { changed }, base) {}
                 assertEquals(true, source.tap { moveEdit(saved.id, move) })
+                assertFalse(source.state.rows.any { it.message.id == saved.id })
                 source.start()
                 val fields = source.saved.drafts.mapValues { WireJson.decodeFromString<Draft>(it.value) }
                 assertEquals(base, fields[original])
