@@ -67,7 +67,7 @@ final class SessionChat {
             // Readers have no live connection. Announce only the result of the card they were looking at.
             if let desk, !desk.canAct, let id = self.page?.pendingID, next.pendingID != id,
                let result = source.snapshot.rows.values.first(where: { $0.msgId == id })?.result {
-                desk.announce(result.ending())
+                desk.announce(desk.asks.historyEnding(result))
             }
             if self.page != next { self.page = next }
             if let cut = self.change.cut, source.cut != cut { self.change.cut = nil }
