@@ -36,6 +36,8 @@ public class SendQueueChange(
 
 public class SubmittedDraft(
     public val rest: String?,
+    /** A file may finish after the person has stopped this turn. */
+    public val stopNumber: Int? = null,
 )
 
 public class NewDraft(

@@ -29,6 +29,7 @@ import build.zeros.core.composer.SendState
 import build.zeros.core.composer.Suggestion
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.WaitingMessage
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.act
 import build.zeros.core.composer.find
@@ -170,7 +171,7 @@ public class Composer internal constructor(
         }
 
     /** The change was saved, and goes once its files are in the workspace. */
-    internal val isSaving: Boolean get() = message.changed != null && message in desk.waiting.value
+    internal val isSaving: Boolean get() = message.changed != null && message in desk.waiting.current
 
     /**
      * What was said until now still arrives. A message that is being changed stays as it was, unless it [isSaving] or
@@ -299,7 +300,7 @@ public class Composer internal constructor(
                 act(act)
             }
 
-            message in desk.waiting.value -> {
+            message in desk.waiting.current -> {
                 desk.stopWaiting(message)
             }
 
@@ -652,7 +653,7 @@ public class Composer internal constructor(
             draft.changing,
             draft.moving,
             desk.uploads.waitsFor,
-            desk.waiting,
+            desk.waiting.changes,
             desk.agents.state,
             hints.shown,
             currentHint,
@@ -685,12 +686,10 @@ public class Composer internal constructor(
             waitsFor = desk.uploads.waitsFor.value,
             hint = news.hint,
             send =
-                if (isFull || hasNoAgent ||
-                    this.draft.moving.value != null
-                ) {
-                    SendLook.Off
-                } else {
-                    draft.copy(words = state.words.words).sendLook
+                when {
+                    message in desk.waiting.current -> SendLook.Waits
+                    isFull || hasNoAgent || this.draft.moving.value != null -> SendLook.Off
+                    else -> draft.copy(words = state.words.words).sendLook
                 },
             stop = news.stop,
             isChanging = this.draft.changing.value != null,
@@ -745,7 +744,6 @@ public class Composer internal constructor(
         get() =
             when (sendState) {
                 SendState.Empty, SendState.Blocked -> SendLook.Off
-                SendState.Ready -> SendLook.On
-                SendState.Waiting -> if (message in desk.waiting.value) SendLook.Waits else SendLook.On
+                SendState.Ready, SendState.Waiting -> SendLook.On
             }
 }

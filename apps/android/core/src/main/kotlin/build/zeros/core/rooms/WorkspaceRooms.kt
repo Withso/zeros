@@ -58,7 +58,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 public class WorkspaceRooms internal constructor(
     private val account: AccountKey,
-    private val address: WorkspaceAddress,
+    public val address: WorkspaceAddress,
     private val client: CloudClient,
     private val saved: SavedReads,
     private val viewerId: String,
@@ -96,7 +96,8 @@ public class WorkspaceRooms internal constructor(
     private val doubtful = mutableSetOf<String>()
 
     /** Sessions that were deleted, so words in one of them don't make it a new one. */
-    private val vanished = mutableSetOf<String>()
+    private val vanished = MutableStateFlow(emptySet<String>())
+    public val deleted: StateFlow<Set<String>> = vanished.asStateFlow()
     private val mutableDropped = MutableStateFlow(emptySet<String>())
 
     /** New ones that were closed and can't be brought back any more, so their words can go. */
@@ -306,7 +307,7 @@ public class WorkspaceRooms internal constructor(
 
     /** A new one that has words, although the app ended before it was saved. */
     private fun isLost(id: String): Boolean =
-        isMissing(id) && id !in vanished && id !in dropped.value && id != justClosed?.room?.id
+        isMissing(id) && id !in vanished.value && id !in dropped.value && id != justClosed?.room?.id
 
     // What the server says.
 
@@ -397,7 +398,15 @@ public class WorkspaceRooms internal constructor(
         val deleted = list.deleted.toSet()
         val next = list.chats.filter { it.id !in deleted }.associateBy { it.id }
         val gone = deleted + chats.orEmpty().keys - next.keys - sent.keys + sent.keys.filter { it in deleted }
-        vanished += gone
+        for (id in gone) {
+            if (id !in vanished.value) waiting.withdrawSend(ChatAddress(address, id))
+        }
+        for ((id, chat) in next) {
+            if (chat.archived == true && chats?.get(id)?.archived != true) {
+                waiting.withdrawSend(ChatAddress(address, id))
+            }
+        }
+        vanished.value += gone
         chats = next
         readAt = clock.instant()
         isFresh = true
@@ -564,8 +573,10 @@ public class WorkspaceRooms internal constructor(
      * state has a question first.
      */
     public fun close(id: String) {
+        val chat = ChatAddress(address, id)
+        val uploading = waiting.withdrawSend(chat)
         scope.launch {
-            val waits = if (openRoom(id)?.isNew == true) waiting.count(ChatAddress(address, id)) else 0
+            val waits = if (openRoom(id)?.isNew == true) waiting.count(chat) + (if (uploading) 1 else 0) else 0
             // One that waited can have arrived by now.
             val room = openRoom(id) ?: return@launch
             if (room.isNew && waits == 0) {
