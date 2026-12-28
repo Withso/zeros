@@ -642,6 +642,8 @@ struct SendTests {
         try await sender.send("after", options: SendOptions())
         await transport.releaseStops()
         await stopping.value
+        // An ongoing drain can pick up the post after stopTurn returns, without another user action.
+        try await waitUntil { sender.queue.delivered?.text == "after" }
         #expect(await transport.posts.count == 2)
         #expect(sender.queue.entries.isEmpty && sender.queue.delivered?.text == "after" && !sender.queue.pausedAfterStop)
     }

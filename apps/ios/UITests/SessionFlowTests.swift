@@ -205,8 +205,7 @@ final class SessionFlowTests: SessionAsksCase {
         press(words(app, "Closed chats"))
         press(words(app, "Planning session"))
         XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
-        press(app.buttons["More"].firstMatch)
-        press(app.buttons["Open again"])
+        press(app.buttons["session-notice-action"])
         XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 10))
         XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
         XCTAssertFalse(app.buttons["queue-card"].exists)
@@ -232,16 +231,16 @@ final class SessionFlowTests: SessionAsksCase {
 
     @MainActor func testAFullDiskKeepsThePhotoForTryAgain() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-full-photo")
-        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
-        type("Look", into: app.textViews["composer-text"])
+        // Open the menu from the closed field so dismissing the keyboard cannot replace its button.
         press(app.buttons["composer-add"])
         press(app.buttons["Photos"])
         let retry = app.buttons["trouble-act"]
         XCTAssertTrue(retry.waitForExistence(timeout: 10))
         XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
         XCTAssertTrue(element(app, "composer-tile").exists)
-        XCTAssertFalse(message(app, "Look").exists)
-        type(" here", into: app.textViews["composer-text"])
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Look here", into: app.textViews["composer-text"])
         press(retry)
         XCTAssertTrue(message(app, "Look here").waitForExistence(timeout: 15))
         goes(app, "trouble-card")

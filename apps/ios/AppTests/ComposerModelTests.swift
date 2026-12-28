@@ -229,7 +229,10 @@ import ZerosCore
         session.choose(.effort("high"))
         store.sender.preamble = .saved("Later context\n")
         composer.place(item("one"))
-        await until("queued") { !composer.isLeaving }
+        // Clearing the field only promises that the upload is durable. Its request is built in the drain.
+        await until("the file is in the saved request") {
+            !composer.isLeaving && store.sender.queue.entries.first?.needsFiles == false
+        }
         let sent = try #require(store.sender.queue.entries.first)
         let request = try JSONDecoder().decode(CloudPromptRequest.self, from: sent.body)
         #expect(sent.text == "one")
