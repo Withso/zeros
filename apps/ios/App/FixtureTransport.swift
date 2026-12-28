@@ -392,6 +392,7 @@ actor FixtureTransport: ShellTransport {
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
             if let steerStatus, key.chatID == "chat-7" {
+                if index == 0, steerStatus == "disconnected" { throw URLError(.networkConnectionLost) }
                 if index == 500 {
                     var question = try viewerRow(answered: false)
                     question["index"] = index

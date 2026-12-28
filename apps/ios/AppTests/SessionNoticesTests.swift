@@ -93,14 +93,21 @@ import ZerosCore
         }
     }
 
-    @Test(arguments: ["running", "cancelled"])
+    @Test(arguments: ["running", "cancelled", "disconnected"])
     func aSteerAtTheStartOfAFullPageNeedsTheRealOpening(_ status: String) async throws {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
         let key = ChatCacheKey(workspace: owner.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat-7")
         let reader = TranscriptReader(transport: FixtureTransport(steerStatus: status), cache: GRDBChatCache.inMemory())
         let read = try await reader.read(reader.cache.read(key), count: 501, older: false)
         let snapshot = try #require(read.snapshot)
-        #expect(snapshot.rows[0]?.msgId == "turn-0" || snapshot.turnOpenings[1]?.msgId == "turn-0")
+        if status == "disconnected" {
+            #expect(snapshot.rows.count == 500)
+            #expect(snapshot.rows[1]?.msgId == "turn-1")
+            #expect(snapshot.turnOpenings[1] == nil)
+            #expect(read.nextRangeRequest != nil)
+        } else {
+            #expect(snapshot.rows[0]?.msgId == "turn-0" || snapshot.turnOpenings[1]?.msgId == "turn-0")
+        }
         let page = await SessionPageMaker().make(snapshot, .init())
         #expect((page.pendingAsk != nil) == (status == "running"))
     }
