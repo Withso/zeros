@@ -114,6 +114,8 @@ public data class OutgoingMessage(
 public data class SendState(
     /** False until what the phone kept is read. */
     val isReady: Boolean = false,
+    internal val canPlan: Boolean = false,
+    internal val planned: QueuedMessage? = null,
     val pendingChoice: AgentChoice? = null,
     val rows: List<QueueRow> = emptyList(),
     val outgoing: List<OutgoingMessage> = emptyList(),
@@ -181,6 +183,7 @@ internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<Outgo
     val rows = mutableListOf<QueueRow>()
     val outgoing = mutableListOf<OutgoingMessage>()
     for (message in messages) {
+        if (message.isPlanned) continue
         val reason =
             when {
                 message.state == State.Delivered && (message.hasBegun || message.id in facts.inChat) -> null

@@ -67,6 +67,8 @@ public sealed interface Trouble {
         /** The actions help from then on. Null when the server doesn't know it, as with Claude and Codex. */
         val until: Instant?,
         override val actions: List<Action>,
+        val canPlan: Boolean = false,
+        val planned: Boolean = false,
     ) : OfTurn
 
     public data class SignedOut(

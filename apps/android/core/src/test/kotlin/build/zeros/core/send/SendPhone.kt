@@ -9,6 +9,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.FakeHistory
 import build.zeros.core.home.HomePhone
 import build.zeros.core.live.LiveState
+import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -43,6 +44,10 @@ internal class SendPhone(
             HomePhone.workspace("a").copy(readOnly = false, state = ServerValue.Known(WorkspaceState.Running)),
         )
     val isOnline = MutableStateFlow(true)
+    val foreground = MutableStateFlow<Any?>(null)
+    var currentLimit: suspend () -> Trouble.UsageLimit? = { null }
+    var stillOpen: (suspend () -> Boolean)? = null
+    var shift = 0L
 
     private val clock =
         object : Clock() {
@@ -50,7 +55,7 @@ internal class SendPhone(
 
             override fun withZone(zone: ZoneId): Clock = this
 
-            override fun instant(): Instant = Instant.ofEpochMilli(START + test.currentTime)
+            override fun instant(): Instant = Instant.ofEpochMilli(START + test.currentTime + shift)
         }
 
     /** The messages that the session has. */
@@ -106,6 +111,9 @@ internal class SendPhone(
                         isOnline = isOnline,
                         isInChat = { (it.id in chat).takeIf { isChatReadable } },
                         open = { open() },
+                        stillOpen = stillOpen,
+                        foreground = foreground,
+                        currentLimit = { currentLimit() },
                     ),
                 files = { address, content -> files.prepare(address, content) },
                 takeOut = { takeOut(it) },

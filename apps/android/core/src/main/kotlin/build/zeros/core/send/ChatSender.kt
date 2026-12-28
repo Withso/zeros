@@ -15,6 +15,7 @@ import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
+import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,6 +54,8 @@ internal class SendSigns(
     val open: suspend () -> Boolean = { false },
     /** A queued send must not reopen a chat closed while the phone was away. */
     val stillOpen: (suspend () -> Boolean)? = null,
+    val foreground: StateFlow<Any?> = MutableStateFlow(null),
+    val currentLimit: suspend (Workspace) -> Trouble.UsageLimit? = { null },
 )
 
 /**
@@ -96,6 +103,10 @@ public class ChatSender internal constructor(
     private var checkChat = false
     private var latestCount: String? = null
     private var readCount = false
+    private var cancelledPlan: String? = null
+
+    @Volatile
+    private var savingPlan: String? = null
 
     /** Moves each time there may be something to do. */
     private val news = MutableStateFlow(0)
@@ -213,6 +224,15 @@ public class ChatSender internal constructor(
 
     init {
         scope.launch { read() }
+        scope.launch {
+            combine(foreground, state.map { it.planned?.notBefore }.distinctUntilChanged(), ::Pair)
+                .collectLatest { (screen, at) ->
+                    if (screen != null && at != null) {
+                        delay(at - clock.millis())
+                        look()
+                    }
+                }
+        }
         scope.launch { signs.live.collect(::heard) }
         scope.launch {
             signs.isOnline.collect {
@@ -231,6 +251,55 @@ public class ChatSender internal constructor(
                 if (workspace?.archivedAt != null) pause()
                 look()
             }
+        }
+    }
+
+    internal val foreground get() = signs.foreground
+
+    private val canPlan: Boolean
+        get() =
+            sends && latestCount != null && !isHeld && !sessionDeleted && !isBusy &&
+                !queue.isPaused && queue.stop == null && queue.messages.all { it.isPlanned } &&
+                signs.workspace.value?.let { it.canRun && it.state.known == WorkspaceState.Running } == true
+
+    /** Keep the chosen request with the turn. It never joins the ordinary offline queue. */
+    internal suspend fun plan(
+        limit: Trouble.UsageLimit,
+        content: MessageContent,
+        options: SendOptions,
+    ): Boolean =
+        here {
+            val at = limit.until?.toEpochMilli() ?: return@here false
+            if (!canPlan || at <= clock.millis() || queue.planned != null || content.waitsForFiles) return@here false
+            val message =
+                QueuedMessage(
+                    id = newId(),
+                    content = content,
+                    options = options,
+                    createdAt = at,
+                    isRetry = true,
+                    notBefore = at,
+                    continueTurn = limit.turnId,
+                    stopCount = latestCount,
+                    lastStop = signs.workspace.value?.personStoppedAt ?: "none",
+                )
+            if (savingPlan != null) return@here false
+            savingPlan = message.id
+            try {
+                change { if (canPlan && it.planned == null) it.copy(messages = listOf(message)) else it } &&
+                    queue.planned == message
+            } finally {
+                savingPlan = null
+            }
+        } ?: false
+
+    public fun cancelPlan() {
+        // The person can start typing while either the plan or its admission is being saved.
+        val id = state.value.planned?.id ?: savingPlan ?: return
+        scope.launch {
+            cancelledPlan = id
+            val saved = change(mustSave = false) { if (it.planned?.id == id) it.unplanned() else it }
+            if (!saved) change { it }
         }
     }
 
@@ -375,7 +444,7 @@ public class ChatSender internal constructor(
 
     private fun SendQueue.checkedForDeletion(): SendQueue {
         if (messages.any { it.problem == SendProblem.SessionDeleted }) sessionDeleted = true
-        return if (sessionDeleted) afterDeletion() else this
+        return if (sessionDeleted) unplanned().afterDeletion() else this
     }
 
     /** A refusal can race a move or a retry. Only the original, definitely unsent row may leave. */
@@ -686,6 +755,7 @@ public class ChatSender internal constructor(
             if (signs.isOnline.value) {
                 try {
                     count()
+                    publish()
                 } catch (_: CloudFailure) {
                     // A missing comparison is read before delivery.
                 }
@@ -816,6 +886,8 @@ public class ChatSender internal constructor(
         mutableState.value =
             SendState(
                 isReady = true,
+                canPlan = canPlan || queue.planned != null,
+                planned = queue.planned,
                 pendingChoice = queue.handoff?.choice,
                 rows = rows,
                 outgoing = outgoing,
@@ -868,8 +940,31 @@ public class ChatSender internal constructor(
             queue.unsure != null -> if (!asking.isOn) settle()
             slipped != null -> if (!asking.isOn) stopLate(slipped)
             next != null -> go(next)
+            queue.planned != null && !isHeld -> continueIfDue(checkNotNull(queue.planned))
             queue.delivered.any() && !isBusy -> if (!asking.isOn) observe()
         }
+    }
+
+    private suspend fun continueIfDue(message: QueuedMessage) {
+        val screen = foreground.value ?: return
+        val at = message.notBefore ?: return
+        if (clock.millis() < at) return
+        try {
+            val workspace = client.workspace(chat.workspace.organizationId, chat.workspace.workspaceId)
+            val eligible =
+                workspace.canRun && workspace.archivedAt == null &&
+                    workspace.state.known == WorkspaceState.Running && !queue.isPaused && !isBusy &&
+                    signs.stillOpen?.invoke() == true && message.stopCount != null && count() == message.stopCount
+            val limit = if (eligible) signs.currentLimit(workspace) else null
+            if (queue.planned != message || screen !== foreground.value || isHeld || sessionDeleted) return
+            if (limit?.turnId == message.continueTurn && limit?.until?.toEpochMilli() == at && !isBusy) {
+                post(message, screen)
+                return
+            }
+        } catch (failure: CloudFailure) {
+            if (failure.passes) return hold(failure.hold)
+        }
+        change(mustSave = false) { if (it.planned == message) it.unplanned() else it }
     }
 
     private suspend fun go(message: QueuedMessage) {
@@ -989,7 +1084,10 @@ public class ChatSender internal constructor(
         return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
     }
 
-    private suspend fun post(message: QueuedMessage) {
+    private suspend fun post(
+        message: QueuedMessage,
+        screen: Any? = null,
+    ) {
         val stopsBefore = stops
         val encoded = message.encoded()
         val body = encoded.body
@@ -997,7 +1095,8 @@ public class ChatSender internal constructor(
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
             change {
-                val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
+                val next = if (message.isPlanned) it.planned else it.next(isBusy)
+                val isNext = stop != StopState.Stopping && !isHeld && next == message
                 if (!isNext) return@change it
                 val sending = it.sending(message.id, body)
                 val retry = encoded.localRetry ?: return@change sending
@@ -1011,6 +1110,10 @@ public class ChatSender internal constructor(
         // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
         if (sessionDeleted || stops != stopsBefore || isHeld || archived || !signs.isOnline.value) {
             return notNow(message, stopsBefore)
+        }
+        if (message.isPlanned) {
+            val due = screen === foreground.value && clock.millis() >= checkNotNull(message.notBefore)
+            if (!due || isBusy || queue.isPaused || cancelledPlan == message.id) return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
         val posted = client.post(chat, message.id, body, message.stopCount, message.lastStop)
@@ -1031,7 +1134,9 @@ public class ChatSender internal constructor(
             }
 
             is Posted.Refused -> {
-                change(mustSave = false) { it.notSent(message, posted) }
+                change(mustSave = false) {
+                    if (message.isPlanned) it.without(message.id) else it.notSent(message, posted)
+                }
             }
 
             Posted.Taken -> {
@@ -1057,7 +1162,15 @@ public class ChatSender internal constructor(
         stopsBefore: Int,
     ) {
         // After a Stop it doesn't go before the others any more.
-        change(mustSave = false) { it.notNow(if (stops == stopsBefore) message else message.plain) }
+        change(mustSave = false) {
+            if (message.isPlanned &&
+                (cancelledPlan == message.id || stops != stopsBefore || it.messages.size > 1 || it.isPaused)
+            ) {
+                it.without(message.id)
+            } else {
+                it.notNow(if (stops == stopsBefore) message else message.plain)
+            }
+        }
     }
 
     private fun lost() {

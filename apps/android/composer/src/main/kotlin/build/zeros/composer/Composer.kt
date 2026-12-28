@@ -408,6 +408,7 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
+        if (!words.isBlank) session.writing()
         if (attaching.leftOut > 0) attaching.closeProblem()
         val selected = choice()
         draft.change {

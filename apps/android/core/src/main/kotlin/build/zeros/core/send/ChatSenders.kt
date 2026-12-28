@@ -9,6 +9,9 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.live.LiveState
+import build.zeros.core.trouble.Trouble
+import build.zeros.core.trouble.TroubleFacts
+import build.zeros.core.trouble.trouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -52,6 +55,13 @@ public class ChatSenders internal constructor(
     private val open: suspend (ChatAddress) -> Boolean = { false },
     private val stillOpen: suspend (ChatAddress) -> Boolean = { true },
 ) {
+    private val foreground = MutableStateFlow<Any?>(null)
+
+    /** Every return to the app and every clock change starts a fresh wait. */
+    public fun visible(shown: Boolean) {
+        foreground.value = if (shown) Any() else null
+    }
+
     private val opened = HashMap<ChatAddress, ChatSender>()
     private val lane = Mutex()
     private val mutableUnsent = MutableStateFlow(emptySet<ChatAddress>())
@@ -129,6 +139,8 @@ public class ChatSenders internal constructor(
                 isInChat = { message -> isInChat(address, message) },
                 open = { open(address) },
                 stillOpen = { stillOpen(address) },
+                foreground = foreground,
+                currentLimit = { machine -> currentLimit(address, machine) },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }
         val sender =
@@ -162,6 +174,19 @@ public class ChatSenders internal constructor(
                 }
         }
         return sender
+    }
+
+    /** Use a fresh transcript even if this session has no screen. */
+    private suspend fun currentLimit(
+        address: ChatAddress,
+        workspace: Workspace,
+    ): Trouble.UsageLimit? {
+        val chat = chats.open(address.workspace.workspaceId, address.chatId)
+        chat.refresh()
+        val state = chat.state.value
+        state.failure?.let { throw it }
+        val transcript = state.transcript ?: return null
+        return trouble(TroubleFacts(account.accountId, transcript, workspace = workspace)) as? Trouble.UsageLimit
     }
 
     private suspend fun isInChat(

@@ -1,5 +1,9 @@
 package build.zeros.home
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -7,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -17,6 +22,7 @@ import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.Connection
 import build.zeros.core.home.HomeView
 import build.zeros.core.home.OrganizationHome
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import java.time.Instant
@@ -40,6 +46,29 @@ public fun AccountScreen(
     val actions = remember(home) { LiveActions(home) { signOut() } }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    val senders = (place as? AccountPlace.Inside)?.home?.senders
+    LaunchedEffect(senders, lifecycle, context) {
+        if (senders == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val changed =
+                object : BroadcastReceiver() {
+                    override fun onReceive(
+                        context: Context,
+                        intent: Intent,
+                    ) = senders.visible(true)
+                }
+            val times = IntentFilter(Intent.ACTION_TIME_CHANGED).apply { addAction(Intent.ACTION_TIMEZONE_CHANGED) }
+            context.registerReceiver(changed, times)
+            try {
+                senders.visible(true)
+                awaitCancellation()
+            } finally {
+                senders.visible(false)
+                context.unregisterReceiver(changed)
+            }
+        }
+    }
     LaunchedEffect(home, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { home.stayLive() } }
 
     HomeScreens(

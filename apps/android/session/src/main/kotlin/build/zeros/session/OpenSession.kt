@@ -428,6 +428,8 @@ internal class OpenSession(
         return isCurrent && chat.chatId !in rooms.deleted.value && !rooms.state.value.isGone
     }
 
+    override fun writing(): Unit = desk.sender.cancelPlan()
+
     override fun stopAgent(): Unit = desk.stop()
 
     override fun startWorkspace(): Unit = ask { home.start(workspaceId) }

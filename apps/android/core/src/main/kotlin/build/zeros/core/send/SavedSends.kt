@@ -179,7 +179,10 @@ internal fun SendQueue.changeFrom(
 /** A delivered turn only needs background time while another message waits behind it. */
 internal val SendQueue.needsDelivery: Boolean
     get() =
-        unsure != null || messages.any { it.state == QueuedMessage.State.Sending } ||
+        messages.any {
+            it.continueTurn == null &&
+                (it.state == QueuedMessage.State.Unsure || it.state == QueuedMessage.State.Sending)
+        } ||
             (
                 next(isBusy = false) != null || (
                     !isPaused && (delivered.isNotEmpty() || stop != null) &&

@@ -110,8 +110,9 @@ public data class QueuedMessage(
     internal val isCut: Boolean = false,
     /** What it was called when the server ended it before an agent had it. */
     internal val earlierIds: List<String> = emptyList(),
-    /** Only read from queues saved by the build that scheduled retries. */
+    /** Older timed retries didn't name a turn, so they still require a tap. */
     internal val notBefore: Long? = null,
+    internal val continueTurn: String? = null,
     internal val isRetry: Boolean = false,
     /** The comparison belongs to the tap, even across a restart. */
     internal val stopCount: String? = null,
@@ -136,6 +137,8 @@ public data class QueuedMessage(
         /** The server has it. */
         Delivered,
     }
+
+    internal val isPlanned: Boolean get() = state == State.Waiting && continueTurn != null
 
     /** Only what the server doesn't have can be changed here. */
     public val isHere: Boolean get() = state == State.Waiting || state == State.NotSent

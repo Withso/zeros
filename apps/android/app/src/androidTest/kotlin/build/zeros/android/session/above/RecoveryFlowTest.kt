@@ -1,18 +1,26 @@
 package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.DeliveryWork
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.cloud.AccountStore
+import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
-import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -21,6 +29,11 @@ import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 @RunWith(AndroidJUnit4::class)
 class RecoveryFlowTest : AboveFlow() {
@@ -140,10 +153,89 @@ class RecoveryFlowTest : AboveFlow() {
 
     @Test
     fun theResetTimeComesBesideTheProvider() {
+        var scheduled = 0
+
+        fun restart() {
+            val disk = AccountStore(compose.activity)
+            runBlocking {
+                disk.open(
+                    AccountKey("alpha", SampleAccount.ID),
+                    WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me()),
+                )
+            }
+            app.disk = disk
+            app.queue = DeliveryWork(disk) { scheduled++ }
+            app.resetPhone()
+            waitFor(hasText(workspace.name))
+        }
+
+        restart()
         limit()
-        compose.onNodeWithText("Continue").assertIsDisplayed()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        waitFor(hasText("Continue then"))
+        compose.onNodeWithText("Continue then").assertIsDisplayed()
         save("117")
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        save("117-planned")
+        assertEquals(0, prompts.size)
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        restart()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Resume later", prompts.single().text)
+        restart()
+        compose.mainClock.advanceTimeBy(65_000)
+        assertEquals(1, prompts.size)
+        assertEquals(0, scheduled)
+    }
+
+    @Test
+    fun theResetArrivesWhileReadingTheChat() {
+        var now = Instant.now()
+        app.clock =
+            object : Clock() {
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = this
+
+                override fun instant(): Instant = now
+            }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        limit()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        compose.runOnIdle { now = now.plusSeconds(120) }
+        compose.mainClock.advanceTimeBy(65_000)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Resume later", prompts.single().text)
+    }
+
+    @Test
+    fun tappingAgainOrWritingCancelsThePlan() {
+        limit()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        press("Continue then")
+        write("Different")
+        app.closeKeyboard()
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Continue"))
+        field.assertTextContains("Different")
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun onlyManualContinuationWithoutTheGuard() {
+        app.cloud.prompts.supportsWake = false
+        limit()
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
         press("Continue")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Resume later", prompts.single().text)
@@ -173,12 +265,14 @@ class RecoveryFlowTest : AboveFlow() {
     @Test
     fun aReplacedTurnNeverGetsAnAutomaticRetry() {
         limit()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        press("Continue then")
         compose.runOnIdle {
             chat.takeOut("start")
             app.cloud.say(chat, SampleMessages.person("Replacement", "replacement", "completed"))
         }
         waitFor(hasText("Replacement"))
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(0, prompts.size)
@@ -187,10 +281,10 @@ class RecoveryFlowTest : AboveFlow() {
     @Test
     fun aResetCannotStartAStoppedWorkspace() {
         limit()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
-        compose.runOnIdle {
-            app.cloud.change(workspace, WorkspaceState.Stopped)
-        }
+        press("Continue then")
+        compose.runOnIdle { app.cloud.sleep(workspace) }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(0, prompts.size)
