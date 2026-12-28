@@ -2912,7 +2912,7 @@ export class WorkspaceService {
             : "repository",
         },
       ).finally(() => {
-        if (FILE_WRITING_GIT_OPS.has(op)) fetchLfsFiles(workspacePath, { since, left: op === "git.pull" });
+        if (!remote && FILE_WRITING_GIT_OPS.has(op)) fetchLfsFiles(workspacePath, { since, left: op === "git.pull" });
       });
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {

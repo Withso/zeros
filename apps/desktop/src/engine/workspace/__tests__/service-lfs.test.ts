@@ -55,6 +55,15 @@ describe.skipIf(!hasGitLfs)("Git LFS after an operation", () => {
     await arrived("own.png", own);
   }, 30_000);
 
+  it("downloads nothing for a paired device or another computer", async () => {
+    await at.publish({ "own.png": picture() });
+    server.at.batches = 0;
+    await service.handle("git.pull", { workspaceId, strategy: "rebase" }, { remote: true });
+    await lfsFilesSettled(checkout);
+    expect((await file("own.png")).toString()).toContain("git-lfs");
+    expect(server.at.batches).toBe(0);
+  }, 30_000);
+
   it("answers the tab of a picture that couldn't be fetched, and fetches it on another try", async () => {
     const own = picture(), ask = (retry: boolean, file = "own.png") => service.handle("file.lfsState", { workspaceId, path: file, retry });
     await at.publish({ "own.png": own });

@@ -1,7 +1,8 @@
 // The files that Git LFS keeps elsewhere, fetched and put in place without Git's filters for anything else.
-import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as localFiles from "../../local-orchestration/filesystem";
 import { closeGitCredentialBrokerForTesting } from "../credential-broker";
 import * as gitCommands from "../git-exec";
 import { fetchLfsFiles, lfsFilesSettled, lfsFileState, lfsLimits, usesLfs } from "../lfs-files";
@@ -162,6 +163,114 @@ describe.skipIf(!hasGitLfs)("Git LFS files", () => {
     await pull();
     await lfsFilesSettled(root);
     expect(await isReal("b.png", second)).toBe(true);
+  }, 30_000);
+
+  /** Runs something once at the moment when the real pictures are in place and Git's list is about to learn of them. */
+  const whenPlaced = (name: string, then: () => Promise<unknown>) => {
+    let ran = false;
+    const { runGit: real } = gitCommands, spy = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (!ran && args.includes("--index-info") && !await isStandIn(name)) {
+        ran = true;
+        await then();
+      }
+      return real(cwd, args, options);
+    });
+    return () => { spy.mockRestore(); expect(ran).toBe(true); };
+  };
+  const lock = () => path.join(root, ".git", "index.lock");
+
+  it("keeps a version that someone stages while the pictures are put in place", async () => {
+    await open();
+    const newest = picture(), other = picture();
+    await at.publish({ "a.png": picture(), "b.png": other });
+    const end = whenPlaced("a.png", async () => {
+      await writeFile(path.join(root, "a.png"), newest);
+      await at.git(root, ...at.lfs, "add", "a.png");
+    });
+    await pull();
+    await lfsFilesSettled(root);
+    end();
+    expect([await isReal("a.png", newest), await isReal("b.png", other)]).toEqual([true, true]);
+    expect(await at.git(root, ...at.lfs, "status", "--porcelain")).toBe("M  a.png");
+    expect((await at.git(root, "show", ":a.png"))).toContain(`size ${newest.length}`);
+    expect(await staged()).toBe("a.png\n");
+  }, 30_000);
+
+  it("hides no edit that Git can only see by the age of its list", async () => {
+    await open();
+    await at.publish({ "a.png": picture() });
+    server.at.delay = 500;
+    await pull();
+    const then = new Date(Math.floor(Date.now() / 1_000) * 1_000), readme = path.join(root, "readme.md");
+    await at.git(root, "config", "core.trustctime", "false");
+    await utimes(readme, then, then);
+    await at.git(root, "update-index", "--refresh");
+    await writeFile(readme, "two\n");
+    for (const name of [readme, path.join(root, ".git", "index")]) await utimes(name, then, then);
+    await lfsFilesSettled(root);
+    expect([await isStandIn("a.png"), await listed()]).toEqual([false, " M readme.md\0"]);
+  }, 30_000);
+
+  it("waits while another Git command holds Git's list, and leaves that command's lock alone", async () => {
+    await open();
+    const own = picture(), { lockMs } = lfsLimits;
+    lfsLimits.lockMs = 10_000;
+    try {
+      await at.publish({ "a.png": own });
+      let held = "";
+      const end = whenPlaced("a.png", async () => {
+        await writeFile(lock(), "theirs");
+        setTimeout(async () => { held = await readFile(lock(), "utf8").catch(() => "gone"); await rm(lock(), { force: true }); }, 2_500);
+      });
+      await pull();
+      await lfsFilesSettled(root);
+      end();
+      expect(held).toBe("theirs");
+      expect([await isReal("a.png", own), await listed()]).toEqual([true, ""]);
+      await expect(stat(lock())).rejects.toThrow();
+    } finally { lfsLimits.lockMs = lockMs; }
+  }, 30_000);
+
+  it.each(["before", "after"])("leaves a picture for the next pull when Git's list stays locked from %s it is in place", async moment => {
+    await open();
+    const own = picture(), { lockMs } = lfsLimits, warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    lfsLimits.lockMs = 300;
+    try {
+      await at.publish({ "a.png": own });
+      const hold = () => writeFile(lock(), "theirs");
+      const end = moment === "after" ? whenPlaced("a.png", hold) : () => {};
+      server.at.delay = 500;
+      await pull();
+      if (moment === "before") await hold();
+      await lfsFilesSettled(root);
+      end();
+      // A stand-in that stays keeps the list clean, so that nothing refuses the next pull.
+      expect([await isReal("a.png", own), await listed()]).toEqual(moment === "after" ? [true, " M a.png\0"] : [false, ""]);
+      expect(await readFile(lock(), "utf8")).toBe("theirs");
+      await rm(lock());
+      server.at.delay = 0;
+      fetchLfsFiles(root, { since: Date.now() + 10_000, left: true });
+      await lfsFilesSettled(root);
+      expect([await isReal("a.png", own), await listed()]).toEqual([true, ""]);
+      expect((await readdir(path.join(root, ".git"))).filter(name => name.includes("zeros-lfs") || name.includes("lock"))).toEqual([]);
+    } finally {
+      lfsLimits.lockMs = lockMs;
+      warned.mockRestore();
+    }
+  }, 30_000);
+
+  it("leaves a picture for the next pull when it can't be put in place", async () => {
+    await open();
+    const own = picture(), full = vi.spyOn(localFiles, "openLocalDirectory").mockRejectedValueOnce(new Error("no space left"));
+    await at.publish({ "a.png": own });
+    await pull();
+    await lfsFilesSettled(root);
+    expect(full).toHaveBeenCalledTimes(1);
+    full.mockRestore();
+    expect([await isStandIn("a.png"), await listed()]).toEqual([true, ""]);
+    fetchLfsFiles(root, { since: Date.now() + 10_000, left: true });
+    await lfsFilesSettled(root);
+    expect([await isReal("a.png", own), await listed()]).toEqual([true, ""]);
   }, 30_000);
 
   it("gets the others when the server lacks one", async () => {

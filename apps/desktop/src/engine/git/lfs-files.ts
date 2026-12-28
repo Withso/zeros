@@ -1,7 +1,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync } from "node:fs";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { LfsFileState } from "../../../shared/lfs-file-state";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
@@ -28,11 +28,12 @@ const MAX_STAND_IN = 1_024;
 const FOLDER = "zeros-lfs-";
 /** The files that couldn't be had yet, so that the next Pull tries them again, also after a restart. */
 const LEFT = "zeros-lfs-files";
-/** Git's list is locked while it compares the files that were put in place, so it gets them in parts. */
+/** Other Git operations of Zeros wait while the files are put in place and compared, so that happens in parts. */
 const PART_BYTES = 64 * 1024 * 1024;
 const ANSWER_MS = 5_000;
-/** Without an answer Git LFS tries every file again and again, so a download ends when nothing has arrived for this long. */
-export const lfsLimits = { quietMs: 30_000 };
+/** Without an answer Git LFS tries every file again and again, so a download ends when nothing has arrived for `quietMs`.
+ * Another Git command that holds Git's list is waited for up to `lockMs`. */
+export const lfsLimits = { quietMs: 30_000, lockMs: 3_000 };
 
 const steps = new Map<string, { done: Promise<void>; next: LfsRequest | null }>();
 const asked = new Set<string>();
@@ -136,8 +137,8 @@ async function readStandIn(file: string): Promise<Buffer | null> {
 }
 
 /** The files that Git LFS has a rule for, as Git lists them. */
-async function lfsEntries(root: string): Promise<Map<string, Entry[]>> {
-  const { stdout } = await runGitRead(root, ["ls-files", "-s", "-z", "--", ":(attr:filter=lfs)"], { maxBufferBytes: 256 * 1024 * 1024 });
+async function lfsEntries(root: string, env?: Record<string, string>): Promise<Map<string, Entry[]>> {
+  const { stdout } = await runGitRead(root, ["ls-files", "-s", "-z", "--", ":(attr:filter=lfs)"], { env, maxBufferBytes: 256 * 1024 * 1024 });
   const entries = new Map<string, Entry[]>();
   for (const line of stdout.split("\0").filter(Boolean)) {
     const tab = line.indexOf("\t"), [mode, oid, stage] = line.slice(0, tab).split(" ") as [string, string, string], file = line.slice(tab + 1);
@@ -146,16 +147,16 @@ async function lfsEntries(root: string): Promise<Map<string, Entry[]>> {
   return entries;
 }
 
-/** The files that an operation wrote. Mostly stand-ins, but an older copy of a workspace has the real ones. */
+/** The files that an operation wrote or left over. Mostly stand-ins, but an older copy of a workspace has the real ones. */
 async function findWritten(root: string, request: LfsRequest, left: string[]): Promise<Written[]> {
   const entries = await lfsEntries(root), named = new Set([...request.paths ?? [], ...request.left ? left : []]);
   // A moment earlier, because some disks keep only whole seconds.
   const since = request.since === undefined ? Infinity : request.since - 2_000;
   const found = await mapBounded([...entries], 16, async ([file, [entry]]): Promise<Written | null> => {
-    const info = await lstat(path.join(root, file)).catch(() => null), written = info?.isFile() && info.ctimeMs >= since;
-    if (!info || !entry || !written && !named.has(file)) return null;
+    const info = await lstat(path.join(root, file)).catch(() => null);
+    if (!info?.isFile() || !entry || info.ctimeMs < since && !named.has(file)) return null;
     const bytes = await readStandIn(path.join(root, file));
-    if (!bytes) return written ? { path: file, ...entry, size: info.size } : null;
+    if (!bytes) return { path: file, ...entry, size: info.size };
     const oid = createHash(entry.oid.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
     return { path: file, mode: entry.mode, oid, bytes, size: realFile(bytes)!.size };
   });
@@ -225,7 +226,7 @@ async function download({ root, gitDir, common }: Checkout, folder: string, prog
   return real;
 }
 
-/** Replaces the stand-in at `target`, unless it isn't exactly the one that was read before: then someone else wrote it. */
+/** Replaces the stand-in at `target`. False when it isn't exactly the one that was read before: then someone else wrote it. */
 async function replace(source: string, target: string, expected: Buffer): Promise<boolean> {
   const directory = await openLocalDirectory(path.dirname(target)), pinned = path.join(directory.path, path.basename(target));
   const swap = (from: string) => {
@@ -243,7 +244,7 @@ async function replace(source: string, target: string, expected: Buffer): Promis
     return swap(source);
   } catch (error) {
     // The repository's Git data can be on another disk.
-    if ((error as NodeJS.ErrnoException).code !== "EXDEV") return false;
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
     const { atime, mtime } = await stat(source);
     await copyFile(source, near, constants.COPYFILE_EXCL);
     await utimes(near, atime, mtime);
@@ -254,14 +255,47 @@ async function replace(source: string, target: string, expected: Buffer): Promis
   }
 }
 
+async function untilUnlocked(index: string): Promise<void> {
+  for (const until = Date.now() + lfsLimits.lockMs; await lstat(`${index}.lock`).catch(() => null);) {
+    if (Date.now() > until) throw new Error("another Git command holds the list of files");
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+/** Puts `renewed` in place of Git's list under Git's own lock, unless the list has changed or another Git command has the lock.
+ * All at once, so that a quit can't leave the lock behind. */
+function swapIndex(index: string, before: Buffer, renewed: string): boolean {
+  const lock = `${index}.lock`;
+  try { closeSync(openSync(lock, "wx")); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    if (!readFileSync(index).equals(before)) return false;
+    renameSync(renewed, index);
+    return true;
+  } finally { rmSync(lock, { force: true }); }
+}
+
 /** Git's list still says how big the stand-ins were, so without this every picture would look changed. Only the times and
- * sizes in it are renewed: Git compares the content itself and never stages an edit. */
-async function settle(root: string, program: string, placed: Written[]): Promise<void> {
-  const entries = await lfsEntries(root);
-  const same = placed.filter(file => entries.get(file.path)?.every(entry => entry.stage === "0" && entry.oid === file.oid && entry.mode === file.mode));
-  if (!same.length) return;
-  await runGit(root, ["update-index", "-z", "--index-info"], { input: same.map(file => `${file.mode} ${file.oid} 0\t${file.path}\0`).join("") });
-  await runGit(root, ["update-index", "-q", "--unmerged", "--refresh"], { lfs: { program } });
+ * sizes in it are renewed: Git compares the content itself and never stages an edit. That happens in a copy, so that nobody's
+ * Git has to wait for it, and starts again when someone stages something meanwhile. */
+async function settle(root: string, index: string, folder: string, program: string, placed: Written[]): Promise<void> {
+  const copy = path.join(folder, "settled"), env = { GIT_INDEX_FILE: copy };
+  for (let tries = 0; tries < 5; tries++) {
+    const { atimeMs, mtimeMs } = await stat(index), before = await readFile(index);
+    await writeFile(copy, before);
+    // Git compares a file again that changed after its list was written, so the copy must not look newer than the list.
+    await utimes(copy, atimeMs / 1_000, (Math.floor(mtimeMs) - 1) / 1_000);
+    const entries = await lfsEntries(root, env);
+    const same = placed.filter(file => entries.get(file.path)?.every(entry => entry.stage === "0" && entry.oid === file.oid && entry.mode === file.mode));
+    if (!same.length) return;
+    await runGit(root, ["update-index", "-z", "--index-info"], { env, input: same.map(file => `${file.mode} ${file.oid} 0\t${file.path}\0`).join("") });
+    await runGit(root, ["update-index", "-q", "--unmerged", "--refresh"], { env, lfs: { program } });
+    await untilUnlocked(index);
+    if (swapIndex(index, before, copy)) return;
+  }
+  throw new Error("the list of files kept changing");
 }
 
 async function run(checkout: Checkout, request: LfsRequest): Promise<void> {
@@ -272,18 +306,18 @@ async function run(checkout: Checkout, request: LfsRequest): Promise<void> {
   const files = written.filter((file): file is StandIn => file.bytes !== undefined);
   // Written first, so that a quit during the download leaves them for the next Pull.
   const remember = async () => {
-    const still = [...new Set([...request.left ? [] : left, ...files.map(file => file.path)])].filter(file => !done.has(file));
+    const still = [...new Set([...request.left ? [] : left, ...written.map(file => file.path)])].filter(file => !done.has(file));
     if (still.length) await writeFile(leftFile, still.join("\0"));
     else await rm(leftFile, { force: true });
   };
-  if (files.length || left.length) await remember();
+  if (written.length || left.length) await remember();
   const program = written.length ? await lfsProgram(root) : null;
   if (!program) return;
   for (const name of await readdir(common)) {
     const pid = name.startsWith(FOLDER) ? Number.parseInt(name.slice(FOLDER.length), 10) : 0;
     if (pid > 0 && pid !== process.pid && !isRunning(pid)) await rm(path.join(common, name), { recursive: true, force: true });
   }
-  const folder = await mkdtemp(path.join(common, `${FOLDER}${process.pid}-`));
+  const index = await realpath(path.join(gitDir, "index")), folder = await mkdtemp(path.join(common, `${FOLDER}${process.pid}-`));
   try {
     const real: Written[] = [...files.length ? await download(checkout, folder, program, files) : [], ...written.filter(file => !file.bytes)];
     // Git can't tell by the time whether a file changed in the second in which its list was written.
@@ -292,12 +326,16 @@ async function run(checkout: Checkout, request: LfsRequest): Promise<void> {
       const part: Written[] = [];
       for (let bytes = 0; real.length && bytes < PART_BYTES; bytes += part.at(-1)!.size) part.push(real.shift()!);
       await withWorkspaceGitMutation(root, async () => {
+        // A stand-in that stays keeps the list clean, but a real file that Git doesn't know of would block the next Pull.
+        await untilUnlocked(index);
         const placed: Written[] = [];
         for (const file of part) {
-          done.add(file.path);
-          if (!file.bytes || await replace(path.join(folder, "files", file.path), path.join(root, file.path), file.bytes).catch(() => false)) placed.push(file);
+          const went = !file.bytes || await replace(path.join(folder, "files", file.path), path.join(root, file.path), file.bytes).catch(() => null);
+          if (went) placed.push(file);
+          else if (went === false) done.add(file.path);
         }
-        await settle(root, program, placed);
+        await settle(root, index, folder, program, placed);
+        for (const file of placed) done.add(file.path);
       }, { scope: "worktree" });
     }
   } finally {
