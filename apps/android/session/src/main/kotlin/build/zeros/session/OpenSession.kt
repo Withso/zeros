@@ -136,6 +136,8 @@ internal class OpenSession(
             stop(desk, isMaking = workspace?.state?.known == WorkspaceState.Creating)
         }
 
+    override val workspaceTools get() = rooms.tools
+
     override val news: StateFlow<SessionNews> =
         combine(
             rooms.state,

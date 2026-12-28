@@ -908,6 +908,24 @@ function relayProof(binding: CloudV2WorkerBinding): SqlFragment {
     AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
 }
 
+/** A create before request labels existed can be recovered by name only while the machine is unclaimed. */
+export async function cloudV2SandboxUnclaimed(pool: pg.Pool, sandboxId: string): Promise<boolean> {
+  return withSystemTx(pool, async tx => {
+    const check = (await tx.query<{ unclaimed: boolean; kept_table: boolean }>(
+      `SELECT NOT EXISTS (
+         SELECT 1 FROM cloud_v2_workspaces WHERE boat_sandbox_id=$1 OR lost_work_machine=$1 OR checkpoint_retry_fork->>'sandboxId'=$1
+         UNION ALL SELECT 1 FROM cloud_v2_recovery_attempts WHERE source_sandbox_id=$1 OR replacement_sandbox_id=$1
+         UNION ALL SELECT 1 FROM cloud_v2_ready_copy_forks WHERE sandbox_id=$1
+         UNION ALL SELECT 1 FROM cloud_v2_ready_copies WHERE machine_id=$1
+         UNION ALL SELECT 1 FROM cloud_v2_computer_builds WHERE builder_sandbox_id=$1
+         UNION ALL SELECT 1 FROM cloud_v2_shared_bases WHERE builder_sandbox_id=$1
+       ) AS unclaimed, to_regclass('public.cloud_v2_kept_machines') IS NOT NULL AS kept_table`, [sandboxId])).rows[0];
+    if (!check?.unclaimed) return false;
+    // Before the kept-machines migration only lost_work_machine above holds a retained disk.
+    return !check.kept_table || (await tx.query("SELECT 1 FROM cloud_v2_kept_machines WHERE sandbox_id=$1 LIMIT 1", [sandboxId])).rowCount === 0;
+  });
+}
+
 export class CloudV2Store {
   readonly planUsage: CloudPlanUsage;
   readonly prompts: CloudV2PromptOutbox;

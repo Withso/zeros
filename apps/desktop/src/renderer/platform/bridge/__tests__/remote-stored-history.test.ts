@@ -374,3 +374,14 @@ it("never asks such a computer for the events it doesn't serve", async () => {
   expect(host.asked().filter(operation => !operation.startsWith("chats.history"))).toEqual([]);
   expect(remoteRouter()).toBe(host.bridge);
 });
+
+it("shows a stopped command from a paired Mac using only the title it already shares", async () => {
+  const host = setup();
+  host.write("command", { kind: "tool", toolCallId: "call", title: "Running pnpm test", toolKind: "execute", status: "completed", updatedAt: 120,
+    rawInput: { command: "pnpm test --private-argument", description: "private description" },
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] });
+  const shown = await host.show();
+  expect(JSON.stringify(shown)).not.toContain("private");
+  expect(shown).toMatchObject([{ title: "Running pnpm test", status: "completed", rawInput: { command: "pnpm test" },
+    rawOutput: { _zerosToolCompletion: "stopped" }, content: [] }]);
+});

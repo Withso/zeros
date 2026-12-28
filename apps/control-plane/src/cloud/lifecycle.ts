@@ -5,7 +5,7 @@
 // sandbox definition, so it can be rotated on any retry.
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
+import { CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
 import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
@@ -923,7 +923,8 @@ export class CloudV2Lifecycle {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
             ({ sandboxId } = await this.measure(workspace, "boat_create", () => compute.create({
-              key: workspace.id, ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
+              ...workspaceMachine(workspace, "workspace"), key: workspace.id, requestedAt: workspace.createdAt,
+              ...(image.from ? { from: image.from } : {}), name: this.deps.sandboxName(workspace), env: boot.env,
             })));
           } catch (error) {
             // Boat refused the request itself and made nothing: the same request is refused again, so it ends now
@@ -1015,6 +1016,8 @@ export class CloudV2Lifecycle {
           const renewedAt = new Date(this.deps.now?.() ?? Date.now());
           try {
             await this.measure(workspace, "boat_resume", () => compute.resume(sandboxId!));
+            // Backfill labels on older machines without delaying or failing a wake.
+            void compute.label?.(sandboxId, workspaceMachine(workspace, "workspace")).catch(() => {});
             await store.markLeaseRenewed(workspace.id, sandboxId, renewedAt);
           } catch (error) {
             // The provider session lives on this disk. Only Bot recovery may bind a new machine and chat.
@@ -1206,7 +1209,7 @@ export class CloudV2Lifecycle {
     if ((this.deps.now?.() ?? Date.now()) - Date.parse(requestedAt) < CREATE_KEY_MS) {
       const create = async () => {
         if (body.fork) {
-          try { return await compute.fork(body.fork, { key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
+          try { return await compute.fork(body.fork, { ...workspaceMachine(workspace, "workspace"), key: `restore-fork:${workspace.id}:${attempt}`, ttlSeconds: CLOUD_V2_LEASE_SECONDS }); }
           catch (error) {
             // Refused before making anything: this attempt creates from the Cloud Computer instead, for good.
             if (!neverCreated(error)) throw error;
@@ -1214,7 +1217,8 @@ export class CloudV2Lifecycle {
             this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
           }
         }
-        return compute.create({ key: `restore:${workspace.id}:${attempt}`, name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
+        return compute.create({ ...workspaceMachine(workspace, "workspace"), key: `restore:${workspace.id}:${attempt}`, requestedAt,
+          name: body.name, env: body.env, ...(body.from ? { from: body.from } : {}) });
       };
       ({ sandboxId } = workspace.state === "starting" ? await this.measure(workspace, "boat_create", create) : await create());
     } else if (body.fork) {
@@ -1762,7 +1766,7 @@ export class CloudV2Lifecycle {
     let forking = true;
     try {
       let sandboxId: string;
-      try { ({ sandboxId } = await this.deps.compute.fork(source, { key: forkKey(row.id, attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
+      try { ({ sandboxId } = await this.deps.compute.fork(source, { ...workspaceMachine(row, "backup-copy"), key: forkKey(row.id, attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
       catch (error) { absent = neverCreated(error); throw error; }
       forking = false;
       fork.sandboxId = sandboxId;
@@ -1821,7 +1825,7 @@ export class CloudV2Lifecycle {
     if (!sandboxId) {
       if ((this.deps.now?.() ?? Date.now()) - Date.parse(fork.requestedAt) < CREATE_KEY_MS) {
         // The same key returns the fork it made, if it made one.
-        try { ({ sandboxId } = await compute.fork(fork.source, { key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
+        try { ({ sandboxId } = await compute.fork(fork.source, { ...workspaceMachine(workspace, "backup-copy"), key: forkKey(workspace.id, fork.attempt), ...(fork.name ? { name: fork.name } : {}), ttlSeconds: FORK_TTL_SECONDS })); }
         catch (error) { if (!neverCreated(error)) throw error; }
       // With ready copies many VMs share one fork name, so a name could find
       // another workspace's fork; only its key is trusted, and its lease ends it.
@@ -1914,7 +1918,7 @@ export class CloudV2Lifecycle {
     let sandboxId: string | null = null;
     let emptyRepositoryIds: string[] | null = null;
     if (source) {
-      try { ({ sandboxId } = await compute.fork(source.machineId, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
+      try { ({ sandboxId } = await compute.fork(source.machineId, { ...workspaceMachine(workspace, "workspace"), key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
       catch (error) {
         if (!neverCreated(error)) throw error;
         this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
@@ -1927,7 +1931,8 @@ export class CloudV2Lifecycle {
       // workspace's earlier build, whose snapshot is gone once a newer one is live.
       const image = fixtureImage ?? await store.pinRestoreImage(workspace.id);
       if (!image) { await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" }); return null; }
-      ({ sandboxId } = await compute.create({ key: `${key}:create`, name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
+      ({ sandboxId } = await compute.create({ ...workspaceMachine(workspace, "workspace"), key: `${key}:create`, requestedAt: workspace.updatedAt,
+        name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
         ...(image.from ? { from: image.from } : {}) }));
       if (image.prune.length || !image.from) await this.prepareImage(sandboxId, image);
       if (!image.checkout) {

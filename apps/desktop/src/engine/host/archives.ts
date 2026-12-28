@@ -10,6 +10,8 @@ export interface ArchiveRequest {
   /** The questions this person said yes to. */
   confirmed: readonly string[];
   keepBranch?: true;
+  details?: true;
+  checkOnly?: true;
   /** Whether they may archive it now. Never waits. */
   allowed(): boolean;
   /** Whose work runs there beside their own. */
@@ -81,10 +83,14 @@ export class HostArchives {
         const ask = this.asks(request);
         if (ask) return { workspaceId, ask };
         try {
+          if (request.checkOnly) {
+            await checkouts.check(request.binding, how);
+            return { workspaceId, checked: true };
+          }
           return { workspaceId, ...await this.leave(request, how, script) };
         } catch (error) {
           if (error instanceof SomebodyCame) continue;
-          const loss = lossIn(workspaceId, error);
+          const loss = lossIn(workspaceId, error, request.details);
           if (!loss) throw failureOf(error);
           if (!request.confirmed.includes(loss.question.confirm)) return { workspaceId, ask: loss.question };
           how = { ...how, ...loss.how };

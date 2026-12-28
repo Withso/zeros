@@ -214,6 +214,25 @@ class DetailsAppTest {
     // The details.
 
     @Test
+    fun connectedToolsAreForViewersButNotArchivedWorkspaces() {
+        open()
+        openDetails()
+        tap("Archive")
+        waitFor("Archived")
+        openMenu()
+        waitFor("Unarchive")
+        text("Connected tools").assertDoesNotExist()
+        compose.pressBack()
+        waitWithout(MENU_ROW)
+        compose.pressBack()
+
+        enter(app.cloud.viewOnly)
+        waitFor("View only")
+        openMenu()
+        text("Connected tools").assertIsDisplayed()
+    }
+
+    @Test
     fun sessionExtrasKeepsKnownToolsWhenTheWorkspaceSleeps() {
         open()
         openMenu()

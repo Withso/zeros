@@ -59,6 +59,7 @@ import { ptyKill } from "../../platform/pty";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { dbDeleteChat } from "../../features/agent/agent-history-client";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { columnChatFor, columnChatIdForSideChat, isSideChat, rememberColumnChat } from "../../features/agent/side-chat";
 import {
@@ -522,7 +523,7 @@ export function ConversationPaneLayout({
         draftState.pendingAutoSend[chat.id] !== undefined ||
         // A parked turn that didn't send is still the user's message.
         draftState.parkedTurns[chat.id] !== undefined);
-      const discard = !busy && isChatDiscardableOnClose({
+      const discard = !busy && !draftState.queuedEdits[chat.id] && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
         messageCount,
@@ -536,8 +537,11 @@ export function ConversationPaneLayout({
         if (!current || current.archived || current.folder !== closedFolder) return;
         const next = replacement, hasSibling = visibleChats.length > 1;
         const currentPaneChats = paneChats;
-        if (discard) dispatch({ type: "DELETE_CHAT", id: chat.id });
-        else editChat(dispatch, chat.id, { archived: true }, { busy });
+        if (discard) {
+          dispatch({ type: "DELETE_CHAT", id: chat.id });
+          // Leaving the list deletes a Local chat, but never a Cloud one.
+          if (isCloudWorkspace(chat.folder)) void dbDeleteChat(chat.id).catch(() => {});
+        } else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {
           if (next) {

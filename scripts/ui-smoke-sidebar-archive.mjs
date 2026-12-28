@@ -105,7 +105,7 @@ export async function runSidebarArchiveFlow({ page, check, harnessBase }) {
   await archive();
   await expect(tabs).toHaveCount(1);
   await finish({ unsavedSubmodules: ["lib"] });
-  const question = toasts.filter({ hasText: "Archive workspace with unsaved work in lib?" });
+  const question = toasts.filter({ hasText: "Archive with unsaved work in lib?" });
   await expect(question).toBeVisible();
   await expect(toasts).toHaveCount(1);
   await expect.poll(strip).toEqual(before);

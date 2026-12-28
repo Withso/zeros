@@ -1098,3 +1098,13 @@ describe("formatTranscript — handoff native questions", () => {
     expect(out).not.toContain("### Tool");
   });
 });
+
+it.each(["full", "handoff"] as const)("copies interrupted commands without completion metadata in %s", mode => {
+  const command = tool({ toolKind: "execute", title: "Bash", status: "completed", rawInput: { command: "sleep 60" },
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" } });
+  const copy = formatTranscript([text("user", "go"), command], mode).text;
+  expect(copy).toContain("sleep 60");
+  expect(copy).toContain("Stopped");
+  expect(copy).not.toContain("_zerosToolCompletion");
+  expect(formatTranscript([tool({ rawOutput: { _zerosToolCompletion: "unreported" } })], mode).text).not.toContain("_zerosToolCompletion");
+});

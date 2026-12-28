@@ -57,7 +57,7 @@ final class LaunchTests: XCTestCase {
     func testHomeGroupsWorkspacesUnderHeadingsThatFold() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
         let project = heading(app, "repository:example/project"), notes = heading(app, "repository:example/notes")
@@ -104,7 +104,7 @@ final class LaunchTests: XCTestCase {
     func testFiltersNarrowHomeUntilNothingMatches() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         func row(_ index: Int) -> XCUIElement { app.buttons[String(format: "workspace-70000000-0000-4000-8000-%012d", index)] }
         XCTAssertTrue(row(3).waitForExistence(timeout: 10))
@@ -127,7 +127,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testAMessageNotSentMarksItsWorkspace() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
         let field = app.buttons["composer-field"], words = app.textViews["composer-text"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -155,7 +155,7 @@ final class LaunchTests: XCTestCase {
     func testSectionsAreReorderedAndHidden() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         let project = heading(app, "repository:example/project"), notes = heading(app, "repository:example/notes")
         XCTAssertTrue(notes.waitForExistence(timeout: 10))
@@ -197,7 +197,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testTheViewMenuStaysOpenUntilYouTapBesideIt() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         app.buttons["View options"].tap()
         let compact = app.buttons["Compact view"].firstMatch, name = app.buttons["Name"].firstMatch
@@ -224,7 +224,7 @@ final class LaunchTests: XCTestCase {
     func testBottomMenuSwitchesBetweenHomeAndSearch() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         let home = tab(app, "Home"), search = tab(app, "Search")
         func row(_ index: Int) -> XCUIElement {
@@ -297,7 +297,7 @@ final class LaunchTests: XCTestCase {
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
         let app = fixtureApp()
         app.launchArguments.append("-fixture-lists")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         let home = tab(app, "Home"), search = tab(app, "Search")
         search.tap()
@@ -328,7 +328,7 @@ final class LaunchTests: XCTestCase {
     func testOfflineHomeSaysSo() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-offline")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["New Workspace"].exists)
@@ -340,7 +340,7 @@ final class LaunchTests: XCTestCase {
     func testAListThatDidNotComeSaysSoUntilATapBringsIt() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-stale")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         let list = app.collectionViews.firstMatch, notice = app.buttons["Not up to date. Try again"]
         // The first second's reads still come.
@@ -361,7 +361,7 @@ final class LaunchTests: XCTestCase {
     func testViewOnlyHomeHasNoComposer() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-view-only")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["New Workspace"].exists)
@@ -375,7 +375,7 @@ final class LaunchTests: XCTestCase {
         for loads in [true, false] {
             let app = fixtureApp()
             app.launchArguments += ["-fixture-lists", "-fixture-view-only"] + (loads ? ["-fixture-slow-refresh"] : [])
-            app.launch()
+            app.launchForTest()
             waitForHome(app)
             let notice = app.staticTexts["View only"], project = heading(app, "repository:example/project")
             XCTAssertTrue(notice.waitForExistence(timeout: 5))
@@ -405,7 +405,7 @@ final class LaunchTests: XCTestCase {
     func testWorkspacesThatChangeDuringAPullComeWhenTheListRests() {
         let app = fixtureApp()
         app.launchArguments += ["-fixture-lists", "-fixture-changed-list"]
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         let project = heading(app, "repository:example/project"), list = app.collectionViews.firstMatch
         let gone = app.buttons["workspace-70000000-0000-4000-8000-000000000007"]
@@ -429,7 +429,7 @@ final class LaunchTests: XCTestCase {
     func testAListThatNeverCameOffersToTryAgain() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-unreachable")
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.staticTexts["Couldn’t load your workspaces"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["New Workspace"].exists || app.buttons["View options"].exists)
         try auditNamingIssues(app)
@@ -443,7 +443,7 @@ final class LaunchTests: XCTestCase {
     func testAWorkspaceThatIsGoneLeadsBackHome() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-workspace-removed")
-        app.launch()
+        app.launchForTest()
         let link = try XCTUnwrap(URL(string:
             "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333"))
         app.open(link)
@@ -464,7 +464,7 @@ final class LaunchTests: XCTestCase {
     func testOfflineLaunchOpensHomeOnTheSavedCopy() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-offline-launch")
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         // The notice settles on being offline: a read failing as Home opens can show "Not up to date" first.
         XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 5))
@@ -481,7 +481,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testSettingsShowsTheAccountOrganizationAndSupportDetails() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         waitForHome(app)
         app.buttons["Organization"].tap()
         app.buttons["Settings"].tap()
@@ -522,7 +522,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testAnOrganizationWithoutCloudSaysSoAndOffersNoNewWorkspace() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.buttons["New Workspace"].waitForExistence(timeout: 10))
         app.buttons["Organization"].tap()
         app.buttons["Local-only organization"].tap()
@@ -536,7 +536,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testPersonalListsItsWorkspacesWithoutTheArchivedOnes() {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         app.buttons["Organization"].tap()
         app.buttons["Personal"].tap()
         XCTAssertTrue(app.buttons["workspace-50000000-0000-4000-8000-000000000001"].waitForExistence(timeout: 5))
@@ -546,7 +546,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testLoadedRowsRegroupAndCompactWithoutChangingPageIdentity() {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         let earlier = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         let revisited = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(earlier.waitForExistence(timeout: 10))
@@ -579,7 +579,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testANewWorkspaceStartsFromHomeWithItsFirstMessage() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         // The one workspace you can send in, whose agents a new workspace offers too.
         XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 10))
         app.buttons["New Workspace"].tap()
@@ -632,7 +632,7 @@ final class LaunchTests: XCTestCase {
     func testANewWorkspacesMessageWaitsInItsSessionUntilTheWorkspaceIsMade() throws {
         let app = fixtureApp()
         app.launchArguments.append("-fixture-create-unreachable")
-        app.launch()
+        app.launchForTest()
         let start = app.buttons["New Workspace"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
@@ -784,18 +784,6 @@ final class LaunchTests: XCTestCase {
         field.typeText(text)
     }
 
-    /// Waits until the element's frame holds still across two reads, up to 5 s.
-    @MainActor private func waitUntilStill(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        var last = element.frame
-        for _ in 0..<20 {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
-            let now = element.frame
-            if now == last { return }
-            last = now
-        }
-        XCTFail("“\(element.identifier)” kept moving", file: file, line: line)
-    }
-
     @MainActor private func expect(_ element: XCUIElement, label: String, timeout: TimeInterval = 5,
                                    file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(eventually(timeout: timeout) { element.exists && element.label.contains(label) },
@@ -821,7 +809,7 @@ final class LaunchTests: XCTestCase {
     func testAccessRemovedOffersAnotherOrganization() throws {
         let app = fixtureApp()
         app.launchArguments += ["-fixture-access-removed"]
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.staticTexts["No access to Example organization"].waitForExistence(timeout: 20))
         XCTAssertFalse(heading(app).exists)
         try auditNamingIssues(app)
@@ -840,7 +828,7 @@ final class LaunchTests: XCTestCase {
     @MainActor
     func testFixtureNavigationReturnsToInvokingWorkspace() throws {
         let app = fixtureApp()
-        app.launch()
+        app.launchForTest()
         let workspace = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 10))
         try auditNamingIssues(app)

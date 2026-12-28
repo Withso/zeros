@@ -32,7 +32,7 @@ import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel
 import { registerShellTabsActions } from "../../shell/shell-tabs-actions";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import {
-  workspaceArchive,
+  workspaceArchive, workspaceArchiveCheck,
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
@@ -64,7 +64,7 @@ vi.mock("../../platform/observability/analytics/agent-events", () => ({
 }));
 vi.mock("../../platform/git", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../platform/git")>()),
-  workspaceArchive: vi.fn(),
+  workspaceArchive: vi.fn(), workspaceArchiveCheck: vi.fn(),
   workspaceDelete: vi.fn(),
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
@@ -204,14 +204,79 @@ describe("sidebar archive presentation", () => {
     await vi.waitFor(() => expect(visible()).not.toContainEqual(target));
   });
 
-  it.each([[["lib"], "lib"], [["lib", "vendor/a", "vendor/b"], "lib and 2 more"]])("asks before unsaved work in a submodule is lost (%j)", async (unsavedSubmodules, shown) => {
+  it("keeps the workspace open until checked, then offers Undo before archive finishes", async () => {
+    const check = deferred<void>(), pending = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchiveCheck).mockReturnValueOnce(check.promise);
+    vi.mocked(workspaceArchive).mockReturnValueOnce(pending.promise);
+    const done = archiveWorkspaceWithFeedback(target, dispatch);
+    const during = visible();
+    check.resolve();
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledOnce());
+    const notified = vi.mocked(toast).mock.lastCall;
+    pending.resolve(result());
+    await done;
+    expect(during).toContainEqual(target);
+    expect(notified?.[1]?.action?.label).toBe("Undo");
+  });
+
+  it("checks the named folders and counts again on yes before closing the tab", async () => {
+    const loss = { files: 1, commits: 0, unchecked: 0, unreadable: 0 };
+    const refusal = (files: number) => new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.get", code: "VALIDATION_FAILED", message: "Unsaved",
+      context: { unsavedSubmodules: ["backend"], archiveLoss: { ...loss, files } },
+    });
+    vi.mocked(workspaceArchiveCheck).mockRejectedValueOnce(refusal(1)).mockRejectedValueOnce(refusal(2));
+    vi.mocked(workspaceArchive).mockResolvedValue(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    (vi.mocked(toast.info).mock.lastCall![1]!.actions as ReactElement<{ onClick(): void }>).props.onClick();
+    await vi.waitFor(() => expect(toast.info).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(toast.info).mock.lastCall![1]?.description).toBe("2 files would be lost.");
+    expect(workspaceArchiveCheck).toHaveBeenLastCalledWith(expect.objectContaining({ confirmedLoss: loss, confirmedSubmodules: ["backend"] }));
+    expect(workspaceArchive).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(visible()).toContainEqual(target);
+  });
+
+  it("retires an unanswered question after a second archive succeeds", async () => {
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unsaved",
+      context: { unsavedSubmodules: ["lib"] },
+    })).mockResolvedValue(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    const question = vi.mocked(toast.info).mock.lastCall![1]!;
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    (question.actions as ReactElement<{ onClick(): void }>).props.onClick();
+    expect(workspaceArchive).toHaveBeenCalledTimes(2);
+    expect(toast.dismiss).toHaveBeenCalledWith(question.id);
+  });
+
+  it.each([
+    { names: ["backend"], files: 3, commits: 1, title: "Archive with unsaved work in backend?", text: "3 files and 1 commit would be lost." },
+    { names: ["backend"], commits: 1, title: "Archive with unsaved work in backend?", text: "1 commit would be lost." },
+    { names: ["backend"], unchecked: 1, title: "Archive without checking backend?", text: "Unsaved work in it could be lost." },
+    { names: ["report.txt"], unreadable: 1, title: "Archive without report.txt?", text: "Zeros can’t read this file." },
+    { names: ["report.txt", "a", "b"], unreadable: 3, title: "Archive without 3 files?", text: "Zeros can’t read these files." },
+    { names: ["backend", "lib", "other"], files: 3, title: "Archive with unsaved work in 3 folders?", text: "3 files would be lost." },
+    { names: ["backend", "lib", "report.txt"], files: 1, commits: 1, unchecked: 1, unreadable: 1,
+      title: "Archive without checking 2 folders?", text: "2 files and 1 commit would be lost." },
+  ])("asks one question about $title", async ({ names, title, text, ...loss }) => {
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unsaved",
+      context: { unsavedSubmodules: names, archiveLoss: { files: 0, commits: 0, unchecked: 0, unreadable: 0, ...loss } },
+    }));
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(title, expect.objectContaining({ description: text }));
+    expect(visible()).toContainEqual(target);
+  });
+
+  it.each([[["lib"], "lib"], [["lib", "vendor/a", "vendor/b"], "3 folders"]])("asks before unsaved work in a submodule is lost (%j)", async (unsavedSubmodules, shown) => {
     vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
       type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unsaved", context: { unsavedSubmodules },
     })).mockResolvedValueOnce(result());
     await archiveWorkspaceWithFeedback(target, dispatch);
     const [title, options] = vi.mocked(toast.info).mock.lastCall!;
-    expect(title).toBe(`Archive workspace with unsaved work in ${shown}?`);
-    expect(options?.description).toBe('An archive of "target" can\'t keep files or commits that exist only in a submodule.');
+    expect(title).toBe(`Archive with unsaved work in ${shown}?`);
+    expect(options?.description).toBeUndefined();
     // Nothing is archived until the person says so.
     expect(visible()).toContainEqual(target);
     expect(workspaceArchive).toHaveBeenCalledOnce();
@@ -1020,10 +1085,25 @@ describe("the Archived toast", () => {
     expect(openWorkspace).not.toHaveBeenCalled();
   });
 
-  it("takes the toast back when the workspace stays live", async () => {
-    vi.mocked(workspaceArchive).mockRejectedValueOnce(new Error("blocked"));
+  it("does not flash success before the archive check asks about unsaved files", async () => {
+    const pending = deferred<void>();
+    vi.mocked(workspaceArchiveCheck).mockReturnValueOnce(pending.promise);
+    const flight = archiveWorkspaceWithFeedback(target, dispatch);
+    const before = archivedToast();
+    pending.reject(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.get", code: "VALIDATION_FAILED", message: "Archive deferred",
+      context: { unsavedSubmodules: ["backend"], archiveLoss: { files: 1, commits: 0, unreadable: 0, unchecked: 0 } },
+    }));
+    await flight;
+    expect(before).toBeUndefined();
+    expect(archivedToast()).toBeUndefined();
+    expect(toast.info).toHaveBeenCalledOnce();
+  });
+
+  it("does not show success when the workspace stays live", async () => {
+    vi.mocked(workspaceArchiveCheck).mockRejectedValueOnce(new Error("blocked"));
     await archiveWorkspaceWithFeedback(target, dispatch);
-    expect(archivedToast()).toBeDefined();
+    expect(archivedToast()).toBeUndefined();
     expect(toast.dismiss).toHaveBeenCalledWith("archived-target");
   });
 
@@ -1118,11 +1198,11 @@ describe("an archive that ends with the workspace live", () => {
   it("asks under its own toast once the Archived toast has left", async () => {
     vi.mocked(toast.isShown).mockReturnValue(false);
     await refused(submodules());
-    expect(toast.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: "archive-submodules-target" }));
+    expect(toast.info).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: "archive-question-target" }));
   });
 
-  it("closes its tabs and offers Undo again when archived again after an Undo", async () => {
-    const undo = () => (vi.mocked(toast).mock.lastCall![1] as { action: { onClick(): void } }).action.onClick();
+  it("closes its tabs when archived again after an Unarchive while checking", async () => {
+    const undo = () => undoArchiveInFlight(target);
     await refused(submodules(), () => {
       undo();
       // The Undo's own open, which this fixture's tabs don't carry out.
@@ -1130,7 +1210,7 @@ describe("an archive that ends with the workspace live", () => {
       reopenTabs.mockClear();
       void archiveWorkspaceWithFeedback(target, dispatch);
       expect(shown()).toBe(left.path);
-      expect(toast).toHaveBeenCalledTimes(2);
+      expect(toast).toHaveBeenLastCalledWith('Archived "target"', expect.anything());
       expect(workspaceArchive).toHaveBeenCalledOnce();
     });
     expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
@@ -1139,8 +1219,7 @@ describe("an archive that ends with the workspace live", () => {
 
   it("neither asks nor moves the view again after an Undo", async () => {
     await refused(submodules(), () => {
-      const [, options] = vi.mocked(toast).mock.lastCall!;
-      (options as { action: { onClick(): void } }).action.onClick();
+      expect(undoArchiveInFlight(target, { onRestored: res => reopenTabs(res.workspace) })).toBe(true);
       expect(reopenTabs).toHaveBeenCalledExactlyOnceWith(target);
     });
     expect(reopenTabs).toHaveBeenCalledOnce();
