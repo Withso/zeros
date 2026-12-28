@@ -46,27 +46,11 @@ it("stops only the current turn, drains it on shutdown and discards late chunks"
   ]);
 });
 
-it.each(["bytes", "chunks"])("reports the one-turn reply limit (%s) separately from Stop", async limit => {
-  const events: HostAgentEvent[] = [];
-  const agent = new HostTextTurns("claude", async function* () {
-    yield "started";
-    if (limit === "bytes") yield "中".repeat(40_000);
-    else for (let i = 0; i < 512; i++) yield "a";
-  }, event => events.push(event));
-  expect(agent.start(turn)).toBe(true);
-  await vi.waitFor(() => expect(events.at(-1)?.kind).toBe("done"));
-  expect(events).toHaveLength((limit === "bytes" ? 1 : 512) + 2);
-  expect(events.slice(-2)).toEqual([
-    { kind: "update", turnId: "turn", update: { sessionUpdate: "agent_message_chunk", messageId: "host-notice:turn", text: "The reply grew too large, so this turn was stopped." } },
-    { kind: "done", turnId: "turn", stopReason: "failed" },
-  ]);
-});
-
-it.each(["exception", "empty"])("reports %s without forwarding provider errors", async failure => {
+it.each(["exception", "oversize", "empty"])("reports %s without forwarding provider errors", async failure => {
   const events: HostAgentEvent[] = [];
   const agent = new HostTextTurns("claude", async function* () {
     if (failure === "exception") throw new Error("private provider details");
-    yield "";
+    if (failure === "oversize") yield "中".repeat(40_000);
   }, event => events.push(event));
   expect(agent.start(turn)).toBe(true);
   await vi.waitFor(() => expect(events.at(-1)?.kind).toBe("done"));

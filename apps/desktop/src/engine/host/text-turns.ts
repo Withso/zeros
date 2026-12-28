@@ -1,5 +1,3 @@
-import type { RemoteStopReason } from "@zeros/protocol/remote-agents";
-import { HOST_REPLY_TOO_LARGE_TEXT, hostTurnNotice } from "../../../shared/remote-turn-notice";
 import type { HostAgentEvent, HostEnginePort } from "./adapter";
 import { TRANSCRIPT_ENTRY_MAX_BYTES } from "./operation-params";
 
@@ -106,7 +104,7 @@ export class HostTextTurns {
     const deadline = setTimeout(() => abort.abort(), 90_000);
     let bytes = 0;
     let count = 0;
-    let stopReason: RemoteStopReason = "cancelled";
+    let complete = false;
     const commandAllowed = () => {
       try { return allowed() && mayRunCommand?.() === true; } catch { return false; }
     };
@@ -131,29 +129,25 @@ export class HostTextTurns {
         if (!allowed()) break;
         if (!text) continue;
         bytes += Buffer.byteLength(text);
-        if (bytes > TRANSCRIPT_ENTRY_MAX_BYTES || ++count > 512) {
-          stopReason = "failed";
-          publish(hostTurnNotice(turnId, HOST_REPLY_TOO_LARGE_TEXT));
-          return;
-        }
+        if (bytes > TRANSCRIPT_ENTRY_MAX_BYTES || ++count > 512) throw new Error("Reply too large");
         publish({ kind: "text", turnId, text });
         if (signal.aborted) break;
       }
       if (!bytes) throw new Error("Empty reply");
-      if (allowed()) stopReason = "end_turn";
+      complete = allowed();
     } catch (error) {
       // A failed stop must still block profile release after the turn leaves the active map.
       if (error instanceof ProviderShutdownError) {
         this.stopped = true;
         this.shutdownError = error;
       }
-      if (stopReason !== "failed" && allowed()) publish({ kind: "text", turnId, text: "The agent could not complete this request." });
+      if (allowed()) publish({ kind: "text", turnId, text: "The agent could not complete this request." });
     } finally {
       clearInterval(monitor);
       clearTimeout(deadline);
       abort.abort();
       if (pending) await Promise.allSettled([pending]);
-      publish({ kind: "done", turnId, stopReason });
+      publish({ kind: "done", turnId, stopReason: complete ? "end_turn" : "cancelled" });
     }
   }
 }

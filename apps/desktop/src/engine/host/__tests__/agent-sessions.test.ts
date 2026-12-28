@@ -11,7 +11,7 @@ import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -700,7 +700,7 @@ describe("host agent sessions", () => {
     ]);
   });
 
-  it("publishes a long reply in bounded pieces and ends a reply past its limit", async () => {
+  it("publishes a long reply in bounded pieces without splitting surrogate pairs", async () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
@@ -712,26 +712,27 @@ describe("host agent sessions", () => {
     expect(pieces.join("")).toBe(`${"x".repeat(16_383)}\u{1F600}${"y".repeat(20_000)}`);
     // No piece ends in half a surrogate pair.
     expect(pieces.every(piece => !/[\uD800-\uDBFF]$/.test(piece))).toBe(true);
-    h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-    const notice = "The reply grew too large, so this turn was stopped.";
-    expect(h.events.slice(-2)).toEqual([closingNotice(turnId, notice), { kind: "done", turnId, stopReason: "failed" }]);
-    expect(h.texts(turnId)).toEqual([...pieces, notice]);
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
   });
 
-  it("publishes the full 4 MiB before the size notice, even inside unkeyed code", async () => {
+  it("delivers a 12 MiB reply without keeping a second copy for replacements", async () => {
     vi.useFakeTimers();
     const h = harness(), { turnId } = h.start();
     await vi.advanceTimersByTimeAsync(0);
-    const sessionId = h.gateway.sessions[0]!.sessionId;
-    const body = "```txt\n".padEnd(HOST_REPLY_MAX_BYTES, "x");
-    h.gateway.text(sessionId, body.slice(0, body.length / 2));
-    vi.advanceTimersByTime(30_000);
-    h.gateway.text(sessionId, body.slice(body.length / 2));
-    h.gateway.text(sessionId, "!");
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-    expect(h.texts(turnId).slice(0, -1).join("") === body).toBe(true);
-    expect(h.events.at(-2)).toEqual(closingNotice(turnId, "The reply grew too large, so this turn was stopped."));
+    const session = h.gateway.sessions[0]!.sessionId;
+    for (let i = 0; i < 48; i++) {
+      const chunk = String(i).padEnd(256 * 1024, "x");
+      h.gateway.text(session, chunk, { messageId: "m" });
+      vi.advanceTimersByTime(4_000);
+      expect(h.texts(turnId).join("") === chunk).toBe(true);
+      h.events.length = 0;
+    }
+    const turn = h.sessions["turns"].get("chat-1")!;
+    expect(turn.waiting.bytes).toBe(0);
+    expect(JSON.stringify([...turn.messages]).length).toBeLessThan(512);
+    h.gateway.finish(session);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
   });
 
   it("keeps a provider message out of the host notice id even when its text and id match", async () => {
@@ -744,37 +745,17 @@ describe("host agent sessions", () => {
     expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
   });
 
-  it("accepts exactly the reply byte limit, counting only new text in a replacement", async () => {
-    vi.useFakeTimers();
-    const h = harness(), { turnId } = h.start();
-    await vi.advanceTimersByTimeAsync(0);
-    const sessionId = h.gateway.sessions[0]!.sessionId;
-    const half = "é".repeat(HOST_REPLY_MAX_BYTES / 4);
-    h.gateway.text(sessionId, half, { messageId: "m" });
-    // Drain the first half so the separate outbox limit doesn't end this turn.
-    vi.advanceTimersByTime(30_000);
-    h.gateway.text(sessionId, half + half, { messageId: "m", textMode: "replace" });
-    h.gateway.finish(sessionId);
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
-    expect(Buffer.byteLength(h.texts(turnId).join(""))).toBe(HOST_REPLY_MAX_BYTES);
-  });
-
-  it("explains an oversized first chunk once even if the provider ignores cancellation", async () => {
-    vi.useFakeTimers();
-    const h = harness(), { turnId } = h.start({ provider: "codex" });
-    h.gateway.stopsOnCancel = false;
-    await vi.advanceTimersByTimeAsync(0);
-    const sessionId = h.gateway.sessions[0]!.sessionId;
-    h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "warning", code: "review_unavailable", message: "It asks you instead." } as SessionUpdate);
-    h.gateway.text(sessionId, "é".repeat(HOST_REPLY_MAX_BYTES / 2) + "x");
-    h.gateway.text(sessionId, "late");
-    expect(h.sessions.cancel("chat-1", turnId)).toBe(false);
-    await vi.advanceTimersByTimeAsync(HOST_CANCEL_GRACE_MS);
-    expect(h.events).toEqual([
-      { kind: "text", turnId, text: "It asks you instead." },
-      closingNotice(turnId, "The reply grew too large, so this turn was stopped."),
-      { kind: "done", turnId, stopReason: "failed" },
-    ]);
+  it("checks replacement prefixes across pieces, even inside a surrogate pair", async () => {
+    const h = harness(), { turnId } = h.start(), session = await h.session();
+    const message = { messageId: "m" }, replace = { ...message, textMode: "replace" as const };
+    h.gateway.text(session, "a\ud83d", message);
+    h.gateway.text(session, "\ude00", message);
+    h.gateway.text(session, "a😁wrong", replace);
+    h.gateway.text(session, "a😀b", replace);
+    h.gateway.text(session, "a😀bc", replace);
+    h.gateway.finish(session);
+    await h.done(turnId);
+    expect(h.texts(turnId).join("")).toBe("a😀bc");
   });
 
   it("offers a permission to the turn's owner and answers it with a once-only choice", async () => {

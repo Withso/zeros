@@ -10,7 +10,8 @@ import { HostReceiptLedger } from "../receipt-ledger";
 import { HostPromptQueue } from "../prompt-queue";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
 import { handoverEnd } from "../handovers";
-import { HostTranscript } from "../transcript";
+import { HostTranscript, TRANSCRIPT_ENTRY_MAX_BYTES, TRANSCRIPT_WINDOW_MAX_BYTES } from "../transcript";
+import { entryForSession } from "../../transport/remote-refusals";
 import { id, message, snapshot, writeSequence } from "./fixtures/prompt-writes";
 
 function fixture() {
@@ -61,10 +62,39 @@ it("gives the last answer of a turn that ended by itself, and all that one cut o
   expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false, at: 10 });
 });
 
+it("replays all 12 MiB in bounded windows to an older app and limits only the handover result", () => {
+  const { db } = fixture(), transcript = new HostTranscript(db);
+  const at = { workspaceId: id(30), chatId: id(31), bindingGeneration: 2, turnId: id(60) };
+  const piece = (n: number) => String(n).padEnd(8192, "x");
+  const count = 12 * 1024 * 1024 / 8192;
+  for (let i = 1; i <= count; i++)
+    transcript.append({ ...at, kind: "update", update: { sessionUpdate: "agent_message_chunk", text: piece(i) } });
+  transcript.append({ ...at, kind: "done", stopReason: "end_turn" });
+  let before: number | undefined, left = count;
+  do {
+    const page = transcript.window({ ...at, before });
+    let bytes = 0;
+    for (const row of page.entries.reverse()) {
+      if (row.kind === "done") continue;
+      if (row.kind !== "update") throw new Error("Missing reply");
+      const size = Buffer.byteLength(JSON.stringify(row.update));
+      expect(size).toBeLessThanOrEqual(TRANSCRIPT_ENTRY_MAX_BYTES);
+      bytes += size;
+      const entry = entryForSession(row, false, false);
+      expect(entry?.kind === "text" && entry.text === piece(left--)).toBe(true);
+    }
+    expect(bytes).toBeLessThanOrEqual(TRANSCRIPT_WINDOW_MAX_BYTES);
+    before = page.hasOlder ? page.entries.at(-1)!.seq : undefined;
+  } while (before);
+  expect(left).toBe(0);
+  const { result, state } = handoverEnd(transcript.ended(at)!);
+  expect([state, result?.cut, result?.text.length]).toEqual(["done", true, AGENT_HANDOVER_SERVER_LIMITS.resultBytes]);
+});
+
 it("keeps a failed turn's notice after a shortened handover answer, within the UTF-8 limit", () => {
   const { db } = fixture(), transcript = new HostTranscript(db);
   const at = { workspaceId: id(30), chatId: id(31), bindingGeneration: 2, turnId: id(60) };
-  const words = "The reply grew too large, so this turn was stopped.";
+  const words = "Nothing came from the agent for an hour, so this turn was stopped.";
   const part = "😀".repeat(2048);
   for (let i = 0; i < 512; i++)
     transcript.append({ ...at, kind: "update", update: { sessionUpdate: "agent_message_chunk", text: part } });

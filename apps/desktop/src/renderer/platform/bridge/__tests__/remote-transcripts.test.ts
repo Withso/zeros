@@ -322,7 +322,7 @@ it("places a message that starts while the history is being read", async () => {
 });
 
 it.each(["plain", "open code block"])("keeps the notice separate after 4 MiB of unkeyed text, live and reopened (%s)", async kind => {
-  const host = setup(), notice = "The reply grew too large, so this turn was stopped.";
+  const host = setup(), notice = "Nothing came from the agent for an hour, so this turn was stopped.";
   host.record(1, prompt("List the results"));
   await host.show();
   const body = (kind === "plain" ? "" : "```txt\n").padEnd(4 * 1024 * 1024, "x");
@@ -341,7 +341,7 @@ it.each(["plain", "open code block"])("keeps the notice separate after 4 MiB of 
 it("does not classify provider text or a different turn's id as a host notice", async () => {
   const host = setup();
   host.record(1, prompt("go"));
-  host.say(1, chunk(`host-notice:${TURN(2)}`, "The reply grew too large, so this turn was stopped."));
+  host.say(1, chunk(`host-notice:${TURN(2)}`, "Nothing came from the agent for an hour, so this turn was stopped."));
   host.say(1, done);
   expect((await host.show())[1]).toMatchObject({ role: "agent" });
 });

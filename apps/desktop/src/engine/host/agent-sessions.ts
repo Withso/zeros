@@ -1,4 +1,4 @@
-import { HOST_NOTICE_PREFIX, HOST_REPLY_TOO_LARGE_TEXT, hostTurnNotice } from "../../../shared/remote-turn-notice";
+import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
@@ -11,7 +11,7 @@ import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
 import type { HostGithubCommands } from "./github-commands";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, type Hash } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
@@ -273,8 +273,6 @@ export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 
 const OUTGOING_OVERHEAD = 256;
 /** Tools whose last status a turn remembers. */
 const TOOL_STATUSES_MAX = 1024;
-/** A reply longer than this, in UTF-8 bytes, ends its turn. */
-export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
 export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
@@ -371,8 +369,7 @@ interface Turn {
   /** Seconds since the agent's last sign, and its steps that run now. */
   silent: number;
   steps: Set<string>;
-  bytes: number;
-  messages: Map<string, string>;
+  messages: Map<string, { length: number; hash: Hash }>;
   /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
   scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
   /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
@@ -567,7 +564,7 @@ export class HostAgentSessions {
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
       abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     for (const marked of this.marked) if (marked.chatId === chatId) marked.askedAt = Date.now();
@@ -996,7 +993,9 @@ export class HostAgentSessions {
         this.flushAll(turn);
         if (turn.overflowed) notice = HOST_OVERFLOW_TEXT;
       }
-      if (notice) this.publish(turn, hostTurnNotice(turn.turnId, bounded(notice, TEXT_PIECE)));
+      if (notice) this.publish(turn, { kind: "update", turnId: turn.turnId, update: {
+        sessionUpdate: "agent_message_chunk", messageId: HOST_NOTICE_PREFIX + turn.turnId, text: bounded(notice, TEXT_PIECE),
+      } });
       const stopReason = notice || failed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
@@ -1897,21 +1896,20 @@ export class HostAgentSessions {
     if (messageId?.startsWith(HOST_NOTICE_PREFIX)) messageId = createHash("sha256").update(messageId).digest("hex");
     if (messageId) {
       const key = `${kind}\0${messageId}`;
-      const before = turn.messages.get(key) ?? "";
-      if (mode === "replace") {
-        // Published text can't be taken back: only a replacement that extends it adds anything.
-        if (!text.startsWith(before)) return;
-        turn.messages.set(key, text);
-        text = text.slice(before.length);
-      } else turn.messages.set(key, before + text);
+      // Published text cannot be taken back. Check a replacement's prefix
+      // without retaining the reply. UTF-16 also preserves split surrogate pairs.
+      const before = turn.messages.get(key);
+      if (mode === "replace" && before) {
+        if (text.length <= before.length) return;
+        const prefix = createHash("sha256").update(text.slice(0, before.length), "utf16le");
+        if (!prefix.digest().equals(before.hash.copy().digest())) return;
+        // A substring could otherwise keep the entire replacement alive in the outbox.
+        text = Buffer.from(text.slice(before.length), "utf16le").toString("utf16le");
+      }
+      if (text) turn.messages.set(key, { length: (before?.length ?? 0) + text.length,
+        hash: (before?.hash ?? createHash("sha256")).update(text, "utf16le") });
     }
     if (!text) return;
-    turn.bytes += Buffer.byteLength(text, "utf8");
-    if (turn.bytes > HOST_REPLY_MAX_BYTES) {
-      turn.notice ??= HOST_REPLY_TOO_LARGE_TEXT;
-      turn.abort.abort();
-      return;
-    }
     if (kind === "agent_message_chunk" && !parentToolId) turn.replied = true;
     const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
     if (!this.tripwire) this.buffer(turn, { ...key, text });
