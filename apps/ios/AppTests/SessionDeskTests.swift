@@ -20,6 +20,16 @@ import ZerosCore
         return screen
     }
 
+    @Test func theRequestCanIdentifyTheActingUserBeforeTheTurnUpdate() async throws {
+        let ask = SessionTestAsk.question("q", .item("route"))
+        let named = ask.frame.replacingOccurrences(of: #""request":"#, with: #""actingUserId":"\#(me)","request":"#)
+        let screen = try await replay(SessionTestAsk(id: ask.id, frame: named))
+        #expect(screen.desk.takesWords)
+        worker.turn(other)
+        try await sessionWait { screen.desk.readOnlyAsk != nil }
+        #expect(!screen.desk.take("too late") && worker.answers.isEmpty)
+    }
+
     @Test func onlyTheActingUserCanAnswerAReplayedQuestion() async throws {
         let screen = try await replay(.question("q", .item("route")))
         let desk = screen.desk

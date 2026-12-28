@@ -229,6 +229,7 @@ public struct CloudIndexedMessage: Codable, Equatable, Sendable {
     }
     public private(set) var permission: Permission?
     public private(set) var contextFull: Bool?
+    public private(set) var result: InteractionResult?
     public let index: Int
     public let msgId: String
     public let kind: String

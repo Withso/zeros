@@ -768,6 +768,7 @@
         },
         "cancelRequested": false,
         "startFailed": true,
+        "stoppedByUserId": "11111111-1111-4111-8111-111111111111",
         "cancelCause": "user",
         "begun": true
       }
@@ -776,6 +777,7 @@
     "queueRevision": 1
   },
   "prompts.stop": {
+    "result": "stopped",
     "chatId": "contract-chat",
     "epoch": "1"
   },
@@ -785,6 +787,8 @@
         {
           "id": "contract-chat",
           "title": "Chat",
+          "archived": true,
+          "closedAt": 1700000000000,
           "historyCache": {
             "revision": 3,
             "messageCount": 1
@@ -813,7 +817,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" },
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
           "contextFull": true
         }
       ],
@@ -847,7 +852,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" },
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
           "contextFull": true
         }
       ],
@@ -996,13 +1002,15 @@
   "chats.rename": {
     "chat": {
       "id": "contract-chat",
+      "closedAt": 1700000000000,
       "title": "Example title",
-      "archived": false
+      "archived": true
     }
   },
   "chats.close": {
     "chat": {
       "id": "contract-chat",
+      "closedAt": 1700000000000,
       "title": "Example title",
       "archived": true
     }

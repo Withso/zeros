@@ -85,7 +85,7 @@ nonisolated extension SessionSample {
     private static var closedChat: SessionSample {
         var sample = idleChat
         sample.title = "Try the glass bar"
-        sample.chat = ["archived": true, "updatedAt": .integer(Int64(time(ago: day)))]
+        sample.chat = ["archived": true, "closedAt": .integer(Int64(time(ago: day))), "updatedAt": .integer(Int64(time(ago: day)))]
         return sample
     }
 
@@ -100,6 +100,7 @@ nonisolated extension SessionSample {
 
     private static func other(_ title: String, ago seconds: Double, closed: Bool = false) -> [String: CloudJSONValue] {
         ["id": .string(title.lowercased().replacing(" ", with: "-")), "title": .string(title), "archived": .bool(closed),
+         "closedAt": closed ? .integer(Int64(time(ago: seconds))) : .null,
          "agentId": "claude", "updatedAt": .integer(Int64(time(ago: seconds)))]
     }
 

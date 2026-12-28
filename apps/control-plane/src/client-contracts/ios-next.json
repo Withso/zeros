@@ -4101,7 +4101,7 @@
       "headers": {
         "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, context-compact-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, context-compact-v1, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.connect",
@@ -4525,7 +4525,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.list",
@@ -4917,6 +4917,16 @@
                 },
                 "state": {
                   "type": "string"
+                },
+                "stoppedByUserId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4964,11 +4974,13 @@
     {
       "body": {
         "chatId": "{chatId}",
+        "expectedSequence": "1",
+        "expectedUserMessageId": "{requestId}",
         "throughEpoch": "0"
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-stop-target-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.stop",
@@ -4981,6 +4993,16 @@
           },
           "epoch": {
             "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4999,7 +5021,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.sessions",
@@ -5098,7 +5120,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.range",
@@ -5183,6 +5205,34 @@
                           },
                           "required": [
                             "state"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "replyId": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "reason"
                           ],
                           "type": "object"
                         },
@@ -5295,7 +5345,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.since",
@@ -5390,6 +5440,34 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "replyId": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -5451,7 +5529,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.prompts",
@@ -5524,7 +5602,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "chats.rename",
@@ -5538,6 +5616,16 @@
                 "anyOf": [
                   {
                     "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -5576,7 +5664,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "chats.close",
@@ -5590,6 +5678,16 @@
                 "anyOf": [
                   {
                     "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"

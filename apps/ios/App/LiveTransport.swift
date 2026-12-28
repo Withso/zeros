@@ -194,10 +194,15 @@ actor LiveTransport: ShellTransport {
         var request = try URLRequest(url: workspace(key.workspace).appending(path: "prompts/stop"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if stop.expectedSequence != nil {
+            request.setValue("prompt-stop-target-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        }
         request.httpBody = try JSONEncoder().encode(stop)
         do {
             let reply: CloudPromptStopReply = try await read(.stop, request, key.workspace.account)
             return stop.outcome(for: reply)
+        } catch let error as AuthHTTPError where error.status == 400 && error.code == "invalid_request" {
+            throw CloudRefusal(status: 400, code: "invalid_request")
         } catch let refusal as CloudRefusal where refusal.code == CloudErrorCode.promptEpochChanged.rawValue {
             return .readEpochAndOfferStop
         }
@@ -206,7 +211,7 @@ actor LiveTransport: ShellTransport {
     func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
-        request.setValue("interaction-result-v1, context-compact-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        request.setValue("interaction-result-v1, context-compact-v1, chat-closed-at-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(op)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

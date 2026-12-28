@@ -326,6 +326,40 @@ final class SessionFlowTests: SessionAsksCase {
         return app
     }
 
+    @MainActor func testStopDoesNotReachANewerTurn() throws {
+        let app = try stopRun("newer")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testAlreadyFinishedAtTheServer() throws {
+        let app = try stopRun("finished")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testWhoStoppedTheSharedTurn() throws {
+        for (scenario, line) in [("teammate", "Stopped by Maya"), ("mine", "Stopped on another device"),
+                                 ("unnamed", "Stopped on another device")] {
+            let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+            XCTAssertTrue(words(app, line).waitForExistence(timeout: 10))
+            XCTAssertFalse(words(app, "Stopped by you").exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
+        press(title(app))
+        press(app.buttons["All chats"].firstMatch)
+        press(words(app, "Closed chats"))
+        let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
+        XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
+        XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
+        XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
+        XCTAssertLessThan(known.frame.minY, old.frame.minY)
+    }
+
     @MainActor func testStopWaitsForTheWorker() throws {
         let app = try stopRun("pending")
         XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
@@ -474,6 +508,25 @@ final class SessionFlowTests: SessionAsksCase {
         say("Continue with the rows", app)
         XCTAssertTrue(message(app, "Continue with the rows").waitForExistence(timeout: 10))
         goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testAnApprovalAnsweredElsewhereShowsTheNotice() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-permission-elsewhere")
+        press(app.buttons["ask-allow"])
+        XCTAssertTrue(words(app, "Answered on another device").waitForExistence(timeout: 5))
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testAnExpiredQuestionReturnsBothAnswersToTheField() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-question-expired")
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        say("Vitest", app)
+        XCTAssertTrue(words(app, "Which suite?").waitForExistence(timeout: 5))
+        say("Parity", app)
+        XCTAssertTrue(words(app, "Too late, it has ended").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(5) { app.textViews["composer-text"].value as? String == "Vitest\nParity" })
     }
 
     @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {
