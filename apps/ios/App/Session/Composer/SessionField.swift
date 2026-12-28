@@ -166,7 +166,11 @@ extension SessionModel {
     func newChat(with choice: AgentChoice?, bringing: Bool = false) {
         guard let key = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: bringing && composer.isLeaving),
               let new = scope.chats.store(for: key) else { return }
-        new.picked = choice ?? store.picked ?? store.lastRun
+        if let choice { new.picked = choice }
+        else if new.picked == nil, new.savedAgent == nil {
+            new.picked = store.picked ?? store.lastRun
+            new.picked?.speed = nil
+        }
         guard bringing, !composer.isLeaving else { return open(chat: key) }
         let old = composer
         Task {
