@@ -879,10 +879,10 @@ export class CloudWorker {
           // Older editors retry WORKSPACE_ERROR silently. A file result keeps the draft and shows the refusal.
           if (frame.op === "file.write" && frame.params?.project !== true) {
             await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op,
-              result: { kind: "error", path: frame.params?.path, bytes: 0, error: "Choose a repository before saving this file." } }));
+              result: { kind: "error", path: frame.params?.path, bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." } }));
             return;
           }
-          throw new WorkspaceError("VALIDATION_FAILED", "Choose a repository before making this change.");
+          throw new WorkspaceError("VALIDATION_FAILED", "Couldn’t tell which repository this change belongs to. Try again.");
         }
         if (frame.op === "workspace.rerunSetup") {
           if (!client.setupRerun || this.parentBinding) return unsupported();

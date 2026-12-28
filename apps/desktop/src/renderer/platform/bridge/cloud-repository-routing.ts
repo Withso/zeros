@@ -198,7 +198,7 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
       },
     };
   }
-  if (checkoutChange(op, params)) throw new Error("Choose a repository before making this change.");
+  if (checkoutChange(op, params)) throw new Error("Couldn’t tell which repository this change belongs to. Try again.");
   return { kind: "same" };
 }
 

@@ -177,7 +177,7 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
   it.each([
     "Permission denied",
     "Couldn’t load this workspace’s repositories. Try again.",
-    "Choose a repository before saving this file.",
+    "Couldn’t tell which repository this file belongs to. Try again.",
   ])("reports a permanent refusal once and retains the editor text and draft: %s", async error => {
     mocks.save.mockResolvedValue({ kind: "error", path: "file.ts", bytes: 0, error } as never);
     const view = await open("base", { autoSave: true });

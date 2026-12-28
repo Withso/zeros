@@ -374,7 +374,7 @@ describe("changes before the workspace folders arrive", () => {
       { ...scope, path: "api/a.txt", content: "edit" }, { ...scope, path: "a.txt", content: "edit" }, { ...scope, paths: ["a.txt"] },
     ]));
     expect(request).toHaveBeenCalledTimes(3);
-    await expect(workspaceOp(bridge, "git.push", { workspaceId: key })).rejects.toThrow(/repository/);
+    await expect(workspaceOp(bridge, "git.push", { workspaceId: key })).rejects.toThrow("Couldn’t tell which repository this change belongs to. Try again.");
     expect(request).toHaveBeenCalledTimes(3);
   });
 

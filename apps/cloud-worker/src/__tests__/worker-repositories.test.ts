@@ -204,11 +204,11 @@ it("requires an explicit repository for each checkout change, even with a folder
   expect(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("file."))).toEqual(["file.write"]);
   expect(gitChanges.every(op => isGitMutation(op, { fetch: true }))).toBe(true);
   expect(await request("file.write", { path: "readme.txt", content: "new" })).toMatchObject({
-    type: "WORKSPACE_RESPONSE", result: { kind: "error", path: "readme.txt", bytes: 0, error: expect.stringMatching(/repository/) },
+    type: "WORKSPACE_RESPONSE", result: { kind: "error", path: "readme.txt", bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." },
   });
   for (const op of [...gitChanges, "workspace.prepareGithub", "settings.write"]) {
     const reply = await request(op, { fetch: true, paths: ["readme.txt"], folder: join(root, "web") });
-    expect(reply, op).toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", message: expect.stringMatching(/repository/) });
+    expect(reply, op).toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", message: "Couldn’t tell which repository this change belongs to. Try again." });
   }
   for (const op of ["file.delete", "file.rename"]) {
     expect(await request(op, { path: "readme.txt", newPath: "new.txt" })).toMatchObject({ type: "WORKSPACE_ERROR" });
