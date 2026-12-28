@@ -29,7 +29,7 @@ class RecordedAnswerTest : AboveFlow() {
     ) = SampleMessage(
         state,
         "tool",
-        permission = buildJsonObject { put("state", state) },
+        permission = buildJsonObject { put("state", state) }.takeUnless { state == "failed" },
         result =
             buildJsonObject {
                 put("reason", "answered")
@@ -46,7 +46,14 @@ class RecordedAnswerTest : AboveFlow() {
             put("updatedAt", at + 1000)
             putJsonObject("rawInput") { put("command", name) }
             put("status", if (state == "allowed") "completed" else "failed")
-            put("rawOutput", if (state == "allowed") "Done" else "Denied")
+            if (state == "failed") {
+                putJsonObject("rawOutput") {
+                    put("output", "User denied this tool call.")
+                    put("exitCode", 1)
+                }
+            } else {
+                put("rawOutput", if (state == "allowed") "Done" else "Denied")
+            }
         }
     }
 
@@ -70,6 +77,7 @@ class RecordedAnswerTest : AboveFlow() {
             SampleMessages.person("Check and merge"),
             command("allowed", "pnpm agent:merge"),
             command("denied", "git push"),
+            command("failed", "pnpm test"),
         )
         open()
         steps()

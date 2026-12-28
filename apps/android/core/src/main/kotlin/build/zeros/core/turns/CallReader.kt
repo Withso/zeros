@@ -117,9 +117,9 @@ internal class CallReader(
             null
         }
 
-    /** Only a no is saved. When a person says yes, the command just runs. */
+    /** Older agents report a refusal directly. Command output can contain the same words. */
     private fun wasDenied(): Boolean =
-        call.status == Status.Failed && (output.ending == "declined" || output.text.trim() in DENIALS)
+        call.status == Status.Failed && (output.ending == "declined" || call.rawOutput.string in DENIALS)
 
     private fun read(): Step {
         val path = call.path() ?: named("Reading ", "Read ")?.takeIf { title != "Read image" }
