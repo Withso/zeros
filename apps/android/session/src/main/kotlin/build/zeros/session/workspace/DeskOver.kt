@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -299,27 +300,45 @@ private fun WorkspaceDesk.Sheets() {
             DetailsActions(
                 onCopyBranch = ::copy,
                 onPullRequest = ::openPullRequest,
-                onSetup = { open(DeskSheet.SetupOutput) },
+                onSetup = ::showSetup,
                 onCopyLink = workspace?.let { links?.workspace(it) }?.let { { copy(it) } },
                 onChange = { change -> workspace != null && around?.details?.make(change, workspace) == true },
             ),
         onClose = close,
     )
 
-    if (around != null) {
-        val setup by around.setup.state.collectAsState()
-        val isOpen = sheet == DeskSheet.SetupOutput
-        if (isOpen) WhileStarted(around) { around.setup.followOutput() }
-        SetupOutputSheet(
-            state = setup.takeIf { isOpen },
-            actions =
-                SetupOutputActions(
-                    onReadAgain = around.setup::readAgain,
-                    onRepair = repair,
-                    onStart = around.sleep::start,
-                ),
-            onClose = close,
-        )
+    val setups =
+        around
+            ?.setups
+            ?.collectAsState()
+            ?.value
+            .orEmpty()
+    val selected = setups.find { it.repository == opened.repository }
+    // A sheet can lose its content without a dismissal gesture. Release the covered session too.
+    val missing =
+        when (sheet) {
+            DeskSheet.Details -> details == null
+            DeskSheet.Messages -> chat == null
+            DeskSheet.SetupOutput -> details?.setups?.none { it.repository == opened.repository } != false
+            null -> false
+        }
+    if (missing) LaunchedEffect(sheet) { if (opened.sheet == sheet) close() }
+    if (around != null && selected != null) {
+        key(selected) {
+            val setup by selected.state.collectAsState()
+            val isOpen = sheet == DeskSheet.SetupOutput
+            if (isOpen) WhileStarted(selected) { selected.followOutput() }
+            SetupOutputSheet(
+                state = setup.takeIf { isOpen },
+                actions =
+                    SetupOutputActions(
+                        onReadAgain = selected::readAgain,
+                        onRepair = repair(selected),
+                        onStart = around.sleep::start,
+                    ),
+                onClose = close,
+            )
+        }
     }
     Messages(sheet == DeskSheet.Messages, close)
 }

@@ -68,7 +68,10 @@ class SetupTest {
         fun start() {
             scope.cancel()
             scope = test.backgroundScope + SupervisorJob()
-            setup = Setup(ACCOUNT, checkNotNull(workspace.value.address), workspace, this, saved, scope, CLOCK)
+            val address = checkNotNull(workspace.value.address)
+            val repairs =
+                SetupRepairs(ACCOUNT, address, workspace.value.repository, saved, scope, CLOCK) { _, _ -> true }
+            setup = Setup(ACCOUNT, address, workspace, this, repairs, scope)
             test.runCurrent()
         }
 
@@ -83,7 +86,8 @@ class SetupTest {
             return screen
         }
 
-        suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) = setup.repair(send)
+        suspend fun repairs(send: suspend (AgentJob) -> Boolean = { jobs.add(it) }) =
+            setup.repair("chat", { Room("chat", "Working rows") }, send)
 
         override suspend fun ask(
             name: String,
@@ -192,6 +196,20 @@ class SetupTest {
         }
 
     @Test
+    fun `an open output follows the next document after a failure`() =
+        runTest {
+            val phone = Phone(this, workspace("failed"))
+            phone.answer = answer("failed", "first")
+            phone.shows { followOutput() }
+            assertEquals(listOf("first"), phone.state.output?.lines)
+
+            phone.answer = answer("passed", "second")
+            phone.hears(workspace("succeeded", startedAt = STARTED + 1))
+            assertEquals(listOf("second"), phone.state.output?.lines)
+            assertFalse(phone.state.needsCard)
+        }
+
+    @Test
     fun `nothing is read once the output is closed`() =
         runTest {
             val phone = Phone(this, workspace("running"))
@@ -286,7 +304,7 @@ class SetupTest {
         }
 
     @Test
-    fun `an agent gets the job with the last lines, and the card doesn't come back`() =
+    fun `an agent gets the job with the last lines, and the card stays after reopening`() =
         runTest {
             val phone = Phone(this, workspace("failed", exitCode = 1))
             phone.answer = answer("failed", "ERR no lockfile\\r\\n")
@@ -296,14 +314,43 @@ class SetupTest {
             assertTrue("```\npnpm install\n```" in text)
             assertTrue("Last 1 line of the setup log:\n```\nERR no lockfile\n```" in text)
             assertEquals(SetupState.Repair.Given, phone.state.repair)
-            assertFalse(phone.state.needsCard)
+            assertTrue(phone.state.needsCard)
             runCurrent()
 
             phone.start()
+            assertTrue(phone.state.needsCard)
+            assertEquals(SetupState.Repair.Given, phone.state.repair)
+            phone.repairs()
+            assertEquals(1, phone.jobs.size)
+            phone.hears(workspace("succeeded", startedAt = STARTED + 1))
             assertFalse(phone.state.needsCard)
             // A workspace that was made anew has a setup of its own.
-            phone.hears(workspace("failed", startedAt = STARTED + 1))
+            phone.hears(workspace("failed", startedAt = STARTED + 2))
             assertTrue(phone.state.needsCard)
+        }
+
+    @Test
+    fun `a saved assignment belongs only to that repository even with identical start times`() =
+        runTest {
+            val first = workspace("failed")
+            val phone = Phone(this, first)
+            phone.repairs()
+            runCurrent()
+
+            val address = checkNotNull(first.address)
+
+            fun read() =
+                SetupRepairs(ACCOUNT, address, first.repository, phone.saved, backgroundScope, CLOCK) { _, _ -> true }
+            val assignments = read()
+            assertEquals(STARTED.toString(), assignments.last(first.repository))
+            assertNull(assignments.last("example/tools"))
+            assignments.remember("example/tools", STARTED.toString())
+            runCurrent()
+
+            val reopened = read()
+            assertEquals(STARTED.toString(), reopened.last(null))
+            assertEquals(STARTED.toString(), reopened.last("example/tools"))
+            assertNull(reopened.last("example/web"))
         }
 
     @Test
@@ -321,6 +368,22 @@ class SetupTest {
 
             phone.repairs()
             assertEquals(1, phone.jobs.size)
+            assertTrue(phone.state.needsCard)
+        }
+
+    @Test
+    fun `an assignment waiting for output does not use the next setup`() =
+        runTest {
+            val phone = Phone(this, workspace("failed"))
+            phone.isSilent = true
+            val pending = backgroundScope.launch { phone.repairs() }
+            runCurrent()
+            assertEquals(SetupState.Repair.Sending, phone.state.repair)
+
+            phone.hears(workspace("succeeded", startedAt = STARTED + 1))
+            advanceTimeBy(6.seconds)
+            pending.join()
+            assertTrue(phone.jobs.isEmpty())
             assertFalse(phone.state.needsCard)
         }
 

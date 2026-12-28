@@ -11,6 +11,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -21,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -49,6 +51,8 @@ import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
+import build.zeros.core.rooms.Setup
+import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
 import build.zeros.core.transcripts.TranscriptUse
@@ -161,15 +165,33 @@ public class WorkspaceDesk internal constructor(
     /** The cards above the message field that are about the workspace. Where one has less room than it needs, it waits. */
     @Composable
     public fun Cards(modifier: Modifier = Modifier) {
-        val setup = around?.setup ?: return
+        val all = around ?: return
+        // This weighted slot gets the room left after the title and field have been measured.
+        val place =
+            modifier.layout { cards, room ->
+                val card = cards.measure(room.copy(maxHeight = room.maxHeight / 3))
+                layout(card.width, card.height) { card.place(0, 0) }
+            }
+        val setups by all.setups.collectAsState()
+        val setup = setups.singleOrNull()
+        if (setup == null) {
+            val cards = setups.map { key(it) { it.state.collectAsState().value } }.filter { it.needsCard }
+            RepositorySetups(
+                cards,
+                ::showSetup,
+                { name -> setups.find { it.repository == name }?.let(::repair) },
+                place,
+            )
+            return
+        }
         val state by setup.state.collectAsState()
         SetupCard(
             state = state,
-            onShow = { open(DeskSheet.SetupOutput) },
-            onRepair = repair,
+            onShow = { showSetup(setup.repository) },
+            onRepair = repair(setup),
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
-            place = modifier,
+            place = place,
         )
     }
 
@@ -247,6 +269,11 @@ public class WorkspaceDesk internal constructor(
         opened.menu = menu
     }
 
+    internal fun showSetup(repository: String?) {
+        opened.repository = repository
+        open(DeskSheet.SetupOutput)
+    }
+
     internal fun open(sheet: DeskSheet) {
         phone.focus.clearFocus()
         opened.sheet = sheet
@@ -286,21 +313,24 @@ public class WorkspaceDesk internal constructor(
     // What the person asks for.
 
     /** Null where nothing can be sent. */
-    internal val repair: (() -> Unit)?
-        get() {
-            val send = requests.send ?: return null
-            val around = around ?: return null
-            return {
-                // The computer is asked for the output first, and the person can be somewhere else by then.
-                val asked = sessions.current
-                around.carryOut {
-                    around.setup.repair { job -> send(agentSession(asked?.let { sessions.room(it.id) }), job) }
-                    if (!around.setup.state.value.needsCard && opened.sheet == DeskSheet.SetupOutput) {
-                        opened.sheet = null
-                    }
+    internal fun repair(setup: Setup): (() -> Unit)? {
+        val send = requests.send ?: return null
+        val around = around ?: return null
+        val id = sessions.current?.id ?: return null
+        return {
+            // Only the session on screen when the person tapped. Never open a replacement for a repair.
+            around.carryOut {
+                setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
+                    send(id, job)
+                }
+                if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&
+                    opened.repository == setup.repository
+                ) {
+                    opened.sheet = null
                 }
             }
         }
+    }
 
     /** Null where nothing can be sent. */
     internal val createPullRequest: (() -> Unit)?
@@ -411,6 +441,7 @@ internal enum class DeskSheet { Details, SetupOutput, Messages }
 internal class OpenedOnDesk(
     pages: List<DeskPage> = emptyList(),
     sheet: DeskSheet? = null,
+    repository: String? = null,
     renaming: String? = null,
 ) {
     var menu: DeskMenu? by mutableStateOf(null)
@@ -421,15 +452,21 @@ internal class OpenedOnDesk(
     /** The last one is on top. */
     var pages: List<DeskPage> by mutableStateOf(pages)
     var sheet: DeskSheet? by mutableStateOf(sheet)
+    var repository: String? by mutableStateOf(repository)
 
     companion object {
         val Saver: Saver<OpenedOnDesk, Any> =
             listSaver(
-                save = { opened -> listOf(opened.sheet?.name, opened.renaming) + opened.pages.map { it.name } },
+                save = { opened ->
+                    val sheet = opened.sheet?.name
+                    val name = opened.repository?.takeIf { opened.sheet == DeskSheet.SetupOutput }
+                    listOf(if (name == null) sheet else "$sheet:$name", opened.renaming) + opened.pages.map { it.name }
+                },
                 restore = { names ->
                     OpenedOnDesk(
                         pages = names.drop(2).filterNotNull().map(DeskPage::valueOf),
-                        sheet = names[0]?.let(DeskSheet::valueOf),
+                        sheet = names[0]?.substringBefore(':')?.let(DeskSheet::valueOf),
+                        repository = names[0]?.substringAfter(':', "")?.ifEmpty { null },
                         renaming = names[1],
                     )
                 },
@@ -490,7 +527,8 @@ public fun rememberWorkspaceDesk(
             )
         }
     if (around != null) {
-        WhileStarted(around) { around.setup.stayCurrent() }
+        val setups by around.setups.collectAsState()
+        WhileStarted(setups) { for (setup in setups) launch { setup.stayCurrent() } }
         WhileStarted(around, desk) {
             around.transcript.read
                 .filterNotNull()

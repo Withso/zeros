@@ -28,9 +28,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Clock
+import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -58,52 +60,105 @@ public data class SetupState(
 
         /** It didn't reach the session. */
         Failed,
+        ChatGone,
+        ChatClosed,
 
-        /** An agent has it, so there is nothing left to say about this run. */
+        /** The agent already has the job for this run. */
         Given,
     }
 
     /** It has something to say above the message field: that it runs, or that it didn't get to its end. */
     public val needsCard: Boolean
-        get() =
-            when (run?.state) {
-                null, SetupRun.State.Succeeded -> {
-                    false
-                }
-
-                SetupRun.State.Running -> {
-                    rights?.isArchived != true
-                }
-
-                SetupRun.State.Failed, SetupRun.State.Interrupted -> {
-                    rights?.isArchived != true &&
-                        repair != Repair.Given
-                }
-            }
+        get() = run != null && run.state != SetupRun.State.Succeeded && rights?.isArchived != true
 }
 
-/**
- * The setup of one workspace. Its document tells the state, and the computer the command and the output. Everything here
- * runs on the one thread of [scope].
- */
-public class Setup(
+@Serializable
+internal data class PendingRepair(
+    val run: String,
+    val chat: String,
+    val message: String,
+)
+
+internal class SetupRepairs(
+    private val account: AccountKey,
+    address: WorkspaceAddress,
+    private val primary: String,
+    private val saved: SavedReads,
+    scope: CoroutineScope,
+    clock: Clock,
+    val delivered: suspend (String, String) -> Boolean,
+) {
+    private val owner = SavedReadOwner.Workspace(address)
+    private val saves = OrderedSaves(account, saved, scope, clock)
+    private val others by lazy {
+        scope.async {
+            val value = saved.read(account, owner, OTHERS)?.value ?: return@async mutableMapOf<String, String>()
+            try {
+                WireJson.decodeFromString<MutableMap<String, String>>(value)
+            } catch (_: IllegalArgumentException) {
+                mutableMapOf()
+            }
+        }
+    }
+
+    private fun key(repository: String?) = (repository ?: primary).lowercase()
+
+    suspend fun pending(repository: String?): PendingRepair? {
+        val value = saved.read(account, owner, "setup.pending.${key(repository)}")?.value ?: return null
+        return try {
+            WireJson.decodeFromString<PendingRepair>(value)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    fun pending(
+        repository: String?,
+        value: PendingRepair?,
+    ) = saves.save(owner, "setup.pending.${key(repository)}", value?.let { WireJson.encodeToString(it) })
+
+    suspend fun last(repository: String?): String? =
+        if (repository == null || repository.equals(primary, ignoreCase = true)) {
+            saved.read(account, owner, GIVEN)?.value
+        } else {
+            others.await()[repository.lowercase()]
+        }
+
+    suspend fun remember(
+        repository: String?,
+        name: String,
+    ) {
+        if (repository == null || repository.equals(primary, ignoreCase = true)) {
+            saves.save(owner, GIVEN, name)
+        } else {
+            val entries = others.await()
+            entries[repository.lowercase()] = name
+            saves.save(owner, OTHERS, WireJson.encodeToString(entries))
+        }
+    }
+
+    companion object {
+        // Older clients store a single timestamp for the first repository.
+        const val GIVEN = "setup.given"
+        const val OTHERS = "setup.given.repositories"
+    }
+}
+
+public class Setup internal constructor(
     private val account: AccountKey,
     private val address: WorkspaceAddress,
-    /** The document of the workspace, again whenever it changes. */
     workspace: Flow<Workspace>,
     private val computer: WorkspaceComputer,
-    saved: SavedReads,
+    private val repairs: SetupRepairs,
     private val scope: CoroutineScope,
-    clock: Clock = Clock.systemUTC(),
+    public val repository: String? = null,
 ) {
     private val mutableState = MutableStateFlow(SetupState())
     public val state: StateFlow<SetupState> = mutableState.asStateFlow()
 
-    private val owner = SavedReadOwner.Workspace(address)
-    private val saves = OrderedSaves(account, saved, scope, clock)
-
     /** The run that an agent was given to repair. */
     private var given: String? = null
+    private var watching: Job? = null
 
     /** How the run ended, from the computer, which knows it a moment before the document. */
     private var ended: SetupRun.State? = null
@@ -114,15 +169,15 @@ public class Setup(
 
     init {
         scope.launch {
-            // First of all, so a card that is done with never shows up for a moment.
-            given = saved.read(account, owner, GIVEN)?.value
+            given = repairs.last(repository)
+            repairs.pending(repository)?.let(::follow)
             workspace.collect(::heard)
         }
     }
 
     private fun heard(workspace: Workspace) {
         val rights = SessionRights.of(workspace, account.accountId)
-        val run = SetupRun.of(workspace)
+        val run = SetupRun.of(workspace, repository)
         if (run?.name != state.value.run?.name) {
             ended = null
             isNamed = false
@@ -145,23 +200,26 @@ public class Setup(
     /** Finds out what runs, until it is cancelled. The app calls it while the session is on screen. */
     public suspend fun stayCurrent(): Unit =
         here {
-            state.map { it.isReadable && it.needsCard }.distinctUntilChanged().collectLatest { isWanted ->
-                var wait = FIRST_WAIT
-                while (isWanted && !isNamed) {
-                    if (read(withOutput = false)?.reason != CloudFailure.Reason.Unreachable) break
-                    delay(wait)
-                    wait = minOf(wait * 2, LONGEST_WAIT)
+            state
+                .map { next -> next.run?.name?.takeIf { next.isReadable && next.needsCard } }
+                .distinctUntilChanged()
+                .collectLatest { wanted ->
+                    var wait = FIRST_WAIT
+                    while (wanted != null && !isNamed) {
+                        if (read(withOutput = false)?.reason != CloudFailure.Reason.Unreachable) break
+                        delay(wait)
+                        wait = minOf(wait * 2, LONGEST_WAIT)
+                    }
                 }
-            }
         }
 
     /** Reads what it prints until it ended, and then no more. The app calls it while the output is open. */
     public suspend fun followOutput(): Unit =
         here {
-            val readable = state.map { it.isReadable }.distinctUntilChanged()
-            combine(readable, asked, ::Pair).collectLatest { (isReadable, _) ->
+            val readable = state.map { next -> next.run?.name?.takeIf { next.isReadable } }.distinctUntilChanged()
+            combine(readable, asked, ::Pair).collectLatest { (wanted, _) ->
                 var wait = FIRST_WAIT
-                while (isReadable) {
+                while (wanted != null) {
                     val failure = read(withOutput = true)
                     when {
                         failure == null && state.value.run?.state != SetupRun.State.Running -> {
@@ -189,39 +247,71 @@ public class Setup(
     /** The person doesn't want to wait for the next try. */
     public fun readAgain(): Unit = asked.update { it + 1 }
 
-    /**
-     * Gives an agent the job to repair it, with the last lines it printed. [send] puts that into a session, and says
-     * false when it can't. Once an agent has it, this run needs no card any more, on a later start of the app
-     * neither.
-     */
-    public suspend fun repair(send: suspend (AgentJob) -> Boolean) {
+    private fun follow(job: PendingRepair) {
+        watching?.cancel()
+        given = job.run
+        watching =
+            scope.launch {
+                if (repairs.delivered(job.chat, job.message)) {
+                    repairs.remember(repository, job.run)
+                } else {
+                    given = null
+                    mark(job.run, SetupState.Repair.None)
+                }
+                repairs.pending(repository, null)
+            }
+    }
+
+    public suspend fun repair(
+        chat: String,
+        room: () -> Room?,
+        send: suspend (AgentJob) -> Boolean,
+    ) {
         scope
             .async {
                 val run = state.value.run ?: return@async
-                if (state.value.repair == SetupState.Repair.Sending) return@async
-                mark(run, SetupState.Repair.Sending)
+                if (!state.value.canRepair) return@async
+                mark(run.name, SetupState.Repair.Sending)
                 var end = SetupState.Repair.None
                 try {
                     // The agent can read the output itself, so the job doesn't wait long for it.
                     if (state.value.isReadable) withTimeoutOrNull(PATIENCE) { read(withOutput = true) }
-                    val isGiven = with(state.value) { send(setupJob(run.state, command, output)) }
-                    if (isGiven) {
-                        given = run.name
-                        saves.save(owner, GIVEN, run.name)
+                    val current = state.value
+                    if (current.run?.name != run.name || !current.hasFailure) return@async
+                    val pending = PendingRepair(run.name, chat, UUID.randomUUID().toString())
+                    val job = setupJob(run.state, current.command, current.output, repository)
+                    if (room()?.isClosed == false && send(job.copy(messageId = pending.message))) {
+                        repairs.pending(repository, pending)
+                        follow(pending)
+                        end = SetupState.Repair.Given
+                    } else {
+                        end =
+                            when (room()?.isClosed) {
+                                null -> SetupState.Repair.ChatGone
+                                true -> SetupState.Repair.ChatClosed
+                                false -> SetupState.Repair.Failed
+                            }
                     }
-                    end = if (isGiven) SetupState.Repair.Given else SetupState.Repair.Failed
                 } catch (_: CloudFailure) {
                     end = SetupState.Repair.Failed
                 } finally {
-                    mark(run, end)
+                    mark(run.name, end)
                 }
             }.await()
     }
 
+    private val SetupState.hasFailure: Boolean
+        get() =
+            rights?.mayWrite == true &&
+                (run?.state == SetupRun.State.Failed || run?.state == SetupRun.State.Interrupted)
+
+    private val SetupState.canRepair: Boolean
+        get() = hasFailure && repair != SetupState.Repair.Sending && repair != SetupState.Repair.Given
+
     private fun mark(
-        run: SetupRun,
+        name: String,
         repair: SetupState.Repair,
-    ): Unit = mutableState.update { if (it.run?.name == run.name) it.copy(repair = repair) else it }
+    ): Unit = mutableState.update { if (it.run?.name == name) it.copy(repair = repair) else it }
 
     /** Asks the computer. Null once it answered. */
     private suspend fun read(withOutput: Boolean): CloudFailure? {
@@ -248,7 +338,7 @@ public class Setup(
             } catch (failure: CloudFailure) {
                 failure
             }
-        if (withOutput) mutableState.update { it.copy(failure = failure) }
+        if (withOutput) mutableState.update { if (it.run?.name == run) it.copy(failure = failure) else it }
         return failure
     }
 
@@ -273,8 +363,6 @@ public class Setup(
     private val SetupRun.name: String get() = startedAt?.toEpochMilli().toString()
 
     internal companion object {
-        const val GIVEN = "setup.given"
-
         /** As on the Mac. */
         private val PACE: Duration = 900.milliseconds
         private val FIRST_WAIT: Duration = 5.seconds

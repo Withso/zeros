@@ -501,7 +501,8 @@ internal class SampleCloud(
         what: String = "lifecycle",
     ) {
         workspace.state = state
-        workspace.updatedAt = Instant.now()
+        val now = Instant.now()
+        if (what != "document") workspace.updatedAt = now
         val number = events.size + 1
         val data =
             buildJsonObject {
@@ -514,7 +515,7 @@ internal class SampleCloud(
                     put("workspaceId", workspace.id)
                     put("change", what)
                 }
-                put("createdAt", "${workspace.updatedAt}")
+                put("createdAt", "$now")
             }
         val event = listOf("event: organization.data_changed", "data: $data", "id: $number", "")
         events += event

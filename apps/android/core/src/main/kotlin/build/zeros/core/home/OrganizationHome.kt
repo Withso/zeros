@@ -141,6 +141,7 @@ public class OrganizationHome internal constructor(
             { lists.changed(it.id) },
             scope,
             clock,
+            delivered = { workspace, chat, message -> senders.open(workspace, chat).delivered(message) },
         )
 
     public val rooms: Rooms =

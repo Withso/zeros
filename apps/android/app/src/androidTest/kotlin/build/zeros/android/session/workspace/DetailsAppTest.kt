@@ -14,6 +14,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -30,6 +32,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
@@ -47,6 +50,11 @@ import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.core.WorkspaceState
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Tile
+import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.Words
+import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.MainScope
@@ -396,13 +404,61 @@ class DetailsAppTest {
     // The setup.
 
     @Test
+    fun eachRepositoryHasItsOwnSetupOutputAndRepair() {
+        val other = "withso/tools"
+        running.repositories = mapOf(running.repository to "first", other to "second")
+        setup.begin(running)
+        setup.begin(running, "make", other)
+        setup.print(running, "tools output", repository = other)
+        open()
+        waitForLine("zeros · pnpm install")
+        waitForLine("tools · make")
+        line("tools · make").assertIsDisplayed()
+        save("session-135-several")
+        line("tools · make").performClick()
+        waitFor("tools output")
+        setup.end(running, SampleSetup.State.Failed, exitCode = 1, repository = other)
+        waitFor("Let the agent fix it")
+        tap("Let the agent fix it")
+        waitForSession()
+        app.waitUntil { prompts.isNotEmpty() }
+        val job = prompts.single().text
+        assertTrue(other in job && "tools output" in job && "pnpm install" !in job)
+        setup.end(running, SampleSetup.State.Succeeded, exitCode = 0)
+        waitWithout("Setting up")
+        text("The setup failed").assertIsDisplayed()
+        save("session-136-tools")
+        text("Try again").assertIsNotEnabled()
+        openDetails()
+        tap("Setup failed")
+        waitFor("tools output")
+        reopen()
+        waitFor("tools · make, exit 1")
+        text("Try again").assertIsNotEnabled()
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun theSameRepositoryNameFromTwoOwnersShowsWhoOwnsEach() {
+        val other = "example/zeros"
+        running.repositories = mapOf(running.repository to "first", other to "second")
+        setup.begin(running)
+        setup.begin(running, repository = other)
+        setup.print(running, "second checkout", repository = other)
+        open()
+        waitForLine("$other · pnpm install")
+        line("$other · ").assertIsDisplayed().performClick()
+        waitFor("second checkout")
+    }
+
+    @Test
     fun theSetupIsFollowedUntilItIsDone() {
         open()
         text("Setting up").assertDoesNotExist()
         setup.begin(running)
         waitFor("Setting up")
         waitForLine("pnpm install")
-        save("setup-runs")
+        save("session-135-running")
         tap("Setting up")
         waitFor("Nothing printed yet")
         setup.print(running, "Packages: +1284")
@@ -425,6 +481,12 @@ class DetailsAppTest {
         compose.onAllNodes(hasText("Show")).onFirst().performClick()
     }
 
+    private fun reopen() {
+        compose.activityRule.scenario.recreate()
+        app.close()
+        open()
+    }
+
     private fun failSetup() {
         setup.begin(running)
         // In red, as the computer has it.
@@ -439,7 +501,7 @@ class DetailsAppTest {
         open()
         waitFor("The setup failed")
         waitFor(OUR_CARD)
-        save("setup-failed")
+        save("session-136-failed")
 
         setup.readRefusal = SampleRefusal(500, "INTERNAL_ERROR")
         showSetup()
@@ -484,23 +546,278 @@ class DetailsAppTest {
     }
 
     @Test
-    fun theAgentGetsTheFailedSetupAndTheCardNeverComesBack() {
+    fun deletedWhileQueued() {
+        app.cloud.status(chat, LiveState.Working)
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        waitFor(JOB)
+        app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = {
+            throw SampleRefusal(409, "conversation_deleted")
+        }
+        compose.runOnIdle {
+            app.cloud.chats.delete(chat)
+            app.cloud.status(chat, LiveState.Idle)
+        }
+        compose.mainClock.advanceTimeBy(20_000)
+        text("zeros · Working rows").assertDoesNotExist()
+        assertTrue(prompts.isEmpty())
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
+    fun remoteClose() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        compose.runOnIdle { chat.isArchived = true }
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertTrue(chat.isArchived)
+        assertTrue(prompts.isEmpty())
+        text("This chat was deleted").assertDoesNotExist()
+        text("Chat closed").assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
+    fun reviewDeletedChatGetsNoRepair() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        // Let the chat list finish resting so deletion is known while the log is still pending.
+        compose.mainClock.advanceTimeBy(20_000)
+        val operate = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        app.cloud.answers["WORKSPACE_REQUEST"] = { if (it.text("op") != "workspace.setupInfo") operate(it) }
+        tap("Try again")
+        val other = running.chats[2]
+        compose.runOnIdle {
+            app.cloud.chats.delete(chat)
+            app.cloud.status(other, LiveState.Working)
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.runOnIdle { app.cloud.status(other, LiveState.Idle) }
+        compose.mainClock.advanceTimeBy(2_000)
+        text("zeros · Working rows").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertEquals(0, prompts.size)
+        text("This chat was deleted").assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
+    fun reviewRepairChecksForDeletionBeforeTheNextScheduledRefresh() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        app.cloud.chats.delete(chat)
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertEquals(0, prompts.size)
+        text("This chat was deleted").assertIsDisplayed()
+        text("Try again").assertIsEnabled()
+    }
+
+    @Test
+    fun reviewUndoKeepsOneRepairAfterReopening() {
+        app.cloud.status(chat, LiveState.Working)
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        waitFor(JOB)
+        reopen()
+        waitFor(JOB)
+        compose.mainClock.advanceTimeBy(600)
+        button("More for this message").performClick()
+        waitFor("Delete")
+        compose.mainClock.advanceTimeBy(600)
+        tap("Delete")
+        waitFor("Undo")
+        text("Try again").assertIsNotEnabled()
+        tap("Undo")
+        waitFor(JOB)
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("Try again").assertIsNotEnabled()
+        assertEquals(0, prompts.size)
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(chat, prompts.single().chat)
+        text("Try again").assertIsNotEnabled()
+    }
+
+    @Test
+    fun reviewDeletedRepairCanBeRequestedAgain() {
+        app.cloud.status(chat, LiveState.Working)
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        waitFor(JOB)
+        compose.mainClock.advanceTimeBy(600)
+        button("More for this message").performClick()
+        waitFor("Delete")
+        compose.mainClock.advanceTimeBy(600)
+        tap("Delete")
+        waitWithout(JOB)
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        reopen()
+        waitFor(OUR_CARD)
+        assertEquals(0, prompts.size)
+        text("Try again").assertIsEnabled()
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertEquals(chat, prompts.single().chat)
+    }
+
+    @Test
+    fun reviewRecoveryReleasesTheChat() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Show")
+        waitFor(ERROR)
+        compose.runOnIdle {
+            running.setups.clear()
+            app.cloud.change(running, WorkspaceState.Starting)
+        }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("zeros · Working rows").assertIsDisplayed()
+        text(ERROR).assertDoesNotExist()
+    }
+
+    private fun failures(names: List<String>) {
+        running.repositories = (listOf(running.repository) + names).associateWith { it.substringAfter('/') }
+        for (name in running.repositories.keys) {
+            setup.begin(running, repository = name)
+            setup.print(running, "Log for $name", repository = name)
+            setup.end(running, SampleSetup.State.Failed, exitCode = 1, repository = name)
+        }
+        open()
+        waitForLine("zeros · pnpm install")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+    }
+
+    @Test
+    fun reviewFiveSetupsAtLargeType() {
+        app.fontScale = 2f
+        val names = (1..4).map { "withso/" + "payments-".repeat(9) + it }
+        failures(names)
+        save("session-136-five")
+        line("All 51 tests pass").assertIsDisplayed()
+        val start = text("zeros · Working rows").fetchSemanticsNode().boundsInRoot.bottom
+        val field =
+            compose
+                .onNode(hasSetTextAction())
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        val top =
+            compose
+                .onAllNodes(hasText("The setup failed"))
+                .onFirst()
+                .fetchSemanticsNode()
+                .boundsInRoot.top
+        assertTrue(field - top <= (field - start) / 3)
+        button("Show, ${names.last()}").performScrollTo().performClick()
+        waitFor("Log for ${names.last()}")
+    }
+
+    @Test
+    fun reviewDistinctRepositoryNames() {
+        val names = listOf("withso/payments-infrastructure-europe", "withso/payments-infrastructure-asia")
+        failures(names)
+        save("session-136-similar")
+        for (name in names) {
+            text(name.substringAfter('/')).assertIsDisplayed()
+            button("Show, $name").assertIsDisplayed()
+            button("Try again, $name").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun reviewRepairWaitsForTheEarlierUpload() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        val write = app.cloud.operations.getValue("attachment.write")
+        app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
+        val copy = compose.activity.noBackupFilesDir.resolve("accounts/sample/one/notes.md")
+        checkNotNull(copy.parentFile).mkdirs()
+        copy.writeText("What we said")
+        val file = TileContent.File(copy.name, "text/markdown", copy.length(), copy.path)
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(running.id, chat.id).address
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words("Read this"), listOf(Tile("one", file))) } }
+        waitForButton("Send")
+        button("Send").performClick()
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(0, prompts.size)
+        app.cloud.operations["attachment.write"] = write
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue(prompts.single().text.contains("Read this"))
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.size >= 2 }
+        assertEquals(2, prompts.size)
+        assertTrue(ERROR in prompts.last().text)
+    }
+
+    @Test
+    fun closingTheOutputKeepsTheFailure() {
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Show")
+        waitFor(ERROR)
+        text("Hide setup").assertDoesNotExist()
+        button("Close").performClick()
+        waitForSession()
+        text("The setup failed").assertIsDisplayed()
+        reopen()
+        waitFor(OUR_CARD)
+        text("The setup failed").assertIsDisplayed()
+        openDetails()
+        tap("Setup failed")
+        waitFor(ERROR)
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun theFailureStaysAfterAssignmentReopeningAndWake() {
         failSetup()
         open()
         waitFor("The setup failed")
         tap("Try again")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals(chat, prompts.single().chat)
-        assertTrue(prompts.single().text, ERROR in prompts.single().text)
+        assertTrue(ERROR in prompts.single().text)
         waitFor(JOB)
-        waitWithout("The setup failed")
-        save("setup-given")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("The setup failed").assertIsDisplayed()
+        save("session-136-given")
 
         compose.pressBack()
         enter()
         waitFor(JOB)
         compose.mainClock.advanceTimeBy(A_NOTICE)
-        text("The setup failed").assertDoesNotExist()
+        text("The setup failed").assertIsDisplayed()
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("The setup failed").assertIsDisplayed()
+        reopen()
+        waitFor(OUR_CARD)
+        text("Try again").assertIsNotEnabled()
+        assertEquals(1, prompts.size)
+
+        // The worker preserves the terminal result across wake, even after an agent edited files.
+        compose.runOnIdle { app.cloud.change(running, WorkspaceState.Stopped) }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        compose.runOnIdle { app.cloud.change(running, WorkspaceState.Running) }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        text("The setup failed").assertIsDisplayed()
+        text("Try again").assertIsNotEnabled()
         assertEquals(1, prompts.size)
     }
 
@@ -515,12 +832,12 @@ class DetailsAppTest {
         tap("Let the agent fix it")
         waitWithout(ERROR)
         waitFor(JOB)
-        text(OUR_CARD).assertDoesNotExist()
+        text(OUR_CARD).assertIsDisplayed()
         save("setup-waits")
         assertEquals(0, prompts.size)
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.waitUntil { prompts.size == 1 }
-        waitWithout("The setup failed")
+        text("The setup failed").assertIsDisplayed()
     }
 
     @Test

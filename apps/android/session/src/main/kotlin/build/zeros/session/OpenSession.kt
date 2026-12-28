@@ -47,6 +47,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -235,7 +236,22 @@ internal class OpenSession(
      * What a button of the workspace asks the agent to do. Its words aren't the person's, so they never come into the
      * field: false when it couldn't be taken.
      */
-    suspend fun give(job: AgentJob): Boolean = hand(job.message, options()) is SendResult.Saved
+    suspend fun give(job: AgentJob): Boolean {
+        val id = job.messageId ?: return hand(job.message, options()) is SendResult.Saved
+        // A tap on Send can still be waiting for files, or saving that message to this queue.
+        val earlier = delivering
+        if (composers.awaitUploads(chat) && earlier === delivering) return false
+        delivering?.join()
+        val options = options()
+        // A chat deletion on another device can precede the next scheduled list refresh.
+        val room = rooms.state.value.room(chat.chatId) ?: return false
+        if (!room.isNew && !rooms.refresh()) return false
+        val sessions = rooms.state.value
+        if (!isCurrent || sessions.isGone || sessions.room(chat.chatId)?.isClosed != false) return false
+        return desk.sender.send(job.message, options, id = id) is SendResult.Saved
+    }
+
+    private var delivering: Job? = null
 
     /** Puts [message] back into the field unless [work] says that it is in good hands. */
     private fun deliver(
@@ -244,9 +260,10 @@ internal class OpenSession(
         onRefused: (Draft) -> Boolean = { false },
         work: suspend () -> Boolean,
     ) {
-        lasting.launch {
-            if (!unlessLeft(false, work) && !onRefused(message)) giveBack(message)
-        }
+        delivering =
+            lasting.launch {
+                if (!unlessLeft(false, work) && !onRefused(message)) giveBack(message)
+            }
     }
 
     /** [otherwise] when the person went to another organization before there was an answer. */

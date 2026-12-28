@@ -14,6 +14,8 @@ public data class SetupRun(
     val exitCode: Int? = null,
     /** Null where the exit code says it, or where a newer server gave another reason. */
     val reason: Reason? = null,
+    val repository: String? = null,
+    val repositoryName: String? = null,
 ) {
     public enum class State {
         Running,
@@ -45,8 +47,13 @@ public data class SetupRun(
 
     internal companion object {
         /** Null without a setup, and for a state that this version doesn't know. */
-        fun of(workspace: Workspace): SetupRun? {
-            val setup = workspace.setup
+        fun of(
+            workspace: Workspace,
+            repository: String?,
+        ): SetupRun? {
+            val setup =
+                workspace.repositories?.find { it.repository == (repository ?: workspace.repository) }?.setup
+                    ?: workspace.setup.takeIf { repository == null || repository == workspace.repository }
             val state =
                 when (setup?.state) {
                     "running" -> if (workspace.canRunSetup) State.Running else State.Interrupted
@@ -56,6 +63,8 @@ public data class SetupRun(
                     else -> return null
                 }
             return SetupRun(
+                repository = repository,
+                repositoryName = repository?.let { workspace.setupName(it) },
                 state = state,
                 startedAt = setup.startedAt?.let(Instant::ofEpochMilli),
                 finishedAt = setup.finishedAt?.let(Instant::ofEpochMilli),
@@ -68,6 +77,15 @@ public data class SetupRun(
                         else -> null
                     },
             )
+        }
+
+        private fun Workspace.setupName(name: String): String {
+            val short = name.substringAfterLast('/')
+            val shared =
+                repositories.orEmpty().any {
+                    it.repository != name && it.repository.substringAfterLast('/').equals(short, ignoreCase = true)
+                }
+            return if (shared) name else short
         }
 
         /**
@@ -89,3 +107,6 @@ public data class SetupRun(
                 }
     }
 }
+
+internal val Workspace.setupRepositories: List<String?>
+    get() = repositories?.takeIf { it.size > 1 }?.map { it.repository } ?: listOf(null)

@@ -103,6 +103,7 @@ internal class SampleWorkspace(
 
     /** What is different about it, by the name of the field. */
     val fields = mutableMapOf<String, JsonElement>()
+    val setups = mutableMapOf<String, JsonObject>()
 
     val isArchived: Boolean get() = "archivedAt" in fields
 
@@ -110,11 +111,18 @@ internal class SampleWorkspace(
 
     private fun basics() =
         buildJsonObject {
+            setups[repository]?.let { put("setup", it) }
             putJsonArray("repositories") {
+                val folders = mutableSetOf<String>()
                 for ((name, commit) in repositories) {
+                    val short = name.substringAfter('/')
+                    val folder = if (folders.add(short.lowercase())) short else "$short-${name.substringBefore('/')}"
                     addJsonObject {
                         put("repository", name)
-                        put("checkoutPath", "/work/${name.substringAfter('/')}")
+                        put("checkoutPath", "/work/$folder")
+                        put("branch", branch)
+                        put("baseBranch", "main")
+                        setups[name]?.let { put("setup", it) }
                         putJsonObject("github") {
                             put(412)
                             put("headSha", commit)

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.time.Clock
@@ -196,6 +197,17 @@ public class ChatSender internal constructor(
 
     // What the person does
 
+    /** Did this saved job reach the server? A deletion is provisional until Undo goes away. */
+    internal suspend fun delivered(id: String): Boolean =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            state.first {
+                val message = queue[id]
+                val refused = message?.state == State.NotSent && message.problem == SendProblem.SessionDeleted
+                it.isReady && it.deleted != id && (message == null || message.state == State.Delivered || refused)
+            }
+            queue[id]?.state == State.Delivered || id in inChat
+        }
+
     /** Saves a message, and returns as soon as that is done. It goes when it is its turn. */
     public suspend fun send(
         content: MessageContent,
@@ -290,7 +302,7 @@ public class ChatSender internal constructor(
             stopPreparing(own)
             deleted?.let { onGone(it.message) }
             deleted = last
-            publish()
+            look()
             true
         } ?: false
 
@@ -535,8 +547,12 @@ public class ChatSender internal constructor(
             val before = queue.messages
             if (isNew) queue = next
             if (isLast) (before - queue.messages.toSet()).filterNot(::isStillHere).forEach(onGone)
-            // Only news makes it look again at what is next.
-            if (isNew) look() else publish()
+            // Delete publishes once its Undo entry is installed.
+            if (!isNew) {
+                publish()
+            } else if (isLast) {
+                look()
+            }
             isSaved
         }
 

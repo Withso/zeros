@@ -51,7 +51,7 @@ public class DetailsActions(
     /** The page of the pull request of this repository. */
     public val onPullRequest: (DetailsRepository) -> Unit,
     /** The output of the setup. */
-    public val onSetup: () -> Unit,
+    public val onSetup: (String?) -> Unit,
     /** Null for a workspace that has no link. */
     public val onCopyLink: (() -> Unit)?,
     /** True once the server did it, as `DetailsChanges.make` answers. */
@@ -89,10 +89,10 @@ public fun DetailsSheet(
             }
             StateRow(shown, progress) { change(DetailsChange.Start) }
             MakerRow(shown, maker, clock)
-            shown.setup?.let { run ->
+            for (run in shown.setups) {
                 val open = {
                     onClose()
-                    actions.onSetup()
+                    actions.onSetup(run.repository)
                 }
                 SetupRow(run, clock, open.takeIf { shown.rights.mayWrite })
             }
@@ -236,11 +236,20 @@ private fun SetupRow(
     clock: Clock,
     onClick: (() -> Unit)?,
 ) {
-    Entry(
-        R.drawable.ic_workspace_terminal,
-        stringResource(run.state.entry),
-        setupNote(run, clock),
-        onClick,
+    val label = stringResource(run.state.entry)
+    val note = setupNote(run, clock)
+    WorkspaceRow(
+        label,
+        Read.setupAction(run, label),
+        note = note.takeIf { run.repositoryName == null },
+        onClick = onClick,
+        start = { EntryIcon(R.drawable.ic_workspace_terminal) },
+        caption =
+            if (run.repositoryName == null) {
+                null
+            } else {
+                { SetupCaption(run, note, ZerosColors.fg3, ZerosType.small) }
+            },
     ) { if (onClick != null) Opens() }
 }
 

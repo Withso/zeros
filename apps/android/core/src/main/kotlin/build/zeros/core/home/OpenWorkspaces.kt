@@ -22,7 +22,9 @@ import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsChanges
 import build.zeros.core.rooms.RoomSearch
 import build.zeros.core.rooms.Setup
+import build.zeros.core.rooms.SetupRepairs
 import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.rooms.setupRepositories
 import build.zeros.core.send.isBusy
 import build.zeros.core.transcripts.TranscriptRequest
 import build.zeros.core.transcripts.Transcripts
@@ -31,8 +33,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -40,6 +45,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Clock
@@ -54,7 +60,7 @@ public class OpenWorkspace internal constructor(
     public val changes: WorkspaceChanges,
     /** Finds a session by its name or by what was said in it. */
     public val search: RoomSearch,
-    public val setup: Setup,
+    public val setups: StateFlow<List<Setup>>,
     /** Archives it and brings it back. */
     public val details: DetailsChanges,
     /** Reads a session to copy or share it. */
@@ -140,6 +146,7 @@ public class OpenWorkspaces internal constructor(
     private val scope: CoroutineScope,
     private val clock: Clock,
     private val parsing: CoroutineContext = Dispatchers.Default,
+    private val delivered: suspend (String, String, String) -> Boolean,
 ) {
     private class Opened(
         val workspace: OpenWorkspace,
@@ -190,11 +197,26 @@ public class OpenWorkspaces internal constructor(
                 parsing = parsing,
             )
         scope.launch { link.frames.collect { frame -> heard(frame, changes) } }
+        val repairs =
+            SetupRepairs(account, address, known.repository, saved, scope, clock) { chat, message ->
+                delivered(known.id, chat, message)
+            }
+        val setups = MutableStateFlow<List<Setup>>(emptyList())
+        scope.launch {
+            workspace.map { it.setupRepositories }.distinctUntilChanged().collectLatest { names ->
+                supervisorScope {
+                    setups.value =
+                        names.map { name ->
+                            Setup(account, address, workspace, link.computer { name }, repairs, this, name)
+                        }
+                }
+            }
+        }
         return OpenWorkspace(
             sleep = sleep,
             changes = changes,
             search = RoomSearch(client, address, rooms(known.id).state, scope),
-            setup = Setup(account, address, workspace, computer, saved, scope, clock),
+            setups = setups,
             details = DetailsChanges(client, scope, onChange),
             transcript = TranscriptRequest(transcripts, scope),
             instructions = instructions,
