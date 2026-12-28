@@ -17,6 +17,7 @@ import { loadAgents } from "../features/agent/agents-cache";
 import { RemoteChatDock } from "../features/remote-hosts/remote-chat-dock";
 import { startRemoteWorkspaces } from "../features/remote-hosts/remote-workspaces-sync";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
+import { installExternalLinkRouter } from "../platform/external-links";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import { activeRemoteHostBridge, type RemoteHostCommands, type RemoteHostView } from "../platform/bridge/remote-host-bridge";
 import { onRemoteRouterChange } from "../platform/bridge/remote-router";
@@ -49,6 +50,7 @@ const turn = (words: string, answer: string, who = ME, files: MessageFile[] = []
   record(turns, { kind: "user", text: words, sender }); record(turns, { kind: "text", text: answer }); record(turns, { kind: "done", stopReason: "end_turn" });
 };
 turn("Add a retry to the upload.", "The upload tries three times now, with a longer wait each time.");
+if (query.has("links")) turn("Start the development server.", "Open http://localhost:5173/ to see the changes.");
 if (query.has("hers")) turn("Please also log each try.", "Each try writes one line to the log.", PRIYA);
 turn("Cover it with a test.", "The test fails the first two tries and expects the third to pass.", ME, takesFiles ? [PICTURE] : []);
 turn("Rename the helper to withRetry.", "It's called withRetry everywhere now.");
@@ -134,6 +136,7 @@ const commands = {
 } as unknown as RemoteHostCommands;
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, invoke: async <T,>() => null as T };
+if (query.has("links")) installExternalLinkRouter({ target: window, mac: true });
 acceptOrganizationSnapshot({ user: { id: ME, email: "fixture@example.test", displayName: "Arun", staffRole: null }, capabilities: { createOrganization: false, remoteMachines: true }, organizations: [], teams: [] });
 startRemoteWorkspaces({ commands, active: () => true, listen: async () => () => {}, report: async () => ({ enabled: true }), pairing: { pairings: async () => ok({ active: [], pending: [] }) } } as unknown as Parameters<typeof startRemoteWorkspaces>[0]);
 const bridge = activeRemoteHostBridge()!;

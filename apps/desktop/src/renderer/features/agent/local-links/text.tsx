@@ -24,16 +24,19 @@ function webLinkSpans(text: string) {
   for (const match of text.matchAll(/(?<![\w/])https?:\/\/[^\s<>"'`]+/gi)) {
     const url = match[0];
     let parentheses = 0;
+    // A closing bracket can be the end of the IPv6 host itself.
+    const hostEnd = /^https?:\/\/\[[\da-f:.]+\]/i.exec(url)?.[0].length ?? 0;
     let end = url.length;
     for (const char of url) {
       if (char === "(") parentheses++;
       if (char === ")") parentheses--;
     }
-    while (end > 0 && (/[.,!?;:\]}]/.test(url[end - 1]) || (url[end - 1] === ")" && parentheses < 0))) {
+    while (end > hostEnd && (/[.,!?;:\]}]/.test(url[end - 1]) || (url[end - 1] === ")" && parentheses < 0))) {
       if (url[--end] === ")") parentheses++;
     }
-    const href = normalizeExternalHttpUrl(url.slice(0, end));
-    if (href) spans.push({ start: match.index, end: match.index + end, href });
+    const written = url.slice(0, end);
+    const href = normalizeExternalHttpUrl(written);
+    if (href) spans.push({ start: match.index, end: match.index + end, href: isLoopbackUrl(href) ? written : href });
   }
   return spans;
 }

@@ -44,6 +44,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { useOpenChatPreviewInWorkbench } from "@/renderer/shell/workbench/use-open-browser";
+import { handleWorkspaceLoopback, registerWorkspaceLinks } from "../../platform/workspace-links";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { useOpenChatFileInWorkbench, warmChatFileInWorkbench } from "@/renderer/shell/workbench/use-open-file";
 import { chatFileOpenCwd } from "@/renderer/shell/workbench/direct-file-open";
@@ -942,7 +943,14 @@ function AgentChatBody({
   const openChatPreview = useOpenChatPreviewInWorkbench();
   const chatPreviewRef = useRef({ chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined });
   chatPreviewRef.current = { chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined };
-  const openPreviewUrlThroughRef = useCallback((url: string) => openChatPreview(chatCwdRef.current, url, chatPreviewRef.current), [openChatPreview]);
+  const chatFolder = chatThread?.folder || undefined;
+  const linkSurface = useCallback((element: HTMLDivElement | null) => {
+    if (element) registerWorkspaceLinks(element, chatFolder);
+  }, [chatFolder]);
+  const openPreviewUrlThroughRef = useCallback((url: string) => readOnly
+    ? handleWorkspaceLoopback(chatFolder, url)
+    : openChatPreview(chatFolder ?? chatCwdRef.current, url, chatPreviewRef.current),
+  [chatFolder, openChatPreview, readOnly]);
   const openFileThroughRef = useCallback(
     (path: string, location?: FileRefLocation) => {
       if (opensFiles) openChatFileRef.current(chatCwdRef.current, path, location);
@@ -1063,7 +1071,7 @@ function AgentChatBody({
       openFile: openFileThroughRef,
       warmFile: warmFileThroughRef,
       openPrUrl: readOnly ? undefined : openPrUrlThroughRef,
-      openPreviewUrl: readOnly ? undefined : openPreviewUrlThroughRef,
+      openPreviewUrl: openPreviewUrlThroughRef,
       openBrowserSettings: interactive ? openBrowserSettings : undefined,
       openMcpConnection,
       implementPlanInNewChat: planHandoffAvailable ? implementPlanThroughRef : undefined,
@@ -1972,7 +1980,6 @@ function AgentChatBody({
     [chatId, chatThread?.folder, dispatch, nativeReady, openBoundaryPort, cloudPreviewsActive, session.executionId],
   );
 
-  const chatFolder = chatThread?.folder || undefined;
   // Resolve the chat's repo origin so the #-PR picker can list PRs.
   const { projects } = useProjects();
   const composerOriginUrl =
@@ -5087,6 +5094,7 @@ function AgentChatBody({
       // Runtime-generated markdown and scrollbars require this style scope.
       // Own it here so saved history matches chats mounted through ChatDeck.
       data-zeros-root=""
+      ref={linkSurface}
       data-composer-pane=""
       className="zeros-agent-surface text-fg1 [container-type:inline-size] flex h-full min-h-0 flex-col bg-transparent text-sm [container-name:agent-chat]"
     >

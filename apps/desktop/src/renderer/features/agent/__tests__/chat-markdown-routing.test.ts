@@ -2,6 +2,7 @@
 import { act, createElement as h, type SyntheticEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "../../../shared/ui/primitives/elements/toast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { formatReply } from "../chat-selection";
@@ -153,8 +154,9 @@ describe("Markdown link activation", () => {
     }
   });
 
-  it.each([local, cloud])("consumes localhost links in a quoted reply without attachments in %s", async (cwd) => {
+  it.each([local, cloud, cloud.replace("cloud:", "remote:")])("consumes localhost links in a quoted reply without attachments in %s", async (cwd) => {
     const url = "http://localhost:3000/demo";
+    const info = vi.spyOn(toast, "info").mockImplementation(() => "notice");
     const previewRequested = vi.fn();
     function QuotedReply() {
       const openChatPreview = useOpenChatPreviewInWorkbench();
@@ -189,7 +191,9 @@ describe("Markdown link activation", () => {
       link.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
       expect(previewRequested).toHaveBeenCalledExactlyOnceWith(url);
+      expect(info).toHaveBeenCalledTimes(cwd === local ? 0 : 1);
     } finally {
+      info.mockRestore();
       await act(() => root.unmount());
       vi.unstubAllGlobals();
     }
