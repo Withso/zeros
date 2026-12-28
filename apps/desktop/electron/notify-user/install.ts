@@ -46,7 +46,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   const open = (target: NotifyUserChat) => {
     pendingOpen = target;
     const window = getMainWindow();
-    if (!window || window.isDestroyed()) { openMainWindowForNavigation(); return; }
+    // A window whose page is gone is brought back first; its new page takes the pending click.
+    if (!window || window.isDestroyed() || window.webContents.isCrashed()) { openMainWindowForNavigation(); return; }
     if (window.isMinimized()) window.restore();
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);

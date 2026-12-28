@@ -5,9 +5,7 @@ import { onWindowClosed } from "./window-closed";
 
 type Listener = (...args: never[]) => void;
 interface WindowContents {
-  isCrashed(): boolean;
   isDestroyed(): boolean;
-  reload(): void;
   on(event: string, listener: Listener): unknown;
 }
 interface LifecycleWindow {
@@ -61,15 +59,6 @@ export function closePastPageQuestions(win: LifecycleWindow): void {
   }) as Listener);
 }
 
-/** A window whose renderer is gone still exists, so a Dock click or link would return it blank. Reload it instead. */
-export function reviveMainWindow<W extends LifecycleWindow>(win: W, log: Log = console): W {
-  if (!win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.isCrashed()) {
-    log.warn("[main-window] reloading after its renderer was gone");
-    win.webContents.reload();
-  }
-  return win;
-}
-
 /** The GPU process or a utility service (network, audio) can die while the renderer lives, leaving a blank or stalled
  * window with no window event. Utility services also exit cleanly when idle; those are not logged. */
 export function logChildProcessGone(app: { on(event: string, listener: Listener): unknown }, log: Log = console): void {
@@ -78,6 +67,24 @@ export function logChildProcessGone(app: { on(event: string, listener: Listener)
     const type = word(details?.type, /^[A-Za-z ]{1,32}$/).replaceAll(" ", "-");
     const service = details?.serviceName === undefined ? "none" : word(details.serviceName, /^[A-Za-z0-9_.]{1,64}$/);
     log.warn(`[child-process] gone type=${type} service=${service} reason=${word(details?.reason, REASON)} exitCode=${integer(details?.exitCode)}`);
+  }) as Listener);
+}
+
+const NO_GRAPHICS_LIMIT = "disable-gpu-process-crash-limit";
+
+/** Chromium gives up on graphics that keep crashing: first it falls back to its simple mode, and when that crashes too
+ * it closes the whole app. The switch ends that counting, so it may only be set once the simple mode is on; any earlier
+ * and the simple mode would never come. It is read at each crash, so setting it while running works. */
+export function keepSimpleGraphics(app: {
+  on(event: string, listener: Listener): unknown;
+  getGPUFeatureStatus(): { gpu_compositing: string };
+  commandLine: { hasSwitch(name: string): boolean; appendSwitch(name: string): void };
+}, log: Log = console): void {
+  app.on("child-process-gone", ((_event: unknown, details?: { type?: unknown; reason?: unknown }) => {
+    if (details?.type !== "GPU" || details.reason === "clean-exit") return;
+    if (app.commandLine.hasSwitch(NO_GRAPHICS_LIMIT) || app.getGPUFeatureStatus().gpu_compositing.startsWith("enabled")) return;
+    app.commandLine.appendSwitch(NO_GRAPHICS_LIMIT);
+    log.warn("[child-process] graphics stay in simple mode");
   }) as Listener);
 }
 
