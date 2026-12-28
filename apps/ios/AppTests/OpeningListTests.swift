@@ -88,8 +88,7 @@ import ZerosCore
         await composer.load()
         composer.text = ComposerText("Ordinary")
         composer.beginEditing("Changed message")
-        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
-        await transfer(composer)
+        await draft.move(to: composer)
         #expect(composer.text.copied == "Changed message")
         #expect(try await cache.attachments.draft(key)?.text.copied == "Ordinary\n\nWhile opening")
         composer.endEditing()
@@ -122,8 +121,7 @@ import ZerosCore
         let files = AttachmentFiles(directory: URL(fileURLWithPath: "/dev/null"))
         let composer = ComposerModel(key: key, files: files)
         await composer.load()
-        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
-        await transfer(composer)
+        await draft.move(to: composer)
         #expect(draft.text.copied == "Keep me")
         #expect(composer.text.isBlank)
     }

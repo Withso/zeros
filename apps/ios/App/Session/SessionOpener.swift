@@ -39,6 +39,7 @@ struct SessionOpener: View {
     @State private var focused = false
     @State private var choosing: Task<Void, Never>?
     private var draft: OpeningDraft { workspaces.openingDraft(key) }
+    @State private var moveFailed = false
     @State private var retryOnFailure = false
     @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
@@ -78,7 +79,9 @@ struct SessionOpener: View {
 
     var body: some View {
         Group {
-            if let quiet {
+            if moveFailed {
+                QuietScreen(line: "Couldn’t load this chat", button: "Try again") { choose(next) }
+            } else if let quiet {
                 if failed, quiet != "Not available in this version" {
                     QuietScreen(line: quiet, button: "Try again") { Task { await workspaces.openWorkspace(key) } }
                 } else {
@@ -86,8 +89,10 @@ struct SessionOpener: View {
                 }
             } else {
                 SessionSkeleton()
-                    .safeAreaInset(edge: .bottom, spacing: 0) { if scope.mayWrite(in: key) { field } }
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if (quiet == nil || moveFailed) && scope.mayWrite(in: key) { field }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .readsBottomInset(into: $safeBottom)
@@ -111,24 +116,41 @@ struct SessionOpener: View {
         }
         .onChange(of: failed) { retryIfNeeded() }
         .onDisappear { retryOnFailure = false; choosing?.cancel() }
-        .onChange(of: next, initial: true) { _, next in
-            if next != nil { retryOnFailure = false }
-            choosing?.cancel()
-            if waits || !draft.isEmpty {
-                choosing = Task {
-                    guard !Task.isCancelled, let chat = destination(next) else { return }
-                    if !draft.isEmpty, scope.mayWrite(in: key), !workspaces.isClosed(chat),
-                       let composer = scope.chats.store(for: chat)?.composer {
-                        await composer.load()
-                        guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
-                        if scope.mayWrite(in: key), !workspaces.isClosed(chat) { await draft.move(to: composer) }
-                    }
-                    guard !Task.isCancelled else { return }
-                    open(chat, focused)
+        .onChange(of: next, initial: true) { _, next in choose(next) }
+    }
+
+    private func choose(_ next: Next?) {
+        if next != nil { retryOnFailure = false }
+        choosing?.cancel()
+        guard waits || !draft.isEmpty else {
+            if let chat = destination(next) { open(chat, focused) }
+            return
+        }
+        choosing = Task {
+            guard !Task.isCancelled, let next else { return }
+            let chat: ChatCacheKey
+            if let id = draft.destination {
+                chat = ChatCacheKey(workspace: key, chatID: id)
+                if draft.started { workspaces.resumeOpening(chat) }
+            } else if let chosen = destination(next) {
+                chat = chosen
+            } else { return }
+            if !draft.isEmpty, scope.mayWrite(in: key) {
+                guard scope.authorizes(.chat(chat)), !workspaces.isClosed(chat),
+                      let composer = scope.chats.store(for: chat)?.composer else {
+                    moveFailed = true
+                    return
                 }
-            } else if let chat = destination(next) {
-                open(chat, focused)
+                await composer.load()
+                guard !Task.isCancelled else { return }
+                guard scope.authorizes(.chat(chat)), scope.mayWrite(in: key), !workspaces.isClosed(chat),
+                      await draft.move(to: composer, startedHere: workspaces.session(chat) == nil) else {
+                    if !Task.isCancelled { moveFailed = true }
+                    return
+                }
             }
+            guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
+            open(chat, focused)
         }
     }
 

@@ -957,6 +957,14 @@ final class WorkspaceStore {
         return chat
     }
 
+    /// An opening draft can belong to a local chat that has never sent a message.
+    func resumeOpening(_ chat: ChatCacheKey) {
+        guard canStartSession(in: chat.workspace), !hasSavedSessions(in: chat.workspace),
+              let list = sessions(in: chat.workspace)?.value, !list.chatDeletions.contains(chat.chatID),
+              session(chat) == nil, started[chat] == nil else { return }
+        started[chat] = .empty
+    }
+
     /// Saving a restored queue also registers its chat. A receipt can arrive before the chat list catches up.
     func savedQueue(_ sender: ChatSender) {
         let chat = sender.key, queue = sender.queue
