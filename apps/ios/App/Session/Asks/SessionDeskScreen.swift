@@ -5,6 +5,7 @@ extension SessionDesk {
     /// The desk of one open session: what its cards ask of the screen goes through the session's model.
     convenience init(_ model: SessionModel) {
         self.init(store: model.store, workspaces: model.workspaces, requests: model.scope.recovery)
+        chat = model.chat
         hooks.say = { [weak model] in model?.say(SessionNotice(id: $0, words: $0)) }
         hooks.restore = { [weak model] in model?.restore($0, $1) }
         hooks.clear = { [weak model] in model?.composer.clear() }

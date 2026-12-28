@@ -759,7 +759,181 @@ import ZerosCore
         #expect(screen.desk.trouble == nil && screen.cards.isEmpty)
         await sessionSettle()
         #expect(await server.accepted.map(\.said) == ["Fix the login page"])
+        #expect(screen.desk.outgoing.map(\.text) == ["Continue"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.bubble?.displayText == "Continue" && sent.bubble?.retryText == "Fix the login page")
         #expect(screen.said.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func retryingFromHistoryKeepsBothDeliberateMessagesAndSendsTheOriginalAgain() async throws {
+        let screen = try await screen([
+            .said("Check the notebook", id: "one"), .said("Check the notebook", id: "two"),
+            .said("Continue", id: "retry", more: #","retryText":"Check the notebook","turnSummary":{"status":"failed"}"#),
+        ])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == "Check the notebook" && sent.bubble?.retryText == sent.said)
+        #expect(sent.bubble?.displayText == "Continue")
+        await server.append(.said(try #require(sent.bubble?.displayText), id: sent.userMessageId))
+        await screen.store.open()
+        #expect(screen.desk.outgoing.isEmpty)
+        #expect(SessionOwnMessage.held(in: screen.store.transcript.value).map(\.text)
+            == ["Check the notebook", "Check the notebook", "Continue", "Continue"])
+    }
+
+    @Test(arguments: ["Look", ""]) func aRetryOnAnotherPhoneRebuildsThePhoto(words: String) async throws {
+        let screen = try await screen([.said(words, more: #"""
+        ,"turnSummary":{"status":"failed"},"attachments":[{"name":"view.jpg","mimeType":"image/jpeg","kind":"image",
+        "attachmentId":"photo","delivery":"reference","diskPath":"files/view.jpg","size":123}]
+        """#)])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        await sessionSettle()
+        let request = try #require(await server.accepted.first)
+        let saved = PromptAttachment.recover(request)
+        #expect(saved.text == words && saved.attachments.map(\.id) == ["photo"])
+        #expect(request.prompt.count == (words.isEmpty ? 1 : 2))
+        guard case .text(let reference, _)? = request.prompt.last else {
+            Issue.record("Missing reference")
+            return
+        }
+        #expect(reference.contains("files/view.jpg") && request.bubble?.displayText == "Continue")
+    }
+
+    @Test func continuingAPhotoFromHistoryKeepsOneInstruction() async throws {
+        let instruction = String(decoding: try JSONEncoder().encode(ChatSender.continuation), as: UTF8.self)
+        let screen = try await screen([.said("Continue", more: #"""
+        ,"retryText":\#(instruction),"turnSummary":{"status":"failed"},"attachments":[{"name":"view.jpg",
+        "mimeType":"image/jpeg","kind":"image","attachmentId":"photo","delivery":"reference","diskPath":"files/view.jpg"}]
+        """#), .agent("I’ll look")])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == ChatSender.continuation && sent.bubble?.retryText == ChatSender.continuation)
+        #expect(sent.prompt.count == 2 && PromptAttachment.recover(sent).attachments.map(\.id) == ["photo"])
+    }
+
+    @Test func aMissingFileStopsTheWholeRetry() async throws {
+        let screen = try await screen([.said("Compare", more: #"""
+        ,"turnSummary":{"status":"failed"},"attachments":[
+        {"name":"one.jpg","mimeType":"image/jpeg","kind":"image","diskPath":"one.jpg"},
+        {"name":"two.jpg","mimeType":"image/jpeg","kind":"image"}]
+        """#)])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(screen.said.first?.contains("file") == true)
+        #expect(screen.sender.queue.isEmpty && screen.desk.trouble != nil)
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func aSteerAtThePageBoundaryDoesNotReplaceTheOriginalRequest() async throws {
+        let steer = SessionTestRow.said("Also this", id: "steer", more: #","steeredTurnId":"yours""#)
+        let work = (1...498).map { SessionTestRow.tool("tool-\($0)", #""status":"completed","rawInput":{}"#) }
+        let screen = try await screen([.failed("First request"), steer] + work + [.notice("protocol-error")])
+        #expect(screen.store.transcript.value?.read.snapshot?.rows[0] == nil)
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == ChatSender.continuation + "First request")
+    }
+
+    @Test func theInstructionAloneCannotBeSent() async throws {
+        let screen = try await screen([.agent("Done"), .notice("protocol-error")])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(!screen.said.isEmpty && screen.sender.queue.isEmpty)
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func liveWorkCountsBeforeHistoryCatchesUp() async throws {
+        let screen = try await screen([.failed("Check the notebook")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let model = SessionModel(store: screen.store, scope: scope)
+        let rows = [SessionTestRow.failed("Check the notebook"), .agent("Done")].map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
+                                   "payload": .string(row.payload)])
+        }
+        let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+        model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
+            .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
+        model.desk.act(.tryAgain, on: try #require(model.desk.trouble))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == ChatSender.continuation + "Check the notebook")
+    }
+
+    @Test(arguments: [true, false]) func aFailureAheadOfHistoryChecksTheFailedTurnsWork(worked: Bool) async throws {
+        let screen = try await screen([.said("One"), .agent("Done")])
+        try await screen.sender.send("Two", options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        let id = try #require(screen.sender.queue.delivered?.id)
+        await server.end(id, "failed", ["begun": true])
+        await screen.sender.refreshDelivered()
+        await server.append(.said("Two", id: id, more: #","turnSummary":{"status":"failed"}"#))
+        if worked { await server.append(.tool("step", #""status":"completed","rawInput":{}"#)) }
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.said == (worked ? ChatSender.continuation : "") + "Two")
+    }
+
+    @Test(arguments: [false, true]) func anInterruptedTurnWithoutASummaryChecksForWorkBeforeRetry(worked: Bool) async throws {
+        let screen = try await screen([.said("Earlier")])
+        let id = try await screen.sender.send(SendContent(text: "Check the notebook"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.append(.said("Check the notebook", id: id))
+        await screen.store.open()
+        await server.end(id, "interrupted")
+        await screen.sender.refreshDelivered()
+        if worked { await server.append(.agent("Done")) }
+        let reads = screen.store.transcript.ended
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        await sessionSettle()
+        #expect(screen.store.transcript.ended > reads)
+        #expect(await server.accepted.count == 2)
+        let sent = try #require(await server.accepted.last)
+        #expect(sent.userMessageId != id && sent.bubble?.displayText == "Continue")
+        #expect(sent.said == (worked ? ChatSender.continuation : "") + "Check the notebook")
+    }
+
+    @Test func anInterruptedRetryReadsPastAnAnswerAlreadyOnItsWay() async throws {
+        let screen = try await screen([.said("Earlier")])
+        let id = try await screen.sender.send(SendContent(text: "Check the notebook"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.append(.said("Check the notebook", id: id))
+        await screen.store.open()
+
+        // The server has answered with just the opening. The phone hasn't received that answer yet.
+        let (hold, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        await server.holdNextHistory(until: hold)
+        let earlier = Task { await screen.store.open() }
+        try await sessionWait { await server.historyHold == nil }
+        await server.append(.agent("Done"))
+        await server.end(id, "interrupted")
+        await screen.sender.refreshDelivered()
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        await sessionSettle()
+        #expect(screen.desk.acting)
+        #expect(await server.accepted.count == 1)
+
+        release.finish()
+        await earlier.value
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.said == ChatSender.continuation + "Check the notebook")
+    }
+
+    @Test func anUnresolvedFailureDoesNotRestartTheAgent() async throws {
+        let screen = try await screen([.said("Old")])
+        let id = try await screen.sender.send(SendContent(text: "New"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.end(id, "failed", ["begun": true])
+        await screen.sender.refreshDelivered()
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        #expect(screen.desk.trouble != nil && !screen.said.isEmpty)
+        #expect(await server.accepted.count == 1)
     }
 
     /// The second tap of a person comes a tenth of a second later, while the card is fading away.
@@ -897,16 +1071,19 @@ import ZerosCore
 
     /// What waits behind the turn that failed waits for Resume, whatever becomes of the retry.
     @Test(.timeLimit(.minutes(1))) func aRetryThatCanNotBeSavedLeavesThePauseAfterTheError() async throws {
-        let screen = try await screen()
+        let screen = try await screen([.said("Earlier")])
         try await screen.sender.send("one", options: SendOptions())
         try await sessionWait { screen.sender.queue.delivered != nil }
         try await screen.sender.send("two", options: SendOptions())
-        await server.end(try #require(screen.sender.queue.delivered?.id), "failed", ["begun": true])
+        let id = try #require(screen.sender.queue.delivered?.id)
+        await server.end(id, "failed", ["begun": true])
+        await server.append(.said("one", id: id, more: #","turnSummary":{"status":"failed"}"#))
         await screen.sender.refreshDelivered()
         #expect(screen.cards == [.error, .queue] && screen.desk.queue?.wait == .pausedByError)
         await screen.journal.fill(true)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { !screen.said.isEmpty }
+        #expect(screen.said == ["iPhone is full, not saved"])
         #expect(screen.desk.queue?.wait == .pausedByError, "The next message goes without your Resume")
     }
 
@@ -925,6 +1102,9 @@ import ZerosCore
         try await sessionWait { await server.accepted.count == 1 && !screen.desk.acting }
         await sessionSettle()
         #expect(await server.accepted.map(\.model) == ["sonnet"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.said == "Fix the login page" && sent.bubble?.retryText == sent.said)
+        #expect(sent.bubble?.displayText == "Continue" && screen.desk.outgoing.map(\.text) == ["Continue"])
     }
 
     @Test func theOnlyModelStaysInTheMenu() {
@@ -1026,6 +1206,7 @@ import ZerosCore
         screen.desk.act(.tryAgain, on: card)
         try await sessionWait { !screen.desk.acting && screen.sender.unreachable && screen.sender.queue.entries.count == 1 }
         #expect(screen.desk.trouble == nil && screen.cards == [.queue])
+        #expect(screen.desk.messages.map(\.text) == ["Continue"])
         screen.desk.act(.tryAgain, on: card)
         await sessionSettle()
         #expect(screen.sender.queue.entries.count == 1)
@@ -1450,9 +1631,19 @@ actor SessionTestServer {
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
     }
 
-    func since(_ key: ChatCacheKey, revision from: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        try decode(["result": ["resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
-                               "rows": try messages((first + from - 1)..<rows.count)] as [String: Any]])
+    private(set) var historyHold: AsyncStream<Void>?
+    func holdNextHistory(until signal: AsyncStream<Void>) { historyHold = signal }
+
+    func since(_ key: ChatCacheKey, revision from: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        let answer: CloudHistoryReply<CloudMessageDeltaResult> = try decode(["result": [
+            "resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
+            "rows": try messages((first + from - 1)..<rows.count),
+        ] as [String: Any]])
+        if let hold = historyHold {
+            historyHold = nil
+            for await _ in hold { break }
+        }
+        return answer
     }
 
     func openBridge(_ key: ChatCacheKey.Workspace) -> any BridgeSocket { worker.connect() }
