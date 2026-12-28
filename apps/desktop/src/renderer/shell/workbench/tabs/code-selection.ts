@@ -1,4 +1,5 @@
 import { EditorView } from "@codemirror/view";
+import { readDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 
 /** Lines of one file a selection covers. `removed` marks a selection made only
  *  of removed diff lines, whose numbers are the old file's. */
@@ -47,64 +48,7 @@ function editorSelection(root: HTMLElement): CodeSelection | null {
   return null;
 }
 
-type ComposedSelection = Selection & {
-  getComposedRanges?: (options: { shadowRoots: ShadowRoot[] }) => StaticRange[];
-};
-
-function selectedText(range: Range, from: [Node, number], to: [Node, number]): boolean {
-  const part = new Range();
-  part.setStart(...from);
-  part.setEnd(...to);
-  return part.toString() !== "" && range.toString() !== "";
-}
-
-function diffRows(range: Range, root: ShadowRoot): CodeLineRange | null {
-  const changed: number[] = [];
-  const removed: number[] = [];
-  for (const row of root.querySelectorAll<HTMLElement>("[data-line][data-line-type]")) {
-    if (!range.intersectsNode(row)) continue;
-    // A drag that starts after a row's text or stops at a row's start
-    // touches that row without selecting any of it.
-    if (row.contains(range.startContainer) && !selectedText(range, [range.startContainer, range.startOffset], [row, row.childNodes.length])) continue;
-    if (row.contains(range.endContainer) && !selectedText(range, [row, 0], [range.endContainer, range.endOffset])) continue;
-    const line = Number(row.dataset.line);
-    const type = row.dataset.lineType ?? "";
-    if (type === "change-deletion") removed.push(line);
-    else if (type.startsWith("context") && row.closest("[data-deletions]")) changed.push(Number(row.dataset.altLine ?? line));
-    else changed.push(line);
-  }
-  const lines = changed.length ? changed : removed;
-  if (!lines.length) return null;
-  return { start: Math.min(...lines), end: Math.max(...lines), removed: !changed.length };
-}
-
-function diffSelection(root: HTMLElement): CodeSelection | null {
-  const selection = document.getSelection() as ComposedSelection | null;
-  // isCollapsed describes the selection as retargeted to the document, which
-  // is collapsed at the host for any range inside a shadow root.
-  if (!selection?.rangeCount || !selection.getComposedRanges) return null;
-  for (const host of root.querySelectorAll("diffs-container")) {
-    const shadow = host.shadowRoot;
-    if (!shadow || !visible(host)) continue;
-    const composed = selection.getComposedRanges({ shadowRoots: [shadow] })[0];
-    if (!composed || composed.collapsed || composed.startContainer.getRootNode() !== shadow) continue;
-    const range = new Range();
-    range.setStart(composed.startContainer, composed.startOffset);
-    range.setEnd(composed.endContainer, composed.endOffset);
-    const lines = diffRows(range, shadow);
-    if (!lines) continue;
-    return {
-      ...lines,
-      rect: () => {
-        const first = range.getClientRects()[0];
-        return first && first.height > 0 ? first : null;
-      },
-    };
-  }
-  return null;
-}
-
 /** The focused source editor's or rendered diff's selection inside `root`. */
 export function readCodeSelection(root: HTMLElement): CodeSelection | null {
-  return editorSelection(root) ?? diffSelection(root);
+  return editorSelection(root) ?? readDiffSelection(root);
 }
