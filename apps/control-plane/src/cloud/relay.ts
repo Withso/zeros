@@ -679,12 +679,18 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (!finish) return this.connectWindow(room);
     let attempts = 0, ready = false;
     try {
-      return await this.connectWindow(room, (count, accepted) => {
-        attempts = count;
-        if (accepted) { ready = true; finish("ready", Date.now(), attempts); }
-      });
+      // The room's dial flight owns this wait across windows, even after the workspace says running.
+      let carry: boolean | undefined;
+      do {
+        const prior = attempts;
+        carry = await this.connectWindow(room, (count, accepted) => {
+          attempts = prior + count;
+          if (accepted) { ready = true; finish("ready", Date.now(), attempts); }
+        });
+      } while (carry && room.clients.size && this.wanted(room));
+      return carry;
     } finally {
-      if (!ready) finish(room.clients.size && !room.revoked ? "failed" : "left", Date.now(), attempts);
+      if (!ready) finish(room.clients.size && this.wanted(room) ? "failed" : "left", Date.now(), attempts);
     }
   }
   private async connectWindow(room: Room, progress?: (attempts: number, ready: boolean) => void): Promise<boolean | undefined> {
