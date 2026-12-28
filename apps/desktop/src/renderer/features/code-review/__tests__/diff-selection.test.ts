@@ -111,12 +111,24 @@ describe("the lines Add to chat names", () => {
   it("counts the new file, and the old one only for removed lines alone", () => {
     expect(lines(at(2), at(6, 3))).toEqual({ start: 2, end: 6, removed: false });
     expect(lines(at(4, 0, "deletions"), at(6, 3, "deletions"))).toEqual({ start: 4, end: 6, removed: true });
+  });
+  it("counts the old file for the left side, unless the same lines are in the new one", () => {
     // Old lines 7 and 8 are 5 and 6 in the new file.
     expect(lines(at(7, 0, "deletions"), at(8, 3, "deletions"), "split")).toEqual({ start: 5, end: 6, removed: false });
+    expect(lines(at(3, 0, "deletions"), at(7, 3, "deletions"), "split")).toEqual({ start: 3, end: 7, removed: true });
+    expect(lines(at(6, 0, "deletions"), at(8, 3, "deletions"), "split")).toEqual({ start: 6, end: 8, removed: true });
+    // Two lines were added between them.
+    const rows = DiffRows.ofDiff(patched(numbered(6), [...numbered(3), "new", "new 2", ...numbered(6).slice(3)]), "split");
+    const range = resolveDiffRange(at(3, 0, "deletions"), at(4, 3, "deletions"), { layout: "split", order: () => 0, rows: () => rows })!;
+    expect(selectedDiffLines(range, rows)).toEqual({ start: 3, end: 4, removed: true });
   });
   it("leaves out a line the selection only touches", () => {
     expect(lines(at(1, 99), at(3, 0))).toEqual({ start: 2, end: 2, removed: false });
     expect(lines(at(1, 99), at(2, 0))).toBeNull();
+    // An empty line has no text to stop after, but it is copied.
+    const rows = DiffRows.ofFile("one\n\nthree\n");
+    const range = resolveDiffRange(at(2), at(3, 2), { layout: "unified", order: () => 0, rows: () => rows })!;
+    expect(selectedDiffLines(range, rows)).toEqual({ start: 2, end: 3, removed: false });
   });
 });
 

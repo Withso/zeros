@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
-import { getSingularPatch, type CodeViewItem, type CodeViewScrollTarget, type FileContents, type FileDiffMetadata } from "@pierre/diffs";
-import type { EditorSelection, EditorViewState, Position } from "@pierre/diffs/edit";
+import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
+import type { CodeViewItem, CodeViewScrollTarget, FileContents, FileDiffMetadata } from "@pierre/diffs";
+import type { Editor, EditorSelection, Position } from "@pierre/diffs/edit";
 import {
   DiffRows,
   moveSelectedRows,
@@ -11,6 +11,7 @@ import {
   type DiffLayout,
   type DiffPoint,
   type DiffRange,
+  type DiffSide,
   type UnfoldedLines,
 } from "./diff-selection";
 
@@ -23,12 +24,6 @@ interface DiffView {
     scrollTo(target: CodeViewScrollTarget): void;
     render(immediate?: boolean): void;
   } | undefined;
-}
-
-interface DiffEditor {
-  getText(): string;
-  getViewState(): EditorViewState;
-  setViewState(state: EditorViewState): void;
 }
 
 interface DiffSelectionOptions {
@@ -44,10 +39,10 @@ interface DiffSelectionOptions {
   onCopyFailed?: (error: unknown) => void;
   /** The editable diff's editor. It owns the selection of its text; removed
    *  lines aren't part of that text. */
-  editor?: () => DiffEditor | undefined;
+  editor?: () => Pick<Editor, "getText" | "getViewState" | "setViewState"> | undefined;
 }
 
-/** The lines one file's selection covers, and where its first line is drawn. */
+/** The lines one file's selection covers, and where the drag that made it ended. */
 export interface SelectedDiffLines {
   start: number;
   end: number;
@@ -87,6 +82,9 @@ const EDITABLE = "input, textarea, [contenteditable]:not([contenteditable='false
 const sameLine = (a: DiffPoint, b: DiffPoint) => a.id === b.id && a.side === b.side && a.line === b.line;
 const samePoint = (a: DiffPoint | null | undefined, b: DiffPoint | null | undefined) =>
   !!a && !!b && sameLine(a, b) && a.character === b.character;
+const isSide = (column: DiffColumn): column is DiffSide => column === "additions" || column === "deletions";
+const samePosition = (a: Position, b: Position) => a.line === b.line && a.character === b.character;
+const clamp = (value: number, from: number, to: number) => Math.min(Math.max(value, from), to);
 const sourceOf = (item: Item) => (item.type === "diff" ? item.fileDiff : item.file);
 const rowPoint = (row: HTMLElement) => ({
   side: row.dataset.lineType === "change-deletion" || row.closest("[data-deletions]") ? ("deletions" as const) : ("additions" as const),
@@ -112,21 +110,15 @@ function boundaryIn(row: HTMLElement, character: number): Boundary {
   return { node: row, offset: row.childNodes.length };
 }
 
-/** How many of a row's letters are before a point, wrapped lines included. */
-function letterUnder(row: HTMLElement, x: number, y: number): number {
-  const letter = new Range();
-  let from = 0;
-  let to = (row.textContent ?? "").replace(/\n$/, "").length;
-  while (from < to) {
-    const middle = (from + to) >> 1;
-    const [start, end] = [boundaryIn(row, middle), boundaryIn(row, middle + 1)];
-    letter.setStart(start.node, start.offset);
-    letter.setEnd(end.node, end.offset);
-    const rect = letter.getBoundingClientRect();
-    if (rect.bottom < y || (rect.top <= y && (rect.left + rect.right) / 2 < x)) from = middle + 1;
-    else to = middle;
-  }
-  return from;
+/** The browser's own answer for the letter under a point. Beside the text it is
+ *  the row's nearer end. */
+function boundaryUnder(row: HTMLElement, x: number, y: number): Boundary {
+  const { left, right, top, bottom } = row.getBoundingClientRect();
+  const caret = document.caretPositionFromPoint(clamp(x, left + 1, right - 1), clamp(y, top + 1, bottom - 1), {
+    shadowRoots: [row.getRootNode() as ShadowRoot],
+  });
+  if (caret && row.contains(caret.offsetNode)) return { node: caret.offsetNode, offset: caret.offset };
+  return boundaryIn(row, x < (left + right) / 2 ? 0 : Infinity);
 }
 
 /** Whether `node` is under `root`, shadow trees included. */
@@ -174,7 +166,6 @@ class DiffSelection {
   private clicked: DiffPoint | null = null;
   private readonly marked = new Set<HTMLElement>();
   private queued = false;
-  private copies = 0;
 
   constructor(private options: DiffSelectionOptions) {}
 
@@ -229,17 +220,28 @@ class DiffSelection {
     if (text) {
       const { start, end } = text;
       // A line whose text it only touches isn't selected.
-      const first = start.line + (textBetween(this.options.editor!()!.getText(), text).startsWith("\n") ? 2 : 1);
-      const last = Math.max(first, end.character ? end.line + 1 : end.line);
-      return { start: first, end: last, removed: false, rect: () => this.rectOf("additions", start.line + 1, start.character) };
+      const touches = start.character > 0 && textBetween(this.options.editor!()!.getText(), text).startsWith("\n");
+      const first = start.line + (touches ? 2 : 1);
+      const last = end.character ? end.line + 1 : end.line;
+      return last < first ? null : { start: first, end: last, removed: false, rect: this.endRect };
     }
     const range = this.range();
-    const rows = range && range.start.id === range.end.id ? this.rows(range.start.id) : null;
-    const lines = range && rows && selectedDiffLines(range, rows);
-    if (!lines) return null;
-    const { side, line } = rows.point(range.start.id, range.start.row, range.column);
-    return { ...lines, rect: () => this.rectOf(side, line, range.start.character) };
+    if (!range || range.start.id !== range.end.id || this.isEmpty(range)) return null;
+    const lines = selectedDiffLines(range, this.rows(range.start.id)!);
+    return lines && { ...lines, rect: this.endRect };
   }
+
+  private readonly endRect = (): DOMRect | null => {
+    const text = this.editorSelection();
+    const end = text ? this.editorPoint(text.direction === -1 ? text.start : text.end) : this.ends?.focus;
+    const row = end && this.rowElement(end);
+    if (!row) return null;
+    const { node, offset } = boundaryIn(row, end.character);
+    const caret = new Range();
+    caret.setStart(node, offset);
+    const rect = caret.getBoundingClientRect();
+    return rect.height ? rect : row.getBoundingClientRect();
+  };
 
   isIn(root: HTMLElement): boolean {
     return !!this.scroller && this.options.active && root.contains(this.scroller) &&
@@ -265,7 +267,7 @@ class DiffSelection {
     const anchor = previous
       ? previous.direction === -1 ? previous.end : previous.start
       : from && { line: from.line - 1, character: from.character };
-    this.gesture.text = { anchor, lost: !!previous && !!anchor && !this.rowElement("additions", anchor.line + 1) };
+    this.gesture.text = { anchor, lost: !!previous && !!anchor && !this.rowElement(this.editorPoint(anchor)) };
     this.gesture.moved = !!previous;
   };
 
@@ -330,7 +332,7 @@ class DiffSelection {
     const range = this.range();
     if (!range || this.isEmpty(range)) return;
     const { id, side, line } = this.ends.focus;
-    if (this.rowElement(side, line, id)) return;
+    if (this.rowElement(this.ends.focus)) return;
     // The browser extends from the drawn part's edge, so draw the real end.
     const view = this.options.view.current?.getInstance();
     view?.scrollTo({ type: "line", id, lineNumber: line, side, align: "nearest", behavior: "instant" });
@@ -339,8 +341,6 @@ class DiffSelection {
   };
 
   private readonly onCopy = (event: ClipboardEvent): void => {
-    // Any newer copy owns the clipboard, also one of a field.
-    const copy = ++this.copies;
     if (event.defaultPrevented || !event.clipboardData) return;
     const text = this.editorSelection();
     if (text) {
@@ -360,17 +360,24 @@ class DiffSelection {
     }
     event.preventDefault();
     event.stopPropagation();
+    // Whatever is copied until the files are read owns the clipboard: with the
+    // keyboard or a menu anywhere in the window, or with a copy button.
+    const newer = new AbortController();
+    const { signal } = newer;
+    const drop = () => newer.abort();
+    window.addEventListener("copy", drop, { capture: true, signal });
+    window.addEventListener("cut", drop, { capture: true, signal });
+    navigator.clipboard.addEventListener("clipboardchange", drop, { signal });
     void Promise.all(files.map(async ({ id, rows, loading }) => {
       if (!loading) return { id, rows };
       const source = await this.options.load?.(id);
       return { id, rows: source ? this.rowsOf(id, source) : null };
     }))
-      .then((loaded) => {
-        if (copy === this.copies) return navigator.clipboard.writeText(selectedDiffText(range, loaded));
-      })
+      .then((loaded) => (signal.aborted ? undefined : navigator.clipboard.writeText(selectedDiffText(range, loaded))))
       .catch((error: unknown) => {
-        if (copy === this.copies) this.options.onCopyFailed?.(error);
-      });
+        if (!signal.aborted) this.options.onCopyFailed?.(error);
+      })
+      .finally(drop);
   };
 
   private write(event: ClipboardEvent, text: string): void {
@@ -458,11 +465,10 @@ class DiffSelection {
     if (!range) return this.forget();
     // An end on a card without lines moves to the nearest line, for good: the
     // card may get other lines later.
-    const [first, last] = [range.start, range.end].map(({ id, row, character }, index) => {
-      const own = index === (range.backward ? 1 : 0) ? this.ends!.anchor : this.ends!.focus;
-      return this.rows(own.id) ? own : this.rows(id)!.point(id, row, range.column, character);
-    });
-    this.ends = range.backward ? { anchor: last, focus: first } : { anchor: first, focus: last };
+    const keep = (own: DiffPoint, { id, row, character }: DiffRange["start"]) =>
+      this.rows(own.id) ? own : this.rows(id)!.point(id, row, range.column, character);
+    const [anchor, focus] = range.backward ? [range.end, range.start] : [range.start, range.end];
+    this.ends = { anchor: keep(this.ends.anchor, anchor), focus: keep(this.ends.focus, focus) };
     this.holdSpan();
     this.place();
   }
@@ -470,49 +476,34 @@ class DiffSelection {
   /** Finds the selection again after the list or a file changed. */
   private follow(): void {
     const range = this.range();
-    const { ends } = this;
-    if (!range || !ends) return this.end();
-    const ids = [...this.held.keys()];
-    const files = this.options.items;
-    const at = this.position(range.start.id);
-    let { row: first } = range.start;
-    let { row: last } = range.end;
-    for (const [index, id] of ids.entries()) {
-      if (files[at + index]?.id !== id) return this.end();
-      const item = this.item(id) ?? files[at + index];
-      const held = this.held.get(id)!;
-      const isFirst = index === 0;
-      const isLast = index === ids.length - 1;
-      if (item.collapsed) {
-        if (isFirst || isLast) return this.end();
-        this.held.set(id, { source: sourceOf(item), rows: null, loading: false });
-        continue;
-      }
-      if (held.source === sourceOf(item)) {
-        if (!held.rows) held.rows = this.rowsOfItem(item);
-        continue;
-      }
+    if (!range) return this.end();
+    const { start, end, column, backward } = range;
+    const at = this.position(start.id);
+    for (const [index, [id, held]] of [...this.held].entries()) {
+      const listed = this.options.items[at + index];
+      if (listed?.id !== id) return this.end();
+      const item = this.item(id) ?? listed;
+      const source = sourceOf(item);
+      const isFirst = id === start.id;
+      const isLast = id === end.id;
+      if (item.collapsed && (isFirst || isLast)) return this.end();
+      const isSame = held.source === source;
+      const loading = this.isLoading(item);
       // Being read again: until then the selection is what was there.
-      if (this.isLoading(item)) {
-        if (!held.rows) this.held.set(id, { source: sourceOf(item), rows: null, loading: true });
-        continue;
-      }
+      if (held.rows && (isSame ? !item.collapsed : loading)) continue;
       const rows = this.rowsOfItem(item);
-      if (held.rows) {
-        const old = held.rows;
-        const moved = rows && moveSelectedRows(old, rows, range.column, isFirst ? first : 0, isLast ? last : old.count - 1);
-        if (!moved || (!isLast && moved.to !== edgeRow(rows, range.column, -1)) || (!isFirst && moved.from !== edgeRow(rows, range.column, 1)))
+      if (held.rows && !item.collapsed) {
+        const moved = rows && moveSelectedRows(held.rows, rows, column, isFirst ? start.row : 0, isLast ? end.row : held.rows.count - 1);
+        if (!moved || (!isLast && moved.to !== edgeRow(rows, column, -1)) || (!isFirst && moved.from !== edgeRow(rows, column, 1)))
           return this.end();
-        if (isFirst) first = moved.from;
-        if (isLast) last = moved.to;
+        if (isFirst) start.row = moved.from;
+        if (isLast) end.row = moved.to;
       }
-      this.held.set(id, { source: sourceOf(item), rows, loading: false });
+      this.held.set(id, { source, rows, loading });
     }
-    const point = (id: string, row: number, character: number) =>
-      this.held.get(id)!.rows!.point(id, row, range.column, character);
-    const start = point(range.start.id, first, range.start.character);
-    const end = point(range.end.id, last, range.end.character);
-    this.ends = range.backward ? { anchor: end, focus: start } : { anchor: start, focus: end };
+    const [anchor, focus] = (backward ? [end, start] : [start, end]).map(({ id, row, character }) =>
+      this.held.get(id)!.rows!.point(id, row, column, character));
+    this.ends = { anchor, focus };
     this.redrawn();
   }
 
@@ -535,41 +526,27 @@ class DiffSelection {
   private place(): void {
     const range = this.range();
     if (!range) return;
-    let above: Drawn | undefined;
-    let first: Drawn | undefined;
-    let last: Drawn | undefined;
-    let below: Drawn | undefined;
-    const start = { file: this.position(range.start.id), row: range.start.row };
-    const end = { file: this.position(range.end.id), row: range.end.row };
-    for (const row of this.drawn(range.column)) {
-      if ((row.file - start.file || row.row - start.row) < 0) above = row;
-      else if ((row.file - end.file || row.row - end.row) > 0) below ??= row;
-      else {
-        first ??= row;
-        last = row;
-      }
-    }
+    const { start, end, column, backward } = range;
+    const drawn = this.drawn(column);
+    const past = (row: DrawnRow, point: DiffRange["start"]) => row.file - this.position(point.id) || row.row - point.row;
+    const inside = drawn.filter((row) => past(row, start) >= 0 && past(row, end) <= 0);
     // Off screen, a caret stands at the edge the selection is behind.
-    const from = first ?? below ?? above;
-    const to = last ?? from;
-    this.parked = null;
-    if (!from || !to) {
-      this.parked = this.native()?.anchor ?? null;
-      return;
-    }
-    const length = (row: Drawn) => this.rows(row.id)!.text(row.row, range.column).length;
-    const isStart = !!first && from.file === start.file && from.row === start.row;
-    const isEnd = !!last && to.file === end.file && to.row === end.row;
-    const fromAt = isStart ? Math.min(range.start.character, length(from)) : first || below ? 0 : length(from);
-    const toAt = isEnd ? Math.min(range.end.character, length(to)) : last ? length(to) : fromAt;
+    const below = drawn.find((row) => past(row, end) > 0);
+    const from = inside[0] ?? below ?? drawn.at(-1);
+    const to = inside.at(-1) ?? from;
+    this.parked = from ? null : this.native()?.anchor ?? null;
+    if (!from || !to) return;
+    const letter = (row: DrawnRow, character: number) => Math.min(character, this.rows(row.id)!.text(row.row, column).length);
+    const fromAt = letter(from, inside.length ? (past(from, start) ? 0 : start.character) : below ? 0 : Infinity);
+    const toAt = inside.length ? letter(to, past(to, end) ? Infinity : end.character) : fromAt;
+    const boundaries = [boundaryIn(from.element, fromAt), boundaryIn(to.element, toAt)];
     const points = [{ id: from.id, ...rowPoint(from.element), character: fromAt }, { id: to.id, ...rowPoint(to.element), character: toAt }];
-    const [anchor, focus] = range.backward ? points.reverse() : points;
+    const [anchor, focus] = backward ? points.reverse() : points;
+    const [base, extent] = backward ? boundaries.reverse() : boundaries;
     this.placed = { anchor, focus };
-    if (!this.gesture) this.mark(range.start.id !== range.end.id && (range.column === "additions" || range.column === "deletions") ? range.column : null);
+    if (!this.gesture) this.mark(start.id !== end.id && isSide(column) ? column : null);
     const native = this.native();
     if (native && samePoint(this.pointAt(native.anchor), anchor) && samePoint(this.pointAt(native.focus), focus)) return;
-    const boundaries = [boundaryIn(from.element, fromAt), boundaryIn(to.element, toAt)];
-    const [base, extent] = range.backward ? boundaries.reverse() : boundaries;
     document.getSelection()?.setBaseAndExtent(base.node, base.offset, extent.node, extent.offset);
   }
 
@@ -605,9 +582,7 @@ class DiffSelection {
     if (!this.steered || !editor) return;
     const state = editor.getViewState();
     const now = state.selections?.at(-1);
-    const { start, end } = this.steered;
-    if (now && now.start.line === start.line && now.start.character === start.character &&
-      now.end.line === end.line && now.end.character === end.character) return;
+    if (now && samePosition(now.start, this.steered.start) && samePosition(now.end, this.steered.end)) return;
     editor.setViewState({ ...state, selections: [this.steered] });
   };
 
@@ -616,8 +591,12 @@ class DiffSelection {
     if (!editor || this.ends) return null;
     if (!this.rendered().some(({ element }) => element.shadowRoot?.activeElement?.matches("[data-content]"))) return null;
     const selection = editor.getViewState().selections?.at(-1);
-    if (!selection || (selection.start.line === selection.end.line && selection.start.character === selection.end.character)) return null;
-    return selection;
+    return selection && !samePosition(selection.start, selection.end) ? selection : null;
+  }
+
+  /** A place in the editor's text, in the one file it has. */
+  private editorPoint({ line, character }: Position): DiffPoint {
+    return { id: this.options.items[0].id, side: "additions", line: line + 1, character };
   }
 
   /** The browser's selection still belongs to this diff. */
@@ -677,47 +656,32 @@ class DiffSelection {
     return rows.point(id, row, at, direction === 1 ? 0 : rows.text(row, at).length);
   }
 
-  /** The letter under the pointer, or the nearest one while it is outside.
-   *  Measured, as the viewer takes no pointer events right after a scroll. */
+  /** The letter under the pointer, or the nearest one while it is outside. */
   private pointUnder(x: number, y: number): DiffPoint | null {
-    const { scroller } = this;
-    if (!scroller) return null;
-    const bounds = scroller.getBoundingClientRect();
-    const top = Math.min(Math.max(y, bounds.top + 1), bounds.bottom - 2);
-    let height = top;
-    let nearest: { row: HTMLElement; id: string; distance: number } | undefined;
+    if (!this.scroller) return null;
+    const bounds = this.scroller.getBoundingClientRect();
+    const across = clamp(x, bounds.left + 1, bounds.left + this.scroller.clientWidth - 2);
+    let height = clamp(y, bounds.top + 1, bounds.bottom - 2);
     const rendered = this.rendered();
     for (const { element } of rendered) {
       // A file's name covers the lines that scrolled under it.
       const name = element.querySelector(":scope > [slot^='header']")?.getBoundingClientRect();
       if (name && name.top <= height && height <= name.bottom) height = name.bottom + 1;
     }
+    let nearest: HTMLElement | undefined;
+    let distance = Infinity;
     for (const { id, element } of rendered) {
-      let rows = this.rowElements(id);
-      if (this.options.layout === "split") {
-        const { left, width } = element.getBoundingClientRect();
-        const side = x < left + width / 2 ? "deletions" : "additions";
-        const column = rows.filter((row) => rowPoint(row).side === side);
-        if (column.length) rows = column;
-      }
-      for (const row of rows) {
+      const { left, width } = element.getBoundingClientRect();
+      const side = x < left + width / 2 ? "deletions" : "additions";
+      const rows = this.rowElements(id);
+      const column = this.options.layout === "split" ? rows.filter((row) => rowPoint(row).side === side) : [];
+      for (const row of column.length ? column : rows) {
         const rect = row.getBoundingClientRect();
-        const distance = Math.max(rect.top - height, height - rect.bottom, 0);
-        if (!nearest || distance < nearest.distance) nearest = { row, id, distance };
+        const away = Math.max(rect.top - height, height - rect.bottom, 0);
+        if (away < distance) [nearest, distance] = [row, away];
       }
     }
-    return nearest ? { id: nearest.id, ...rowPoint(nearest.row), character: letterUnder(nearest.row, x, top) } : null;
-  }
-
-  private rectOf(side: DiffPoint["side"], line: number, character: number): DOMRect | null {
-    const row = this.rowElement(side, line);
-    if (!row) return null;
-    const from = boundaryIn(row, character);
-    const range = new Range();
-    range.setStart(from.node, from.offset);
-    range.setEnd(row, row.childNodes.length);
-    const rect = range.getClientRects()[0] ?? row.getBoundingClientRect();
-    return rect.height > 0 ? rect : null;
+    return nearest ? this.pointAt(boundaryUnder(nearest, across, height)) : null;
   }
 
   private rendered() {
@@ -743,39 +707,30 @@ class DiffSelection {
     return [...(root?.querySelectorAll<HTMLElement>("[data-line]") ?? [])];
   }
 
-  private rowElement(side: DiffPoint["side"], line: number, id?: string): HTMLElement | null {
-    for (const item of this.rendered()) {
-      if (id !== undefined && item.id !== id) continue;
-      for (const row of item.element.shadowRoot?.querySelectorAll<HTMLElement>(`[data-line="${line}"]`) ?? [])
-        if (rowPoint(row).side === side) return row;
-    }
-    return null;
+  private rowElement({ id, side, line }: Omit<DiffPoint, "character">): HTMLElement | undefined {
+    return this.rowElements(id).find((row) => rowPoint(row).line === line && rowPoint(row).side === side);
   }
 
-  private *drawn(column: DiffColumn): Generator<Drawn> {
-    for (const { id, element } of this.rendered()) {
+  private drawn(column: DiffColumn): DrawnRow[] {
+    return this.rendered().flatMap(({ id }) => {
       const rows = this.rows(id);
       const held = this.held.get(id);
       const item = this.item(id);
-      if (!rows || (held && item && held.source !== sourceOf(item))) continue;
+      if (!rows || (held && item && held.source !== sourceOf(item))) return [];
       const file = this.position(id);
-      for (const line of element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []) {
-        const point = rowPoint(line);
-        if ((column === "additions" || column === "deletions") && point.side !== column) continue;
-        const row = rows.rowOf(point.side, point.line);
-        if (row !== undefined && rows.has(row, column)) yield { id, file, row, element: line };
-      }
-    }
+      return this.rowElements(id).flatMap((element) => {
+        const { side, line } = rowPoint(element);
+        const row = isSide(column) && side !== column ? undefined : rows.rowOf(side, line);
+        return row !== undefined && rows.has(row, column) ? [{ id, file, row, element }] : [];
+      });
+    });
   }
 
   /** The browser has every selected line of one file. */
   private isDrawn({ start, end, column }: DiffRange): boolean {
     if (this.gesture || start.id !== end.id || column === "removed") return false;
     const rows = this.rows(start.id)!;
-    const isThere = (row: number) => {
-      const { side, line } = rows.point(start.id, row, column);
-      return !!this.rowElement(side, line, start.id);
-    };
+    const isThere = (row: number) => !!this.rowElement(rows.point(start.id, row, column));
     const item = this.item(start.id);
     return isThere(start.row) && isThere(end.row) && this.held.get(start.id)?.source === (item && sourceOf(item));
   }
@@ -821,8 +776,7 @@ class DiffSelection {
   private holdSpan(): void {
     const range = this.range();
     if (!range) return;
-    const ids = this.span(range);
-    const held = new Map(ids.map((id) => [id, this.held.get(id) ?? this.hold(id)]));
+    const held = this.span(range).map((id) => [id, this.hold(id)] as const);
     this.held.clear();
     for (const [id, file] of held) this.held.set(id, file);
   }
@@ -861,7 +815,7 @@ class DiffSelection {
   }
 }
 
-interface Drawn {
+interface DrawnRow {
   id: string;
   file: number;
   row: number;
@@ -902,52 +856,4 @@ export function useDiffSelection(options: DiffSelectionOptions & { scroller: HTM
   useLayoutEffect(() => selection.update(options));
   useEffect(() => (active && scroller ? selection.connect(scroller) : undefined), [selection, active, scroller]);
   return selection.redrawn;
-}
-
-const NO_LINES = { hunks: [], additionLines: [], deletionLines: [], isPartial: true } as unknown as FileDiffMetadata;
-
-/** The same for Review's cards. They draw all of their lines, but the browser
- *  copies those of the first file only. `cards` goes on the element around
- *  them, each marked with its `data-diff-file`. */
-export function useStackedDiffSelection(
-  active: boolean,
-  files: readonly { path: string; patch: string }[],
-  collapsed: ReadonlySet<string>,
-): { cards: (element: HTMLElement | null) => void; redrawn: () => void } {
-  const [scroller, setScroller] = useState<HTMLElement | null>(null);
-  const items = useMemo(
-    () => files.filter((file) => file.patch).map((file): Item => {
-      let diff: FileDiffMetadata | undefined;
-      return {
-        id: file.path,
-        type: "diff",
-        collapsed: collapsed.has(file.path),
-        // Read once it is selected: a list can hold a hundred files.
-        get fileDiff() {
-          try {
-            return (diff ??= getSingularPatch(file.patch));
-          } catch {
-            return (diff = NO_LINES);
-          }
-        },
-      };
-    }),
-    [files, collapsed],
-  );
-  const view = useMemo(() => ({
-    current: {
-      getInstance: () => ({
-        getItem: (id: string) => items.find((item) => item.id === id),
-        getRenderedItems: () =>
-          [...(scroller?.querySelectorAll<HTMLElement>("[data-diff-file]") ?? [])].flatMap((card) => {
-            const element = card.querySelector<HTMLElement>("diffs-container");
-            return element ? [{ id: card.dataset.diffFile!, element, instance: undefined }] : [];
-          }),
-        scrollTo: () => {},
-        render: () => {},
-      }),
-    },
-  }), [items, scroller]);
-  const redrawn = useDiffSelection({ active, view, items, layout: "unified", scroller });
-  return { cards: setScroller, redrawn };
 }

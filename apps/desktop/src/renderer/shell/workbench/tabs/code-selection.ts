@@ -1,8 +1,8 @@
 import { EditorView } from "@codemirror/view";
 import { readDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 
-/** Lines of one file a selection covers. `removed` marks a selection made only
- *  of removed diff lines, whose numbers are the old file's. */
+/** Lines of one file a selection covers. `removed` marks numbers of the old
+ *  file: those of removed diff lines, or of a side-by-side diff's left side. */
 export interface CodeLineRange {
   start: number;
   end: number;
@@ -10,7 +10,7 @@ export interface CodeLineRange {
 }
 
 export interface CodeSelection extends CodeLineRange {
-  /** The selection's first line on screen, read at call time. */
+  /** Where to show an action for it, read at call time. */
   rect(): DOMRect | null;
 }
 

@@ -17,7 +17,6 @@ import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { ReviewPatchDiff } from "@/renderer/features/code-review/review-code-view";
 import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
-import { useStackedDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
 import type { ChangedFile } from "./changes-parse";
@@ -77,7 +76,6 @@ export function ReviewChangesSection({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [viewed, setViewed] = useState<Set<string>>(new Set());
   const autoCollapsed = files.length > AUTO_EXPAND_MAX_FILES;
-  const { cards, redrawn } = useStackedDiffSelection(active, files, collapsed);
 
   // Seed collapse state per file-set: on a big PR everything starts
   // collapsed. A live refresh that adds/removes files only seeds the NEW
@@ -169,7 +167,7 @@ export function ReviewChangesSection({
     });
 
   return (
-    <div ref={cards} className="flex flex-col gap-2 p-3">
+    <div className="flex flex-col gap-2 p-3">
       {/* Summary row */}
       <div className="flex items-center gap-2 px-0.5">
         <span className="text-fg1 text-xs font-medium">
@@ -212,7 +210,6 @@ export function ReviewChangesSection({
         return (
           <div
             key={f.path}
-            data-diff-file={f.path}
             className={cn(
               "border-border1 overflow-hidden rounded-lg border",
               isViewed && "opacity-70",
@@ -265,7 +262,6 @@ export function ReviewChangesSection({
                     review={review}
                     active={active}
                     confirmedRevision={reviewExternal?.confirmedRevision}
-                    onRedraw={redrawn}
                   />
                 </div>
               ) : (

@@ -266,7 +266,6 @@ export function ReviewPatchDiff({
   active,
   diffStyle = "unified",
   confirmedRevision,
-  onRedraw,
 }: {
   path: string;
   patch: string;
@@ -274,7 +273,6 @@ export function ReviewPatchDiff({
   active: boolean;
   diffStyle?: "unified" | "split";
   confirmedRevision?: string;
-  onRedraw?: () => void;
 }) {
   const snapshot = useMemo(
     () => diffSnapshot(path, patch, confirmedRevision),
@@ -289,7 +287,6 @@ export function ReviewPatchDiff({
       review={review}
       active={active}
       diffStyle={diffStyle}
-      onRedraw={onRedraw}
     />
   );
 }
@@ -300,14 +297,12 @@ function ReviewedPatch({
   review,
   active,
   diffStyle,
-  onRedraw,
 }: {
   snapshot: Extract<ReviewCodeSnapshot, { kind: "diff" }>;
   patch: string;
   review: CodeReviewController;
   active: boolean;
   diffStyle: "unified" | "split";
-  onRedraw?: () => void;
 }) {
   const inline = useInlineReview(review, active, snapshot.path);
   const { select } = inline;
@@ -334,10 +329,9 @@ function ReviewedPatch({
       onPostRender: (node: HTMLElement) => {
         finishDiffRender(node);
         labelReviewGutter(node);
-        onRedraw?.();
       },
     };
-  }, [active, diffStyle, theme, select, snapshot.path, onRedraw]);
+  }, [active, diffStyle, theme, select, snapshot.path]);
   return (
     <div
       tabIndex={active ? 0 : -1}

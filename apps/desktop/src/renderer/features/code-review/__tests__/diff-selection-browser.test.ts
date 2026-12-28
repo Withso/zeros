@@ -77,7 +77,7 @@ const settle = (page: Page) =>
 const spot = (page: Page, { path, line, side = "additions" }: Spot) =>
   page.evaluate(({ path, line, side }) => {
     const hosts = [...document.querySelectorAll<HTMLElement>("diffs-container")].filter((host) =>
-      !path || host.querySelector<HTMLElement>("[data-file-path]")?.dataset.filePath === path || host.closest("[aria-label]")?.getAttribute("aria-label") === `Review ${path}`);
+      !path || host.querySelector<HTMLElement>("[data-file-path]")?.dataset.filePath === path);
     for (const host of hosts)
       for (const row of host.shadowRoot?.querySelectorAll<HTMLElement>(`[data-line="${line}"]`) ?? []) {
         const old = row.dataset.lineType === "change-deletion" || !!row.closest("[data-deletions]");
@@ -129,6 +129,18 @@ async function drag(page: Page, from: Spot, to: Spot, letters: [number, number] 
   await page.mouse.move(end.left + letters[1] * end.letter + 1, end.y, { steps: 3 });
   await settle(page);
   await page.mouse.up();
+  await settle(page);
+  return end;
+}
+
+/** Selects from the end of one file, over one that isn't read yet, into the last. */
+async function selectOverUnread(page: Page) {
+  const first = await reveal(page, { path: PRICES, line: 298 });
+  await page.mouse.click(first.left + 6 * first.letter + 1, first.y);
+  const last = await reveal(page, { path: TAXES, line: 19 });
+  await page.keyboard.down("Shift");
+  await page.mouse.click(last.left + 20 * last.letter + 1, last.y);
+  await page.keyboard.up("Shift");
   await settle(page);
 }
 
@@ -253,15 +265,8 @@ describe("the list in Changes", () => {
     const [orders, prices] = [await text(page, ORDERS), await text(page, PRICES)];
     expect(await copy(page)).toBe(`${lines(orders, 299, 300, [6, Infinity])}\n\n${PRICES}\n${lines(prices, 1, 3, [0, 20])}`);
 
-    const first = await reveal(page, { path: PRICES, line: 298 });
-    await page.mouse.click(first.left + 6 * first.letter + 1, first.y);
-    const last = await reveal(page, { path: TAXES, line: 19 });
-    await page.keyboard.down("Shift");
-    await page.mouse.click(last.left + 20 * last.letter + 1, last.y);
-    await page.keyboard.up("Shift");
-    await settle(page);
-    const waiting = copy(page);
-    await waiting;
+    await selectOverUnread(page);
+    await copy(page);
     await page.evaluate(() => window.diffSelection.release());
     const taxes = await text(page, TAXES);
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
@@ -272,12 +277,7 @@ describe("the list in Changes", () => {
   it("keeps the clipboard and says so when a file can't be read, and lets the newest copy win", async () => {
     const page = await open("");
     await page.evaluate(() => { window.diffSelection.hold(); window.diffSelection.fail(); });
-    const first = await reveal(page, { path: PRICES, line: 298 });
-    await page.mouse.click(first.left + 6 * first.letter + 1, first.y);
-    const last = await reveal(page, { path: TAXES, line: 19 });
-    await page.keyboard.down("Shift");
-    await page.mouse.click(last.left + 20 * last.letter + 1, last.y);
-    await page.keyboard.up("Shift");
+    await selectOverUnread(page);
     expect(await copy(page)).toBe("untouched");
     await page.evaluate(() => window.diffSelection.release());
     await expect.poll(() => page.getByText("Couldn't copy the diff").count()).toBe(1);
@@ -293,6 +293,29 @@ describe("the list in Changes", () => {
     await settle(page);
     await settle(page);
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(newest);
+  }, 60_000);
+
+  const field = async (page: Page, key: "c" | "x") => {
+    await page.getByLabel("Field").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press(`ControlOrMeta+${key}`);
+  };
+  it.each<[string, (page: Page) => Promise<void>]>([
+    ["a copy in a field", (page) => field(page, "c")],
+    ["a cut in a field", (page) => field(page, "x")],
+    ["a copy after the list closed", async (page) => { await page.evaluate(() => window.diffSelection.show(false)); await field(page, "c"); }],
+    ["a copy button", (page) => page.evaluate(() => navigator.clipboard.writeText("field words"))],
+  ])("drops a copy that is still being read after %s", async (_, copyNewer) => {
+    const page = await open("");
+    await page.evaluate(() => window.diffSelection.hold());
+    await selectOverUnread(page);
+    expect(await copy(page)).toBe("untouched");
+    await copyNewer(page);
+    await settle(page);
+    await page.evaluate(() => window.diffSelection.release());
+    await settle(page);
+    await settle(page);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("field words");
   }, 60_000);
 
   it("leaves a selection that is all on screen, a field and folded lines alone", async () => {
@@ -412,6 +435,19 @@ describe("the list in Changes", () => {
 });
 
 describe("side by side", () => {
+  // The browser copies the old file on the left and the new one on the right,
+  // so the long drags here and in one file do too.
+  it.each(["changes", "file", "editable"])("copies the side a short drag is on (%s)", async (view) => {
+    const page = await open(`view=${view}&layout=split`);
+    const path = view === "changes" ? ORDERS : undefined;
+    for (const [side, read] of [["deletions", before], ["additions", text]] as const) {
+      await drag(page, { path, line: 4, side }, { path, line: 9, side });
+      expect(await copy(page)).toBe(lines(await read(page, ORDERS), 4, 9, [6, 20]));
+      await page.mouse.click(700, 600);
+      await settle(page);
+    }
+  }, 60_000);
+
   it("copies the side both ends are on, and the right one for two sides", async () => {
     const page = await open("layout=split");
     await drag(page, { path: ORDERS, line: 4, side: "deletions" }, { path: ORDERS, line: 120, side: "deletions" });
@@ -441,14 +477,72 @@ describe("side by side", () => {
 });
 
 describe("one file", () => {
-  it.each([["file", "unified"], ["file", "split"], ["source", "unified"]])("copies and names every line of a drag (%s, %s)", async (view, layout) => {
-    const page = await open(`view=${view}&layout=${layout}&path=${PRICES}`);
-    await drag(page, { line: 8 }, { line: 238 });
-    const file = await text(page, PRICES);
-    expect(await copy(page)).toBe(lines(file, 8, 238, [6, 20]));
-    expect(await page.evaluate(() => window.diffSelection.named())).toEqual({ start: 8, end: 238, removed: false });
-    await reveal(page, { line: 8 }, -400);
-    await page.getByRole("button", { name: "Add to chat" }).waitFor();
+  const addToChat = (page: Page) => page.getByRole("button", { name: "Add to chat" });
+
+  it.each([
+    ["file", "unified", "additions"], ["file", "split", "additions"], ["file", "split", "deletions"],
+    ["source", "unified", "additions"], ["editable", "split", "deletions"],
+  ] as const)("copies and names every line of a drag, with the button where it ends (%s, %s, %s)", async (view, layout, side) => {
+    const page = await open(`view=${view}&layout=${layout}`);
+    const end = await drag(page, { line: 9, side }, { line: 238, side });
+    const [was, is] = [await before(page, ORDERS), await text(page, ORDERS)];
+    expect(await copy(page)).toBe(cut(view === "file" && layout === "unified" ? bothSides(was, is, 9, 238) : lines(side === "deletions" ? was : is, 9, 238)));
+    expect(await page.evaluate(() => window.diffSelection.named())).toEqual({ start: 9, end: 238, removed: side === "deletions" });
+    await addToChat(page).waitFor({ timeout: 2000 });
+    const button = (await addToChat(page).boundingBox())!;
+    expect(Math.abs(button.y + button.height / 2 - end.y)).toBeLessThan(50);
+    expect(Math.abs(button.x - (end.left + 20 * end.letter))).toBeLessThan(30);
+    await scrollBy(page, -3000);
+    await expect.poll(() => addToChat(page).isVisible()).toBe(false);
+  }, 60_000);
+
+  it.each(["file", "source", "editable"])("offers nothing for a click (%s)", async (view) => {
+    const page = await open(`view=${view}`);
+    const row = (await spot(page, { line: 6 }))!;
+    for (const x of [row.left + 90, row.left + 2, row.right + 40]) {
+      await page.mouse.click(x, row.y);
+      await page.waitForTimeout(100);
+      expect(await page.evaluate(() => window.diffSelection.named())).toBeNull();
+      expect(await addToChat(page).isVisible()).toBe(false);
+    }
+    // Nor for one that ends a selection.
+    await drag(page, { line: 9 }, { line: 12 });
+    await addToChat(page).waitFor({ timeout: 2000 });
+    await page.mouse.click(row.left + 90, row.y);
+    await expect.poll(() => addToChat(page).isVisible()).toBe(false);
+  }, 60_000);
+
+  it.each(["file", "editable"])("takes the letters under the pointer in right-to-left text (%s)", async (view) => {
+    const page = await open(`view=${view}&path=src/hebrew.ts`);
+    const file = await text(page, "src/hebrew.ts");
+    const quote = file.split("\n")[3].indexOf("ש");
+    // Where one Hebrew letter starts: its right edge.
+    const edge = (line: number, letter: number) => page.evaluate(([line, letter]) => {
+      const row = [...document.querySelectorAll("diffs-container")].map((host) => host.shadowRoot!.querySelector(`[data-line="${line}"]`)).find(Boolean)!;
+      const range = document.createRange();
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      let left = letter;
+      let node = walker.nextNode() as Text;
+      while (left >= node.length) { left -= node.length; node = walker.nextNode() as Text; }
+      range.setStart(node, left);
+      range.setEnd(node, left + 1);
+      const { right, top, height } = range.getBoundingClientRect();
+      return { x: right - 1, y: top + height / 2 };
+    }, [line, letter]);
+    const start = await edge(4, quote + 2);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x, start.y + 40, { steps: 3 });
+    while (!(await spot(page, { line: 110 }))) {
+      await page.mouse.wheel(0, 500);
+      await settle(page);
+    }
+    const end = await edge(105, quote + 7);
+    await page.mouse.move(end.x, end.y, { steps: 3 });
+    await settle(page);
+    await page.mouse.up();
+    await settle(page);
+    expect(await copy(page)).toBe(lines(file, 4, 105, [quote + 2, quote + 7]));
   }, 60_000);
 
   it.each([["unified", "local"], ["split", "cloud"]] as const)(
@@ -500,16 +594,6 @@ describe("one file", () => {
     const removed = (await before(page, ORDERS)).split("\n").filter((_, index) => index % 3 === 1 && index >= 64 && index < 134).join("\n");
     expect(await copy(page)).toBe(cut(removed));
     expect(await page.evaluate(() => window.diffSelection.named())).toEqual({ start: 65, end: 134, removed: true });
-  }, 60_000);
-});
-
-describe("Review's change list", () => {
-  it.each(PLACEMENTS)("copies the lines of both files (%s)", async (placement) => {
-    const page = await open("view=review&files=short", placement);
-    await drag(page, { path: "src/short.ts", line: 4 }, { path: "src/tiny.ts", line: 3 });
-    expect(await copy(page)).toBe(
-      `${lines(await text(page, "src/short.ts"), 4, 6, [6, Infinity])}\n\nsrc/tiny.ts\n${lines(await text(page, "src/tiny.ts"), 1, 3, [0, 20])}`,
-    );
   }, 60_000);
 });
 

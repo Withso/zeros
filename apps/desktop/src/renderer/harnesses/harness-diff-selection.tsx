@@ -1,5 +1,5 @@
 // Browser fixture: every view that draws a diff, with files longer than the
-// screen. `?view=changes|file|source|editable|review`, `?layout=split`,
+// screen. `?view=changes|file|source|editable`, `?layout=split`,
 // `?cloud`, `?theme=light` and `?lines=20000` pick what is shown;
 // `diffSelection` changes the files the way an agent's edit does.
 import "../../../../../styles/zeros-tokens.css";
@@ -23,7 +23,6 @@ import type { ChangedFile } from "../shell/workbench/tabs/changes-parse";
 import { EditableDiffEditor } from "../shell/workbench/tabs/code-editor/editable-diff-editor";
 import { readCodeSelection } from "../shell/workbench/tabs/code-selection";
 import { setDiffStyle, useDiffStyle } from "../shell/workbench/tabs/diff-style-store";
-import { ReviewChangesSection } from "../shell/workbench/tabs/review-changes";
 import { invalidateWorkspaceFileData, primeWorkspaceFileDiff, type WorkspaceFileDiffQuery } from "../shell/workspace-file-data-cache";
 import { setPrefs } from "../shared/theme/store";
 import { TooltipProvider } from "../shared/ui/primitives";
@@ -56,6 +55,7 @@ const texts = new Map<string, [before: string, after: string]>([
   ["src/taxes.ts", [source("tax", 120), source("tax", 120).replace("* 20;", "* 21;").replace("* 90;", "* 91;")]],
   ["src/short.ts", ["", source("short", 6)]],
   ["src/tiny.ts", ["", source("tiny", 6)]],
+  ["src/hebrew.ts", ["", source("greeting", 200).replaceAll("cents: number", 'words = "שלום לכל העולם"')]],
   ["src/conflict.ts", ["", `${source("mine", 2)}<<<<<<< HEAD\nconst rate = 2;\n=======\nconst rate = 3;\n>>>>>>> main\n${source("yours", 2)}`]],
 ]);
 const reads = { failing: false, held: false, waiting: [] as (() => void)[], count: 0 };
@@ -142,11 +142,6 @@ function Fixture() {
               <ChangesDiffViewer active={state.active} files={state.files} selected={null} selectionRequest={0}
                 workspaceId={rootPath} cwd={rootPath} ownerKey={rootPath} refreshKey={state.refreshKey}
                 queryForFile={queryForFile} toolbarContainer={null} />
-            ) : view === "review" ? (
-              <div className="h-full overflow-y-auto">
-                <ReviewChangesSection files={state.files} loading={false} error={null} baseBranch="main" onRetry={() => {}}
-                  cwd={rootPath} workspaceId={rootPath} active={state.active} refreshKey={state.refreshKey} />
-              </div>
             ) : view === "file" ? (
               <ReviewDiffView path={single} patch={git(single, before, after)} review={review} active={state.active} diffStyle={layout} />
             ) : view === "source" ? (
@@ -156,7 +151,7 @@ function Fixture() {
                 revision={0} refreshKey={0} review={review} diffStyle={layout} onChange={(text) => { texts.set(single, [before, text]); }}
                 onSave={() => {}} onTurnOffDiffView={() => {}} scrollMemoryKey="diff-selection" />
             )}
-            {view !== "changes" && view !== "review" && <AddToChatPopup root={root} active={state.active} path={single} />}
+            {view !== "changes" && <AddToChatPopup root={root} active={state.active} path={single} />}
           </div>
         </div>
         <Toaster />

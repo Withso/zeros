@@ -140,10 +140,13 @@ export class DiffRows {
     return { id, side, line: this.lines[side][row], character };
   }
 
-  /** The line a message names for a row: the new file's where it has one. */
-  named(row: number, column: DiffColumn): { line: number; removed: boolean } {
-    const removed = column === "deletions" ? !this.unchanged[row] : !this.lines.additions[row];
-    return { line: this.lines[removed ? "deletions" : "additions"][row], removed };
+  /** A row's line on one side, 0 without one. */
+  line(row: number, side: DiffSide): number {
+    return this.lines[side][row];
+  }
+
+  isUnchanged(row: number): boolean {
+    return this.unchanged[row];
   }
 
   private sideOf(row: number, column: DiffColumn): DiffSide {
@@ -211,25 +214,27 @@ export function selectedDiffText(range: DiffRange, files: readonly { id: string;
   return blocks.map(({ id, text }, index) => (index ? `\n\n${id}\n${text}` : text)).join("");
 }
 
-/** The lines of one file a selection covers. `removed` marks one made only of
- *  removed lines, whose numbers are the old file's. */
-export function selectedDiffLines(range: DiffRange, rows: DiffRows): { start: number; end: number; removed: boolean } | null {
-  let { row: from } = range.start;
-  let { row: to } = range.end;
+/** The lines of one file a selection covers, as a message names them. `removed`
+ *  marks numbers of the old file: they stand for removed lines alone, and for
+ *  the left side unless the new file has the very same lines. */
+export function selectedDiffLines(
+  { start, end, column }: DiffRange,
+  rows: DiffRows,
+): { start: number; end: number; removed: boolean } | null {
   // A selection that starts after a line's text or stops before it takes
   // nothing of that line.
-  if (range.start.character >= rows.text(from, range.column).length) from++;
-  if (range.end.character === 0) to--;
-  const kept: number[] = [];
-  const removed: number[] = [];
-  for (let row = from; row <= to; row++) {
-    if (!rows.has(row, range.column)) continue;
-    const named = rows.named(row, range.column);
-    (named.removed ? removed : kept).push(named.line);
-  }
-  const lines = kept.length ? kept : removed;
-  if (!lines.length) return null;
-  return { start: lines[0], end: lines[lines.length - 1], removed: !kept.length };
+  const from = start.row + Number(start.character > 0 && start.character >= rows.text(start.row, column).length);
+  const to = end.row - Number(end.character === 0);
+  const taken: number[] = [];
+  for (let row = from; row <= to; row++) if (rows.has(row, column)) taken.push(row);
+  const on = (side: DiffSide) => {
+    const lines = taken.map((row) => rows.line(row, side)).filter(Boolean);
+    return lines.length ? { start: lines[0], end: lines[lines.length - 1] } : null;
+  };
+  const [old, now] = [on("deletions"), on("additions")];
+  const isNew = now && (column !== "deletions" ||
+    (taken.every((row) => rows.isUnchanged(row)) && now.end - now.start === old!.end - old!.start));
+  return isNew ? { ...now, removed: false } : old && { ...old, removed: true };
 }
 
 /** Finds the selected rows again after their file changed, or null when they
