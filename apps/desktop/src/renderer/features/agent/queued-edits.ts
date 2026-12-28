@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { ComposerDraft, QueuedEdit } from "../../state/store";
-import { returnedEditDraft, withReturnedEdit } from "../../state/composer-draft-payload";
+import { composerDraftHasPayload, returnedEditDraft, withReturnedEdit } from "../../state/composer-draft-payload";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { setLiveQueuedEdit, withLiveQueuedEdits } from "./live-queued-edits";
 import type { KeptQueuedEdit } from "./use-queued-edit";
@@ -42,14 +42,16 @@ export function registerQueuedEditComposer(chatId: string, back: ReturnToCompose
 }
 
 /** The message is gone from the queue: ends its edit and puts what was written into the composer, or into the saved
- *  draft of a chat without one. True: there was something to put back. */
-export function returnQueuedEdit(chatId: string): boolean {
+ *  draft of a chat without one. True: there was something to put back. `whole`: nobody sent or removed the message, so
+ *  its own words come back even if nothing was written. */
+export function returnQueuedEdit(chatId: string, whole = false): boolean {
   const edit = queuedEdit(chatId);
   if (!edit) return false;
-  const written = returnedEditDraft(edit);
+  const written = returnedEditDraft(edit) ??
+    (!whole ? null : composerDraftHasPayload(edit.draft) ? edit.draft : { text: edit.said, attachments: [], json: null });
   if (!composers.get(chatId)?.(written) && written) {
     const { dispatch, chatComposerDrafts } = useWorkspaceStore.getState();
-    dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: withReturnedEdit(edit, chatComposerDrafts[chatId])! });
+    dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: withReturnedEdit(written, chatComposerDrafts[chatId])! });
   }
   endQueuedEdit(chatId);
   return written !== null;

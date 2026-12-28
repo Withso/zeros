@@ -66,7 +66,7 @@ const pendingSubmissionCode = ts.transpileModule(`(${pendingSubmissionEffect.get
 const providerSource = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
 const providerAst = ts.createSourceFile("provider.tsx", providerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const providerCode = callbacks(providerAst, ["pauseQueue", "resumeQueue", "retryCloudQueuedPrompt", "markQueuedDelivery", "refreshQueuedAttachments", "flushQueuedPrompt", "drainNextQueued",
-  "sendPrompt", "beginCloudSendWait", "removeQueued", "syncQueuedOrder", "reorderQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
+  "sendPrompt", "beginCloudSendWait", "onItsWay", "removeQueued", "syncQueuedOrder", "reorderQueued", "editQueued", "getQueuedDraft", "holdQueue", "releaseQueue", "hydrateChat"]);
 
 const waits: CloudSendWait[] = [];
 beforeEach(() => {
@@ -114,7 +114,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
 
   const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, askForNotifications: vi.fn(), Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
     providerFollowUpPolicy, sessionOptionsBlockSend, queuedMessagesInSendOrder,
-    cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
+    cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}), handOverToCloud: vi.fn(async () => true), cloudHandoffRef: { current: { mayChange: () => false } },
     listAgents: vi.fn(),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),
     cloudComputerV2: cloud && cloudWorkspaceAccountAccess(account.me), WorkspaceRuntimeClient, bridge: new WorkspaceRuntimeClient(), getStore: () => store, useWorkspaceStore: { getState: () => workspace },

@@ -58,11 +58,13 @@ const names = new Set([
   "holdQueue",
   "releaseQueue",
   "editQueued",
+  "onItsWay",
   "removeQueued",
   "sendPrompt",
   "isLocalQueueChat",
   "publishQueue",
   "saveLocalQueue",
+  "showWaiting",
   "restoreLocalQueue",
   "discardLocalQueue",
   "persistAuthPrompt",
@@ -136,7 +138,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
   const flush = new Map<string, QueuedPromptDispatch>();
   const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
-    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}), handOverToCloud: vi.fn(async () => true), cloudHandoffRef: { current: { mayChange: () => false } },
     providerFollowUpPolicy,
     sessionOptionsBlockSend,
     acceptsProvisionalLocalSend,

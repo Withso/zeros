@@ -344,7 +344,7 @@ export interface AgentSessionControls {
   retrySafetyReview?(retryId: string): Promise<void>;
   /** Remove a still-pending QUEUED send (by its placeholder message id)
    *  before it flushes — the user changed their mind. */
-  removeQueued?(messageId: string): void;
+  removeQueued?(messageId: string): boolean;
   /** Move a waiting QUEUED send before `beforeId` (null = last). */
   reorderQueued?(messageId: string, beforeId: string | null): boolean;
   getQueuedDraft?(messageId: string): import("./sessions-context").CloudQueuedDraft | undefined;

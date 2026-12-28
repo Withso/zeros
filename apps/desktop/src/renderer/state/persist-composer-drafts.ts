@@ -74,7 +74,7 @@ import { liveChatDraftEntries } from "../features/agent/composer-live-drafts";
 import { liveEditDraftEntries } from "../features/agent/edit-live-drafts";
 import { withLiveQueuedEdits } from "../features/agent/live-queued-edits";
 import { cloudFolderForChatId } from "./boot-active-chat";
-import { composerDraftHasPayload, withReturnedEdit } from "./composer-draft-payload";
+import { composerDraftHasPayload, returnedEditDraft, withReturnedEdit } from "./composer-draft-payload";
 import { isRemoteChatRow, isRemoteDestinationValue } from "./remote-destination";
 
 const STORAGE_KEY = "zeros:composer-drafts:v1";
@@ -240,7 +240,7 @@ function returnEdits(snapshot: PersistedDrafts, returns: (chatId: string, edit: 
   for (const [chatId, edit] of Object.entries(queuedEdits)) {
     if (!returns(chatId, edit)) continue;
     delete queuedEdits[chatId];
-    const draft = withReturnedEdit(edit, chats[chatId]);
+    const draft = withReturnedEdit(returnedEditDraft(edit), chats[chatId]);
     if (draft) chats[chatId] = draft;
   }
   return { ...snapshot, chats, queuedEdits };

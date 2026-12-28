@@ -38,9 +38,8 @@ export function returnedEditDraft(edit: QueuedEdit): ComposerDraft | null {
   return composerDraftHasPayload(draft) && !(from && isSubmittedComposerDocument(from, draft.json ?? undefined)) ? draft : null;
 }
 
-/** An edit whose queued message is gone, above the draft that stands in the composer. */
-export function withReturnedEdit(edit: QueuedEdit, below: ComposerDraft | undefined): ComposerDraft | undefined {
-  const above = returnedEditDraft(edit);
+/** What came back from such an edit, above the draft that stands in the composer. */
+export function withReturnedEdit(above: ComposerDraft | null, below: ComposerDraft | undefined): ComposerDraft | undefined {
   if (!above || !composerDraftHasPayload(below)) return above ? { ...below, ...above } : below;
   const { json, attachments } = appendComposerContent(composerDraftContent(above), [composerDraftContent(below!)]);
   return { ...below, text: `${above.text}\n\n${below!.text}`, json, attachments };

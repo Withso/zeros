@@ -48,6 +48,20 @@ it("stops at a message somebody starts to change while the one before it moves",
   edited.add("two"); gate.resolve(); await run;
   expect([save.mock.calls.length, queue.get("chat"), queue.canDrain("chat")]).toEqual([1, [{ bubbleId: "two" }], true]);
 });
+it("looks at each message again before it goes: a removed one stays away, a changed one goes changed", async () => {
+  type Entry = { bubbleId: string; text?: string };
+  const queue = new SendQueue<Entry>(), handoff = new CloudPromptHandoff(), gate = deferred();
+  queue.set("chat", ["one", "two", "three", "four"].map(bubbleId => ({ bubbleId })));
+  const save = vi.fn(async (_entry: Entry) => { await gate.promise; });
+  const run = handoff.run({ queue, chatId: "chat", save, remove: vi.fn(), cancelReadiness: vi.fn() });
+  // Another delivery owns "five": this one can't say that it may still change.
+  queue.set("chat", [...queue.get("chat")!, { bubbleId: "five" }]); queue.claim("chat", "five");
+  expect(["one", "two", "three", "five"].map(id => handoff.mayChange("chat", id))).toEqual([false, true, true, false]);
+  queue.set("chat", queue.get("chat")!.filter(entry => entry.bubbleId !== "two").map(entry => entry.bubbleId === "three" ? { ...entry, text: "changed" } : entry));
+  gate.resolve(); await run;
+  expect(save.mock.calls.map(call => call[0])).toEqual([{ bubbleId: "one" }, { bubbleId: "three", text: "changed" }, { bubbleId: "four" }]);
+  expect([queue.get("chat"), handoff.mayChange("chat", "four")]).toEqual([[{ bubbleId: "five" }], false]);
+});
 it("keeps why the queue was already paused while it migrates", async () => {
   const queue = new SendQueue<{ bubbleId: string }>(), handoff = new CloudPromptHandoff(), gate = deferred();
   queue.set("chat", [{ bubbleId: "one" }]); queue.pause("chat", "stop");

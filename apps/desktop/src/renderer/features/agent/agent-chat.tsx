@@ -4669,8 +4669,7 @@ function AgentChatBody({
         return true;
       }
       if (queuedMessages.find((m) => m.id === id)?.queuedDelivery) return false;
-      session.removeQueued?.(id);
-      return true;
+      return session.removeQueued?.(id) !== false;
     },
     move: (id, beforeId) => { session.reorderQueued?.(id, beforeId); },
     sendNow: (id) => {

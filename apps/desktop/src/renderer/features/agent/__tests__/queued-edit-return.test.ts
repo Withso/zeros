@@ -39,7 +39,8 @@ function Box({ shown, readOnly = false, keeps = true }: { shown: boolean; readOn
   edit = useQueuedEdit({
     state: rows, editor: api, interactive, onDraft: () => { live.current = api.serialize(); }, onLeave: () => { if (!readOnly) store(live.current); }, onOtherSend: () => {},
     queue: {
-      rows: queued, messages: queued, content: id => messageToEditorContent(queued.find(row => row.id === id)!), kept: keeps ? kept : undefined, remove: () => true, sendNow: () => null,
+      rows: queued, messages: queued, content: id => messageToEditorContent(queued.find(row => row.id === id)!), kept: keeps ? kept : undefined, remove: () => true,
+      sendNow: id => async saved => { did.push(`send ${id}, saved: ${saved}, still waiting for its edit: ${record()?.messageId === id}`); },
       hold: () => { held = true; }, release: () => { held = false; },
       save: id => async (draft, same) => {
         await saving;
@@ -59,6 +60,13 @@ const type = (text: string) => act(async () => { api.editor!.commands.insertCont
 const press = (key: string) => act(async () => { api.editor!.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
 const open = (id: string) => act(async () => edit.startQueuedEdit(id));
 const text = () => api.serialize()!.displayText;
+/** Save is pressed and takes until the returned function is called. */
+const slowSave = async (by: () => Promise<unknown> = () => press("Enter")) => {
+  let done!: () => void;
+  saving = new Promise(resolve => { done = resolve; });
+  await by();
+  return () => act(async () => { done(); await saving; });
+};
 
 beforeEach(async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -128,26 +136,67 @@ describe("changing a queued message, and looking at another chat meanwhile", () 
   });
 
   it("finishes a save that was under way, without taking the focus", async () => {
-    let done!: () => void;
-    saving = new Promise(resolve => { done = resolve; });
     await open("two");
     await type("!");
-    await press("Enter");
+    const done = await slowSave();
     await show({ shown: false });
     const focus = vi.spyOn(api.editor!.view, "focus");
-    await act(async () => { done(); await saving; });
+    await done();
     expect([did, editing, record(), focus.mock.calls.length]).toEqual([["save two two!"], null, undefined, 0]);
   });
 
   it("keeps the edit when its chat unmounts during a save", async () => {
-    let done!: () => void;
-    saving = new Promise(resolve => { done = resolve; });
     await open("two");
     await type("!");
-    await press("Enter");
+    const done = await slowSave();
     await close();
-    await act(async () => { done(); await saving; });
+    await done();
     expect([did, record()?.draft.text]).toEqual([[], "two!"]);
+  });
+});
+
+describe("Escape and Send now", () => {
+  const SENT = "send two, saved: true, still waiting for its edit: true";
+  const sendNow = () => act(async () => { void edit.sendNowQueued("two"); });
+
+  it("leaves the message as it was on Escape while a save runs", async () => {
+    await type("My draft");
+    await open("two");
+    await type("!");
+    const done = await slowSave();
+    await press("Escape");
+    expect([held, editing, record(), text()]).toEqual([false, null, undefined, "My draft"]);
+    await done();
+    expect([did, record(), text()]).toEqual([[], undefined, "My draft"]);
+  });
+
+  it("saves first on Send now, and lets go of the message once it is chosen", async () => {
+    await type("My draft");
+    await open("two");
+    await type("!");
+    await sendNow();
+    expect([did, held, editing, record(), text()]).toEqual([["save two two!", SENT], false, null, undefined, "My draft"]);
+  });
+
+  it("never sends the old words on Send now while a save runs", async () => {
+    await open("two");
+    await type("!");
+    const done = await slowSave();
+    await sendNow();
+    expect([did, record()?.messageId]).toEqual([[], "two"]);
+    await done();
+    expect([did, record()]).toEqual([["save two two!"], undefined]);
+    await sendNow();
+    expect(did[1]).toBe("send two, saved: false, still waiting for its edit: false");
+  });
+
+  it.each([["hidden", ["save two two!", SENT], undefined], ["unmounted", [], "two!"]])("goes on when the chat is %s while Send now saves", async (how, does, keeps) => {
+    await open("two");
+    await type("!");
+    const done = await slowSave(sendNow);
+    await (how === "hidden" ? show({ shown: false }) : close());
+    await done();
+    expect([did, record()?.draft.text]).toEqual([does, keeps]);
   });
 });
 
@@ -160,6 +209,19 @@ describe("the message is gone while it is being changed", () => {
     await act(async () => { returnQueuedEdit("chat"); });
     expect([editing, record(), held, text()]).toEqual([null, undefined, false, "two, but better\n\nMy draft"]);
     if (!shown) expect(saved()).toBe("two, but better\n\nMy draft");
+  });
+
+  it("keeps it for a tab that closes, also while a save runs", async () => {
+    await type("My draft");
+    await open("two");
+    await type("!");
+    const done = await slowSave();
+    await act(async () => { returnQueuedEdit("chat", true); });
+    await close();
+    await done();
+    expect([did, record(), saved()]).toEqual([[], undefined, "two!\n\nMy draft"]);
+    await show();
+    expect([editing, text()]).toEqual([null, "two!\n\nMy draft"]);
   });
 
   it("leaves the draft alone when nothing was changed", async () => {

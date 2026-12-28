@@ -220,8 +220,8 @@ export interface SessionsActions {
   ): Promise<AgentConfigurationProvenance>;
   readProviderQuota(agentId: string): Promise<AgentProviderQuota | null>;
   /** Drop a still-pending queued send (by its placeholder message id) and
-   *  remove its greyed bubble, before it flushes. */
-  removeQueued(chatId: string, messageId: string): void;
+   *  remove its greyed bubble, before it flushes. False: it is on its way and stays. */
+  removeQueued(chatId: string, messageId: string): boolean;
   /** Move a waiting follow-up before `beforeId` (null = last). The new order
    *  is the send order, so Local saves and the cloud hand-off keep it. A row
    *  that is already being delivered never moves. */

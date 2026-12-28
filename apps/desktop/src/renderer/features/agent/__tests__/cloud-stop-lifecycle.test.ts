@@ -175,6 +175,17 @@ it("restores the exact durable turn if Stop preparation fails before its request
   expect(stop).not.toHaveBeenCalled();
 });
 
+it("stops what stays behind the edit of a waiting message, also when Stop is pressed again", async () => {
+  const h = harness(), stop = vi.fn(async () => true), migrate = vi.fn(async () => {});
+  h.context.cloudPrompts = { available: () => true, stop };
+  h.context.migrateCloudSends = migrate;
+  useSessionsStore.getState().patchSession(CHAT, { cloudOutbox: { rows: [], states: { "turn-1": "accepted" }, waiting: false, activeId: "turn-1", pendingCount: 1 } });
+  await h.cancel();
+  expect(h.slot()).toMatchObject({ queuePaused: true, queuePauseReason: "stop" });
+  await h.cancel();
+  expect([migrate.mock.calls.length, stop.mock.calls.length, h.sendQueueRef.current.get(CHAT)]).toEqual([1, 2, [h.followUp]]);
+});
+
 it("fences a failed Stop preparation across an account change and return", async () => {
   const h = harness(), migration = deferred();
   h.context.cloudPrompts = { available: () => true, stop: vi.fn(async () => true) };
