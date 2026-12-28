@@ -6,6 +6,7 @@ import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
 import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema, type FileSearchPage } from "@zeros/protocol/file-search";
 import { FileSearches } from "@zeros/protocol/file-search-pages";
+import { decodeAs, encodeText, encodedSave, encodingName, readText, type EncodedSave } from "@zeros/protocol/text-encoding";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
@@ -71,7 +72,7 @@ export class FileService {
     switch (op) {
       case "file.read":
         if (params.blob !== undefined) return this.readBlob(params.path, params.blob);
-        return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true, params.exactUtf8 === true);
+        return this.read(typeof params.path === "string" ? params.path : "", params.includeVideo === true, params.streamMedia === true, params.exactUtf8 === true, false, typeof params.encoding === "string" ? params.encoding : undefined);
       case "file.readRange": return this.readRange(params);
       case "file.write": {
         // A dedicated field makes older workers reject the request before
@@ -79,6 +80,8 @@ export class FileService {
         if (typeof params.mirrorText === "string" && params.content === undefined &&
             typeof params.expectedContent === "string" && typeof params.path === "string")
           return this.write(params.path, params.mirrorText, params.expectedContent, true);
+        const encoded = encodedSave(params);
+        if (encoded) return this.write(typeof params.path === "string" ? params.path : "", encoded.encodedText, encoded.expectedContent, false, undefined, encoded);
         if (typeof params.content !== "string") throw new WorkspaceError("VALIDATION_FAILED", "File content must be text.");
         if (params.expectedContent !== undefined && typeof params.expectedContent !== "string")
           throw new WorkspaceError("VALIDATION_FAILED", "Expected file content must be text.");
@@ -261,7 +264,7 @@ export class FileService {
     return result.kind === "success";
   }
 
-  private async read(input: string, includeVideo = false, streamMedia = false, exactUtf8 = false, exact = false): Promise<unknown> {
+  private async read(input: string, includeVideo = false, streamMedia = false, exactUtf8 = false, exact = false, encoding?: string): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
@@ -292,11 +295,13 @@ export class FileService {
         if (bytesRead > limit) return { kind: "too-large", path, bytes: bytesRead };
         const data = buffer.subarray(0, bytesRead), bytes = data.length;
         if (mime) return { kind: videoMime ? "video" : "image", path, bytes, dataUrl: `data:${mime};base64,${data.toString("base64")}` };
-        if (data.subarray(0, 8000).includes(0)) return download({ kind: "binary", path, bytes });
+        // These two callers take UTF-8 or nothing.
+        const text = exact || exactUtf8 ? data.subarray(0, 8000).includes(0) ? null : { content: data.toString("utf8") } : readText(data, encoding);
+        if (!text) return download({ kind: "binary", path, bytes });
         if (exact && (!data.equals(Buffer.from(data.toString("utf8"))) || bytes !== info.size)) throw new Error("Invalid Design text.");
         if (exactUtf8) return { kind: "text", path, bytes, exactUtf8, content:
           new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data) };
-        return { kind: "text", path, bytes, content: data.toString("utf8") };
+        return { kind: "text", path, bytes, ...text };
       } finally { await file.close(); }
     } catch (error) {
       let missing = false;
@@ -328,11 +333,31 @@ export class FileService {
     } finally { await file.close(); }
   }
 
-  private async write(input: string, content: string, expectedContent?: string, mirror = false, designLive?: () => boolean): Promise<unknown> {
+  /** Whether a save leaves the file in its encoding: writing UTF-8 needs an absent or a UTF-8 file. A file in an
+   * older encoding is replaced only by a save that names the encoding and the text it was made from. */
+  private async keepsEncoding(path: string, encoded?: EncodedSave): Promise<boolean> {
+    let file;
+    try { file = await this.checked.file(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return !encoded; throw error; }
+    try {
+      if (encoded) return (await file.stat()).size <= TEXT_LIMIT && decodeAs(await file.readFile(), encoded.encoding) === encoded.expectedContent;
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      try {
+        for await (const chunk of file.createReadStream({ autoClose: false })) decoder.decode(chunk as Buffer, { stream: true });
+        decoder.decode();
+      } catch (error) { if (error instanceof TypeError) return false; throw error; }
+      return true;
+    } finally { await file.close(); }
+  }
+
+  private async write(input: string, content: string, expectedContent?: string, mirror = false, designLive?: () => boolean, encoded?: EncodedSave): Promise<unknown> {
     let path = input;
     try {
       path = this.scope.relative(input);
-      const bytes = Buffer.byteLength(content);
+      if (encoded && !encodingName(encoded.encoding)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+      const written = encoded && !encoded.convert ? encodeText(content, encoded.encoding) : { bytes: Buffer.from(content, "utf8") };
+      if ("missing" in written) return { kind: "error", path, bytes: 0, error: "The encoding of this file doesn't have every character of the text.", missingCharacter: written.missing };
+      const bytes = written.bytes.length;
       if (bytes > TEXT_LIMIT) return { kind: "too-large", path, bytes };
       const { parent, mode } = await this.checked.writeParent(input);
       const temporary = `${descriptorPath(parent)}/.zeros-write-${randomUUID()}`;
@@ -342,19 +367,21 @@ export class FileService {
       // again just before the rename so a change in between is not overwritten.
       let releaseFile: (() => void) | undefined;
       try {
-        if (expectedContent !== undefined) {
+        if (!mirror && !await this.keepsEncoding(path, encoded)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        if (expectedContent !== undefined && !encoded) {
           const current = await currentText(target, mirror);
           if (current !== expectedContent && !(environment && current === content))
             return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         }
         await this.checked.assertDescriptor(parent);
         const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
-        try { await handle.writeFile(content, "utf8"); await handle.chmod(mode); await handle.sync(); }
+        try { await handle.writeFile(written.bytes); await handle.chmod(mode); await handle.sync(); }
         finally { await handle.close(); }
-        releaseFile = await tryFilePublication(parent, name, environment && expectedContent !== undefined ? content : undefined);
+        releaseFile = await tryFilePublication(parent, name, environment && expectedContent !== undefined && !encoded ? content : undefined);
         if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         await this.checked.assertDescriptor(parent);
-        if (expectedContent !== undefined) {
+        if (!mirror && !await this.keepsEncoding(path, encoded)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        if (expectedContent !== undefined && !encoded) {
           const current = await currentText(target, mirror);
           if (current !== expectedContent) {
             if (environment && current === content) return { kind: "success", path, bytes };

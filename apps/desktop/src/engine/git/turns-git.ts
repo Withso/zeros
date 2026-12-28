@@ -33,6 +33,7 @@ import { applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applyShar
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
+import { isUtf8 } from "node:buffer";
 import { constants, promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { openLocalFile, openLocalDirectory } from "../local-orchestration/filesystem";
@@ -801,18 +802,22 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
   }
 }
 
-/** Text content of `path` in `rev`, or null if absent. `isBinary` flags a NUL
- *  byte (we won't 3-way-merge binary). */
+/** The text of a file. `isBinary` flags what we won't 3-way-merge: a NUL byte,
+ *  or letters that aren't UTF-8 and would come back as �. */
+const mergeableText = (bytes: Buffer) => ({ text: bytes.toString("utf8"), isBinary: bytes.includes(0) || !isUtf8(bytes) });
+
+/** Text content of `path` in `rev`, or null if absent. */
 async function showText(
   cwd: string,
   rev: string,
   path: string,
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
-    const { stdout } = await runGit(cwd, ["show", `${rev}:${path}`], {
+    const { bytes } = await runGit(cwd, ["show", `${rev}:${path}`], {
       maxBufferBytes: 64 * 1024 * 1024,
+      binary: true,
     });
-    return { text: stdout, isBinary: stdout.includes("\0") };
+    return bytes ? mergeableText(bytes) : null;
   } catch {
     return null;
   }
@@ -824,9 +829,7 @@ async function readDiskText(
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
     const buf = await readTurnFile(cwd, path);
-    if (!buf) return null;
-    const text = buf.toString("utf8");
-    return { text, isBinary: buf.includes(0) };
+    return buf ? mergeableText(buf) : null;
   } catch {
     return null;
   }

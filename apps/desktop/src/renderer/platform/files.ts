@@ -4,12 +4,14 @@ import { WorkspaceRuntimeClient } from "./bridge/workspace-runtime-client";
 import { runtimeExecutionKey } from "./bridge/ws-client";
 import { getActiveBridge } from "./bridge/active-bridge";
 import {
+  bridgeEncodedFileWrite,
   bridgeFileBlobRead,
   bridgeFileRead,
   bridgeFileWrite,
   workspaceOp,
 } from "./bridge/workspace-bridge";
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
+import type { EncodedSave } from "@zeros/protocol/text-encoding";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { refuseRemoteFile, refuseRemoteValues, routesToRemote } from "./bridge/cloud-runtime-wire";
@@ -21,6 +23,9 @@ export interface ReadFileResult {
   path: string;
   bytes: number;
   content?: string;
+  /** Absent for UTF-8 text. `utf-8` when a UTF-8 file really holds a �, `unknown` when the content shows �
+   * for what couldn't be read: such a file must not be saved. */
+  encoding?: string;
   /** Present for image/video previews (bounded base64 data URL). */
   dataUrl?: string;
   /** Pending selected file only; never transported or persisted. */
@@ -59,6 +64,8 @@ export interface WriteFileResult {
   /** Bytes written (0 on error). */
   bytes: number;
   error?: string;
+  /** The first character the encoding of the file doesn't have. Nothing was written. */
+  missingCharacter?: string;
 }
 
 function requireBridge(action: string) {
@@ -89,19 +96,25 @@ async function resolveBridgeFileTarget(
 export async function readWorkspaceFile(
   cwd: string,
   relPath: string,
-  options?: { includeVideo?: boolean; streamMedia?: boolean },
+  options?: { includeVideo?: boolean; streamMedia?: boolean; encoding?: string },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
   const remote = routesToRemote(cwd, relPath);
+  const encoding = remote ? undefined : options?.encoding;
   const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
-    options?.streamMedia
+    encoding
+      ? bridgeFileRead(bridge, workspaceId, relPath, options?.includeVideo, options?.streamMedia, encoding)
+      : options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
       : options?.includeVideo
       ? bridgeFileRead(bridge, workspaceId, relPath, true)
       : bridgeFileRead(bridge, workspaceId, relPath);
   const fromBridge = async (action: string) => {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, action);
-    return readOverBridge(bridge, workspaceId);
+    const result = await readOverBridge(bridge, workspaceId);
+    // An older worker shows � for a letter it couldn't read and doesn't say so.
+    return isCloudWorkspace(cwd) && result?.kind === "text" && result.encoding === undefined && result.content?.includes("\ufffd")
+      ? { ...result, encoding: "unknown" } : result;
   };
   // Registered primary checkouts use the engine's trusted-root path, not Electron's worktree allowlist.
   if (remote || isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
@@ -117,6 +130,7 @@ export async function readWorkspaceFile(
       path: relPath,
       ...(options?.includeVideo ? { includeVideo: true } : {}),
       ...(options?.streamMedia ? { streamMedia: true } : {}),
+      ...(encoding ? { encoding } : {}),
     });
   } catch {
     return fromBridge("read the workspace file");
@@ -246,6 +260,20 @@ export async function readWorkspaceImageThumbnail(
   }
 }
 
+async function writeEncodedFile(cwd: string, relPath: string, save: EncodedSave): Promise<WriteFileResult | null> {
+  const overBridge = async () => {
+    const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, "write the workspace file");
+    return bridgeEncodedFileWrite(bridge, workspaceId, relPath, save).catch((error: unknown): WriteFileResult => {
+      // An older worker refuses such a save. That is an answer, so it isn't tried again and again.
+      if ((error as { code?: unknown } | null)?.code === "VALIDATION_FAILED") return { kind: "error", path: relPath, bytes: 0 };
+      throw error;
+    });
+  };
+  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd) || !isNativeRuntime()) return overBridge();
+  try { return await nativeInvoke<WriteFileResult>("write_file", { cwd, path: relPath, ...save }); }
+  catch { return overBridge(); }
+}
+
 /** Reject missing transport; a reached backend can return a structured refusal. */
 export async function writeWorkspaceFile(
   cwd: string,
@@ -254,10 +282,18 @@ export async function writeWorkspaceFile(
   options?: {
     /** The backend replaces the file only if it still holds this exact text; a changed file returns an error result. */
     expectedContent?: string;
+    /** The encoding of the file, when it isn't UTF-8. It is saved in that encoding, over exactly `expectedContent`. */
+    encoding?: string;
+    /** Make a file in another encoding UTF-8. */
+    convert?: boolean;
   },
 ): Promise<WriteFileResult | null> {
   if (!cwd || !relPath) return null;
   const expectedContent = options?.expectedContent;
+  if (options?.encoding !== undefined && expectedContent !== undefined) {
+    refuseRemoteFile(cwd, relPath);
+    return writeEncodedFile(cwd, relPath, { encodedText: content, encoding: options.encoding, expectedContent, ...(options.convert ? { convert: true } : {}) });
+  }
   if (expectedContent !== undefined && routesToRemote(cwd, relPath)) {
     return bridgeFileWrite(requireBridge("save the file"), cwd, relPath, content, expectedContent)
       .catch((error: unknown) => ({ kind: "error" as const, path: relPath, bytes: 0,

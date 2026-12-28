@@ -517,6 +517,40 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
     await toggle("Git blame");
     check("A runtime that refuses git.blame leaves an empty column, one notice and a working editor", true);
     expect(errors).toEqual([]);
+    // A file in an older encoding keeps it. A letter the encoding doesn't have
+    // holds the save until the letter is gone or the file becomes UTF-8.
+    for (const owner of ["personal", "cloud"]) {
+      await fixture.goto(`${url}?owner=${owner}&reset`);
+      await expect(source()).toBeVisible();
+      const path = "locales/fr.properties";
+      const bytes = () => fixture.evaluate((name) => window.__fileEditor.bytes(name), path);
+      const original = await bytes();
+      const name = fixture.getByText("Windows-1252", { exact: true });
+      await fixture.evaluate((name) => window.__fileEditor.open(name), path);
+      await expect(name).toBeVisible();
+      await prepend(source(), "é");
+      await expect.poll(bytes).toEqual([0xe9, ...original]);
+      const bar = fixture.getByRole("alert").filter({ hasText: "Windows-1252 can’t save “→”." });
+      await fixture.keyboard.insertText("→");
+      await expect(bar).toBeVisible();
+      expect(await bytes()).toEqual([0xe9, ...original]);
+      await fixture.keyboard.press("Backspace");
+      await expect(bar).toHaveCount(0);
+      await expect(dirty()).toHaveCount(0);
+      await fixture.keyboard.insertText("→");
+      await bar.getByRole("button", { name: "Save as UTF-8", exact: true }).click();
+      await expect(name).toHaveCount(0);
+      await expect(bar).toHaveCount(0);
+      const text = Buffer.from(await bytes()).toString("utf8");
+      expect(text.startsWith("é→# Messages de l’application\n")).toBe(true);
+      expect(text).not.toContain("\ufffd");
+      await fixture.evaluate(() => window.__fileEditor.open("data/export.csv"));
+      await expect(fixture.getByText("Read only. Zeros can’t save this file’s encoding.", { exact: true })).toBeVisible();
+      await expect(source()).toHaveCount(0);
+      await expect(options()).toHaveCount(0);
+      check(`${owner}: a file in an older encoding is saved in it, or as UTF-8 when asked; an unknown encoding opens read only`, true);
+      expect(errors).toEqual([]);
+    }
     await fixture.goto(`${url}?owner=plain`);
     await expect(source()).toBeVisible();
     await expect(diff()).toHaveCount(0);

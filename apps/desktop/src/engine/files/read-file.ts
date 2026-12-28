@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaType, fileMediaVersion, type FileMediaDescriptor } from "@zeros/protocol/file-media";
+import { readText } from "@zeros/protocol/text-encoding";
 import { readWorkspaceMediaMetadata } from "./file-media";
 import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 
@@ -33,6 +34,8 @@ export interface ReadFileResult {
   path: string;
   bytes: number;
   content?: string;
+  /** Absent for UTF-8 text; see `readText`. */
+  encoding?: string;
   dataUrl?: string;
   media?: FileMediaDescriptor;
   error?: string;
@@ -61,7 +64,7 @@ export function isInside(target: string, root: string): boolean {
 export function readWorkspaceFile(
   cwd: string,
   relPath: string,
-  opts?: { remote?: boolean; canonicalRoot?: string; includeVideo?: boolean; streamMedia?: boolean },
+  opts?: { remote?: boolean; canonicalRoot?: string; includeVideo?: boolean; streamMedia?: boolean; encoding?: string },
 ): ReadFileResult {
   const remote = opts?.remote === true;
   const rel = relPath;
@@ -133,15 +136,10 @@ export function readWorkspaceFile(
       return download({ kind: "too-large", path: rel, bytes: size });
 
     const buf = readBoundedBufferDescriptorSync(fd, MAX_TEXT_BYTES);
-    const head = buf.subarray(0, Math.min(buf.length, 8192));
-    if (head.includes(0)) return download({ kind: "binary", path: rel, bytes: size });
+    const text = readText(buf, opts?.encoding);
+    if (!text) return download({ kind: "binary", path: rel, bytes: size });
 
-    return {
-      kind: "text",
-      path: rel,
-      bytes: size,
-      content: buf.toString("utf-8"),
-    };
+    return { kind: "text", path: rel, bytes: size, ...text };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     return fail(rel, `cannot read file (${code ?? "unknown error"})`);

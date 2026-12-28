@@ -404,6 +404,7 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
 
 export interface RunGitOptions {
   retryLock?: false;
+  binary?: boolean;
   backgroundFetch?: boolean;
   /** Revalidate at each dispatch, including retries after index lock contention. */
   beforeSpawn?: () => void;
@@ -556,6 +557,7 @@ export function assertSafeGitRef(value: unknown, label: string): string {
 }
 
 export interface RunGitResult {
+  bytes?: Buffer;
   stdout: string;
   stderr: string;
   /** Present when an "expected" outcome was matched. Allows pull/rebase
@@ -2134,6 +2136,7 @@ export async function runGit(
           // Only the caller's own scratch index is passed on: in a host
           // profile an index inherited from the engine's environment is dropped.
           ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
+          binary: opts.binary,
           input: opts.input,
           signal: opts.signal,
         });

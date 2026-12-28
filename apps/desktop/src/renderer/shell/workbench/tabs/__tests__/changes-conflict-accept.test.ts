@@ -51,6 +51,15 @@ describe("accepting a conflict from a Changes card", () => {
     expect(mocks.refresh).toHaveBeenCalledWith(cwd);
   });
 
+  it("saves a file in an older encoding in that encoding", async () => {
+    mocks.read.mockResolvedValue({ kind: "text", path, content: shown, bytes: 1, encoding: "windows-1252" });
+    await acceptCardConflict(cwd, path, shown, 1, "both");
+    expect(mocks.write).toHaveBeenCalledWith(cwd, path, expect.any(String), {
+      expectedContent: shown,
+      encoding: "windows-1252",
+    });
+  });
+
   it("keeps the card when the write is refused and says why", async () => {
     mocks.write.mockResolvedValue({ kind: "error", path, bytes: 0, error: "Design paths are read-only here" });
     await acceptCardConflict(cwd, path, shown, 0, "current");

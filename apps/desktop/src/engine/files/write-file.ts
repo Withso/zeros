@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { openBoundedDirectorySync } from "./bounded-read-sync";
+import { decodeAs, encodeText, encodingName } from "@zeros/protocol/text-encoding";
+import { openBoundedDirectorySync, openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 import { isSensitiveRepoPath } from "./read-file";
 import { inspectExpectedWorkspaceContent, WorkspaceFileGuardError } from "./file-content-guard";
 
@@ -16,6 +17,8 @@ export interface WriteFileResult {
   path: string;
   bytes: number;
   error?: string;
+  /** The first character the encoding of the file doesn't have. Nothing was written. */
+  missingCharacter?: string;
 }
 
 function fail(rel: string, message: string): WriteFileResult {
@@ -36,6 +39,41 @@ function deepestExisting(p: string): string {
   return cur;
 }
 
+const CHANGED = "The file changed. Refresh it before saving; your draft is still available.";
+
+/** Whether the file is UTF-8, so that writing UTF-8 over it doesn't change its encoding. */
+function acceptsUtf8(fd: number): boolean {
+  const decoder = new TextDecoder("utf-8", { fatal: true }), chunk = Buffer.alloc(1024 * 1024);
+  try {
+    for (let count; (count = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0;) decoder.decode(chunk.subarray(0, count), { stream: true });
+    decoder.decode();
+    return true;
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
+/** Refuses to replace a file in an older encoding, unless the save names that encoding and the text it was made from.
+ * Returns what identifies the checked file. */
+function assertKeepsEncoding(target: string, root: string, encoding: string | undefined, expected: string | null | undefined): string {
+  let real: string;
+  try { real = fs.realpathSync(target); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (encoding) throw new WorkspaceFileGuardError(CHANGED);
+    return "absent";
+  }
+  // Writing replaces such a link and leaves the file behind it alone.
+  if (!isInside(real, root) && !encoding) return "link";
+  if (!isInside(real, root)) throw new WorkspaceFileGuardError(CHANGED);
+  const fd = openBoundedFileSync(real);
+  try {
+    const info = fs.fstatSync(fd);
+    if (encoding ? decodeAs(readBoundedBufferDescriptorSync(fd, MAX_TEXT_BYTES), encoding) !== expected : !acceptsUtf8(fd)) throw new WorkspaceFileGuardError(CHANGED);
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  } finally { fs.closeSync(fd); }
+}
+
 export function writeWorkspaceFile(
   cwd: string,
   relPath: string,
@@ -46,6 +84,10 @@ export function writeWorkspaceFile(
     expectedContent?: string | null;
     /** Apply a Git-validated mode only when the guarded destination is still absent. */
     creationMode?: 0o644 | 0o755;
+    /** The encoding of the file, when it isn't UTF-8. The save then needs `expectedContent` too. */
+    encoding?: string;
+    /** Make the file UTF-8 from now on. */
+    convert?: boolean;
   },
 ): WriteFileResult {
   const remote = opts?.remote === true;
@@ -61,9 +103,14 @@ export function writeWorkspaceFile(
     return fail(rel, "refusing to write outside the workspace");
   }
 
-  const bytes = Buffer.byteLength(content, "utf-8");
+  const encoding = opts?.encoding;
+  if (encoding !== undefined && (!encodingName(encoding) || typeof opts?.expectedContent !== "string")) return fail(rel, CHANGED);
+  const encoded = encoding === undefined || opts?.convert ? undefined : encodeText(content, encoding);
+  if (encoded && "missing" in encoded) return { ...fail(rel, "The encoding of this file doesn't have every character of the text."), missingCharacter: encoded.missing };
+  const data = encoded ? encoded.bytes : Buffer.from(content, "utf-8");
+  const bytes = data.length;
   if (bytes > MAX_TEXT_BYTES) return { kind: "too-large", path: rel, bytes };
-  const guarded = opts?.expectedContent !== undefined;
+  const guarded = opts?.expectedContent !== undefined && encoding === undefined;
   const creationMode =
     opts?.expectedContent === null ? opts.creationMode : undefined;
   const inspect = () => inspectExpectedWorkspaceContent(root, rel, opts!.expectedContent!);
@@ -79,7 +126,7 @@ export function writeWorkspaceFile(
   }
   const assertStillExpected = () => {
     if (guarded && inspect() !== expectedGeneration) {
-      throw new WorkspaceFileGuardError("The file changed. Refresh it before saving; your draft is still available.");
+      throw new WorkspaceFileGuardError(CHANGED);
     }
   };
   // Deny normalized remote secret names before filesystem probes.
@@ -131,7 +178,8 @@ export function writeWorkspaceFile(
     const tmp = `${pinnedTarget}.tmp-${process.pid}-${randomUUID()}`;
     try {
       assertStillExpected();
-      fs.writeFileSync(tmp, content, { encoding: "utf-8", flag: "wx" });
+      const checked = assertKeepsEncoding(safeTarget, realRoot, encoding, opts?.expectedContent);
+      fs.writeFileSync(tmp, data, { flag: "wx" });
       // Copy the existing mode; otherwise rename would reset permissions to the temp file's defaults.
       try {
         const previous = fs.lstatSync(pinnedTarget);
@@ -144,6 +192,7 @@ export function writeWorkspaceFile(
           fs.chmodSync(tmp, creationMode);
       }
       assertStillExpected();
+      if (assertKeepsEncoding(safeTarget, realRoot, encoding, opts?.expectedContent) !== checked && encoding) throw new WorkspaceFileGuardError(CHANGED);
       fs.renameSync(tmp, pinnedTarget);
     } catch (err) {
       try {

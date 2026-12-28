@@ -4,6 +4,7 @@ import {
   parseMergeConflicts,
   type ConflictChoice,
 } from "@zeros/protocol/merge-conflicts";
+import { encodingName } from "@zeros/protocol/text-encoding";
 import { actionableConflicts } from "@/renderer/features/code-review/merge-conflict-rows";
 import { writeWorkspaceFile } from "@/renderer/platform/files";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
@@ -43,6 +44,7 @@ export async function acceptCardConflict(
   // The write itself refuses a file that changed after that read.
   const result = await writeWorkspaceFile(cwd, path, content, {
     expectedContent: shown,
+    ...(encodingName(fresh.encoding) ? { encoding: fresh.encoding } : {}),
   }).catch((error: unknown) => ({
     kind: "error" as const,
     error: error instanceof Error ? error.message : String(error),
