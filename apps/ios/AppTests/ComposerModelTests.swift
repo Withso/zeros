@@ -139,6 +139,26 @@ import ZerosCore
 
     // MARK: Tiles
 
+    @Test func theComposerSampleUploadsAPhotoInPieces() async throws {
+        let sample = try #require(SessionSample.composer("composer-1"))
+        let bridge = WorkspaceBridge { SessionSampleBridge(sample) }
+        let model = ComposerModel(key: key(), files: files, bridge: bridge)
+        await model.load()
+        let size = AttachmentPolicy.pieceBytes + 3
+        model.add(camera: Data(repeating: 42, count: size))
+        let photo = try #require(model.items.first)
+        let path = AttachmentPolicy.path(id: photo.id, name: photo.name)
+        try await sessionWait(10) {
+            model.items.first?.state == .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let saved = try await bridge.request("attachment.write", [
+            "attachmentId": .string(photo.id), "filename": .string(photo.name), "mimeType": "image/jpeg",
+            "resolve": true, "base64": "",
+        ], timeout: .seconds(5))
+        #expect(saved.objectValue?["bytes"] == .integer(Int64(size)))
+        await bridge.close()
+    }
+
     @Test func aTileComesBackToItsPlace() async {
         let model = model()
         model.show(ComposerText(), [item("one"), item("two"), item("three")])

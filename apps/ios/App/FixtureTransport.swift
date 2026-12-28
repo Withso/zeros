@@ -725,11 +725,13 @@ actor FixtureTransport: ShellTransport {
             ]))
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
-        return FixtureBridge(answered: answeredAsks, upgrade: WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake]))
+        let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
+        return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
     private let answeredAsks = FixtureBridge.Answered()
+    private let uploads = FixtureAttachments()
     private var lostReceiptPage = false
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
@@ -898,8 +900,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private let answered: Answered
 
     private let features: Set<String>
+    private let uploads: FixtureAttachments
 
-    init(answered: Answered, upgrade: URLRequest? = nil) {
+    init(answered: Answered, uploads: FixtureAttachments, upgrade: URLRequest? = nil) {
+        self.uploads = uploads
         let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
         features = Set(names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let (stream, feed) = AsyncStream<Data>.makeStream()
@@ -966,17 +970,6 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
-        case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
-            guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
-            let answer = try FixtureTransport.reviewUpload(params)
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": answer])
-        case "WORKSPACE_REQUEST" where FixtureTransport.quoteBack && frame["op"] as? String == "attachment.write":
-            guard let params = frame["params"] as? [String: Any], let name = params["filename"] as? String,
-                  let id = params["attachmentId"] as? String else { throw ShellError.missingFixture }
-            let path = AttachmentPolicy.path(id: id, name: name)
-            let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
-                : ["relativePath": path, "absolutePath": "/workspace/" + path]
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
         case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": []]])
@@ -1074,19 +1067,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto):
+            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews || FixtureTransport.quoteBack):
             if FixtureTransport.resumeFile { return try writePart(frame) }
-            guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
-                  let name = params["filename"] as? String, let encoded = params["base64"] as? String,
-                  let data = Data(base64Encoded: encoded) else { return }
-            if FixtureTransport.stopDuringUpload, !data.isEmpty { FixtureTransport.uploadStopped.withLock { $0 = true } }
-            // A small transcript in one piece, after the empty first write.
-            let path = ".context/attachments/\(id)/\(name)"
-            let result: [String: Any] = data.isEmpty
-                ? ["pending": true, "bytes": 0, "absolutePath": "", "relativePath": "", "mimeType": "text/plain"]
-                : ["relativePath": path, "absolutePath": "/workspace/" + path, "bytes": data.count, "mimeType": "text/plain"]
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write",
-                  "result": result])
+            let request = try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(text.utf8))
+            feed.yield(try await uploads.reply(request))
         default: break
         }
     }

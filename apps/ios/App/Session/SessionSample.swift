@@ -43,6 +43,7 @@ nonisolated struct SessionSample: Sendable {
     /// `file.read App/Row.swift`. A frame that isn't an operation goes by its type, such as `AGENT_LOAD_SESSION`, and by
     /// type and task, such as `AGENT_BACKGROUND_TASK_OUTPUT task-tests`. Without an answer it gets none.
     var answers: [String: CloudJSONValue] = [:]
+    var uploads: FixtureAttachments?
     /// Messages you send as the chat opens. They wait while its agent works.
     var queued: [String] = []
     /// What each send in turn ends in; one past the last is accepted.
@@ -416,6 +417,10 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
                   name: frame[name] ?? "", "outcome": question ? "answered" : "selected"])
         case "WORKSPACE_REQUEST":
             guard case .string(let op) = frame["op"] else { return }
+            if op == "attachment.write", let uploads = sample.uploads {
+                feed.yield(try await uploads.reply(frame))
+                return
+            }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
             if op == "messages.windowOlder", case .object(let params) = frame["params"],
