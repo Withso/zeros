@@ -59,8 +59,8 @@ class PeopleFlowTest : AboveFlow() {
     private fun shared() {
         val other = person("Can you check the sign-in page?")
         val unknown = person("Without a receipt")
-        app.cloud.senders[other.id] = SampleAccount.COLLEAGUE
-        app.cloud.senders[unknown.id] = null
+        chat.senders[other.id] = SampleAccount.COLLEAGUE
+        chat.senders[unknown.id] = null
         app.cloud.say(chat, unknown, agent("Done"), other, agent("No changes needed."), person("Just the rows"))
         open()
         waitFor(hasText("Maya"))
@@ -200,7 +200,7 @@ class PeopleFlowTest : AboveFlow() {
     @Test
     fun aFormerMemberHasNoNameOrPicture() {
         val other = person("One change")
-        app.cloud.senders[other.id] = "former"
+        chat.senders[other.id] = "former"
         app.cloud.say(chat, other)
         open()
         waitFor(hasText("Former member"))
@@ -213,7 +213,7 @@ class PeopleFlowTest : AboveFlow() {
     ) {
         val prompt = person("Plan the change", turn = "completed")
         val plan = agent("Check both screens first.")
-        app.cloud.senders[prompt.id] = owner
+        chat.senders[prompt.id] = owner
         app.cloud.say(
             chat,
             prompt,
@@ -318,7 +318,7 @@ class PeopleFlowTest : AboveFlow() {
     @Test
     fun aMissingDirectoryDoesNotLetMeEditSomeoneElsesWords() {
         val other = person("A teammate wrote this")
-        app.cloud.senders[other.id] = SampleAccount.COLLEAGUE
+        chat.senders[other.id] = SampleAccount.COLLEAGUE
         app.cloud.routes["GET /v1/organizations/{id}/members"] = { throw SampleRefusal(503, "offline") }
         app.cloud.say(chat, other, agent("Done"))
         open()
@@ -330,7 +330,7 @@ class PeopleFlowTest : AboveFlow() {
     @Test
     fun aMissingReceiptNeverPermitsEditing() {
         val other = person("Another device")
-        app.cloud.senders[other.id] = null
+        chat.senders[other.id] = null
         app.cloud.say(chat, other, agent("Done"))
         open()
         waitFor(hasText("Another device"))

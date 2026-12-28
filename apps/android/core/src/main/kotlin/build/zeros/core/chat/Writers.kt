@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -137,8 +138,8 @@ internal class Writers(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun byPerson(chat: Chat): Flow<Receipts> =
-        chat.state
-            .mapNotNull { it.transcript }
+        chat.forWriters
+            .filterNotNull()
             .map { known.getOrPut(chat.address, ::Known).asked(it) }
             .distinctUntilChanged()
             .transformLatest { ids ->

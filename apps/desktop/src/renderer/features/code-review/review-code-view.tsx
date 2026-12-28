@@ -11,6 +11,7 @@ import {
   zerosCodeViewOptions,
   zerosDiffOptions,
 } from "@/renderer/shared/theme/diff-theme";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import {
   reviewContentRevision,
@@ -138,6 +139,7 @@ function ReviewedCodeView({
   const inline = useInlineReview(review, active, snapshot.path);
   const { annotationsForDiff, annotationsForFile } = inline;
   const theme = useCodeTheme();
+  const fontRevision = useCodeFontRevision();
   const retained = useMemo(
     () => new Map<string, CodeViewItem<ReviewAnnotationPayload>>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- this single-file viewer retains prepared objects only for its current owner and path
@@ -195,6 +197,7 @@ function ReviewedCodeView({
     const shared = zerosCodeViewOptions<ReviewAnnotationPayload>({
       diffStyle,
       codeThemeId: theme,
+      fontRevision,
       disableFileHeader: true,
       surface: snapshot.kind === "file" ? "bg1" : "bg1-raised",
     });
@@ -208,7 +211,7 @@ function ReviewedCodeView({
         syncConflictRowsStyle(node, conflictRows);
       },
     };
-  }, [diffStyle, theme, snapshot.kind, inline.options, conflictRows]);
+  }, [diffStyle, theme, fontRevision, snapshot.kind, inline.options, conflictRows]);
   return (
     <div
       data-reviewed-code-view

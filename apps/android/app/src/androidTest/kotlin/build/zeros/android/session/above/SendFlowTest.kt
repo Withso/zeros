@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
+import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.core.WireJson
@@ -110,6 +111,31 @@ class SendFlowTest : AboveFlow() {
     }
 
     @Test
+    fun theWordsSceneWritesBeforeItSavesTheAnswer() {
+        open()
+        val before = chat.revision
+        play("words")
+        waitFor(hasText("The loader is faster", substring = true))
+        waitFor(hasContentDescription("Writing"))
+        assertEquals(before + 1, chat.revision)
+    }
+
+    @Test
+    fun stopEndsAnAnswerBeforeHistoryHasIt() {
+        open()
+        send("Begin")
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.stream(chat, agent("Half an answer")) }
+        waitFor(hasText("Half an answer"))
+        waitFor(hasContentDescription("Writing"))
+        press("Stop the agent")
+        app.waitUntil { chat.state == LiveState.Idle }
+        waitUntilGone(hasContentDescription("Writing"))
+        waitFor(hasText("Half an answer"))
+    }
+
+    @Test
     fun stopHoldsWhatWaits() {
         open()
         send("First")
@@ -141,6 +167,8 @@ class SendFlowTest : AboveFlow() {
     fun aMessageOfTheSessionIsSaidInOtherWords() {
         open()
         val (old, new) = ASKED to "use it for the working rows, but keep the easing of iOS"
+        compose.runOnIdle { app.cloud.stream(chat, agent("An answer to remove")) }
+        waitFor(hasText("An answer to remove"))
         waitFor(hasText(old))
         compose.onNodeWithText(old).performTouchInput { longClick() }
         press("Edit and send again")
@@ -159,6 +187,7 @@ class SendFlowTest : AboveFlow() {
         press("Send")
         waitFor(hasText(new) and !hasSetTextAction())
         waitUntilGone(hasText(old))
+        waitUntilGone(hasText("An answer to remove"))
         app.waitUntil { prompts.size == 1 }
         assertEquals(new, prompts.single().text)
         waitUntilGone(hasText("Editing your message"))

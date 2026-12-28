@@ -29,6 +29,39 @@ class SendingTest {
     private val lost = Fault.Before(IOException())
 
     @Test
+    fun `an echoed id belongs to this phone before the receipt and after restarting`() =
+        phone { phone ->
+            phone.server.holdAfter = CompletableDeferred()
+            val id = phone.type("hello")
+            phone.begin("hello")
+            assertEquals(setOf(id), phone.sender.sentIds.value)
+            phone.start()
+            assertEquals(setOf(id), phone.sender.sentIds.value)
+            phone.server.holdAfter?.complete(Unit)
+            phone.wait(10.seconds)
+            phone.end("hello")
+            phone.wait(1.minutes)
+            assertTrue(
+                phone.saved.saved.values
+                    .all { it.messages.isEmpty() },
+            )
+            phone.start()
+            assertEquals(setOf(id), phone.sender.sentIds.value)
+            assertEquals(emptyList(), phone.bubbles)
+            assertEquals(listOf("hello"), phone.server.texts)
+        }
+
+    @Test
+    fun `waiting here or sent by another phone does not confer ownership`() =
+        phone { phone ->
+            phone.live(LiveState.Working)
+            phone.type("waiting")
+            phone.sender.shows(setOf(phone.server.others("waiting").id))
+            phone.start()
+            assertEquals(emptySet(), phone.sender.sentIds.value)
+        }
+
+    @Test
     fun `a message goes at once, and leaves when its turn is over`() =
         phone { phone ->
             val id = phone.type("hello")
