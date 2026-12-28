@@ -75,7 +75,7 @@ import { usePressHold } from "./use-press-hold";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
-import type { RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
+import type { RemoteHostNotice, RemoteWentBack } from "../../../platform/bridge/remote-transcripts";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { LocalNoteRow } from "../local-links/note-row";
 import { formulaSourceCopy, parseReply, previewText } from "../chat-selection";
@@ -297,6 +297,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // this renderer; this guard covers any other dispatch path.
     if (message.resumeBoundary || message.retracted) return null;
     if (message.moderation && message.moderation.mode !== "show") return <AgentNotice message={moderationNotice(message.moderation)} />;
+    if (message.role === "system" && (message as RemoteHostNotice).hostNotice)
+      return <AgentNotice tone="neutral" data-find-row={message.id} message={message.text} />;
     if (message.localNote) return <LocalNoteRow note={message.localNote} />;
     const Sign = message.wakeupNotice ? AlarmClock : (message as RemoteWentBack).wentBack ? RotateCcw : null;
     if (Sign) return (

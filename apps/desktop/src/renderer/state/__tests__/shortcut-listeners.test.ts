@@ -288,6 +288,78 @@ describe("a smaller place keeps its own keys", () => {
   });
 });
 
+describe("Control with a letter on a Mac", () => {
+  const TERMINAL = '<div class="xterm"><textarea></textarea></div>';
+  const CONTROL_L = { key: "l", code: "KeyL", ctrlKey: true }, CONTROL_O = { key: "o", code: "KeyO", ctrlKey: true };
+  const CONTROL_R = { key: "r", code: "KeyR", ctrlKey: true };
+  const both = () => [listen("add-selection-to-chat", { capture: true }), listen("toggle-all-steps", { capture: true })];
+
+  it("stays with a terminal that has the keyboard, also under an open dialog", () => {
+    const runs = both();
+    const target = inside(`${TERMINAL}<div role="dialog"><button></button></div>`, "textarea");
+    for (const init of [CONTROL_L, CONTROL_O]) {
+      const { event, inner } = press(init, target);
+      expect([event.defaultPrevented, inner.mock.calls.length]).toEqual([false, 1]);
+    }
+    expect(runs.map((run) => run.mock.calls.length)).toEqual([0, 0]);
+  });
+
+  it("does what it did outside a terminal, and with Command in one", () => {
+    const [add, steps] = both();
+    press(CONTROL_L, inside("<button></button>", "button"));
+    press(CONTROL_O, inside('<div role="dialog"><button></button></div>', "button"));
+    expect([add, steps].map((run) => run.mock.calls.length)).toEqual([1, 1]);
+    press({ key: "l", code: "KeyL", metaKey: true }, inside(TERMINAL, "textarea"));
+    expect(add).toHaveBeenCalledTimes(2);
+  });
+
+  it("stays with the app when Option or Shift is held too", () => {
+    const panel = listen("toggle-right-panel"), browser = listen("open-browser");
+    press({ key: "b", code: "KeyB", ctrlKey: true, altKey: true }, inside(TERMINAL, "textarea"));
+    press({ key: "B", code: "KeyB", ctrlKey: true, shiftKey: true }, inside(TERMINAL, "textarea"));
+    expect([panel, browser].map((run) => run.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("stays with the app in a terminal on other systems", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const runs = both();
+    press(CONTROL_L, inside(TERMINAL, "textarea"));
+    press(CONTROL_O, inside(TERMINAL, "textarea"));
+    expect(runs.map((run) => run.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("stays with a terminal when a person chose it, and the command leaves its old keys", async () => {
+    const [add, steps] = both();
+    await change({ "add-selection-to-chat": { keys: "⌃O", code: "KeyO" }, "toggle-all-steps": { keys: "⌃L", code: "KeyL" } });
+    expect([shortcutText("add-selection-to-chat"), shortcutText("toggle-all-steps")]).toEqual(["⌃O", "⌃L"]);
+    const target = inside(TERMINAL, "textarea");
+    for (const init of [CONTROL_L, CONTROL_O]) expect(press(init, target).event.defaultPrevented).toBe(false);
+    expect([add, steps].map((run) => run.mock.calls.length)).toEqual([0, 0]);
+    press(CONTROL_O, inside("<button></button>", "button"));
+    press(CONTROL_L, inside("<button></button>", "button"));
+    expect([add, steps].map((run) => run.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("can't reload the page: ⌃R that nothing used ends in the window", () => {
+    const cancelled = (target: Element, init: KeyboardEventInit = {}) => press({ ...CONTROL_R, ...init }, target).event.defaultPrevented;
+    // A terminal hears it first and cancels it itself, as an editor does.
+    expect(press(CONTROL_R, inside(TERMINAL, "textarea")).inner).toHaveBeenCalledOnce();
+    for (const html of ["<button></button>", "<input>", '<div role="dialog"><input></div>'])
+      expect(cancelled(inside(html, "button, input"))).toBe(true);
+    expect(cancelled(document.body)).toBe(true);
+    expect(cancelled(document.body, { altKey: true })).toBe(false);
+    expect(cancelled(document.body, { key: "e", code: "KeyE" })).toBe(false);
+  });
+
+  it("leaves ⌃R to the browser where Zeros isn't the Mac app", () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    expect(press(CONTROL_R).event.defaultPrevented).toBe(false);
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    delete (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__;
+    expect(press(CONTROL_R).event.defaultPrevented).toBe(false);
+  });
+});
+
 describe("a list that reads keys", () => {
   it("gets every press first, and one it takes runs nothing", async () => {
     const run = listen("search-files");
