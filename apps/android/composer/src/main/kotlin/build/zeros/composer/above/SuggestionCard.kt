@@ -186,9 +186,9 @@ private fun SuggestionRow(
         Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             Text(
                 row.title.bold,
-                Modifier.alignByBaseline(),
+                Modifier.alignByBaseline().then(if (size != null) Modifier.weight(1f, fill = false) else Modifier),
                 ZerosColors.fg1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = if (size != null) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
                 maxLines = 1,
                 style = NAME,
             )

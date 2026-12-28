@@ -382,7 +382,7 @@ class SuggestionsTest {
             phone.type("compare it with @docs/")
 
             assertEquals(
-                listOf("docs/pictures/one.png", "docs/menu-rules.md", "docs/run-order.md", "docs/pictures/", "docs/"),
+                listOf("docs/run-order.md", "docs/menu-rules.md", "docs/pictures/", "docs/"),
                 phone.titles,
             )
             assertEquals(
@@ -393,10 +393,10 @@ class SuggestionsTest {
 
             val words = Words("compare it with @docs/")
             val typed = checkNotNull(phone.lists.menu.value).typed
-            val further = words.pick(phone.rows[3], typed).edited
+            val further = words.pick(phone.rows[2], typed).edited
             assertEquals("compare it with @docs/pictures/", further.words.text)
             assertEquals(further.words.text.length, further.start)
-            val whole = words.pick(phone.rows[4], typed).edited
+            val whole = words.pick(phone.rows[3], typed).edited
             assertEquals(Pill.Folder("docs"), whole.words.pillAt(16))
             assertEquals("compare it with `docs/` ", whole.words.written)
         }

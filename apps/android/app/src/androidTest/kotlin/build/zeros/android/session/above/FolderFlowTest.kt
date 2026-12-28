@@ -3,6 +3,7 @@ package build.zeros.android.session.above
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -21,8 +22,24 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class FolderFlowTest : AboveFlow() {
     @Test
+    fun theSizeKeepsItsSpaceBesideALongName() {
+        val file = JsonPrimitive("docs/" + "a".repeat(110) + ".md")
+        app.cloud.operations["file.tree"] = { _, request ->
+            buildJsonObject {
+                put("files", JsonArray(listOf(file)))
+                if ("sizePaths" in request) put("sizes", JsonArray(listOf(JsonPrimitive(2000))))
+            }
+        }
+        open()
+        write("@docs/")
+        waitFor(hasText("2 KB"))
+        val size = compose.onNodeWithText("2 KB", useUnmergedTree = true)
+        assertTrue(size.fetchSemanticsNode().boundsInRoot.width > 0)
+    }
+
+    @Test
     fun onlyScrollingAsksForTheFilesFurtherUp() {
-        val paths = (1..16).map { JsonPrimitive("docs/file-$it.md") }
+        val paths = (1..16).map { JsonPrimitive("docs/file-${it.toString().padStart(2, '0')}.md") }
         val seen = mutableSetOf<JsonPrimitive>()
         app.cloud.operations["file.tree"] = { _, request ->
             val visible = request["sizePaths"]?.jsonArray
@@ -73,6 +90,10 @@ class FolderFlowTest : AboveFlow() {
         app.keyboard = 281.dp
         waitFor(hasText("2 KB"))
         waitFor(hasText("4 KB"))
+        compose.onNodeWithText("docs/pictures/one.png").assertDoesNotExist()
+        val firstRow = compose.onNodeWithText(folder.first()).fetchSemanticsNode()
+        val secondRow = compose.onNodeWithText(folder.last()).fetchSemanticsNode()
+        assertTrue(firstRow.boundsInRoot.top < secondRow.boundsInRoot.top)
         Screenshots.save(compose.pictureWithDialogs(), "composer-056-folder")
         compose.runOnIdle {
             first = 3000
