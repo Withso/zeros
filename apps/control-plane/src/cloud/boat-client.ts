@@ -267,6 +267,8 @@ export class BoatApiClient {
           (!/^\/snapshots\/[A-Za-z0-9_-]{1,160}\/tree$/.test(path) || (input.method ?? "GET") !== "GET")))
       throw new Error("Invalid Boat response limit");
     const preview = this.options.preview;
+    // Only the preview gateway still uses the former snapshot route.
+    const route = preview ? path.replace(/^\/saved-snapshots(?=\/|\?|$)/, "/named-snapshots") : path;
     const base = preview ? "https://internal.zeros.build/dev-boat/v1" : "https://boat.dev/api/v1";
     const headers = new Headers({
       ...(preview && { "x-zeros-preview-id": preview.id }),
@@ -291,7 +293,7 @@ export class BoatApiClient {
       ...(input.signal ? [input.signal] : []),
     ]);
     try {
-      const response = await this.fetcher(base + path, {
+      const response = await this.fetcher(base + route, {
         method: input.method ?? "GET",
         headers,
         redirect: "error",
@@ -356,6 +358,14 @@ export class BoatApiClient {
                   : "provider_request_failed";
         const wait = retryAfterMs(response, value);
         const retryOptions = { httpStatus: response.status, ...(wait !== undefined ? { retryAfterMs: wait } : {}) };
+        if (path === "/saved-snapshots" && input.method === "POST") {
+          if (response.status === 402 && value?.code === "credit_required")
+            throw new CloudProviderError("computer_snapshot_credit_required", "Boat snapshot credit required", false, retryOptions);
+          if (response.status === 403 && value?.code === "plan_required")
+            throw new CloudProviderError("computer_snapshot_plan_required", "Boat snapshot plan required", false, retryOptions);
+          if (response.status === 409 && value?.code === "save_in_progress")
+            throw new CloudProviderError("computer_snapshot_save_in_progress", "Boat snapshot save in progress", false, retryOptions);
+        }
         if (response.status === 409 && ["boat_restoring", "boat_starting", "sandbox_starting"].includes(String(value?.code)))
           throw new BoatBootPendingError(retryOptions);
         if (response.status === 409 && value?.code === "snapshot_data_expired") throw new BoatSnapshotExpiredError();

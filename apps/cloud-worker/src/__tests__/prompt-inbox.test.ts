@@ -867,6 +867,23 @@ it("re-adopts the persisted execution after wake and confirms Stop on the origin
   expect((await persisted(copy))[0].inbox.every((entry: { state: string }) => entry.state !== "queued" && entry.state !== "running")).toBe(true);
 });
 
+it("saves the stopped command when only a chat and epoch reach Claude", async () => {
+  const sdk = harness(), item = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const f = await setup({ agent: "claude", createDriver: () => new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} }) });
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => sdk.queries.length).toBe(1);
+  const query = sdk.queries[0]!, sent = await query.read();
+  query.push({ type: "assistant", session_id: sent.session_id, message: { role: "assistant", content: [
+    { type: "tool_use", name: "Bash", id: "test", input: { command: "pnpm test" } },
+  ] } });
+  const command = async () => (await persisted(f.directory))[0].rows.map((row: { payload: string }) => JSON.parse(row.payload))
+    .find((row: { kind: string }) => row.kind === "tool");
+  await until(command).toMatchObject({ status: "in_progress" });
+  f.relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(() => f.relay.calls.some(call => call.op === "stop-ack")).toBe(true);
+  expect(await command()).toMatchObject({ status: "completed", rawInput: { command: "pnpm test" }, rawOutput: { _zerosToolCompletion: "stopped" } });
+});
+
 it("acknowledges Stop with no native work and leaves working activity idle", async () => {
   const f = await setup();
   f.relay.enqueue({ prompts: [], stops: [{ chatId: "never-opened", epoch: "1" }] });

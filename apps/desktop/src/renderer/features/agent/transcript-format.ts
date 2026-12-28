@@ -236,11 +236,12 @@ function isJsonObject(value: unknown): boolean {
 /** rawOutput without the internal `zerosQuestion` envelope. renderTool prints
  *  that stamp as prose; dumping the raw object too would put Zeros' own field
  *  names next to a duplicate of the same Q&A in the user's clipboard. */
-function withoutQuestionStamp(rawOutput: unknown): unknown {
+function exportedToolOutput(rawOutput: unknown): unknown {
   if (!isJsonObject(rawOutput)) return rawOutput;
   const o = rawOutput as Record<string, unknown>;
-  if (!("zerosQuestion" in o)) return rawOutput;
-  const { zerosQuestion: _drop, ...rest } = o;
+  if (o._zerosToolCompletion === "stopped") return "Stopped";
+  if (!("zerosQuestion" in o || "_zerosToolCompletion" in o)) return rawOutput;
+  const { zerosQuestion: _drop, _zerosToolCompletion: _completion, ...rest } = o;
   return rest;
 }
 
@@ -333,7 +334,7 @@ function toolOutputText(tool: AgentToolMessage): string {
     }
   }
   const fromContent = stripInternalNoise(parts.join("\n"));
-  const output = [fromContent || stripInternalNoise(payloadText(withoutQuestionStamp(tool.rawOutput)))];
+  const output = [fromContent || stripInternalNoise(payloadText(exportedToolOutput(tool.rawOutput)))];
   for (const link of tool.resourceLinks ?? []) {
     const text = textFromBlock(link);
     if (!parts.includes(text) && !output.includes(text)) output.push(text);
@@ -512,7 +513,7 @@ function renderMessage(m: AgentMessage, ctx: Ctx, depth: Depth): string {
       // Explicitly quiet native calls (such as Cloud Chrome setup) still export as tools.
       if (m.display === "quiet" && m.nativeToolCallId) return renderTool(m, ctx, depth);
       // Older translators projected diagnostic envelopes as tools.
-      const detail = [m.title, payloadText(m.rawInput), payloadText(m.rawOutput)].filter(Boolean).join("\n\n");
+      const detail = [m.title, payloadText(m.rawInput), payloadText(exportedToolOutput(m.rawOutput))].filter(Boolean).join("\n\n");
       return `${heading}\n\n${block(redactLogSecrets(detail), "", clipField)}`;
     }
     if (m.kind === "error_notice" || m.kind === "text") {
