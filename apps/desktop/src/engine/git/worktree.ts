@@ -3009,15 +3009,32 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions, inspecti
 // An unanswered question must never be a durable instruction to delete a checkout.
 const completedHooks = new Map<string, { command: string; names: string[] }>();
 
-export async function checkWorkspaceArchive(opts: ArchiveOptions, inspection = new ArchiveInspection()) {
+// The renderer asks just before starting Archive. Consume that walk once, never its answer.
+const archiveChecks = new Map<string, { path: string; at: number; inspection: ArchiveInspection }>();
+
+export async function checkWorkspaceArchive(opts: ArchiveOptions, running?: ArchiveInspection) {
+  if (!running) archiveChecks.delete(opts.workspaceId);
+  const inspection = running ?? new ArchiveInspection();
   const ws = getWorkspace(opts.workspaceId);
   if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
     // Every question comes before anything is stopped.
     if (!opts.mergedPullRequest) {
-      await assertManagedWorktreeOwnership(ws);
-      await inspection.check(ws, opts, async () => [...await workspaceFilesToCopy(ws), ...readProvisionPaths(ws.id)]);
+      // The preview only reads. Verify the Git registration on the archive flight
+      // before stopping any process, even when we have just previewed the checkout.
+      if (running) await assertManagedWorktreeOwnership(ws);
+      else assertNoRegisteredNestedOwner(ws);
+      await inspection.check(ws, opts, async hasEnv => {
+        // The default only matches .env*. Avoid another Git walk of ignored build trees
+        // on the path to Undo. The checkpoint still enumerates every configured match.
+        const scan = hasEnv || [ws.path, ws.repoRoot].some(root => resolvePatternSource(root, ws.repoRoot).source !== "default");
+        return [...(scan ? await workspaceFilesToCopy(ws) : []), ...readProvisionPaths(ws.id)];
+      });
     }
     await archiveBranchPolicy(ws, opts, inspection);
+    if (!running) {
+      archiveChecks.set(ws.id, { path: ws.path, at: performance.now(), inspection });
+      if (archiveChecks.size > 32) archiveChecks.delete(archiveChecks.keys().next().value!);
+    }
   }
 }
 
@@ -3048,7 +3065,11 @@ export function archiveWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "archive", async () => {
     const lifecycleStartedAt = Date.now();
     const reaperStartedAt = Date.now();
-    const inspection = new ArchiveInspection();
+    const check = archiveChecks.get(opts.workspaceId);
+    archiveChecks.delete(opts.workspaceId);
+    const recent = check && !opts.mergedPullRequest && check.path === getWorkspace(opts.workspaceId).path &&
+      performance.now() - check.at < 3_000 ? check.inspection : undefined;
+    const inspection = new ArchiveInspection(undefined, recent);
     await checkWorkspaceArchive(opts, inspection);
     // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
     if (!opts.mergedPullRequest && !getWorkspaceLifecycle(opts.workspaceId)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
@@ -3533,7 +3554,7 @@ async function archiveWorkspaceInner(
         confirmedLoss: opts.confirmedLoss ?? journal?.payload.confirmedLoss as ArchiveOptions["confirmedLoss"],
         confirmedSubmodules: opts.confirmedSubmodules ??
           (Array.isArray(confirmed) ? confirmed.filter((name): name is string => typeof name === "string") : undefined),
-      }, included && (async () => included));
+      }, included && (async () => included), !!included);
     } catch (error) {
       clearWorkspaceLifecycle(ws.id);
       const names = isGitError(error) && error.context?.unsavedSubmodules;

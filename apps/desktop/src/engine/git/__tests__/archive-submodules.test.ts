@@ -5,9 +5,10 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archiveWorkspace, changeCounts, closeState, createWorkspace, setStateRootForTesting, status } from "..";
 import { opSettingsWrite } from "../../settings/ops";
+import * as files from "../files-to-copy";
 import * as listings from "../nested-repositories";
 import { ArchiveInspection } from "../archive-loss";
-import { getWorkspace } from "../worktree";
+import { checkWorkspaceArchive, getWorkspace } from "../worktree";
 import { getWorkspaceLifecycle, updateWorkspace } from "../state";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args],
@@ -225,6 +226,26 @@ local("does not inspect package copies in ignored dependency folders", async () 
   expect(existsSync(folder)).toBe(false);
 });
 
+local("walks ordinary folders once, skips ignored build trees and catches a new top-level folder at removal", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  const excluded = ["node_modules", ".venv", "target", "build", "dist"];
+  writeFileSync(path.join(repoRoot, ".git/info/exclude"), "cache/\nlate/\n");
+  for (const name of [...excluded, "src"]) mkdirSync(path.join(folder, "cache", name), { recursive: true });
+  const scan = vi.spyOn(listings, "archiveDirectory");
+  const includes = vi.spyOn(files, "resolveFilesToCopy");
+  try {
+    const args = { workspaceId, stashUncommitted: true };
+    await checkWorkspaceArchive(args);
+    await expect(archiveWorkspace(args, undefined, async () => {
+      git(folder, "init", "-q", "late/backend");
+      writeFileSync(path.join(folder, "late/backend/new"), "work");
+      return { resume: vi.fn(), retire: vi.fn() };
+    })).rejects.toMatchObject({ context: { unsavedSubmodules: ["late/backend"] } });
+    expect(scan.mock.calls.map(([, name]) => name).filter(name => name.startsWith("cache/"))).toEqual(["cache/src"]);
+    expect(includes).toHaveBeenCalledOnce();
+  } finally { scan.mockRestore(); includes.mockRestore(); }
+});
+
 local("keeps completed counts when an ignored folder times out and refuses automatic archive", async () => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
   writeFileSync(path.join(repoRoot, ".git/info/exclude"), "cache/\n");
@@ -289,10 +310,13 @@ local("asks about an unreadable ignored include before archive and keeps its rea
   expect(git(repoRoot, "ls-tree", result.archiveSnapshot!, ".env.local")).toBe("");
 });
 
-local.each(["bare", "pointer"])("asks about an ignored %s instead of silently deleting its metadata", async kind => {
+local.each(["bare", "bare without config", "pointer"])("asks about an ignored %s instead of silently deleting its metadata", async kind => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
   writeFileSync(path.join(folder, ".gitignore"), "backend/\n");
-  if (kind === "bare") git(folder, "init", "--bare", "-q", "backend");
+  if (kind !== "pointer") {
+    git(folder, "init", "--bare", "-q", "backend");
+    if (kind !== "bare") rmSync(path.join(folder, "backend/config"));
+  }
   else { mkdirSync(path.join(folder, "backend")); writeFileSync(path.join(folder, "backend/.git"), "gitdir: missing\n"); }
   await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({
     context: { unsavedSubmodules: ["backend"], archiveLoss: { unchecked: 1 } },

@@ -73,18 +73,22 @@ type Risk = { files?: number; commits?: number; unchecked?: boolean; unreadable?
 /** Spend one budget across discovery, probes and rechecks, never a fresh timeout per repository. */
 export class ArchiveInspection {
   private approved?: ArchiveLoss;
-  constructor(private remaining = 8_000) {}
+  // Retain discovery only. Recount even clean repositories after a script or watcher shutdown.
+  private found?: { top: Set<string>; repositories: Set<string>; ordinary: Set<string>; hasEnv: boolean };
+  constructor(private remaining = 8_000, prior?: ArchiveInspection) { this.found = prior?.found; }
 
-  async check(ws: Workspace, opts: ArchiveOptions, include?: () => Promise<string[]>) {
+  async check(ws: Workspace, opts: ArchiveOptions, include?: (hasEnv: boolean) => Promise<string[]>, afterScript = false) {
     const started = performance.now(), controller = new AbortController(), { signal } = controller;
     const risks = new Map<string, Risk>(), pending = new Set<string>();
     const ordinary = new Set<string>(), unborn = new Set<string>();
     const rootName = path.basename(ws.path);
+    const prior = this.found;
+    let hasEnv = prior?.hasEnv ?? false;
+    const top = new Set<string>(), seen = new Set<string>();
     let readingFiles = true;
     const unknown = (name: string) => risks.set(name, { ...risks.get(name), unchecked: true });
     const scan = async () => {
       const root = await realpath(ws.path), modules = checkoutOf(root)?.modules;
-      const seen = new Set<string>();
       const visit = async (names: string[]) => {
         const fresh = [...new Set(names)].filter(name => !seen.has(name) && !name.split("/").includes("node_modules"));
         for (const name of fresh) { seen.add(name); pending.add(name); }
@@ -109,13 +113,14 @@ export class ArchiveInspection {
       };
       // Start probing each listing as it arrives. A slow include pattern must
       // not cost us the names and counts of repositories already found.
-      const visible = otherEntries(root, "visible", signal);
+      const known = !afterScript && prior;
+      const visible = known ? Promise.resolve([...known.ordinary]) : otherEntries(root, "visible", signal);
       const checkFiles = async () => {
         const [entries, modified, staged, included] = await Promise.all([
           visible,
-          read("ls-files", "-m", "-z"),
-          read("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "--ignore-submodules=all", "-z"),
-          include?.() ?? [],
+          known ? [] : read("diff-files", "--name-only", "--no-renames", "--ignore-submodules=all", "-z"),
+          known ? [] : read("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "--ignore-submodules=all", "-z"),
+          include ? walk.then(() => include(hasEnv)) : [],
         ]);
         signal.throwIfAborted();
         for (const list of [entries, modified, staged]) for (const name of list) ordinary.add(name);
@@ -143,9 +148,16 @@ export class ArchiveInspection {
             signal.throwIfAborted();
             if (name) pending.add(name);
             try {
-              const { repository, children } = await archiveDirectory(root, name);
+              const { repository, children, hasEnv: env } = await archiveDirectory(root, name);
+              hasEnv ||= env;
               signal.throwIfAborted();
-              for (const child of children) next.push(child);
+              for (const child of children) {
+                if (!name) {
+                  top.add(child);
+                  if (prior?.top.has(child)) continue;
+                }
+                next.push(child);
+              }
               if (name && repository) await visit([name]);
             } catch { unknown(name || rootName); }
             finally { pending.delete(name); }
@@ -153,7 +165,10 @@ export class ArchiveInspection {
           folders = next;
         }
       };
-      const tasks = [submodules(), visible.then(entries => visit(repositoryNames(entries))), checkFiles(), directories()];
+      const walk = directories();
+      const tasks = [checkFiles(), walk];
+      if (prior) tasks.push(visit([...prior.repositories]));
+      else tasks.push(submodules(), visible.then(entries => visit(repositoryNames(entries))));
       await Promise.all(tasks.map(task => task.catch(() => unknown(rootName))));
     };
     const timeout = setTimeout(() => controller.abort(), Math.max(1, Math.min(2_000, this.remaining)));
@@ -199,6 +214,9 @@ export class ArchiveInspection {
     // refuse the entire operation. Exclude it only from the forced add.
     const omitForcedPaths = [...unborn, ...names.filter(name => risks.get(name)?.unreadable)];
     const omitPaths = omitForcedPaths.filter(name => ordinary.has(name) || ordinary.has(name + "/"));
+    if (!signal.aborted && !archiveLoss.unchecked) {
+      this.found = { top, repositories: seen, ordinary, hasEnv };
+    }
     return { omitPaths, omitForcedPaths };
   }
 }

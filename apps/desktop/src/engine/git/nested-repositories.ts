@@ -8,15 +8,18 @@ export function repositoryNames(entries: string[]): string[] {
   return entries.filter(entry => entry.endsWith("/")).map(entry => entry.slice(0, -1));
 }
 
+const generated = new Set(["node_modules", ".venv", "target", "dist", "build", ".next", "__pycache__"]);
+
 // Git hides broken .git pointers entirely and lists bare repositories as ordinary files.
 // Inspect directory entries only, never following links or descending into Git metadata.
 export async function archiveDirectory(root: string, folder: string) {
   const entries = await readdir(path.join(root, folder), { withFileTypes: true });
   const repository = entries.some(e => e.name === ".git") ||
-    (entries.some(e => e.name === "HEAD") && entries.some(e => e.name === "config"));
-  const children = entries.filter(e => e.isDirectory() && e.name !== ".git" && e.name !== "node_modules")
+    (entries.some(e => e.name === "HEAD") && entries.some(e => e.name === "objects" && e.isDirectory()) &&
+      entries.some(e => e.name === "refs" && e.isDirectory()));
+  const children = entries.filter(e => e.isDirectory() && e.name !== ".git" && !generated.has(e.name))
     .map(e => folder ? folder + "/" + e.name : e.name);
-  return { repository, children };
+  return { repository, children, hasEnv: entries.some(e => /^\.env/i.test(e.name)) };
 }
 
 export async function otherEntries(root: string, scope: "visible" | "context", signal?: AbortSignal): Promise<string[]> {
