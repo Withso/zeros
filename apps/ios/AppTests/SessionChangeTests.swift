@@ -122,6 +122,84 @@ import ZerosCore
         }
     }
 
+    private func guarded(_ expected: String, serverOffset: TimeInterval) async throws -> (SessionModel, SessionSampleTransport) {
+        let model = try await open([
+            "messages.window": ["cutRevision": true, "historyState": ["revision": 7], "userRevision": 3,
+                                "messages": [["msgId": "tail"]]],
+            "acceptedAt": .string(Date().addingTimeInterval(serverOffset).ISO8601Format()),
+            "turns.reset": Self.reset,
+            "expectedHistory": ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": .string(expected)],
+        ])
+        return (model, try #require(model.store.transport as? SessionSampleTransport))
+    }
+
+    private func elsewhere(_ id: String, in model: SessionModel, on server: SessionSampleTransport) async throws {
+        let request = CloudPromptRequest(chatId: model.key.chatID, userMessageId: id, agentId: .claude,
+                                         prompt: [.text(text: "other", annotations: nil)], startedAt: 1)
+        let outcome = await server.send(model.key, body: try JSONEncoder().encode(request))
+        guard case .accepted = outcome else { throw SendError.notSaved }
+    }
+
+    @Test(arguments: [-600, 600])
+    func aReceiptAlreadyThereDoesNotDependOnThePhoneClock(offset: Int) async throws {
+        let (model, server) = try await guarded("1", serverOffset: Double(offset))
+        try await elsewhere("prior", in: model, on: server)
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+        #expect(await server.promptReads == ["0", "1"])
+    }
+
+    @Test func aChatWithoutReceiptsUsesZero() async throws {
+        let (model, _) = try await guarded("0", serverOffset: 0)
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+    }
+
+    @Test(arguments: ["teammate", "my-other-phone"])
+    func anotherDeviceDuringTheEditRefusesTheCutEvenBeforeALocalReceipt(device: String) async throws {
+        let (model, server) = try await guarded("2", serverOffset: -600)
+        model.change(message)
+        model.composer.text = ComposerText("keep this")
+        try await sessionWait { await !server.promptReads.isEmpty }
+        try await elsewhere(device, in: model, on: server)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "local"), options: SendOptions())
+        try await sessionWait { sender.queue.delivered?.id == id }
+        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+        #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "keep this")
+        #expect(sender.queue.delivered?.id == id)
+    }
+
+    @Test(arguments: [true, false])
+    func acceptanceOfThisPhonesSendDoesNotDiscardItOrBlockTheEdit(alreadyQueued: Bool) async throws {
+        let (model, server) = try await guarded("1", serverOffset: 600)
+        let sender = model.store.sender
+        sender.live = .working
+        if alreadyQueued { try await sender.send("also this", options: SendOptions()) }
+        model.change(message)
+        try await sessionWait { await !server.promptReads.isEmpty }
+        if !alreadyQueued { try await sender.send("also this", options: SendOptions()) }
+        let id = try #require(sender.queue.entries.first?.id)
+        sender.live = .idle
+        await sender.drain()
+        try await sessionWait { sender.queue.delivered?.id == id }
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+        #expect(sender.queue.unsettled.contains { $0.id == id } || sender.queue.entries.contains { $0.id == id })
+    }
+
+    @Test func aLostReplyReusesTheOriginalGuardEvenAfterAnotherSend() async throws {
+        let (model, server) = try await guarded("0", serverOffset: -600)
+        model.change(message)
+        model.chat.change.expected = ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "0"]
+        model.chat.change.unsure = message.id
+        try await elsewhere("other", in: model, on: server)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+    }
+
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {
         let model = try await open([:])
         model.change(message)

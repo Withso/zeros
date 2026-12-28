@@ -161,6 +161,7 @@ actor SessionSampleTransport: ShellTransport {
     let sample: SessionSample
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
+    private(set) var promptReads: [String] = []
     private var sends = 0
     private var epoch = 0
     private lazy var rows = sample.rows
@@ -278,7 +279,8 @@ actor SessionSampleTransport: ShellTransport {
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         guard isSample(key) else { return try await base.prompts(key, query: query) }
-        if case .object(let page) = sample.answers["prompts.list"] { return try answer(page) }
+        promptReads.append(query.after)
+        if case .object(let page) = sample.answers["prompts.list"], query.after == "0" { return try answer(page) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
@@ -297,7 +299,8 @@ actor SessionSampleTransport: ShellTransport {
         guard let receipt: CloudPromptReceipt = try? answer([
             "workspaceId": .string(key.workspace.workspaceID), "chatId": .string(key.chatID),
             "userMessageId": .string(prompt.userMessageId), "sequence": .string(String(sent.count + 1)),
-            "epoch": .string(String(epoch)), "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running",
+            "epoch": .string(String(epoch)), "acceptedAt": sample.answers["acceptedAt"] ?? "2026-01-01T00:00:00.000Z",
+            "workspaceState": "running",
         ]) else { return .lost }
         sent.append(receipt)
         return .accepted(receipt)
