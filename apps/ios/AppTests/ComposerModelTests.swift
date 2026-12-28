@@ -155,16 +155,16 @@ import ZerosCore
 
     // MARK: Sending
 
-    private func writing() async throws -> SessionModel {
+    private func writing(cache: GRDBChatCache = .inMemory()) async throws -> SessionModel {
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
-        let scope = OrganizationStores(key: owner, generation: UUID(), transport: FixtureTransport(), cache: GRDBChatCache.inMemory(),
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: FixtureTransport(), cache: cache,
                                        isPersonal: false, now: Date.init)
         let workspace = owner.workspace(FixtureTransport.writableID)
         await scope.workspaces.openWorkspace(workspace)
         await scope.workspaces.loadAgentOptions(workspace)
         let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: "chat-1")))
-        await store.sender.load()
         store.sender.live = .working
+        await store.sender.load()
         return SessionModel(store: store, scope: scope)
     }
 
@@ -179,7 +179,7 @@ import ZerosCore
         composer.text = ComposerText("one more")
         #expect(composer.hold(item("two", .preparing)))
         composer.place(item("two", .uploaded(path: "a/two.png", absolutePath: "/w/a/two.png")))
-        session.choose(.agent("codex"))
+        session.choose(.model("claude-sonnet-5-5"))
         session.choose(.mode("plan"))
         session.choose(.effort("high"))
         store.sender.preamble = "Later context\n"
@@ -201,8 +201,72 @@ import ZerosCore
         #expect(store.sender.queue.entries.map(\.text) == ["one", "more"])
         let next = try #require(store.sender.queue.entries.last)
         let second = try JSONDecoder().decode(CloudPromptRequest.self, from: next.body)
-        #expect(next.attachments == ["two.png"] && second.agentId == .codex && second.effort == "high")
+        #expect(next.attachments == ["two.png"] && second.model == "claude-sonnet-5-5" && second.effort == "high")
         #expect(second.permissionMode == .plan && second.bubble?.retryText?.hasPrefix("Later context\n") == true)
+    }
+
+    @Test func anotherAgentStartsAnotherChatDuringTheFirstUpload() async throws {
+        let first = try await writing()
+        var selected: ChatCacheKey?
+        let model = SessionModel(store: first.store, scope: first.scope, select: { selected = $0 })
+        model.composer.show(ComposerText("first"), [item("one", .preparing)])
+        model.send()
+        #expect(model.store.savedAgent == "claude")
+        model.choose(.agent("codex"))
+        let other = try #require(selected)
+        #expect(other != model.key && model.scope.chats.store(for: other)?.picked?.agent == "codex")
+        model.composer.place(item("one"))
+        await until("queued") { !model.composer.isLeaving }
+        #expect(model.sendOptions?.agent == .claude)
+        let firstRequest = try #require(model.store.sender.queue.entries.first)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: firstRequest.body).agentId == .claude)
+    }
+
+    @Test func anUploadResumesInTheSameQueueAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let session = try await writing(cache: cache), composer = session.composer
+        await composer.load()
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.show(ComposerText("send me"), [item("one", .uploading(sent: 2))])
+        session.choose(.mode("plan"))
+        session.store.sender.preamble = "Saved context\n"
+        session.send()
+        await composer.settled()
+        let next = try await writing(cache: cache)
+        await next.composer.load()
+        try #require(next.composer.isLeaving)
+        next.composer.place(item("one"))
+        await until("sent once") { !next.composer.isLeaving }
+        #expect(next.store.sender.queue.entries.map(\.text) == ["send me"])
+        let sent = try #require(next.store.sender.queue.entries.first)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: sent.body)
+        #expect(request.permissionMode == .plan && request.bubble?.retryText?.hasPrefix("Saved context\n") == true)
+        #expect(sent.attachments == ["one.png"])
+    }
+
+    @Test func relaunchHoldsTheOriginalUntilItsEditFinishes() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let session = try await writing(cache: cache), sender = session.store.sender, composer = session.composer
+        await composer.load()
+        try await sender.send("original", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        let original = try #require(sender.edit(id))
+        composer.text = ComposerText("unsent")
+        session.edit(queued: id, original)
+        await until("editing") { composer.text.copied == "original" }
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.show(ComposerText("changed"), [item("one", .uploading(sent: 2))])
+        session.send()
+        await composer.settled()
+        let next = try await writing(cache: cache), restored = next.store.sender
+        try #require(restored.editing == id && next.composer.isLeaving)
+        #expect(next.editing?.message == .queued(id: id))
+        #expect(next.composer.text.copied == "changed" && next.composer.items.map(\.id) == ["one"])
+        next.composer.place(item("one"))
+        await until("changed") { !next.composer.isLeaving }
+        #expect(restored.queue.entries.map(\.id) == [id] && restored.queue.entries.first?.text == "changed")
+        #expect(restored.queue.entries.first?.attachments == ["one.png"])
+        #expect(next.composer.text.copied == "unsent" && next.editing == nil)
     }
 
     @Test func returnWhileUploadingNeitherCancelsNorPassesTheFirstMessage() async throws {
@@ -263,6 +327,7 @@ import ZerosCore
         composer.show(ComposerText("changed"), [item("one", .preparing)])
         session.send()
         session.choose(.agent("codex"))
+        let reopened = SessionModel(store: session.store, scope: session.scope)
         composer.text = ComposerText("changed later")
         #expect(composer.hold(item("two")))
         composer.place(item("one"))
@@ -272,6 +337,10 @@ import ZerosCore
         let request = try JSONDecoder().decode(CloudPromptRequest.self, from: edit.body)
         #expect(edit.attachments == ["one.png"] && request.agentId == .claude)
         #expect(session.editing == nil && composer.text.copied == "draft later" && composer.items.map(\.id) == ["two"])
+        #expect(reopened.editing == nil)
+        reopened.send()
+        await until("a new message") { !composer.isLeaving }
+        #expect(sender.queue.entries.map(\.text) == ["before", "changed", "after", "draft later"])
     }
 
     @Test func laterTilesCannotDelayOrReorderASend() async {

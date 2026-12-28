@@ -50,6 +50,23 @@ import ZerosCore
         await screen.close()
     }
 
+    @Test(.timeLimit(.minutes(1))) func aQuestionThatIsGoneNeverGetsAnOrdinaryMessage() async throws {
+        let screen = try await SessionTestPhone("composer-83"), model = screen.model
+        try await sessionWait { model.desk.answering != nil }
+        var picture = ComposerItem(id: "one", kind: .photo, name: "one.png", detail: "1 KB", mimeType: "image/png", size: 4,
+                                   file: "one", state: .uploading(sent: 2))
+        model.composer.show(ComposerText("my answer"), [picture])
+        model.send()
+        try #require(model.composer.isLeaving)
+        await screen.close()
+        try #require(model.desk.answering == nil)
+        picture.state = .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png")
+        model.composer.place(picture)
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.composer.text.copied == "my answer" && model.composer.items.count == 1)
+        #expect(model.desk.outgoing.isEmpty)
+    }
+
     /// A message that waits for its picture answers nothing that the agent asked after you sent it.
     @Test(.timeLimit(.minutes(1))) func aLaterQuestionTakesNoMessageThatWaitedForItsPicture() async throws {
         let screen = try await SessionTestPhone("composer-83"), model = screen.model
