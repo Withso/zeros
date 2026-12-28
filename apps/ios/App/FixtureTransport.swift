@@ -320,9 +320,10 @@ actor FixtureTransport: ShellTransport {
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
-        if Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
+        if Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
             chats[index]["agentId"] = "codex"
             chats[index]["model"] = "gpt-5.5"
+            chats[index]["permissionMode"] = "plan"
         }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
@@ -355,7 +356,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
-        guard Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
+        guard Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
         return messages.contains("opening") ? ["opening": actor] : [:]
     }
 
@@ -392,6 +393,12 @@ actor FixtureTransport: ShellTransport {
         let data = try JSONSerialization.data(withJSONObject: fields)
         return ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
                 "payload": String(decoding: data, as: UTF8.self)]
+    }
+
+    private static var codexPlanID: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flag = arguments.firstIndex(of: "-fixture-codex-plan") else { return nil }
+        return arguments.dropFirst(flag + 1).first
     }
 
     private var missedNews = false
@@ -444,6 +451,17 @@ actor FixtureTransport: ShellTransport {
                 }
                 return ["index": index, "msgId": index == 0 ? "opening" : "written-\(index)", "kind": "text",
                         "payload": payload, "createdAt": index]
+            }
+            if key.chatID == "chat-6", let plan = Self.codexPlanID {
+                let later = ProcessInfo.processInfo.arguments.contains("-fixture-later-message")
+                let marked = index == (later ? 1 : 2)
+                let text = marked ? "# One loader for working rows\n1. Read the rows.\n2. Use the run stream."
+                    : index == 0 ? "Plan the change" : later ? "Implement the approved plan." : "I checked the rows."
+                var fields: [String: Any] = ["role": index == 0 || (later && index == 2) ? "user" : "agent", "text": text]
+                if marked { fields["codexPlanReady"] = true }
+                let payload = try JSONSerialization.data(withJSONObject: fields)
+                return ["index": index, "msgId": index == 0 ? "opening" : marked ? plan : "step-\(index)", "kind": "text",
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": 1_700_000_000_000 + index]
             }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",

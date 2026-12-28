@@ -221,6 +221,7 @@ final class ChatSender {
     @ObservationIgnored var inChat: @MainActor (String) -> Bool? = { _ in true }
     /// Called when the server accepts one of this chat's messages.
     @ObservationIgnored var accepted: @MainActor () -> Void = {}
+    @ObservationIgnored var edited: @MainActor (String, [CloudPromptContent], [CloudPromptContent]) -> Void = { _, _, _ in }
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
     /// look the same, so only a proven idle turn counts as already finished.
     @ObservationIgnored var liveProven: @MainActor () -> Bool = { true }
@@ -713,6 +714,7 @@ final class ChatSender {
             body = try CloudPendingSend(Self.changed(old, to: content, options: options)).body
         } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         guard queue.change(id, body: body, text: content.text, attachments: content.names) else { throw SendError.gone }
+        edited(id, old.prompt, content.prompt)
         // One the server had taken needs an id of its own before it can go again.
         let current = renewed(id) ?? id
         do { try await persist() } catch {

@@ -141,6 +141,10 @@ nonisolated struct SessionPageBuilder {
         case "text" where row.isNotice && !row.isFeedback:
             if let words = SessionStepWords.firstLine(row.words) { feed.add(.note(id: row.id, text: words)) }
         case "text" where row.isAgentText:
+            if !scope.isHelper, row.fields["codexPlanReady"] == .bool(true), !row.words.isEmpty {
+                if row.id != inputs.waitingPlan { feed.add(.plan(row)) }
+                return
+            }
             say(row, at: index, place, into: &feed)
         case "text", "thinking":
             guard row.isThought else { return feed.add(.unknown(id: row.id)) }

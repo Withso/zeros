@@ -168,6 +168,18 @@ struct SessionPageTests {
         #expect(Script.lines(page).dropFirst() == ["note: Session resumed", "note: Woke up as planned."])
     }
 
+    @Test func onlyMarkedCodexPlansFoldEvenWhenTheNextMessageSoundsLikeApproval() {
+        let plan = Script.Stored.agent("# A plan\n1. Check", id: "p", ["codexPlanReady": true])
+        let next = Script.Stored.you("Implement the approved plan.")
+        let page = Script.page([ask, plan, next, .agent("Done")])
+        #expect(Script.lines(page) == ["you: use the Run stream for working rows", "plan", "you: Implement the approved plan.", "answer: Done"])
+        #expect(page.items.filter { $0.id == "p" }.count == 1)
+        let prose = Script.page([ask, .agent("# A plan\n1. Check"), next])
+        #expect(!Script.lines(prose).contains("plan"))
+        let gone = Script.page([ask, .agent("Old", ["codexPlanReady": true, "retracted": true]), next])
+        #expect(!Script.lines(gone).contains("plan"))
+    }
+
     @Test func questionsAndPlansStandInTheChatOnceTheyAreOver() {
         let input: Script.Fields = ["questions": [["question": "Which size?", "options": []]]]
         let over: CloudJSONValue = ["zerosQuestion": ["outcome": "answered", "answers": [["prompt": "Which size?", "value": "Both"]]]]

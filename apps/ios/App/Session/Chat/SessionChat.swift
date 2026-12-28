@@ -108,7 +108,7 @@ extension SessionPageSource {
             working: sender.atWork, delivered: delivered?.id,
             deliveredAt: delivered.map { Int($0.deliveredAt.timeIntervalSince1970 * 1000) },
             showsNotes: chat.showsNotes, tasks: chat.tasks, awaitsTasks: model.awaitsTasks, waitsForTasks: chat.waitsForTasks,
-            waitsForYou: sender.shownLive == .waiting)
+            waitsForYou: sender.shownLive == .waiting, waitingPlan: model.desk.waitingPlanID)
         guard let snapshot = model.store.transcript.value?.read.snapshot ?? model.store.openingRows else { return nil }
         self.init(history: snapshot, newest: chat.newest, cut: chat.change.cut, inputs: inputs)
     }

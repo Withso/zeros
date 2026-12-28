@@ -29,6 +29,7 @@ final class ChatStore {
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
+    @ObservationIgnored lazy var planDecisions = SessionPlanDecisions(key)
     /// The agent's live questions and approvals, while the chat on screen listens for them.
     let asks: LiveAskConnection
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
@@ -71,8 +72,12 @@ final class ChatStore {
         self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
+        sender.edited = { [weak self] id, before, after in
+            self?.planDecisions.edited(id, from: before, to: after)
+        }
         sender.accepted = { [weak self] in
             guard let self else { return }
+            if let id = sender.newest { planDecisions.accepted(id) }
             summaryLookup = Task { await self.accepted() }
         }
         composer.mirrored = { [weak self] words, _ in

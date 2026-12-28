@@ -185,6 +185,56 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(element(fresh, "ask-approval").waitForExistence(timeout: 10))
     }
 
+    @MainActor func testAnotherWritersCodexPlanOnlyAppearsInTheDock() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-their-turn", "-fixture-codex-plan", UUID().uuidString)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-record"].exists)
+        say("Move on", app)
+        goes(app, "ask-plan", within: 10)
+        XCTAssertTrue(app.buttons["plan-record"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testCodexPlanApprovalSurvivesRelaunch() throws {
+        try decide("plan-approve", expecting: "Plan approved")
+    }
+
+    @MainActor func testCodexPlanRejectionSurvivesRelaunch() throws {
+        try decide("plan-reject", expecting: "Plan rejected")
+    }
+
+    @MainActor private func decide(_ button: String, expecting decision: String) throws {
+        let id = UUID().uuidString
+        let app = try open("Plan review", in: Self.own, "-fixture-codex-plan", id)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-record"].exists)
+        press(app.buttons[button])
+        goes(app, "ask-plan", within: 10)
+        let card = app.buttons["plan-record"]
+        XCTAssertTrue(eventually(10) { card.exists && card.label.contains(decision) })
+        app.terminate()
+        let fresh = try open("Plan review", in: Self.own, "-fixture-codex-plan", id)
+        let kept = fresh.buttons["plan-record"]
+        XCTAssertTrue(kept.waitForExistence(timeout: 10))
+        XCTAssertTrue(kept.label.contains(decision) && kept.label.contains("One loader for working rows"))
+        XCTAssertFalse(element(fresh, "ask-plan").exists)
+        shoot(fresh, "session-61-\(button)", settled: kept)
+        press(kept)
+        XCTAssertTrue(fresh.navigationBars["Plan"].waitForExistence(timeout: 5))
+        let step = fresh.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use the run stream.'")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        XCTAssertFalse(fresh.buttons["plan-approve"].exists || fresh.buttons["plan-reject"].exists)
+    }
+
+    @MainActor func testACodexPlanWithoutALocalDecisionOnlyShowsItsTitle() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-codex-plan", UUID().uuidString, "-fixture-later-message")
+        let record = app.buttons["plan-record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10))
+        XCTAssertTrue(record.label.contains("One loader for working rows"))
+        XCTAssertFalse(record.label.contains("approved") || record.label.contains("rejected"))
+        XCTAssertFalse(element(app, "ask-plan").exists)
+        shoot(app, "session-61-unknown", settled: record)
+    }
+
     @MainActor func testAPlanIsApproved() throws {
         let app = try open("Plan review")
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))

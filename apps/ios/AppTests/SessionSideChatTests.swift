@@ -24,6 +24,13 @@ import ZerosCore
 
     private func page(_ items: [SessionItem], startsHere: Bool = true) -> SessionPage { SessionPage(items: items, startsHere: startsHere) }
 
+    @Test func aSideChatKeepsTheMarkedPlanBeforeTheImplementation() throws {
+        let page = SessionRowsScript.page([.you("Plan"), .agent("# Working rows\n1. Read the rows.", ["codexPlanReady": true]),
+                                           .you("Implement it"), .agent("Built", id: "answer")])
+        let side = try #require(SessionSideChat(page, title: "Rows", from: "answer"))
+        #expect(side.transcript.components(separatedBy: "## Assistant\n\n# Working rows\n1. Read the rows.").count == 2)
+    }
+
     @Test func itTakesTheChatAlongUpToTheAnswer() throws {
         let photo = SessionAttachment(id: "p", name: "home.png", mimeType: nil, isImage: true, bytes: nil, path: nil, thumbnail: nil)
         let page = page([message("q", "How does it work?", [photo]), work("w", 1), words("a", "It draws\nit."), message("q2", "Thanks")])

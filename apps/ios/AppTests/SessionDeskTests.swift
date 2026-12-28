@@ -646,6 +646,49 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func editingARefusedGoAheadCannotApproveThePlan() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let id = try #require(screen.sender.queue.entries.first?.id)
+        try #require(screen.sender.edit(id) != nil)
+        try await screen.sender.change(id, to: SendContent(text: "Do not implement."))
+        try await sessionWait { screen.sender.newest != nil }
+        #expect(await server.accepted.map(\.said) == ["Do not implement."])
+        let again = try await codex()
+        #expect(again.store.planDecisions.approved("p1") == nil)
+    }
+
+    @Test func aCodexApprovalSurvivesAReopenOnlyAfterTheServerTakesIt() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let fresh = try await codex()
+        #expect(fresh.desk.front != nil)
+        fresh.desk.answer(try plan(fresh), .approve, note: "Keep the old API")
+        try await sessionWait { fresh.sender.newest != nil }
+        let again = try await codex()
+        #expect(again.desk.front == nil)
+        #expect(again.store.planDecisions.approved("p1") == true)
+        let next = try await codex(more: .codexPlan("p2", "# Another plan"))
+        #expect(try plan(next).source == .written("p2"))
+    }
+
+    @Test func onlyTheReceiptForThisAccountsGoAheadConfirmsAPlan() {
+        let chat = SessionTestServer.key
+        let other = ChatCacheKey(environment: chat.workspace.account.environment, accountID: "another",
+                                 organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID, chatID: chat.chatID)
+        SessionPlanDecisions(chat, settings: settings).keep(.sending("go"), for: "p")
+        let plans = SessionPlanDecisions(chat, settings: settings)
+        plans.accepted("something-else")
+        #expect(plans.approved("p") == nil && !plans.closed("p"))
+        plans.accepted("go")
+        #expect(SessionPlanDecisions(chat, settings: settings).approved("p") == true)
+        #expect(!SessionPlanDecisions(other, settings: settings).closed("p"))
+    }
+
     @Test(.timeLimit(.minutes(1))) func approvingCodexPlanTellsItToGoAheadOnceAndLeavesPlanMode() async throws {
         let screen = try await codex()
         let shown = try plan(screen)
@@ -752,6 +795,7 @@ import ZerosCore
             #expect(options.agent == .codex && options.permissionMode == .bypass, "The new chat plans again")
         }
         screen.desk.newChat?(try plan(screen))
+        #expect(screen.store.planDecisions.approved("p1") == nil)
         #expect(started.map(\.text) == ["Implement the attached approved plan."] && started.first?.names == ["plan.md"])
         #expect(screen.desk.front == nil)
         #expect(await server.accepted.isEmpty)
