@@ -157,6 +157,7 @@ final class SessionModel {
             field.viewing = id
             return
         }
+        field.isFull = false
         jump(to: answer)
         quotePreview = id
     }

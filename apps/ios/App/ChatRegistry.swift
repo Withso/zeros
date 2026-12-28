@@ -342,7 +342,24 @@ final class ChatRegistry {
             guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
             drafts.keep(drafts.text(key), files: true, for: key)
         }
-        try? await cache.attachments.sweep(owner.account, before: began)
+        var kept = Set<String>()
+        guard let chats = try? await cache.chatsWithSends(owner.account) else { return }
+        for chat in chats {
+            guard let queue = try? await cache.sendQueue(chat) else { return }
+            kept.formUnion(await Self.sourceIDs(queue))
+        }
+        try? await cache.attachments.sweep(owner.account, keeping: kept, before: began)
+    }
+
+    @concurrent nonisolated static func sourceIDs(_ queue: ChatSendQueue) async -> Set<String> {
+        var ids = Set<String>()
+        for entry in queue.entries where !entry.attachments.isEmpty {
+            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { continue }
+            for item in ComposerMessage.recover(request).items where item.kind == .quote || item.kind == .comment {
+                ids.insert(item.id)
+            }
+        }
+        return ids
     }
 
     /// Chats with messages saved from an earlier launch keep going without being opened.
