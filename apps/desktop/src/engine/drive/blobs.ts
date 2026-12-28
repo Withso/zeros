@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { checkContent, checkPath, DriveError, maxBytes } from "./names";
+import { checkContent, checkPath, DriveError, Refusal, maxBytes } from "./names";
 
 export interface BlobInfo {
   sha256: string;
@@ -42,17 +42,17 @@ async function directory(path: string, create: boolean) {
 }
 
 function regular(info: Stats) {
-  if (!info.isFile() || info.nlink !== 1) throw new DriveError("Choose a regular file without links.");
-  if (info.size > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
+  if (!info.isFile() || info.nlink !== 1) throw new Refusal("name", "Choose a regular file without links.");
+  if (info.size > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
 }
 
 async function checkedRead(root: string, relative: string) {
   let path = root;
-  if (!(await lstat(root)).isDirectory()) throw new DriveError("Choose a folder without links.");
+  if (!(await lstat(root)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
   const parts = relative.split("/");
   for (const part of parts.slice(0, -1)) {
     path = join(path, part);
-    if (!(await lstat(path)).isDirectory()) throw new DriveError("Choose a folder without links.");
+    if (!(await lstat(path)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
   }
   path = join(path, parts.at(-1)!);
   const before = await lstat(path);

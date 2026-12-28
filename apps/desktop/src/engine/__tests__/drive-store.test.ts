@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   mkdtempSync,
   rmSync,
@@ -16,8 +16,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../db/database";
 import { projectForRoot, upsertRepoByRoot, removeRepoByRoot, prepareGithubRemoteIdentities } from "../db/projects";
-import { openDriveStore } from "../drive/store";
+import { openDriveStore, type Answer, changesQuery } from "../drive/store";
 
+function accepted(answer: Answer) {
+  if (answer.result === "refused" || !answer.newest || !answer.saved) throw new Error("Expected a published save");
+  return { ...answer.newest, saved: answer.saved, result: answer.result };
+}
 let root: string;
 const person = { who: "person" } as const;
 function project(folder: string, originUrl: string | null = null) {
@@ -41,7 +45,8 @@ afterEach(() => {
 it("keeps both authors' actual saves when two appends race", async () => {
   const store = openDriveStore()!;
   const drive = await store.project(project("one").canonicalId);
-  const save = (text: string, base: string | null) => store.save(drive, "MEMORY.md", Buffer.from(text), base, person);
+  const save = (text: string, base: string | null) =>
+    store.save(drive, "MEMORY.md", Buffer.from(text), base, person, randomUUID()).then(accepted);
   const first = await save("start\n", null);
   const [a, b] = await Promise.all([save("start\na\n", first.id), save("start\nb\n", first.id)]);
   expect(b).toMatchObject({ kind: "merged", parent_id: a.id });
@@ -73,7 +78,7 @@ async function setup() {
   const store = openDriveStore()!;
   const drive = await store.project(project("notes").canonicalId);
   const save = (value: string, base: string | null = null, path = "notes.md") =>
-    store.save(drive, path, Buffer.from(value), base, agent);
+    store.save(drive, path, Buffer.from(value), base, agent, randomUUID()).then(accepted);
   return { store, drive, save, db: openZerosDb() };
 }
 const blobPath = (hash: string) => join(root, "drive", "blobs", hash.slice(0, 2), hash);
@@ -117,18 +122,18 @@ it("rejects stale deletion, revives an edit after deletion and restores to a fre
   const { store, drive, save } = await setup();
   const a = await save("a"),
     b = await save("b", a.id);
-  expect(await store.delete(drive, a.file_id, a.id, person)).toBeNull();
-  await store.delete(drive, b.file_id, b.id, person);
+  expect(await store.delete(drive, a.file_id, a.id, person, randomUUID())).toMatchObject({ result: "kept" });
+  await store.delete(drive, b.file_id, b.id, person, randomUUID());
   expect(store.list(drive)).toHaveLength(0);
   expect(store.list(drive, true)).toHaveLength(1);
   const c = await save("c", b.id);
   expect(c.file_id).toBe(a.file_id);
-  const undo = await store.restore(drive, a.id, person);
+  const undo = await store.restore(drive, a.id, person, randomUUID()).then(accepted);
   expect(undo.number).toBe(5);
   expect(String(await store.read(undo.id))).toBe("a");
-  const gone = await store.delete(drive, a.file_id, undo.id, person);
+  const gone = await store.delete(drive, a.file_id, undo.id, person, randomUUID());
   const replacement = await save("other");
-  const restored = await store.restore(drive, gone!.id, person);
+  const restored = await store.restore(drive, gone.newest!.id, person, randomUUID()).then(accepted);
   expect(store.list(drive)).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ id: replacement.id, path: "notes.md" }),
@@ -148,7 +153,9 @@ it("rolls back a failed publication, and retries an acknowledged-on-disk save on
   const second = await save("second", first.id);
   setZerosDbPathForTesting(join(root, "zeros.db"));
   const restarted = openDriveStore()!;
-  const retry = await restarted.save(drive, "notes.md", Buffer.from("second"), first.id, agent);
+  const retry = await restarted
+    .save(drive, "notes.md", Buffer.from("second"), first.id, agent, randomUUID())
+    .then(accepted);
   expect(retry.id).toBe(second.id);
   expect(restarted.history(second.file_id)).toHaveLength(2);
   expect(String(await restarted.read(first.id))).toBe("first");
@@ -178,7 +185,8 @@ it("combines renamed repositories on learning the id and preserves both historie
   const old = await store.project(a.canonicalId),
     newer = await store.project(b.canonicalId);
   expect(old).not.toBe(newer);
-  for (const drive of [old, newer]) await store.save(drive, "notes.md", Buffer.from(drive), null, person);
+  for (const drive of [old, newer])
+    await store.save(drive, "notes.md", Buffer.from(drive), null, person, randomUUID()).then(accepted);
   for (const p of [b, a]) {
     expect(
       prepareGithubRemoteIdentities(p, [
@@ -192,6 +200,14 @@ it("combines renamed repositories on learning the id and preserves both historie
     expect.arrayContaining([old, newer]),
   );
   expect(store.list(newer)).toHaveLength(0);
+  expect(store.changes(old, 1, 2).entries.map((row) => row.change)).toEqual([2]);
+  expect(store.details(old)?.counter).toBe(2);
+  expect(
+    store
+      .list(old)
+      .map((row) => row.change)
+      .sort(),
+  ).toEqual([1, 2]);
   const c = project("three", b.originUrl);
   prepareGithubRemoteIdentities(c, [
     { remote: "origin", url: c.originUrl!, repositoryId: "11", nodeId: "other", owner: "org", repo: "b" },
@@ -205,12 +221,12 @@ it("keeps owner totals separate and Finder folder names unique through renames",
   const third = await store.project(project("another").canonicalId, "org");
   const old = await save("one");
   await save("four", old.id);
-  await store.save(two, "x", Buffer.from("ab"), null, person);
-  await store.save(third, "x", Buffer.from("abc"), null, person);
+  await store.save(two, "x", Buffer.from("ab"), null, person, randomUUID()).then(accepted);
+  await store.save(third, "x", Buffer.from("abc"), null, person, randomUUID()).then(accepted);
   expect(store.sizes({ organization: null })).toEqual({ current: 4, history: 3, bin: 0 });
   expect(store.sizes({ organization: "org" })).toEqual({ current: 5, history: 0, bin: 0 });
   const head = store.list(drive)[0];
-  await store.delete(drive, head.file_id, head.id, person);
+  await store.delete(drive, head.file_id, head.id, person, randomUUID());
   expect(store.sizes({ drive }).bin).toBe(4);
   const repo = project("notes");
   upsertRepoByRoot({ repoRoot: repo.repoRoot, name: "changed" });
@@ -224,7 +240,7 @@ it("keeps owner totals separate and Finder folder names unique through renames",
 });
 
 it("rejects links, directories, oversize files and key text without reporting their contents", async () => {
-  const { store, drive, save } = await setup();
+  const { store, drive } = await setup();
   const source = join(root, "source");
   mkdirSync(source);
   writeFileSync(join(source, "a"), "a");
@@ -247,10 +263,15 @@ it("rejects links, directories, oversize files and key text without reporting th
     "node_modules/file",
     "COM1.txt",
   ])
-    await expect(store.saveFile(drive, source, name, null, person)).rejects.toThrow();
+    await expect(store.saveFile(drive, source, name, null, person, randomUUID())).resolves.toMatchObject({
+      result: "refused",
+    });
   for (const prefix of ["gh" + "p_", "sk-" + "proj-", "xox" + "b-", "rk_" + "live_"]) {
     const secret = prefix + "a".repeat(40) + "1";
-    await expect(save(secret)).rejects.toThrow(/^Remove the private key or access token before saving\.$/);
+    await expect(store.save(drive, "a", Buffer.from(secret), null, person, randomUUID())).resolves.toMatchObject({
+      result: "refused",
+      code: "key",
+    });
   }
   expect(store.list(drive)).toHaveLength(0);
 });
@@ -265,7 +286,7 @@ it("keeps a day, then daily versions, expires bin entries and collects only old 
   const v2 = await save("two", v1.id);
   const v3 = await save("three", v2.id);
   const binned = await save("bin", null, "old.md");
-  await store.delete(drive, binned.file_id, binned.id, person);
+  await store.delete(drive, binned.file_id, binned.id, person, randomUUID());
   const old = new Date(start - 2 * day);
   for (const blob of [v1, v2, v3, binned]) utimesSync(blobPath(blob.sha256), old, old);
   clock.mockReturnValue(start + day);
@@ -300,16 +321,17 @@ it("lists 10,000 files and updates one at capacity", async () => {
   const { store, drive, save, db } = await setup();
   const first = await save("shared");
   db.transaction(() => {
-    const file = db.prepare("INSERT INTO drive_files SELECT ?,drive_id,?,?,?,NULL FROM drive_files WHERE id=?");
+    const file = db.prepare("INSERT INTO drive_files SELECT ?,drive_id,?,?,?,?,NULL FROM drive_files WHERE id=?");
     const version = db.prepare(
-      "INSERT INTO drive_versions SELECT ?,?,1,sha256,bytes,NULL,NULL,kind,who,NULL,NULL,NULL,created_at,NULL FROM drive_versions WHERE id=?",
+      "INSERT INTO drive_versions SELECT ?,?,1,sha256,bytes,NULL,NULL,kind,who,NULL,NULL,NULL,created_at,NULL,?,?,NULL FROM drive_versions WHERE id=?",
     );
     for (let i = 1; i < 10000; i++) {
       const name = "note" + i;
-      file.run(name, name, name, name, first.file_id);
-      version.run(name, name, first.id);
+      file.run(name, name, name, name, i + 1, first.file_id);
+      version.run(name, name, i + 1, randomUUID(), first.id);
     }
   })();
+  db.prepare("UPDATE drives SET counter=10000 WHERE id=?").run(drive);
   const start = performance.now();
   const list = store.list(drive);
   const listed = performance.now();
@@ -317,7 +339,10 @@ it("lists 10,000 files and updates one at capacity", async () => {
   const done = performance.now();
   console.log("Drive 10k list/save ms", listed - start, done - listed);
   expect(list).toHaveLength(10000);
-  await expect(save("more", null, "extra")).rejects.toThrow(/10,000/);
+  await expect(store.save(drive, "extra", Buffer.from("more"), null, person, randomUUID())).resolves.toMatchObject({
+    result: "refused",
+    code: "full",
+  });
 });
 
 it("does not rewrite an identical blob and gives orphaned writes an hour", async () => {
@@ -342,7 +367,7 @@ it("does not rewrite an identical blob and gives orphaned writes an hour", async
 it("reads a normal source, records its origin and won't mix organization owners", async () => {
   const { store, drive } = await setup();
   writeFileSync(join(root, "memo.md"), "real file");
-  const version = await store.saveFile(drive, root, "memo.md", null, agent);
+  const version = await store.saveFile(drive, root, "memo.md", null, agent, randomUUID()).then(accepted);
   expect(String(await store.read(version.id))).toBe("real file");
   expect(version).toMatchObject({ who: "agent", chat_id: "chat", workspace_id: "ws", bytes: 9 });
   await expect(store.project(project("notes").canonicalId, "other")).rejects.toThrow(/owner/);
@@ -413,7 +438,7 @@ it("leaves both bound drives usable when the combined drive would overflow", asy
   await save("x");
   db.prepare(
     `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
-  INSERT INTO drive_files SELECT n,?,n,n,n,NULL FROM seq`,
+  INSERT INTO drive_files SELECT n,?,n,n,n,n,NULL FROM seq`,
   ).run(other);
   expect(await store.project(project("notes", "https://github.com/o/a").canonicalId)).toBe(drive);
   expect(store.details(other)).toBeDefined();
@@ -450,5 +475,165 @@ it("keeps large edits beside one another and checks tokens across scan blocks", 
   await save("A\nb", initial.id);
   await save("a\n" + "B".repeat(1_000_000), initial.id);
   expect(store.list(drive)).toHaveLength(2);
-  await expect(save(" ".repeat(262140) + "npm_" + "x".repeat(35) + "1")).rejects.toThrow(/access token/);
+  await expect(
+    store.save(
+      drive,
+      "key",
+      Buffer.from(" ".repeat(262140) + "npm_" + "x".repeat(35) + "1"),
+      null,
+      person,
+      randomUUID(),
+    ),
+  ).resolves.toMatchObject({ result: "refused", code: "key" });
+});
+
+it("accepts B from the original A after another writer returned to A", async () => {
+  const { save, store, drive } = await setup();
+  const a = await save("A");
+  const b = await save("B", a.id);
+  await save("A", b.id);
+  const again = await save("B", a.id);
+  expect(String(await store.read(again.id))).toBe("B");
+  expect(store.list(drive)).toHaveLength(1);
+});
+
+it("pages latest changes including a rename, restore beside a replacement and expired deletes", async () => {
+  const { store, drive, save } = await setup();
+  const a = await save("a");
+  const b = await save("b", a.id);
+  const c = await save("c", null, "gone");
+  await store.delete(drive, c.file_id, c.id, agent, randomUUID());
+  await store.delete(drive, b.file_id, b.id, agent, randomUUID());
+  await save("b", null, "renamed.md");
+  await save("replacement");
+  const restored = accepted(await store.restore(drive, b.id, agent, randomUUID()));
+  expect(restored.path).not.toBe("notes.md");
+  const first = store.changes(drive, 0, 2);
+  expect(first).toMatchObject({
+    reset: false,
+    next: 6,
+    more: true,
+    entries: [
+      { change: 4, kind: "deleted" },
+      { change: 6, path: "renamed.md" },
+    ],
+  });
+  expect(store.changes(drive, first.next, 2)).toMatchObject({
+    reset: false,
+    next: 8,
+    more: false,
+    entries: [
+      { change: 7, path: "notes.md" },
+      { change: 8, path: restored.path },
+    ],
+  });
+  expect(store.changes(drive, 9, 2).reset).toBe(true);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86400000);
+  await store.cleanup();
+  expect(store.changes(drive, 3, 2).reset).toBe(true);
+  expect(store.changes(drive, 4, 2).reset).toBe(false);
+});
+
+it("remembers a UUID across restart, deletion, history pruning and permanent expiry", async () => {
+  const { drive, save } = await setup();
+  const id = randomUUID();
+  const send = (text = "a", path = "notes.md", base: string | null = null) =>
+    openDriveStore()!.save(drive, path, Buffer.from(text), base, agent, id);
+  const original = await send();
+  expect(original.result).toBe("saved");
+  const a = original.saved!;
+  const b = await save("b", a.id);
+  setZerosDbPathForTesting(join(root, "zeros.db"));
+  const again = openDriveStore()!;
+  expect(await send()).toMatchObject({ result: "saved", saved: { id: a.id }, newest: { id: b.id } });
+  for (const answer of [await send("b"), await send("a", "other"), await send("a", "notes.md", b.id)]) {
+    expect(answer).toMatchObject({ result: "refused", code: "taken" });
+  }
+  expect(again.details(drive)?.counter).toBe(2);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2040, 1, 1));
+  await again.cleanup();
+  expect(await send()).toMatchObject({ result: "saved", saved: null, newest: { id: b.id } });
+  const deletion = randomUUID();
+  const drop = () => again.delete(drive, a.file_id, b.id, agent, deletion);
+  const gone = await drop();
+  expect(gone.result).toBe("deleted");
+  expect(await drop()).toEqual(gone);
+  expect((await send()).newest?.kind).toBe("deleted");
+  clock.mockReturnValue(Date.UTC(2040, 3, 1));
+  await again.cleanup();
+  expect(await send()).toEqual({ result: "saved", saved: null, newest: null });
+  expect(await drop()).toEqual({ result: "deleted", saved: null, newest: null });
+  expect(again.details(drive)?.counter).toBe(3);
+});
+
+it("uses one save ID for all versions in a merge or conflict and replays the original answer", async () => {
+  const { store, drive, save } = await setup();
+  const a = await save("a\nb");
+  await save("A\nb", a.id);
+  const merged = await save("a\nB", a.id);
+  expect(merged.result).toBe("merged");
+  expect(merged.save_id).toBe(merged.saved.save_id);
+  expect((await save("A\nB", merged.id)).result).toBe("same");
+  const both = await save("other", null);
+  expect(both.result).toBe("both");
+  expect(store.list(drive).every((row) => row.save_id === both.save_id)).toBe(true);
+  const id = randomUUID();
+  const restore = () => store.restore(drive, a.id, agent, id);
+  const restored = await restore();
+  expect(await restore()).toEqual(restored);
+  expect(await store.save(drive, "notes.md", Buffer.from("other"), null, agent, both.save_id)).toMatchObject({
+    result: "both",
+    newest: { id: restored.newest!.id },
+    saved: { id: both.id },
+  });
+});
+
+it("reports validation per path and rolls a failed mark back with its version and counter", async () => {
+  const { store, drive, db, save } = await setup();
+  const id = randomUUID();
+  const send = () =>
+    store.save(drive, "a", Buffer.from("hello"), null, agent, id, { place: "ws", path: "a", mtimeMs: 1, ctimeMs: 2 });
+  db.exec("CREATE TEMP TRIGGER fail_mark BEFORE INSERT ON drive_copies BEGIN SELECT raise(ABORT,'mark failed'); END");
+  await expect(send()).rejects.toThrow("mark failed");
+  expect(store.details(drive)?.counter).toBe(0);
+  expect(store.list(drive)).toEqual([]);
+  db.exec("DROP TRIGGER fail_mark");
+  const row = accepted(await send());
+  expect(store.copy("ws", row.file_id)?.version_id).toBe(row.saved.id);
+  expect(row.machine_id).toBeNull();
+  for (const [path, code] of [
+    ["../bad", "name"],
+    ["key.pem", "key"],
+    ["a/b", "taken"],
+  ]) {
+    expect(await store.save(drive, path, Buffer.from("test"), null, agent, randomUUID())).toMatchObject({
+      result: "refused",
+      code,
+    });
+  }
+  const large = join(root, "huge");
+  writeFileSync(large, "");
+  truncateSync(large, 100000001);
+  expect(await store.saveFile(drive, root, "huge", null, agent, randomUUID())).toMatchObject({
+    result: "refused",
+    code: "size",
+  });
+  expect((await save("fine")).result).toBe("saved");
+  const plan = (sql: string, ...args: unknown[]) =>
+    JSON.stringify(db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args));
+  expect(plan(changesQuery, drive, 0, 2)).toContain("drive_changes");
+  expect(plan("SELECT * FROM drive_versions WHERE save_id=?", id)).toContain("drive_version_save");
+  expect(plan("SELECT * FROM drive_saves WHERE save_id=?", id)).toContain("sqlite_autoindex_drive_saves");
+});
+
+it.each([true, false])("serializes 50 concurrent writes without gaps, shared path %s", async (shared) => {
+  const { store, drive, save, db } = await setup();
+  const writes = await Promise.all(
+    Array.from({ length: 50 }, (_, i) => save("value" + i, null, shared ? "same" : "file" + i)),
+  );
+  const changes = db.prepare("SELECT change FROM drive_versions ORDER BY change").pluck().all();
+  expect(changes).toEqual(Array.from({ length: shared ? 99 : 50 }, (_, i) => i + 1));
+  expect(store.details(drive)?.counter).toBe(changes.length);
+  for (const [i, write] of writes.entries()) expect(String(await store.read(write.saved.id))).toBe("value" + i);
+  if (shared) expect(store.history(writes[0].file_id)).toHaveLength(50);
 });

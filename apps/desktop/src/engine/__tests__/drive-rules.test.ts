@@ -129,3 +129,10 @@ it("combines additions to 2,000 lines independently of wall time", () => {
     timer.mockRestore();
   }
 });
+
+it.each(["decide", "names", "merge"])("keeps %s free of engine, clock and filesystem dependencies", (file) => {
+  const source = readFileSync("apps/desktop/src/engine/drive/" + file + ".ts", "utf8");
+  const imports = Array.from(source.matchAll(/^import .*from\s+["']([^"']+)["']/gm), (match) => match[1]);
+  for (const path of imports) expect(["diff", "@zeros/protocol/workspace-paths", "./names", "./merge"]).toContain(path);
+  expect(source).not.toMatch(/Date\.now|randomUUID|require\(|import\(/);
+});

@@ -6,6 +6,15 @@ export const maxBytes = 100_000_000;
 export const maxFiles = 10_000;
 
 export class DriveError extends Error {}
+export type RefusalCode = "name" | "key" | "size" | "taken" | "full";
+export class Refusal extends DriveError {
+  constructor(
+    readonly code: RefusalCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export function pathKey(path: string): string {
   // Uppercasing expands ligatures and sharp s, but must not turn dotless i into ASCII i.
@@ -40,9 +49,9 @@ export function checkPath(path: string): string {
           part.toLowerCase() === "node_modules",
       )
   )
-    throw new DriveError("Choose a visible, portable file name inside the Drive.");
+    throw new Refusal("name", "Choose a visible, portable file name inside the Drive.");
   if (isSensitiveWorkspacePath(name, (value) => value))
-    throw new DriveError("Private configuration and key files cannot be saved to Drive.");
+    throw new Refusal("key", "Private configuration and key files cannot be saved to Drive.");
   return name;
 }
 
@@ -98,8 +107,8 @@ const keys = [
 ];
 
 export function checkContent(bytes: Uint8Array): void {
-  if (bytes.length > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
+  if (bytes.length > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
   const text = new TextDecoder().decode(bytes);
   if (keys.some((pattern) => pattern.test(text)))
-    throw new DriveError("Remove the private key or access token before saving.");
+    throw new Refusal("key", "Remove the private key or access token before saving.");
 }

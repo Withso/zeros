@@ -2,38 +2,41 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { openZerosDb } from "../db/database";
 import { zerosDataDir } from "../db/paths";
-import { DriveBlobs, digest, snapshot, readSource, type BlobInfo } from "./blobs";
+import { DriveBlobs, digest, snapshot, readSource } from "./blobs";
 import { mergeLines, maxTextBytes } from "./merge";
-import { checkPath, DriveError, maxBytes, pathKey } from "./names";
+import { checkPath, DriveError, maxBytes, pathKey, Refusal, type RefusalCode } from "./names";
 import { availableName, checkRoom, resolveDrive } from "./projects";
 import { prune, sizes } from "./retention";
+import { decide, type Writer, type Version, type Entry, type Edit, type Outcome } from "./decide";
+export type { Writer, Version, Entry } from "./decide";
 
-export interface Writer {
-  who: "person" | "agent" | "app";
-  author?: string;
-  chatId?: string;
-  workspaceId?: string;
-}
-export interface Version extends BlobInfo {
-  id: string;
-  file_id: string;
-  number: number;
-  kind: "saved" | "merged" | "beside" | "deleted" | "restored";
-  parent_id: string | null;
-  second_parent_id: string | null;
-  who: Writer["who"];
-  author: string | null;
-  chat_id: string | null;
-  workspace_id: string | null;
-  created_at: number;
-  replaced_at: number | null;
-}
-export interface Entry extends Version {
+export type Answer = { newest: Entry | null; saved: Version | null } & (
+  | { result: Outcome }
+  | { result: "refused"; code: RefusalCode }
+);
+interface Mark {
+  place: string;
   path: string;
-  deleted_at: number | null;
+  mtimeMs: number;
+  ctimeMs: number;
 }
+interface Request {
+  drive: string;
+  saveId: string;
+  request: string;
+  writer: Writer;
+  base: string | null;
+  mark?: Mark;
+}
+
 type Db = Database.Database;
 const entries = "SELECT v.*,f.path,f.deleted_at FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id";
+export const changesQuery = `SELECT v.*,f.path,f.deleted_at,f.change AS path_change FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id
+   WHERE f.drive_id=? AND f.change>?
+   AND NOT EXISTS(SELECT 1 FROM drive_files newer WHERE newer.drive_id=f.drive_id AND newer.path_key=f.path_key AND newer.change>f.change
+     AND (newer.deleted_at IS NULL OR f.deleted_at IS NOT NULL))
+   AND (f.deleted_at IS NULL OR NOT EXISTS (SELECT 1 FROM drive_files live WHERE live.drive_id=f.drive_id AND live.path_key=f.path_key AND live.deleted_at IS NULL))
+   ORDER BY f.change LIMIT ?`;
 const stores = new WeakMap<Db, DriveStore>();
 
 export function openDriveStore() {
@@ -47,7 +50,7 @@ export function openDriveStore() {
   return store;
 }
 
-class DriveStore {
+export class DriveStore {
   constructor(
     private readonly db: Db,
     private readonly blobs: DriveBlobs,
@@ -67,8 +70,17 @@ class DriveStore {
     return this.enqueue(() => this.db.transaction(() => resolveDrive(this.db, canonicalId, organization))());
   }
   details(drive: string) {
-    return this.db.prepare("SELECT id, organization_id, name, finder_name FROM drives WHERE id=?").get(drive) as
-      | { id: string; organization_id: string | null; name: string; finder_name: string }
+    return this.db
+      .prepare("SELECT id, organization_id, name, finder_name,counter,forgotten FROM drives WHERE id=?")
+      .get(drive) as
+      | {
+          id: string;
+          organization_id: string | null;
+          name: string;
+          finder_name: string;
+          counter: number;
+          forgotten: number;
+        }
       | undefined;
   }
   list(drive: string, bin = false) {
@@ -78,17 +90,29 @@ class DriveStore {
       )
       .all(drive) as Entry[];
   }
+  changes(drive: string, since: number, limit: number) {
+    const info = this.details(drive);
+    if (!info) throw new DriveError("This Drive is unavailable.");
+    if (!Number.isSafeInteger(since) || since < info.forgotten || since > info.counter)
+      return { reset: true, entries: [], next: info.counter, more: false };
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Choose a positive page size.");
+    const page = this.db.prepare(changesQuery).all(drive, since, limit + 1) as (Entry & { path_change: number })[];
+    const rows = page.map(({ path_change, ...row }) => ({ ...row, change: path_change }));
+    const more = rows.length > limit;
+    if (more) rows.pop();
+    return { reset: false, entries: rows, next: more ? rows.at(-1)!.change : info.counter, more };
+  }
   history(file: string) {
     return this.db.prepare("SELECT * FROM drive_versions WHERE file_id=? ORDER BY number DESC").all(file) as Version[];
   }
   private version(id: string) {
     const version = this.db.prepare("SELECT * FROM drive_versions WHERE id=?").get(id) as Version | undefined;
-    if (!version) throw new DriveError("This version is no longer available.");
+    if (!version) throw new Refusal("taken", "This version is no longer available.");
     return version;
   }
   private head(file: string, drive: string) {
     const entry = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined;
-    if (!entry) throw new DriveError("This file is no longer available.");
+    if (!entry) throw new Refusal("taken", "This file is no longer available.");
     return entry;
   }
   read(id: string) {
@@ -103,162 +127,210 @@ class DriveStore {
       .prepare("SELECT version_id,bytes,mtime_ms FROM drive_copies WHERE place=? AND file_id=?")
       .get(place, file) as { version_id: string; bytes: number; mtime_ms: number } | undefined;
   }
-  recordCopy(place: string, id: string, mtimeMs: number) {
+  recordCopy(place: string, id: string, mtimeMs: number, path: string | null = null, ctimeMs: number | null = null) {
     const version = this.version(id);
     this.db
       .prepare(
-        `INSERT INTO drive_copies(place,file_id,version_id,bytes,mtime_ms) VALUES (?,?,?,?,?)
-      ON CONFLICT(place,file_id) DO UPDATE SET version_id=excluded.version_id,bytes=excluded.bytes,mtime_ms=excluded.mtime_ms`,
+        `INSERT INTO drive_copies(place,file_id,version_id,bytes,mtime_ms,path,ctime_ms) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(place,file_id) DO UPDATE SET version_id=excluded.version_id,bytes=excluded.bytes,mtime_ms=excluded.mtime_ms,path=excluded.path,ctime_ms=excluded.ctime_ms`,
       )
-      .run(place, version.file_id, id, version.bytes, mtimeMs);
+      .run(place, version.file_id, id, version.bytes, mtimeMs, path, ctimeMs);
   }
 
-  private append(
-    file: string,
-    number: number,
-    blob: BlobInfo,
-    kind: Version["kind"],
-    parent: string | null,
-    writer: Writer,
-    second: string | null = null,
-  ) {
-    const id = randomUUID(),
-      now = Date.now();
-    this.db
-      .prepare("UPDATE drive_versions SET replaced_at=? WHERE id=(SELECT newest_id FROM drive_files WHERE id=?)")
-      .run(now, file);
-    this.db
-      .prepare(
-        `INSERT INTO drive_versions(id,file_id,number,sha256,bytes,parent_id,second_parent_id,kind,who,author,chat_id,workspace_id,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      )
-      .run(
-        id,
-        file,
-        number,
-        blob.sha256,
-        blob.bytes,
-        parent,
-        second,
-        kind,
-        writer.who,
-        writer.author ?? null,
-        writer.chatId ?? null,
-        writer.workspaceId ?? null,
+  private byPath(drive: string, path: string) {
+    return this.db
+      .prepare(entries + " WHERE f.drive_id=? AND f.path_key=? AND f.deleted_at IS NULL")
+      .get(drive, pathKey(path)) as Entry | undefined;
+  }
+  private replay(req: Request): Answer | undefined {
+    const { drive, saveId, request } = req;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(saveId))
+      throw new Refusal("name", "Use a random UUID for each save.");
+    const done = this.db.prepare("SELECT * FROM drive_saves WHERE save_id=?").get(saveId) as
+      | { drive_id: string; request: string; file_id: string; result: Outcome; saved_id: string | null }
+      | undefined;
+    if (!done) return;
+    if (done.drive_id !== drive || done.request !== request)
+      throw new Refusal("taken", "This save identifier was already used.");
+    const newest = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(done.file_id, drive) as
+      | Entry
+      | undefined;
+    const saved = this.db.prepare("SELECT * FROM drive_versions WHERE id=?").get(done.saved_id) as Version | undefined;
+    return { result: done.result, newest: newest ?? null, saved: saved ?? null };
+  }
+  private commit(req: Request, edit: Edit, path: string, head?: Entry): Answer {
+    const { drive, writer, saveId, mark } = req;
+    return this.db.transaction(() => {
+      const now = Date.now();
+      const counter = this.details(drive)!.counter;
+      const { rows, saved, result } = decide({
+        ...req,
+        head,
+        edit,
         now,
-      );
-    this.db
-      .prepare("UPDATE drive_files SET newest_id=?, deleted_at=? WHERE id=?")
-      .run(id, kind === "deleted" ? now : null, file);
-    return this.version(id);
+        counter,
+        ids: { file: randomUUID(), first: randomUUID(), second: randomUUID() },
+      });
+      if (rows.length && head?.deleted_at != null) {
+        checkRoom(this.db, drive);
+        const free = availableName(this.db, drive, head.path, writer.author ?? writer.who, now);
+        this.db.prepare("UPDATE drive_files SET path=?,path_key=? WHERE id=?").run(free, pathKey(free), head.file_id);
+      }
+      for (const row of rows) {
+        if (row.number === 1) {
+          checkRoom(this.db, drive);
+          const name =
+            row.kind === "beside"
+              ? availableName(this.db, drive, path, head!.author ?? head!.who, head!.created_at)
+              : path;
+          this.db
+            .prepare("INSERT INTO drive_files(id,drive_id,path,path_key,newest_id,change) VALUES (?,?,?,?,'',?)")
+            .run(row.file_id, drive, name, pathKey(name), row.change);
+        }
+        this.db
+          .prepare("UPDATE drive_versions SET replaced_at=? WHERE id=(SELECT newest_id FROM drive_files WHERE id=?)")
+          .run(now, row.file_id);
+        this.db
+          .prepare(
+            `INSERT INTO drive_versions(id,file_id,number,sha256,bytes,parent_id,second_parent_id,kind,who,author,chat_id,workspace_id,created_at,replaced_at,change,save_id,machine_id)
+          VALUES (@id,@file_id,@number,@sha256,@bytes,@parent_id,@second_parent_id,@kind,@who,@author,@chat_id,@workspace_id,@created_at,@replaced_at,@change,@save_id,@machine_id)`,
+          )
+          .run(row);
+        this.db
+          .prepare("UPDATE drive_files SET newest_id=?,deleted_at=?,change=? WHERE id=?")
+          .run(row.id, row.kind === "deleted" ? now : null, row.change, row.file_id);
+      }
+      if (rows.length) this.db.prepare("UPDATE drives SET counter=counter+? WHERE id=?").run(rows.length, drive);
+      const file = saved?.file_id ?? head!.file_id;
+      this.db
+        .prepare("INSERT INTO drive_saves(save_id,drive_id,request,result,file_id,saved_id) VALUES(?,?,?,?,?,?)")
+        .run(saveId, drive, req.request, result, file, saved?.id ?? null);
+      if (mark && saved) this.recordCopy(mark.place, saved.id, mark.mtimeMs, mark.path, mark.ctimeMs);
+      return { result, saved: saved ? this.version(saved.id) : null, newest: this.head(file, drive) };
+    })();
   }
-  private create(drive: string, path: string) {
-    checkRoom(this.db, drive);
-    const file = randomUUID();
-    this.db
-      .prepare("INSERT INTO drive_files(id,drive_id,path,path_key,newest_id) VALUES (?,?,?,?,'')")
-      .run(file, drive, path, pathKey(path));
-    return file;
+  private attempt(work: () => Promise<Answer> | Answer, latest: () => Entry | undefined) {
+    return this.enqueue(async (): Promise<Answer> => {
+      try {
+        return await work();
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        return { result: "refused", code: error.code, saved: null, newest: latest() ?? null };
+      }
+    });
   }
-  private freeName(drive: string, path: string, writer: Writer) {
-    return availableName(this.db, drive, path, writer.author ?? writer.who, Date.now());
+  saveFile(
+    drive: string,
+    root: string,
+    path: string,
+    base: string | null,
+    writer: Writer,
+    saveId: string,
+    mark?: Mark,
+  ) {
+    return this.attempt(
+      async () => this.write(drive, checkPath(path), await readSource(root, path), base, writer, saveId, mark),
+      () => this.byPath(drive, path),
+    );
   }
-  private revive(drive: string, head: Entry, writer: Writer) {
-    if (head.deleted_at === null) return;
-    checkRoom(this.db, drive);
-    const path = this.freeName(drive, head.path, writer);
-    this.db.prepare("UPDATE drive_files SET path=?,path_key=? WHERE id=?").run(path, pathKey(path), head.file_id);
+  save(
+    drive: string,
+    path: string,
+    data: Uint8Array,
+    base: string | null,
+    writer: Writer,
+    saveId: string,
+    mark?: Mark,
+  ) {
+    return this.attempt(
+      async () => {
+        if (data.length > maxBytes) throw new Refusal("size", "Drive files can be at most 100 MB.");
+        return this.write(drive, checkPath(path), await snapshot(data), base, writer, saveId, mark);
+      },
+      () => this.byPath(drive, path),
+    );
   }
-  saveFile(drive: string, root: string, path: string, base: string | null, writer: Writer) {
-    return this.enqueue(async () => this.write(drive, checkPath(path), await readSource(root, path), base, writer));
-  }
-  async save(drive: string, path: string, data: Uint8Array, base: string | null, writer: Writer) {
-    if (data.length > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
-    return this.enqueue(async () => this.write(drive, checkPath(path), await snapshot(data), base, writer));
-  }
-  private async write(drive: string, path: string, data: Uint8Array, base: string | null, writer: Writer) {
-    const key = pathKey(path);
+  private async write(
+    drive: string,
+    path: string,
+    data: Uint8Array,
+    base: string | null,
+    writer: Writer,
+    saveId: string,
+    mark?: Mark,
+  ) {
+    const sha256 = await digest(data, true);
+    const req = { drive, saveId, writer, base, mark, request: JSON.stringify(["save", path, base, sha256]) };
+    const replay = this.replay(req);
+    if (replay) return replay;
     const start = base
       ? (this.db
           .prepare(
             `SELECT v.* FROM drive_versions v JOIN drive_files f ON f.id=v.file_id
       WHERE v.id=? AND f.drive_id=? AND f.path_key=?`,
           )
-          .get(base, drive, key) as Version | undefined)
-      : null;
-    const head = start
-      ? this.head(start.file_id, drive)
-      : (this.db.prepare(entries + " WHERE f.drive_id=? AND f.path_key=? AND f.deleted_at IS NULL").get(drive, key) as
-          | Entry
-          | undefined);
-    const hash = await digest(data, true);
-    if (head?.deleted_at === null) {
-      if (hash === head.sha256) return { ...head, saved: head };
-      const prior = this.db
-        .prepare(
-          "SELECT * FROM drive_versions WHERE file_id=? AND parent_id IS ? AND sha256=? AND kind='saved' LIMIT 1",
-        )
-        .get(head.file_id, base, hash) as Version | undefined;
-      if (prior) return { ...head, saved: prior };
-    }
+          .get(base, drive, pathKey(path)) as Version | undefined)
+      : undefined;
+    const head = start ? this.head(start.file_id, drive) : this.byPath(drive, path);
     if (!head) {
       checkRoom(this.db, drive);
-      if (this.freeName(drive, path, writer) !== path)
-        throw new DriveError("Another file or folder already uses this path.");
+      if (availableName(this.db, drive, path, writer.author ?? writer.who, Date.now()) !== path)
+        throw new Refusal("taken", "Another file or folder already uses this path.");
     }
-    const saved = await this.blobs.put(data, hash);
-    const result = (version: Version) => ({ ...this.head(version.file_id, drive), saved: version });
-    if (!head)
-      return this.db.transaction(() =>
-        result(this.append(this.create(drive, path), 1, saved, "saved", base, writer)),
-      )();
-    const file = head.file_id;
-    const stale = head.deleted_at === null && base !== head.id;
-    let merged: BlobInfo | null = null;
-    if (stale && start && start.kind !== "deleted" && Math.max(start.bytes, head.bytes, data.length) <= maxTextBytes) {
+    const prior = head
+      ? (this.db
+          .prepare(
+            "SELECT * FROM drive_versions WHERE file_id=? AND parent_id IS ? AND sha256=? AND kind='saved' LIMIT 1",
+          )
+          .get(head.file_id, base, sha256) as Version | undefined)
+      : undefined;
+    const edit: Edit = { operation: "save", start, prior, content: { sha256, bytes: data.length } };
+    if (
+      head?.deleted_at === null &&
+      head.id !== base &&
+      head.sha256 !== sha256 &&
+      !prior &&
+      start &&
+      start.kind !== "deleted" &&
+      start.sha256 !== head.sha256 &&
+      Math.max(start.bytes, head.bytes, data.length) <= maxTextBytes
+    ) {
       const original = await this.blobs.read(start).catch(() => null);
       const current = original && (await this.blobs.read(head).catch(() => null));
       const combined = original && current && mergeLines(original, current, data);
-      if (combined) merged = await this.blobs.put(combined);
+      if (combined) edit.merged = await this.blobs.put(combined);
     }
-    return this.db.transaction(() => {
-      this.revive(drive, head, writer);
-      if (merged) {
-        const branch = this.append(file, head.number + 1, saved, "saved", base, writer);
-        this.append(file, head.number + 2, merged, "merged", head.id, writer, branch.id);
-        return result(branch);
-      }
-      if (stale) {
-        const sibling = availableName(this.db, drive, head.path, head.author ?? head.who, head.created_at);
-        this.append(this.create(drive, sibling), 1, head, "beside", head.id, {
-          who: head.who,
-          author: head.author ?? undefined,
-          chatId: head.chat_id ?? undefined,
-          workspaceId: head.workspace_id ?? undefined,
-        });
-      }
-      return result(this.append(file, head.number + 1, saved, "saved", base, writer));
-    })();
+    if (head?.sha256 !== sha256 || head.deleted_at !== null) await this.blobs.put(data, sha256);
+    return this.commit(req, edit, path, head);
   }
-  delete(drive: string, file: string, base: string, writer: Writer) {
-    return this.enqueue(() =>
-      this.db.transaction(() => {
+  delete(drive: string, file: string, base: string, writer: Writer, saveId: string) {
+    const req = { drive, base, writer, saveId, request: JSON.stringify(["delete", file, base]) };
+    return this.attempt(
+      () => {
+        const replay = this.replay(req);
+        if (replay) return replay;
         const head = this.head(file, drive);
-        if (head.deleted_at !== null || head.id !== base) return null;
-        return this.append(file, head.number + 1, head, "deleted", base, writer);
-      })(),
+        return this.commit(req, { operation: "delete", head }, head.path, head);
+      },
+      () => this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined,
     );
   }
-  restore(drive: string, id: string, writer: Writer) {
-    return this.enqueue(async () => {
-      const original = this.version(id);
-      const head = this.head(original.file_id, drive);
-      await this.blobs.read(original);
-      return this.db.transaction(() => {
-        this.revive(drive, head, writer);
-        return this.append(head.file_id, head.number + 1, original, "restored", id, writer);
-      })();
-    });
+  restore(drive: string, id: string, writer: Writer, saveId: string) {
+    const req = { drive, base: id, writer, saveId, request: JSON.stringify(["restore", id]) };
+    return this.attempt(
+      async () => {
+        const replay = this.replay(req);
+        if (replay) return replay;
+        const original = this.version(id);
+        const head = this.head(original.file_id, drive);
+        await this.blobs.read(original);
+        return this.commit(req, { operation: "restore", original }, head.path, head);
+      },
+      () =>
+        this.db
+          .prepare(entries + " WHERE f.id=(SELECT file_id FROM drive_versions WHERE id=?) AND f.drive_id=?")
+          .get(id, drive) as Entry | undefined,
+    );
   }
   cleanup(signal?: AbortSignal) {
     return this.enqueue(async () => {

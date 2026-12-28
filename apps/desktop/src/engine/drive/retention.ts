@@ -7,10 +7,11 @@ const historyBytes = 5_000_000_000;
 // Page by file and version number. The scratch index keeps the byte-budget
 // pass ordered without a blocking sort of the entire history or a long lock.
 export async function prune(db: Database.Database, now: number, signal?: AbortSignal) {
-  const files = db.prepare("SELECT id,deleted_at FROM drive_files WHERE drive_id=?");
+  const files = db.prepare("SELECT id,deleted_at,change FROM drive_files WHERE drive_id=?");
   const versions = db.prepare(`SELECT rowid,number,bytes,created_at,replaced_at,
     EXISTS(SELECT 1 FROM drive_copies c WHERE c.file_id=v.file_id AND c.version_id=v.id) pinned
     FROM drive_versions v WHERE file_id=? AND number>? ORDER BY number LIMIT 256`);
+  const forget = db.prepare("UPDATE drives SET forgotten=max(forgotten,?) WHERE id=?");
   const expire = db.prepare(
     "DELETE FROM drive_files WHERE id=? AND NOT EXISTS(SELECT 1 FROM drive_copies WHERE file_id=?)",
   );
@@ -22,7 +23,7 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
     );
     try {
       const keep = db.prepare("INSERT INTO drive_history VALUES(?,?,?)");
-      const list = files.all(drive) as { id: string; deleted_at: number | null }[];
+      const list = files.all(drive) as { id: string; change: number; deleted_at: number | null }[];
       let at = 0,
         number = 0,
         total = 0;
@@ -31,6 +32,7 @@ export async function prune(db: Database.Database, now: number, signal?: AbortSi
         while (at < list.length && left > 0) {
           const file = list[at];
           if (file.deleted_at !== null && file.deleted_at <= now - 30 * day && expire.run(file.id, file.id).changes) {
+            forget.run(file.change, drive);
             at++;
             left -= 32;
             continue;

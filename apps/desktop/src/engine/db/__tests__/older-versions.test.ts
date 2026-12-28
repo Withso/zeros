@@ -220,7 +220,7 @@ describe("the steps", () => {
         "55 76b4b4efda55",
         "56 aa9d86bb4b96",
         "57 edf275ea05b7",
-        "58 97e5760b1ca1",
+        "58 6c5a3550d0ce",
       ]
     `);
   });

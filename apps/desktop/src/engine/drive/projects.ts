@@ -2,7 +2,7 @@ import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { githubRemoteIdentity } from "../db/projects";
 import { parseGitHubRemote } from "../git/github";
-import { beside, DriveError, finderName, maxFiles, pathKey } from "./names";
+import { beside, DriveError, Refusal, finderName, maxFiles, pathKey } from "./names";
 
 type Db = Database.Database;
 interface Identity {
@@ -35,7 +35,7 @@ function hasRoom(db: Db, drive: string, extra: number) {
 }
 
 export function checkRoom(db: Db, drive: string) {
-  if (!hasRoom(db, drive, 1)) throw new DriveError("A Drive holds up to 10,000 files.");
+  if (!hasRoom(db, drive, 1)) throw new Refusal("full", "A Drive holds up to 10,000 files.");
 }
 
 export function availableName(db: Db, drive: string, path: string, author: string, time: number) {
@@ -61,6 +61,13 @@ function absorb(db: Db, keep: string, other: string) {
     .prepare("SELECT id,path FROM drive_files WHERE drive_id=? AND deleted_at IS NULL ORDER BY rowid")
     .all(other) as { id: string; path: string }[];
   if (!hasRoom(db, keep, files.length)) return false;
+  const counter = db.prepare("SELECT counter FROM drives WHERE id=?").pluck().get(keep) as number;
+  db.prepare(
+    "UPDATE drive_versions SET change=change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)",
+  ).run(counter, other);
+  db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
+  db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
+  db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
     const path = availableName(db, keep, file.path, "project", Date.now());

@@ -2053,6 +2053,8 @@ MIGRATIONS.push({
       finder_name TEXT NOT NULL,
       finder_key TEXT NOT NULL UNIQUE,
       server_id TEXT,
+      counter INTEGER NOT NULL DEFAULT 0,
+      forgotten INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
     CREATE TABLE drive_projects (
@@ -2065,9 +2067,12 @@ MIGRATIONS.push({
       path TEXT NOT NULL,
       path_key TEXT NOT NULL,
       newest_id TEXT NOT NULL,
+      change INTEGER NOT NULL,
       deleted_at INTEGER
     );
     CREATE UNIQUE INDEX drive_live_path ON drive_files(drive_id, path_key) WHERE deleted_at IS NULL;
+    CREATE INDEX drive_changes ON drive_files(drive_id, change);
+    CREATE INDEX drive_path_changes ON drive_files(drive_id, path_key, change);
     CREATE INDEX drive_by_drive ON drive_files(drive_id, deleted_at);
     CREATE TABLE drive_versions (
       id TEXT PRIMARY KEY NOT NULL,
@@ -2084,15 +2089,31 @@ MIGRATIONS.push({
       workspace_id TEXT,
       created_at INTEGER NOT NULL,
       replaced_at INTEGER,
+      change INTEGER NOT NULL,
+      save_id TEXT NOT NULL,
+      machine_id TEXT,
       UNIQUE(file_id, number)
     );
     CREATE INDEX drive_blob_refs ON drive_versions(sha256);
+    CREATE INDEX drive_version_save ON drive_versions(save_id);
+    -- Retries must outlive pruning, including saves that wrote no version.
+    CREATE TABLE drive_saves (
+      save_id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      request TEXT NOT NULL,
+      result TEXT NOT NULL,
+      file_id TEXT NOT NULL,
+      saved_id TEXT
+    );
+    CREATE INDEX drive_saves_by_drive ON drive_saves(drive_id);
     CREATE TABLE drive_copies (
       place TEXT NOT NULL,
       file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
       version_id TEXT NOT NULL,
       bytes INTEGER NOT NULL,
       mtime_ms REAL NOT NULL,
+      path TEXT,
+      ctime_ms REAL,
       PRIMARY KEY(place, file_id)
     );
     CREATE INDEX drive_copy_file ON drive_copies(file_id,version_id);
