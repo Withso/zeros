@@ -124,10 +124,6 @@ const changeLines: Record<string, { additions: number; deletions: number }> = {
   "ws-paris-mumbai-city-docs": { additions: 87, deletions: 0 },
   "ws-atlanta": { additions: 12, deletions: 3 },
 };
-if (baseRetry) {
-  delete changeLines["ws-atlanta"];
-  rows.forEach((row, i) => { row.createdAt = Date.now() - (i ? 11 + i : 0) * 60_000; });
-}
 if (params.has("dashboard")) {
   const epoch = Number(sessionStorage.getItem("fixture:dashboard-epoch")) || Date.now();
   sessionStorage.setItem("fixture:dashboard-epoch", String(epoch));
@@ -655,12 +651,11 @@ const chats = rows.map(
         "ws-missing": "Recover workspace files",
       }[row.id] ?? row.branch.replace("zeros/", "")) : "Chat",
       createdAt: 1,
-      updatedAt: baseRetry ? row.createdAt : hoverCards ? Date.now() - 29 * 60_000 : params.has("dashboard") ? row.lastActiveAt ?? row.createdAt : 1,
+      updatedAt: hoverCards ? Date.now() - 29 * 60_000 : params.has("dashboard") ? row.lastActiveAt ?? row.createdAt : 1,
       archived: false,
       messages: [],
     }) as unknown as ChatThread,
 );
-if (baseRetry) chats[0].title = "Filter the sidebar by status";
 if (shortcutHarness) {
   for (const chat of [...chats]) {
     chat.title = "First chat";
@@ -700,15 +695,14 @@ const sessions = {
           id: `${id}-prompt`,
           kind: "text",
           role: "user",
-          text: baseRetry ? "Add a status filter to the sidebar so I can see only the workspaces that need me."
-            : "Move the workspace navigation into a sidebar.",
+          text: "Move the workspace navigation into a sidebar.",
           createdAt: 1,
         },
         {
           id: `${id}-reply`,
           kind: "text",
           role: "agent",
-          text: baseRetry ? "I’ll check how the sidebar reads workspace status." : [
+          text: [
             "The sidebar now lists every workspace under its repository.",
             "The transcript and the composer share one centred column.",
           ].join("\n\n"),

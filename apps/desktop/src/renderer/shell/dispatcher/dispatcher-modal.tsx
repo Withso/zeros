@@ -906,7 +906,7 @@ function ActiveDispatcherPage({
     };
 
     try {
-      const created = await workspaceCreate({
+      await workspaceCreate({
         repoRoot: project.repoRoot,
         repoSlug: project.repoSlug,
         ...owner,
@@ -926,7 +926,6 @@ function ActiveDispatcherPage({
           : {}),
       });
       confirmCreate();
-      if (created?.baseRefresh) void import("../workspace-base-toast").then(({ observeBaseRefresh }) => observeBaseRefresh(created)).catch(() => {});
       notifyWorkspacesChanged(project.repoSlug);
       // Await an authoritative refresh so the real row is in the single source
       // BEFORE the pending placeholder drops — no momentary no-tab flash on the

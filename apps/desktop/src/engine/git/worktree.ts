@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -134,9 +134,9 @@ import {
   waitForBase,
   type BaseDownload,
   refExists,
-  repoHasRemote,
+  repoHasRemote, remoteAddress,
 } from "./default-branch";
-import { withGitActivity, schedulePackCleanup } from "./temporary-packs";
+import { withGitActivity, cleanTemporaryPacks } from "./temporary-packs";
 import { rememberBaseRefresh } from "./workspace-base-refresh";
 import { withStashLock } from "./stash-lock";
 import {
@@ -449,7 +449,7 @@ async function currentBranchName(repoRoot: string): Promise<string> {
 }
 
 interface WorktreeBase {
-  download?: BaseDownload;
+  download?: BaseDownload & { address: string };
   baseRef: string | null;
   baseBranch: string;
   /** The source branch the new branch publishes to. */
@@ -670,9 +670,10 @@ async function resolveDefaultWorktreeBase(
     baseBranchExplicit,
   } = resolveRepoGit(input.repoRoot);
 
-  if (await waitForBase(repoHasRemote(input.repoRoot, remote), Math.max(0, until - Date.now()))) {
+  const address = await waitForBase(remoteAddress(input.repoRoot, remote), Math.max(0, until - Date.now()));
+  if (address) {
     const download = input.baseBranch ? undefined
-      : await downloadDefaultBase(input.repoRoot, remote, settingBase, baseBranchExplicit, until);
+      : { ...await downloadDefaultBase(input.repoRoot, remote, settingBase, baseBranchExplicit, until), address };
     const def = download?.branch ?? (baseBranchExplicit ? settingBase
       : await waitForBase(detectRemoteDefaultBranch(input.repoRoot, remote), Math.max(0, until - Date.now())) ?? settingBase);
     for (const baseRef of [`refs/remotes/${remote}/${def}`, `refs/heads/${def}`]) {
@@ -1729,7 +1730,7 @@ export function createWorkspace(
   // before the first async repo/fetch read so timeout recovery can prove that a
   // rowless create is still running, and duplicate submissions join the exact
   // same operation instead of racing on the announced branch/path.
-  const create = () => withGitActivity(() => createWorkspaceInner(input, internal));
+  const create = () => withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
   return input.preparedId
     ? withWorkspaceLifecycleFlight(input.preparedId, "create", create)
     : create();
@@ -2254,7 +2255,7 @@ async function createWorkspaceInner(
   if (!internal?.beforePublish) finishWorkspaceLifecycle(workspaceId, {});
   await clearWorkspaceBranchOwnershipMarker(input.repoRoot, workspaceId);
 
-  if (download) void download.result.then(() => schedulePackCleanup(input.repoRoot), () => {});
+  if (download) void download.result.then(() => setTimeout(() => void cleanTemporaryPacks(input.repoRoot), 5_000).unref());
   const tEnd = Date.now();
   console.log(
     `[worktree] created ${workspaceId} in ${tEnd - tStart}ms ` +

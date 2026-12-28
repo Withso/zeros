@@ -2673,7 +2673,7 @@ printf ran > '${sentinel}'
     expect(getWorkspace(ws.workspaceId).baseBranch).toBe("main");
   });
 
-  it.each(["clean", "untracked", "committed", "staged", "replaced"] as const)("retries an old offline start with %s work", async kind => {
+  it.each(["clean", "untracked", "committed", "staged", "replaced", "renamed", "redirected", "lock", "unchanged"] as const)("retries an old offline start with %s work", async kind => {
     const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
     const origin = path.join(workdir, "remote"), saved = path.join(workdir, "offline");
     const start = await git(repoRoot, "rev-parse", "HEAD");
@@ -2681,36 +2681,71 @@ printf ran > '${sentinel}'
     await git(repoRoot, "update-ref", "-d", ref);
     await execFileAsync("git", ["update-ref", ref, start], { cwd: repoRoot,
       env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
-    await git(repoRoot, "commit", "--allow-empty", "-qm", "new main");
-    const tip = await git(repoRoot, "rev-parse", "HEAD");
-    await git(repoRoot, "push", "-q", origin, "main");
+    const writer = path.join(workdir, "writer");
+    await git(repoRoot, "clone", "-q", origin, writer);
+    await git(writer, "-c", "user.name=test", "-c", "user.email=test@test", "commit", "--allow-empty", "-qm", "new main");
+    const tip = await git(writer, "rev-parse", "HEAD");
+    await git(writer, "push", "-q", "origin", "main");
+    expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
     await rename(origin, saved);
     const ws = await createWorkspace({ repoRoot });
     expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
     expect(ws.baseRefresh).toBeTruthy();
     const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
     const read = (retry = false) => workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, retry);
-    expect(await read()).toMatchObject({ state: "failed", branch: "main", days: 3 });
-    expect(await read(true)).toMatchObject({ state: "failed" });
-    const other = await createWorkspace({ repoRoot });
-    expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toEqual({ state: "quiet" });
+    updateWorkspace(ws.workspaceId, { title: "New name" });
+    expect(await read()).toMatchObject({ state: "failed", name: "New name", branch: "main", days: 3 });
+    if (kind === "clean") {
+      await git(ws.path, "config", "branch." + ws.branch + ".mergeOptions", "--squash");
+      const other = await createWorkspace({ repoRoot });
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toMatchObject({ state: "failed" });
+      await workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, false, true);
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toEqual({ state: "quiet" });
+      expect(await read()).toMatchObject({ state: "failed" });
+      expect(await read(true)).toMatchObject({ state: "failed" });
+    }
+    if (kind === "redirected") {
+      await git(repoRoot, "remote", "set-url", "origin", saved);
+      await read(true);
+      expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
+      expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+      return;
+    }
+    if (kind === "renamed") await git(saved, "branch", "-m", "main", "trunk");
+    const clean = kind === "clean" || kind === "renamed";
     if (kind === "replaced") {
       await rename(ws.path, ws.path + "-moved");
       await git(repoRoot, "clone", "-q", saved, ws.path);
       await git(ws.path, "switch", "-qc", ws.branch, start);
-    } else if (kind !== "clean") {
+    } else if (kind === "lock" || kind === "unchanged") {
+      await rename(saved, origin);
+      const original = gitCommands.runGit, beforeSpawn = vi.fn();
+      const spy = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+        if (args[0] !== "merge") return original(cwd, args, options);
+        if (kind === "unchanged") return { stdout: "", stderr: "" };
+        const lock = await git(cwd, "rev-parse", "--git-path", "index.lock");
+        await writeFile(path.resolve(cwd, lock), "");
+        return original(cwd, args, { ...options, beforeSpawn });
+      });
+      try {
+        expect(await read(true)).toMatchObject({ state: "failed" });
+        if (kind === "lock") expect(beforeSpawn).toHaveBeenCalledOnce();
+      } finally { spy.mockRestore(); }
+      return;
+    } else if (!clean) {
       await writeFile(path.join(ws.path, "work"), "mine");
       if (kind !== "untracked") await git(ws.path, "add", "work");
       if (kind === "committed") await git(ws.path, "commit", "-qm", "mine");
     }
     const before = await git(ws.path, "rev-parse", "HEAD");
     await rename(saved, origin);
-    const expected = { state: kind === "clean" ? "updated" : "has-work" };
+    const expected = { state: clean ? "updated" : "has-work" };
     expect(await Promise.all([read(true), read(true)])).toEqual([expected, expected]);
-    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(kind === "clean" ? tip : before);
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(clean ? tip : before);
+    if (kind === "renamed") expect(getWorkspace(ws.workspaceId).baseBranch).toBe("trunk");
     if (kind === "replaced") return;
-    if (kind !== "clean") expect(await readFile(path.join(ws.path, "work"), "utf8")).toBe("mine");
-    expect((await status(ws.workspaceId, { includeSummary: true })).summary?.base?.behind).toBe(kind === "clean" ? 0 : 1);
+    if (!clean) expect(await readFile(path.join(ws.path, "work"), "utf8")).toBe("mine");
+    expect((await status(ws.workspaceId, { includeSummary: true })).summary?.base?.behind).toBe(clean ? 0 : 1);
   });
 
   it("stays quiet for a recent offline base, an explicit branch, and an unrelated fallback", async () => {

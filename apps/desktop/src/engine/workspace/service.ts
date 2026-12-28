@@ -4658,7 +4658,7 @@ export class WorkspaceService {
       }
       case "workspace.baseRefresh":
         if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Base refresh is only available on this computer." });
-        return workspaceBaseRefresh(reqStr(params, "workspaceId"), reqStr(params, "receipt"), optBool(params, "retry") ?? false);
+        return workspaceBaseRefresh(reqStr(params, "workspaceId"), reqStr(params, "receipt"), optBool(params, "retry") ?? false, optBool(params, "shown"));
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));
       case "workspace.createFromBranchStatus":

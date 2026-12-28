@@ -550,8 +550,8 @@ export async function workspacePrepareCreate(args: {
   );
 }
 
-export function workspaceBaseRefresh(workspaceId: string, receipt: string, retry: boolean) {
-  return bridgeWorkspaceBaseRefresh(requireBridge("refresh the workspace base"), workspaceId, receipt, retry);
+export function workspaceBaseRefresh(workspaceId: string, receipt: string, retry: boolean, shown = false) {
+  return bridgeWorkspaceBaseRefresh(requireBridge("refresh the workspace base"), workspaceId, receipt, retry, shown);
 }
 
 export async function workspaceCreate(
@@ -561,6 +561,7 @@ export async function workspaceCreate(
     requireBridge("create a workspace"),
     args as unknown as Record<string, unknown>,
   )) as CreatedWorkspace;
+  if (created?.baseRefresh) void import("../shell/workspace-base-toast").then(({ observeBaseRefresh }) => observeBaseRefresh(created)).catch(() => {});
   // Refresh detected apps after creation without delaying navigation.
   void refreshDetectedOpenApps();
   return created;

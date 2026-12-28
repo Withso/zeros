@@ -29,20 +29,16 @@ async function git(
 }
 
 /** True when the repo has a remote with the given name (default "origin"). */
-export async function repoHasRemote(
-  repoRoot: string,
-  remote = "origin",
-): Promise<boolean> {
+export async function repoHasRemote(repoRoot: string, remote = "origin"): Promise<boolean> {
+  return !!await remoteAddress(repoRoot, remote);
+}
+
+export async function remoteAddress(repoRoot: string, remote: string) {
   // `remote` is sourced from layered TOML (`git.remote`), which a paired relay
   // device can write — refuse a leading-"-" value before it reaches git as a
   // positional (flag injection). Throws VALIDATION_FAILED; fails the create loud.
   assertSafeGitRef(remote, "remote");
-  try {
-    await git(repoRoot, ["remote", "get-url", remote]);
-    return true;
-  } catch {
-    return false;
-  }
+  return git(repoRoot, ["remote", "get-url", remote], 5_000).catch(() => null);
 }
 
 /** True when a git ref resolves locally (e.g. `refs/remotes/origin/main`,
@@ -62,7 +58,7 @@ export async function refExists(
 const FETCH_FRESH_MS = 60_000;
 const lastFetchAt = new Map<string, number>();
 const inFlightFetches = new Map<string, Promise<boolean>>();
-const reported = new Set<string>();
+const reported = new Map<string, string>();
 const baseFlights = new Map<string, Promise<BaseResult>>();
 /** ls-remote HEAD memo — see detectRemoteDefaultBranch. A remote's default
  *  branch changes ~never; re-probing it over the network on every create was
@@ -128,7 +124,7 @@ export async function fetchRemote(
     })
       .then(() => {
         lastFetchAt.set(key, Date.now());
-        for (const entry of reported) if (entry.startsWith(key + "\0")) reported.delete(entry);
+        for (const entry of reported.keys()) if (entry.startsWith(key + "\0")) reported.delete(entry);
         return true;
       })
       .catch(() => false)
@@ -200,11 +196,12 @@ export async function detectRemoteDefaultBranch(
 type BaseResult = { branch: string; refreshed: boolean };
 export type BaseDownload = { since: number; remote: string; branch: string; result: Promise<BaseResult>; refreshed: boolean };
 
-export function claimBaseWarning(root: string, remote: string, branch: string, since = Infinity): boolean {
+export function claimBaseWarning(root: string, remote: string, branch: string, since = Infinity, id?: string, shown = true): boolean {
   const key = [root, remote, branch].join("\0");
-  if (reported.has(key) || (lastFetchAt.get(key) ?? 0) > since ||
+  if ((lastFetchAt.get(key) ?? 0) > since ||
       (lastFetchAt.get([root, remote].join("\0")) ?? 0) > since) return false;
-  reported.add(key);
+  if (reported.has(key)) return reported.get(key) === id;
+  if (shown) reported.set(key, id ?? "");
   return true;
 }
 
@@ -222,11 +219,11 @@ export function fetchBaseBranch(root: string, remote: string, branch: string, ex
     let missing = false;
     try {
       await runGit(root, [
-        "fetch", "--progress", "--no-auto-maintenance", "--no-tags", "--no-prune",
+        "fetch", "--no-progress", "--no-auto-maintenance", "--no-tags", "--no-prune",
         "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote,
         `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`,
       ], {
-        transferIdleMs: 60_000,
+        backgroundFetch: true, signal: AbortSignal.timeout(30 * 60_000), retryLock: false,
         mapErrorCode(stderr) { missing = /couldn't find remote ref/i.test(stderr); return undefined; },
       });
       lastFetchAt.set(key, Date.now());

@@ -558,8 +558,8 @@ export async function bridgeListDir(
   };
 }
 
-export async function bridgeWorkspaceBaseRefresh(bridge: RuntimeClient, workspaceId: string, receipt: string, retry: boolean) {
-  return await workspaceOp(bridge, "workspace.baseRefresh", { workspaceId, receipt, retry }, 15_000) as import("../../../../shared/workspace-base-refresh").BaseRefreshResult;
+export async function bridgeWorkspaceBaseRefresh(bridge: RuntimeClient, workspaceId: string, receipt: string, retry: boolean, shown: boolean) {
+  return await workspaceOp(bridge, "workspace.baseRefresh", { workspaceId, receipt, retry, shown }, 15_000) as import("../../../../shared/workspace-base-refresh").BaseRefreshResult;
 }
 
 export async function bridgeWorkspaceCreate(

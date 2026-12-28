@@ -52,4 +52,5 @@ export async function observeBaseRefresh(created: { workspaceId: string; path: s
     actions: <Retry run={retry} />,
     id, duration: Infinity, onDismiss: unsubscribe,
   });
+  void workspaceBaseRefresh(workspaceId, baseRefresh, false, true).catch(() => {});
 }
