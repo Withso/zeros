@@ -1,5 +1,7 @@
 package build.zeros.android.session.workspace
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties.Selected
@@ -122,6 +124,84 @@ class ChangesAppTest {
     }
 
     // Looking.
+
+    @Test
+    fun joinedCheckoutAfterVerificationDoesNotSendTheOldJob() {
+        allowPullRequest(running)
+        val answer = CompletableDeferred<Unit>()
+        val github = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        open()
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        val refresh = CompletableDeferred<Unit>()
+        val route = "GET /v1/cloud-v2/workspaces/{id}"
+        val get = app.cloud.routes.getValue(route)
+        compose.runOnIdle {
+            app.cloud.routes[route] = {
+                refresh.await()
+                get(it)
+            }
+            switchCheckout()
+            app.cloud.git.write(running, SampleChange.new("next.kt", "new"))
+        }
+        waitFor("next.kt")
+        answer.complete(Unit)
+        compose.mainClock.advanceTimeBy(5_000)
+        assertTrue(sent.isEmpty())
+        refresh.complete(Unit)
+        waitFor("The repository or branch could not be verified. Try again.")
+    }
+
+    private fun switchCheckout(detached: Boolean = false) {
+        running.fields["github"] =
+            buildJsonObject {
+                put("branch", if (detached) JsonNull else JsonPrimitive("next"))
+                put("baseBranch", "release")
+            }
+        app.cloud.change(running)
+    }
+
+    @Test
+    fun joinedCopyChecksTheCheckoutEvenBeforeTheNotificationArrives() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        button("More").performClick()
+        waitFor("Copy branch name")
+        compose.runOnIdle {
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", "next")
+                    put("baseBranch", "release")
+                }
+        }
+        tap("Copy branch name")
+        waitFor("The repository or branch could not be verified. Try again.")
+        compose.runOnIdle {
+            clipboard.primaryClip?.let { assertEquals("untouched", it.getItemAt(0).text.toString()) }
+        }
+    }
+
+    @Test
+    fun joinedDetachedCheckoutHasNoBranchToCopy() {
+        allowPullRequest(running)
+        switchCheckout(detached = true)
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        button("More").performClick()
+        waitFor("Refresh")
+        text("Copy branch name").assertDoesNotExist()
+        compose.pressBack()
+        tap("Create PR")
+        waitFor("The repository or branch could not be verified. Try again.")
+        assertTrue(sent.isEmpty())
+    }
 
     @Test
     fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {

@@ -454,8 +454,10 @@ public class WorkspaceDesk internal constructor(
             return {
                 // The server takes a while, and the person can be somewhere else by then.
                 val asked = sessions.current
+                val checkout = around.changes.state.value.checkout
                 around.carryOut {
-                    around.changes.createPullRequest { job ->
+                    if (checkout == null) return@carryOut
+                    around.changes.createPullRequest(checkout) { job ->
                         send(agentSession(asked?.let { sessions.room(it.id) }), job)
                     }
                 }

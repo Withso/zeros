@@ -180,14 +180,16 @@ private fun ChangesMenu(
             icon = R.drawable.ic_workspace_changes_refresh,
         )
     }
-    ZerosMenuItem(
-        text = stringResource(R.string.workspace_changes_copy_branch),
-        onClick = {
-            onClose()
-            actions.copy(place.branch)
-        },
-        icon = R.drawable.ic_workspace_copy,
-    )
+    if (place.branch.isNotBlank()) {
+        ZerosMenuItem(
+            text = stringResource(R.string.workspace_changes_copy_branch),
+            onClick = {
+                onClose()
+                actions.copy(place.branch)
+            },
+            icon = R.drawable.ic_workspace_copy,
+        )
+    }
     ZerosMenuItem(
         text = stringResource(R.string.workspace_open_on_github),
         onClick = {
@@ -247,8 +249,8 @@ private fun ChangesPage(
                 Files(files, place, list, actions, state.opensFiles, hasPill = false)
             }
         }
-        if (state.offersPullRequest || state.isAskingForPullRequest) {
-            CreatePullRequest(state.isAskingForPullRequest, state.refusal, actions::createPullRequest)
+        if (state.offersPullRequest || state.isAskingForPullRequest || state.refusal != null) {
+            PullRequestAction(state, actions::createPullRequest)
         }
     }
 }
@@ -319,9 +321,8 @@ private fun Files(
 
 /** The button that lets the agent write and open the pull request, with the reason above it when that can't be. */
 @Composable
-private fun CreatePullRequest(
-    isAsking: Boolean,
-    refusal: PullRequestRefusal?,
+private fun PullRequestAction(
+    state: ChangesState,
     onClick: () -> Unit,
 ) {
     Column(
@@ -329,7 +330,7 @@ private fun CreatePullRequest(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, end = 12.dp),
         Arrangement.spacedBy(4.dp),
     ) {
-        if (refusal != null) {
+        state.refusal?.let { refusal ->
             Text(
                 refusal.words,
                 Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
@@ -338,6 +339,8 @@ private fun CreatePullRequest(
                 style = ZerosType.small,
             )
         }
+        val isAsking = state.isAskingForPullRequest
+        if (!state.offersPullRequest && !isAsking) return@Column
         val busy = stringResource(R.string.workspace_changes_creating_pr)
         WorkspaceButton(
             text = stringResource(R.string.workspace_changes_create_pr),

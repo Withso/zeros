@@ -25,6 +25,38 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChangesPullRequestTest {
     @Test
+    fun detachedHeadAndAnOlderReportStayDistinctWhenSaved() {
+        val absent = WireJson.decodeFromString<WorkspacePullRequest>("{}")
+        val detached = WireJson.decodeFromString<WorkspacePullRequest>("""{"branch":null}""")
+        assertNull(absent.branch)
+        assertEquals("", detached.branch)
+        assertEquals(detached, WireJson.decodeFromString<WorkspacePullRequest>(WireJson.encodeToString(detached)))
+    }
+
+    @Test
+    fun aCheckoutNotificationDuringTheFinalReadInvalidatesBothActions() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            var copied: String? = null
+            changes.copyBranch(checkout) { copied = it }
+            assertEquals(checkout.branch, copied)
+            copied = null
+            val held = CompletableDeferred<Unit>()
+            phone.beforeWorkspace = { held.await() }
+            val creating = async { changes.job() }
+            val copying = async { changes.copyBranch(checkout) { copied = it } }
+            runCurrent()
+            changes.changed()
+            held.complete(Unit)
+            copying.await()
+            assertNull(copied)
+            assertNull(creating.await())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
     fun aCheckoutDropsOldCountsAndUsesTheReportedBranchAndTarget() =
         runTest {
             val phone = phone()

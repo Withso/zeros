@@ -90,13 +90,14 @@ public class WorkspaceChanges(
     /** A review can belong to another checkout. More and the transcript always open the primary one. */
     private var selected: String? = null
     private val currentWorkspace: Workspace
-        get() {
-            val all = workspace.value
-            val name = selected ?: return all
-            if (name.equals(all.repository, ignoreCase = true)) return all
-            val one = all.repositories?.find { it.repository.equals(name, ignoreCase = true) } ?: return all
-            return all.copy(repository = one.repository, checkoutPath = one.checkoutPath, github = one.github)
-        }
+        get() = selectedWorkspace(workspace.value)
+
+    private fun selectedWorkspace(all: Workspace): Workspace {
+        val name = selected ?: return all
+        if (name.equals(all.repository, ignoreCase = true)) return all
+        val one = all.repositories?.find { it.repository.equals(name, ignoreCase = true) } ?: return all
+        return all.copy(repository = one.repository, checkoutPath = one.checkoutPath, github = one.github)
+    }
 
     private val git =
         WorkspaceGit(
@@ -138,6 +139,40 @@ public class WorkspaceChanges(
     private var checkout = currentWorkspace.checkout
     private val baseBranch get() = checkout.baseBranch
     private var generation = 0L
+
+    /** A checkout notification can arrive well before the home list has its updated report. */
+    private suspend fun verified(
+        expected: Checkout,
+        began: Int,
+    ): Boolean {
+        if (expected.branch.isBlank() || checkout != expected || !sameCheckout() || began != revision) return false
+        val owner = workspace.value
+        val fresh =
+            try {
+                client.workspace(owner.organizationId, owner.id)
+            } catch (_: CloudFailure) {
+                return false
+            }
+        return began == revision && sameCheckout() && checkout == expected &&
+            selectedWorkspace(fresh).checkout == expected
+    }
+
+    public suspend fun copyBranch(
+        expected: Checkout,
+        copy: (String) -> Unit,
+    ): Unit =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (verified(expected, revision)) {
+                if (refusal == PullRequestRefusal.NotVerified) {
+                    refusal = null
+                    publish()
+                }
+                copy(expected.branch)
+            } else {
+                refusal = PullRequestRefusal.NotVerified
+                publish()
+            }
+        }
 
     private fun sameCheckout(): Boolean = checkout == currentWorkspace.checkout
 
@@ -317,18 +352,28 @@ public class WorkspaceChanges(
      * Writes what the agent is to do so that there is a pull request, and lets [give] send it to a session, which is
      * false if none took it. When there can be no job now, the state says why.
      */
-    public suspend fun createPullRequest(give: suspend (AgentJob) -> Boolean): Unit =
+    public suspend fun createPullRequest(
+        expected: Checkout = checkout,
+        give: suspend (AgentJob) -> Boolean,
+    ): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) {
-            if (isAsking || !mutableState.value.offersPullRequest) return@withContext
+            if (isAsking) return@withContext
+            if (expected != checkout || expected.branch.isBlank() || !sameCheckout()) {
+                refusal = PullRequestRefusal.NotVerified
+                publish()
+                return@withContext
+            }
+            if (!mutableState.value.offersPullRequest) return@withContext
             isAsking = true
             refusal = null
             publish()
             try {
                 val began = generation
+                val verifiedRevision = revision
                 val repository = checkout.repository
                 val result =
                     job.write({ instructions(repository) }) {
-                        began == generation && sameCheckout() && mayOffer(hasChanges)
+                        began == generation && verifiedRevision == revision && sameCheckout() && mayOffer(hasChanges)
                     }
                 refusal = result.refusal
                 val request = result.job ?: return@withContext
@@ -341,9 +386,16 @@ public class WorkspaceChanges(
                         if (began == generation && sameCheckout()) refusal = PullRequestRefusal.NotVerified
                         return@withContext
                     }
-                if (began != generation || !sameCheckout()) return@withContext
+                if (began != generation || !sameCheckout()) {
+                    refusal = PullRequestRefusal.NotVerified
+                    return@withContext
+                }
                 if (merged == null) hasChanges = fresh else hasNewWork = fresh
                 if (!fresh || !mayOffer(hasChanges)) return@withContext
+                if (!verified(expected, verifiedRevision) || began != generation || !mayOffer(hasChanges)) {
+                    refusal = PullRequestRefusal.NotVerified
+                    return@withContext
+                }
                 mutableOutcome.value = JobOutcome(give(request), createsPullRequest = true)
             } finally {
                 isAsking = false
@@ -414,7 +466,7 @@ public class WorkspaceChanges(
             // A new target changes the lines of the same file. Another checkout can have a different file there.
             if (checkout.copy(baseBranch = next.baseBranch) != next) file = null
             fileFailure = null
-            refusal = null
+            if (refusal != PullRequestRefusal.NotVerified) refusal = null
             lists.clear()
             failures.clear()
             contents.clear()

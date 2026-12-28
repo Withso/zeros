@@ -277,6 +277,7 @@ class ChangesLinkTest {
             val (branch, base) = WORKSPACE.branch to WORKSPACE.baseBranch
             val authority = """{"repository":"team/app","branch":"$branch","baseBranch":"$base"}"""
             answers["github"] = { """{"authority":$authority,"result":{"state":"ok"}}""" }
+            answers[WORKSPACE.id] = { """{"workspace":${WireJson.encodeToString(workspace.value)}}""" }
             answers["repository-behavior"] =
                 { """{"settings":{},"prompts":{"create_pr":"Write in French.","fix_errors":"Run the tests."}}""" }
             var text = ""
@@ -288,9 +289,12 @@ class ChangesLinkTest {
             }
             answer()
             assertTrue(text.endsWith("instructions for this action:\nWrite in French."), text)
+            assertTrue(posted.last().endsWith("/${WORKSPACE.id}"))
             assertEquals("Run the tests.", opened.instructions.fixErrors())
             assertTrue(
-                posted.last().endsWith("/repository-behavior?repository=${WORKSPACE.repository.replace("/", "%2F")}"),
+                posted[posted.lastIndex - 1].endsWith(
+                    "/repository-behavior?repository=${WORKSPACE.repository.replace("/", "%2F")}",
+                ),
             )
         }
 
