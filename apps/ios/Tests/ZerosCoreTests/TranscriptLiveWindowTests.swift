@@ -109,6 +109,23 @@ struct TranscriptLiveWindowTests {
         #expect(history(["x"]).showing(joined, isHeard: false) == history(["x"]))
     }
 
+    @Test func aDisconnectedTurnAndItsSuccessorStayContiguous() throws {
+        let saved = history(["c", "d"], from: 2, opening: "a")
+        let first = try #require(window([row("a"), row("b"), row("c"), row("d"), row("e")]))
+        let shown = saved.showing(first)
+        #expect(ids(shown) == ["a", "b", "c", "d", "e"])
+        #expect(saved.showing(first, isHeard: false) == shown)
+        let gap = try #require(first.taking(.object(["messageFeed": feed(2), "ids": ["f", "g"],
+                                                    "messages": .array([row("f"), row("g")])])))
+        let later = try #require(gap.taking(.object(["messageFeed": feed(3), "unchanged": true])))
+        #expect(saved.showing(later.anchored(to: saved)) == shown)
+        let joined = history(["a", "b", "c", "d", "e", "f"])
+        #expect(ids(joined.showing(later.anchored(to: joined))) == ["a", "b", "c", "d", "e", "f", "g"])
+        let edit = try #require(TranscriptLiveWindow(.object(["messageFeed": feed(4), "historyState": ["revision": 1],
+                                                             "messages": .array([row("x")])]), after: later))
+        #expect(saved.showing(edit) == saved)
+    }
+
     @Test func theLastTaskCanFinishWhileDisconnected() throws {
         let running = #"{"toolKind":"background_task","status":"in_progress"}"#
         let done = #"{"toolKind":"background_task","status":"completed"}"#

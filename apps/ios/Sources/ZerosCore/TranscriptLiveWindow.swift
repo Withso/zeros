@@ -13,7 +13,14 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
     fileprivate var historyRevision: Int { feed.historyRevision }
 
     /// Rows kept only to bridge a moving window to history.
-    fileprivate var retained: Int
+    private var retained: Int
+
+    /// One last contiguous window when reconnecting skips over every ID that was on screen.
+    fileprivate struct Previous: Equatable, Sendable {
+        let rows: [CloudMessageRow]
+        let opening: CloudMessageRow?
+    }
+    fileprivate var previous: Previous?
 
     /// What to ask `messages.window` with.
     public static func request(_ chatID: String) -> [String: CloudJSONValue] {
@@ -37,8 +44,18 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
         guard ids.count == rows.count else { return nil }
         self.feed = feed
         self.opening = opening
+        guard let previous, feed.historyRevision == previous.historyRevision else {
+            self.rows = rows
+            retained = 0
+            return
+        }
+        // Keep just one earlier segment across repeated refreshes while history is still behind.
+        self.previous = previous.previous
+        if previous.previous == nil, !previous.rows.contains(where: { ids.contains($0.msgId) }) {
+            self.previous = Previous(rows: previous.rows, opening: previous.opening)
+        }
         // The worker drops whole turns from the front. Keep the overlap connected until history catches up.
-        if let previous, feed.historyRevision == previous.historyRevision, let first = rows.first,
+        if let first = rows.first,
            let start = previous.rows.firstIndex(where: { $0.msgId == first.msgId }), start > 0,
            !previous.rows[..<start].contains(where: { ids.contains($0.msgId) }) {
             self.rows = Array(previous.rows[..<start]) + rows
@@ -49,14 +66,17 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
         }
     }
 
-    /// Keep the last saved row as the join and never drop any part of the worker's current window.
+    /// Drop the bridge only once a saved row joins the new window. Keep rows before the loaded page.
     public func anchored(to history: TranscriptSnapshot?) -> Self {
-        guard retained > 0, let history, let last = history.rows[history.messageCount - 1],
-              let index = rows.lastIndex(where: { $0.msgId == last.msgId }), index > 0 else { return self }
+        guard let history, previous != nil || retained > 0 else { return self }
         var next = self
-        let count = min(index, retained)
-        next.rows.removeFirst(count)
-        next.retained -= count
+        let saved = Set(history.rows.values.map(\.msgId))
+        if rows.contains(where: { saved.contains($0.msgId) }) { next.previous = nil }
+        // Leave one shared ID when the saved page ends inside the bridge.
+        let shared = rows.prefix(retained + 1).prefix { saved.contains($0.msgId) }.count
+        let drop = max(0, shared - 1)
+        next.rows.removeFirst(drop)
+        next.retained -= drop
         return next
     }
 
@@ -109,58 +129,49 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
 }
 
 public extension TranscriptSnapshot {
-    /// Join on the latest shared ID. Only a newer edit can invalidate an entire saved tail after disconnect.
+    /// A connection change affects which copy of a row is newer, never which indices are visible.
     func showing(_ live: TranscriptLiveWindow, isHeard: Bool = true) -> TranscriptSnapshot {
         let edit = historyState?.revision ?? 0
         guard edit <= live.historyRevision else { return self }
-        let places = Dictionary(uniqueKeysWithValues: live.rows.enumerated().map { ($1.msgId, $0) })
-        let join = rows.values.lazy.filter { places[$0.msgId] != nil }.max { $0.index < $1.index }
         let sameEdit = edit == live.historyRevision
-        if sameEdit, messageCount > 0, !isHeard || (join?.index != messageCount - 1 && join?.msgId == live.rows.last?.msgId) {
-            // The saved indices and turn opener belong to the loaded page. Ignore unloaded rows before it.
-            var merged = rows
-            for saved in rows.values {
-                guard let place = places[saved.msgId] else { continue }
-                let row = live.rows[place]
-                if !Self.prefersSaved(saved, to: row, heard: false) {
-                    merged[saved.index] = CloudIndexedMessage(row, at: saved.index)
-                }
-            }
-            var count = messageCount
-            if let join, join.index == messageCount - 1, let place = places[join.msgId] {
-                for row in live.rows.dropFirst(place + 1) {
-                    merged[count] = CloudIndexedMessage(row, at: count)
-                    count += 1
-                }
-            }
-            return TranscriptSnapshot(revision: revision, messageCount: count, rows: merged, historyState: historyState,
-                                      turnOpenings: turnOpenings)
-        }
+        let base = live.previous.map {
+            joining($0.rows, opening: $0.opening, sameEdit: sameEdit, heard: false)
+        } ?? self
+        return base.joining(live.rows, opening: live.opening, sameEdit: sameEdit, heard: isHeard)
+    }
+
+    private func joining(_ incoming: [CloudMessageRow], opening: CloudMessageRow?, sameEdit: Bool, heard: Bool) -> TranscriptSnapshot {
+        let places = Dictionary(uniqueKeysWithValues: incoming.enumerated().map { ($1.msgId, $0) })
+        let join = rows.values.lazy.filter { places[$0.msgId] != nil }.max { $0.index < $1.index }
         let start: Int
         if let join, let place = places[join.msgId] {
             start = join.index - place
-        } else if messageCount == 0, live.opening == nil, live.rows.count - live.retained < TranscriptLiveWindow.limit {
+        } else if messageCount == 0, opening == nil, incoming.count < TranscriptLiveWindow.limit {
             start = 0
         } else {
             return self
         }
         guard start >= 0 else { return self }
-        var merged = rows.filter { $0.key < start && places[$0.value.msgId] == nil }
-        for (place, row) in live.rows.enumerated() {
+        // The saved page can begin inside a long live turn and end after it. Keep both sides of the overlap.
+        let end = start + incoming.count
+        let savedContinues = sameEdit && end < messageCount && join?.msgId == incoming.last?.msgId
+        var merged = rows.filter { ($0.key < start || (savedContinues && $0.key >= end)) && places[$0.value.msgId] == nil }
+        for (place, row) in incoming.enumerated() {
             let index = start + place
-            if sameEdit, let saved = rows[index], saved.msgId == row.msgId, Self.prefersSaved(saved, to: row, heard: true) {
+            if sameEdit, let saved = rows[index], saved.msgId == row.msgId,
+               Self.prefersSaved(saved, to: row, heard: heard && !savedContinues) {
                 merged[index] = saved
             } else {
                 merged[index] = CloudIndexedMessage(row, at: index)
             }
         }
-        var openings = turnOpenings.filter { $0.key < start }
+        var openings = savedContinues ? turnOpenings : turnOpenings.filter { $0.key < start }
         if merged[start - 1] == nil {
-            if let opening = live.opening, places[opening.msgId] == nil { openings[start] = opening }
+            if let opening, places[opening.msgId] == nil { openings[start] = opening }
             else { openings[start] = turnOpenings[start] }
         }
-        return TranscriptSnapshot(revision: revision, messageCount: start + live.rows.count, rows: merged, historyState: historyState,
-                                  turnOpenings: openings)
+        return TranscriptSnapshot(revision: revision, messageCount: savedContinues ? messageCount : end, rows: merged,
+                                  historyState: historyState, turnOpenings: openings)
     }
 
     /// The chat without a message and what came after it.
