@@ -130,7 +130,7 @@ class ToolsFlowTest : AboveFlow() {
             assertEquals(listOf("https://example.com/sign-in"), pages)
             val start = app.cloud.requests.single { it.path.endsWith("/oauth/start") }
             assertEquals(SAMPLE_FIGMA, start.body.text("extensionId"))
-            // Delivering the browser result can itself pause and resume the activity on Android 12.
+            // Delivering the browser result can itself pause and resume the activity on Android.
             val readsBeforeLeaving = compose.runOnIdle { app.cloud.requests.count { it.path.endsWith("/tools") } }
             compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             app.cloud.routes[TOOLS] = { buildJsonObject { put("tools", JsonArray(emptyList())) } }
