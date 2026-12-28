@@ -37,6 +37,7 @@ final class SessionTimelineExtras {
         while !Task.isCancelled, !report.anchors.isEmpty {
             let query = CloudPromptListQuery(chatId: model.key.chatID, after: after, includePayload: .omitted)
             guard let page = try? await model.store.transport.prompts(model.key, query: query), !Task.isCancelled else { return }
+            model.store.sender.sawSequence(page.items.last?.receipt.sequence)
             for item in page.items {
                 guard let anchor = report.anchors.removeValue(forKey: item.receipt.userMessageId),
                       case .known(.cancelled) = item.state, item.cancelCause == .person || item.stoppedByUserId != nil else { continue }

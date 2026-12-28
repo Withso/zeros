@@ -195,6 +195,14 @@ final class ChatSender {
 
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
+    @ObservationIgnored var editHistory: SessionEditHistory?
+    @ObservationIgnored private(set) var lastSequence: Int64?
+
+    func sawSequence(_ value: String?) {
+        guard let value, let sequence = Int64(value), sequence > (lastSequence ?? -1) else { return }
+        lastSequence = sequence
+    }
+
     /// Before the first server summary arrives, the first queued message already has the chat's agent.
     private(set) var firstAgent: CloudAgentID?
     @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
@@ -371,6 +379,8 @@ final class ChatSender {
         guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
         saved.restored()
         queue = saved
+        sawSequence(saved.unsettled.last?.sequence)
+        sawSequence(saved.delivered?.latestJoin?.sequence)
         if let body = saved.delivered?.body ?? saved.entries.first?.plainBody {
             firstAgent = try? JSONDecoder().decode(CloudPromptRequest.self, from: body).agentId
         }
@@ -542,8 +552,10 @@ final class ChatSender {
                 return
             }
             guard valid else { return }
+            editHistory?.local.insert(head.id)
             let outcome = await transport.send(key, body: head.body)
             guard valid else { return }
+            if case .accepted(let receipt) = outcome { sawSequence(receipt.sequence) }
             queue.settle(head.id, outcome, at: now())
             unreachable = outcome == .neverLeft
             maintenance = outcome == .maintenance
@@ -610,6 +622,7 @@ final class ChatSender {
         for _ in 0..<100 {
             guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
                                                                              includePayload: payload)), valid else { return }
+            sawSequence(page.items.last?.receipt.sequence)
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
                 queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
@@ -640,6 +653,7 @@ final class ChatSender {
             guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
                                                                              limit: asked.count == 1 ? 1 : 100,
                                                                              includePayload: .omitted)), valid else { break }
+            sawSequence(page.items.last?.receipt.sequence)
             for status in page.items where left.remove(status.receipt.userMessageId) != nil {
                 readStopResult(status)
                 queue.observe(status, at: now(), pausing: pausesAfterError, inChat: inChat(status.receipt.userMessageId))
@@ -729,7 +743,7 @@ final class ChatSender {
     }
 
     /// Ends the running turn at once. Queued messages stay, paused until Resume.
-    @discardableResult func stopTurn() async -> StopNote? {
+    @discardableResult func stopTurn(matching openingID: String? = nil) async -> StopNote? {
         let tapped = now()
         if !loaded { await load() }
         // Pressed again while the first one has no answer: what became of that one is read first.
@@ -760,6 +774,12 @@ final class ChatSender {
             guard valid else { return .notSent }
         }
         let target = delivered?.id ?? opening?.id
+        if let openingID, target != openingID {
+            waitingForIdle = false
+            stop = .idle
+            stopNote = .newerTurn
+            return .newerTurn
+        }
         previousOpening = delivered.flatMap { inChat($0.id) == true ? nil : opening?.id }
         queue.stopTarget = target.map { .init(id: $0, tapped: tapped) }
         if opening?.id == target { queue.stopTarget?.result = opening?.result }
@@ -814,6 +834,7 @@ final class ChatSender {
         while true {
             let query = CloudPromptListQuery(chatId: key.chatID, after: after, limit: lookup ? 100 : 1, includePayload: .omitted)
             let page = try await transport.prompts(key, query: query)
+            sawSequence(page.items.last?.receipt.sequence)
             // The opening tells us whether the turn ended. A completed steer does not end it.
             status = status ?? page.items.first { $0.receipt.userMessageId == id }
             let visible = page.items.first { $0.receipt.userMessageId == steer }?.receipt
@@ -911,6 +932,7 @@ final class ChatSender {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
             return false
         }
+        sawSequence(page.items.last?.receipt.sequence)
         queue.settleStop(epoch: page.epoch)
         if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
             acknowledged(at: tapped ?? now())
@@ -928,18 +950,32 @@ final class ChatSender {
         do {
             return try await transport.stop(key, request)
         } catch let refusal as CloudRefusal where refusal.status == 400 && refusal.code == "invalid_request" {
-            // An older server rejected the target. Only its latest, still running receipt permits a legacy Stop.
-            guard let sequence = request.expectedSequence.flatMap(Int64.init), sequence > 0 else { throw refusal }
-            let query = CloudPromptListQuery(chatId: key.chatID, after: String(sequence - 1), limit: 2, includePayload: .omitted)
-            let page = try await transport.prompts(key, query: query)
-            guard page.epoch == request.throughEpoch, page.nextAfter == nil, page.items.count == 1,
-                  let item = page.items.first, item.receipt.epoch == page.epoch,
-                  item.receipt.workspaceId == key.workspace.workspaceID, item.receipt.chatId == key.chatID,
-                  item.receipt.sequence == request.expectedSequence, item.receipt.userMessageId == request.expectedUserMessageId
-            else { return .newerTurn }
-            guard case .known(let state) = item.state, !state.isTerminal, !item.cancelRequested else { return .alreadyFinished }
-            guard valid, !Task.isCancelled, queue.pendingStop == page.epoch, !stopEnded else { return .newerTurn }
-            return try await transport.stop(key, .init(chatId: key.chatID, throughEpoch: page.epoch))
+            // The last receipt may be a completed steer. Check both it and the turn it joined.
+            guard let sequence = request.expectedSequence.flatMap(Int64.init), sequence > 0,
+                  let opening = queue.stopTarget?.id else { throw refusal }
+            let joined = opening != request.expectedUserMessageId
+            var after = joined ? (queue.delivered?.place ?? 1) - 1 : sequence - 1
+            var turn: CloudPromptStatus?
+            while true {
+                let query = CloudPromptListQuery(chatId: key.chatID, after: String(after), includePayload: .omitted)
+                let page = try await transport.prompts(key, query: query)
+                sawSequence(page.items.last?.receipt.sequence)
+                guard valid, !Task.isCancelled, queue.pendingStop == page.epoch, !stopEnded,
+                      page.epoch == request.throughEpoch else { return .newerTurn }
+                turn = turn ?? page.items.first { $0.receipt.userMessageId == opening }
+                if let next = page.nextAfter {
+                    guard let position = Int64(next), position > after, position < sequence else { return .newerTurn }
+                    after = position
+                    continue
+                }
+                guard let last = page.items.last, let turn,
+                      last.receipt.sequence == request.expectedSequence, last.receipt.userMessageId == request.expectedUserMessageId,
+                      [turn, last].allSatisfy({ $0.receipt.epoch == page.epoch && $0.receipt.chatId == key.chatID &&
+                          $0.receipt.workspaceId == key.workspace.workspaceID }) else { return .newerTurn }
+                guard case .known(let state) = turn.state else { return .newerTurn }
+                if state.isTerminal || turn.cancelRequested { return .alreadyFinished }
+                return try await transport.stop(key, .init(chatId: key.chatID, throughEpoch: page.epoch))
+            }
         }
     }
 

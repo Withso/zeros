@@ -39,7 +39,9 @@ final class ChatStore {
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
     /// The message you are writing in this chat, with its pills and uploads.
     let composer: ComposerModel
-    var editing: SessionEditing?
+    var editing: SessionEditing? {
+        didSet { if editing == nil { sender.editHistory = nil } }
+    }
     /// A live question or a change to sent history needs the current screen.
     @ObservationIgnored weak var screen: SessionModel?
     /// Files wait beside the words.

@@ -4,11 +4,6 @@ import ZerosCore
 
 /// Changing a message that the agent has already: the chat starts again from there, and what followed goes away.
 struct SessionChange: Equatable {
-    /// What was visible when editing started. A newer read cannot authorize deleting a later message.
-    var lastMessage: String?
-    var revision: Int?
-    var userRevision: Int?
-    var started: Date?
     var expected: CloudJSONValue?
     /// The files go back to how they were before the message.
     var putsFilesBack = true
@@ -26,16 +21,66 @@ struct SessionChange: Equatable {
     enum Fate: Equatable { case none, waits, refused }
 }
 
+/// Bound to the chat's edit, so leaving and reopening the screen does not move its starting point.
+@MainActor final class SessionEditHistory {
+    static let changed = WorkspaceRequestFailure.refused(code: "CHAT_HISTORY_CHANGED", message: "")
+    let revision: Int?
+    let lastMessage: String?
+    let userRevision: Int?
+    let shown: [CloudIndexedMessage]
+    private let initial: Task<Int64, Error>
+    var local: Set<String>
+
+    init(_ id: String, store: ChatStore, userRevision: Int?) {
+        let snapshot = store.shownRows() ?? store.transcript.value?.read.snapshot
+        lastMessage = snapshot.flatMap { $0.rows[$0.messageCount - 1]?.msgId }
+        revision = snapshot?.historyState?.revision
+        self.userRevision = userRevision
+        if userRevision == nil, let snapshot, let index = snapshot.rows.values.first(where: { $0.msgId == id })?.index {
+            shown = (index..<snapshot.messageCount).compactMap { snapshot.rows[$0] }
+        } else { shown = [] }
+
+        let known = store.sender.lastSequence
+        local = Set(store.sender.queue.stopIDs)
+        initial = Task {
+            if let known { return known }
+            return try await Self.latest(store, after: 0, checking: nil)
+        }
+    }
+
+    func sequence(_ store: ChatStore) async throws -> String {
+        let start = try await initial.value
+        let latest = try await Self.latest(store, after: start, checking: self)
+        return String(latest)
+    }
+
+    private static func latest(_ store: ChatStore, after start: Int64, checking edit: SessionEditHistory?) async throws -> Int64 {
+        var latest = start, after = start
+        while true {
+            let query = CloudPromptListQuery(chatId: store.key.chatID, after: String(after), includePayload: .omitted)
+            let page = try await store.transport.prompts(store.key, query: query)
+            store.sender.sawSequence(page.items.last?.receipt.sequence ?? "0")
+            for item in page.items {
+                let receipt = item.receipt
+                guard let sequence = Int64(receipt.sequence), sequence > latest,
+                      receipt.workspaceId == store.key.workspace.workspaceID, receipt.chatId == store.key.chatID else { throw changed }
+                // An earlier outside send is still a conflict when this phone's own receipt is last.
+                if let edit, !edit.local.contains(receipt.userMessageId) { throw changed }
+                latest = sequence
+            }
+            guard let next = page.nextAfter else { return latest }
+            guard let position = Int64(next), position > after else { throw changed }
+            after = position
+        }
+    }
+}
+
 extension SessionModel {
     var changesSent: Bool { if case .sent = editing?.message { true } else { false } }
 
     /// Puts a sent message back into the field, with the files that the workspace still has.
     func change(_ message: SessionMessage) {
-        let shown = store.shownRows() ?? store.transcript.value?.read.snapshot
-        chat.change.lastMessage = shown.flatMap { $0.rows[$0.messageCount - 1]?.msgId }
-        chat.change.revision = shown?.historyState?.revision
-        chat.change.userRevision = chat.newest.window?.userRevision
-        chat.change.started = Date()
+        store.sender.editHistory = SessionEditHistory(message.id, store: store, userRevision: chat.newest.window?.userRevision)
         if chat.change.unsure != message.id { chat.change.expected = nil }
         chat.change.putsFilesBack = true
         edit(.sent(id: message.id), text: message.text)
@@ -63,7 +108,7 @@ extension SessionModel {
     /// Probe on this socket before stopping anything. Old workers omit the capability.
     private func expectedHistory(for id: String) async throws -> CloudJSONValue? {
         let window = try await requests.request("messages.window", TranscriptLiveWindow.request(key.chatID), timeout: .seconds(20))
-        let changed = WorkspaceRequestFailure.refused(code: "CHAT_HISTORY_CHANGED", message: "")
+        let changed = SessionEditHistory.changed
         guard let fields = window.objectValue, fields["cutRevision"] == .bool(true) else {
             if chat.change.expected != nil { throw changed }
             return nil
@@ -71,29 +116,50 @@ extension SessionModel {
         // A retry after a lost reply must ask about exactly the same cut, even if it already happened.
         if chat.change.unsure == id, let expected = chat.change.expected { return expected }
         let userRevision = fields["userRevision"]?.integer ?? 0
-        guard let revision = fields["historyState"]?.objectValue?["revision"]?.integer,
+        guard let history = store.sender.editHistory,
+              let revision = fields["historyState"]?.objectValue?["revision"]?.integer,
               let last = fields["messages"]?.arrayValue?.last?.objectValue?["msgId"]?.text,
-              chat.change.lastMessage == nil || chat.change.lastMessage == last,
-              chat.change.revision == nil || chat.change.revision == revision,
-              chat.change.userRevision == nil || chat.change.userRevision == userRevision else { throw changed }
-
-        // History can lag a send still waiting in the queue. Never authorize one that arrived during this edit.
-        var after = "0", sequence = "0"
-        while true {
-            let query = CloudPromptListQuery(chatId: key.chatID, after: after, includePayload: .omitted)
-            let page = try await store.transport.prompts(key, query: query)
-            if let receipt = page.items.last?.receipt {
-                if let started = chat.change.started, (CloudWorkspaceDocument.instant(receipt.acceptedAt) ?? .distantFuture) > started {
-                    throw changed
-                }
-                sequence = receipt.sequence
-            }
-            guard let next = page.nextAfter else { break }
-            guard let position = Int64(next), position > (Int64(after) ?? 0) else { throw changed }
-            after = next
+              history.lastMessage == nil || history.lastMessage == last,
+              history.revision == nil || history.revision == revision,
+              history.userRevision == nil || history.userRevision == userRevision else { throw changed }
+        if history.userRevision == nil {
+            try await compareShown(history.shown, with: fields, revision: revision, userRevision: userRevision)
         }
+        let sequence = try await history.sequence(store)
+        guard store.sender.editHistory === history else { throw SendError.inProgress }
         return ["revision": .integer(Int64(revision)), "lastMsgId": .string(last),
                 "userRevision": .integer(Int64(userRevision)), "sequence": .string(sequence)]
+    }
+
+    /// With no live counter at the start, compare the visible suffix, including edits under unchanged IDs.
+    private func compareShown(_ shown: [CloudIndexedMessage], with window: SessionRow.Fields,
+                              revision: Int, userRevision: Int) async throws {
+        let changed = SessionEditHistory.changed
+        guard !shown.isEmpty else { throw changed }
+        var fields = window, remaining = shown.count
+        while remaining > 0 {
+            guard let messages = fields["messages"]?.arrayValue, !messages.isEmpty,
+                  fields["cutRevision"] == true, fields["historyState"]?.objectValue?["revision"]?.integer == revision,
+                  (fields["userRevision"]?.integer ?? 0) == userRevision else { throw changed }
+            for item in messages.reversed().prefix(remaining) {
+                remaining -= 1
+                let row = shown[remaining]
+                guard let current = item.objectValue, current["msgId"]?.text == row.msgId,
+                      current["kind"]?.text == row.kind, let payload = current["payload"]?.text else { throw changed }
+                if payload != row.payload {
+                    let old = SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: nil)
+                    let new = SessionRow(id: row.msgId, kind: row.kind, payload: payload, createdAt: nil)
+                    guard old.role == new.role, old.fields["text"] == new.fields["text"] else { throw changed }
+                }
+            }
+            if remaining > 0 {
+                var params = TranscriptLiveWindow.request(key.chatID)
+                params["before"] = .integer(Int64(shown[remaining].index + 1))
+                let page = try await requests.request("messages.window", params, timeout: .seconds(20))
+                guard let older = page.objectValue else { throw changed }
+                fields = older
+            }
+        }
     }
 
     /// Takes the message and what followed it out of the chat, right before the changed one is sent.
@@ -102,6 +168,14 @@ extension SessionModel {
         let filesToo = chat.change.putsFilesBack
         var requestedReset = false
         do {
+            let sender = store.sender
+            let shouldStop = sender.canStop && chat.change.unsure != id
+            var opening = shouldStop ? sender.queue.delivered?.id ?? sender.stopOpening()?.id : nil
+            if shouldStop, opening == nil {
+                await store.lookUpSummary()
+                await store.open(fresh: true)
+                opening = sender.stopOpening()?.id
+            }
             if isAsleep { guard try await workspaces.start(workspace) else { throw WorkspaceRequestFailure.asleep } }
             var params: [String: CloudJSONValue] = [
                 "chatId": .string(key.chatID), "turnId": .string(id), "mode": filesToo ? "filesAndTranscript" : "transcriptOnly",
@@ -110,8 +184,11 @@ extension SessionModel {
             chat.change.expected = params["expectedHistory"]
             // The workspace would end the turn too, but then this iPhone took it for a Stop from somewhere else, and what is
             // sent next would wait for Resume.
-            if store.sender.canStop, chat.change.unsure != id {
-                let result = await store.sender.stopTurn()
+            if sender.canStop, chat.change.unsure != id {
+                guard let opening, opening == (sender.queue.delivered?.id ?? sender.stopOpening()?.id) else {
+                    throw SessionEditHistory.changed
+                }
+                let result = await sender.stopTurn(matching: opening)
                 if result == .newerTurn {
                     endEditing(keepingChanges: true)
                     throw SendError.inProgress
@@ -125,6 +202,8 @@ extension SessionModel {
         } catch SendError.inProgress {
             throw SendError.inProgress
         } catch WorkspaceRequestFailure.refused(code: "CHAT_HISTORY_CHANGED", message: _) {
+            chat.change.unsure = nil
+            chat.change.expected = nil
             endEditing(keepingChanges: true)
             await store.lookUpSummary()
             await store.open(fresh: true)
