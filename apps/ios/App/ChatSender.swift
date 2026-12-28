@@ -760,17 +760,18 @@ final class ChatSender {
         previousOpening = delivered.flatMap { inChat($0.id) == true ? nil : opening?.id }
         queue.stopTarget = target.map { .init(id: $0, tapped: tapped) }
         if opening?.id == target { queue.stopTarget?.result = opening?.result }
-        let epoch: String?
+        let request: CloudPromptStopRequest?
         do {
-            epoch = turnSinceStop || queue.stopTarget?.result != nil ? nil
-                : try await stopEpoch(for: delivered, missingHistory: missingHistory)
+            request = turnSinceStop || queue.stopTarget?.result != nil ? nil
+                : try await stopRequest(for: delivered, missingHistory: missingHistory)
         } catch {
             stopNotSent()
             await drain()
             return
         }
         guard valid else { return }
-        if let epoch, !stopEnded {
+        if let request, !stopEnded {
+            let epoch = request.throughEpoch
             queue.requestStop(through: epoch, at: tapped, fence: fence)
             do { try await persist() } catch {
                 queue.withdrawStop(through: epoch)
@@ -782,7 +783,7 @@ final class ChatSender {
             guard valid else { return }
             // History or a receipt can change while the journal saves. Check again before the POST.
             if queue.pendingStop == epoch, !stopEnded {
-                await sendStop(through: epoch)
+                await sendStop(request)
             } else {
                 queue.withdrawStop(through: epoch)
                 await endedBeforeStop(fence)
@@ -798,7 +799,7 @@ final class ChatSender {
 
     /// A phone receipt already names the epoch. For a turn started elsewhere, look up its opening by id.
     /// Never replace a turn's epoch with the chat's newer one.
-    private func stopEpoch(for delivered: ChatSendQueue.Delivered?, missingHistory: Bool) async throws -> String? {
+    private func stopRequest(for delivered: ChatSendQueue.Delivered?, missingHistory: Bool) async throws -> CloudPromptStopRequest? {
         let id = queue.stopTarget?.id
         var after = String(max(0, (delivered?.place ?? 1) - 1))
         let lookup = delivered == nil && (id != nil || missingHistory)
@@ -829,14 +830,18 @@ final class ChatSender {
                 }
             }
             // A legacy opening can predate receipts. An unrelated receipt cannot identify this turn.
-            if lookup, !missingHistory, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
+            if delivered == nil, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
             let through = epoch ?? status?.receipt.epoch ?? page.epoch
             guard through == page.epoch, status == nil || status?.receipt.epoch == through else {
                 queue.observe(epoch: page.epoch)
                 turnSinceStop = true
                 return nil
             }
-            return through
+            if let id, let sequence = delivered?.sequence ?? status?.receipt.sequence {
+                return CloudPromptStopRequest(chatId: key.chatID, throughEpoch: through, expectedSequence: sequence,
+                                              expectedUserMessageId: id)
+            }
+            return CloudPromptStopRequest(chatId: key.chatID, throughEpoch: through)
         }
     }
 
@@ -901,22 +906,43 @@ final class ChatSender {
         return page.epoch == sent && !turnSinceStop
     }
 
-    private func sendStop(through epoch: String) async {
+    private func postStop(_ request: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        do {
+            return try await transport.stop(key, request)
+        } catch let refusal as CloudRefusal where refusal.status == 400 && refusal.code == "invalid_request" {
+            // An older server rejected the target. Only its latest, still running receipt permits a legacy Stop.
+            guard let sequence = request.expectedSequence.flatMap(Int64.init), sequence > 0 else { throw refusal }
+            let query = CloudPromptListQuery(chatId: key.chatID, after: String(sequence - 1), limit: 2, includePayload: .omitted)
+            let page = try await transport.prompts(key, query: query)
+            guard page.epoch == request.throughEpoch, page.nextAfter == nil, page.items.count == 1,
+                  let item = page.items.first, item.receipt.epoch == page.epoch,
+                  item.receipt.workspaceId == key.workspace.workspaceID, item.receipt.chatId == key.chatID,
+                  item.receipt.sequence == request.expectedSequence, item.receipt.userMessageId == request.expectedUserMessageId
+            else { return .newerTurn }
+            guard case .known(let state) = item.state, !state.isTerminal, !item.cancelRequested else { return .alreadyFinished }
+            guard valid, !Task.isCancelled, queue.pendingStop == page.epoch, !stopEnded else { return .newerTurn }
+            return try await transport.stop(key, .init(chatId: key.chatID, throughEpoch: page.epoch))
+        }
+    }
+
+    private func sendStop(_ request: CloudPromptStopRequest) async {
+        let epoch = request.throughEpoch
         let tapped = queue.pendingStopAt ?? stopTappedAt
         do {
-            let outcome = try await transport.stop(key, CloudPromptStopRequest(chatId: key.chatID, throughEpoch: epoch))
+            let outcome = try await postStop(request)
             guard valid else { return }
             switch outcome {
             case .epochAdvanced:
                 queue.stopped(through: epoch)
                 acknowledged(at: tapped ?? now())
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
-            case .readEpochAndOfferStop:
+            case .readEpochAndOfferStop, .newerTurn, .alreadyFinished:
                 queue.settleStop(epoch: epoch)
                 queue.stopTarget = nil
                 waitingForIdle = false
                 // A turn still stopping was stopped from somewhere else; only one that runs on is newer.
-                if Self.running(live) { stopNote = .newerTurn }
+                if outcome == .alreadyFinished { stopNote = .alreadyFinished }
+                else if outcome == .newerTurn || Self.running(live) { stopNote = .newerTurn }
             }
             stop = .idle
         } catch let error as URLError where CloudSendOutcome(error.code) == .neverLeft {

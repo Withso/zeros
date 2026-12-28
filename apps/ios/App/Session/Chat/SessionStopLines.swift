@@ -14,12 +14,22 @@ nonisolated enum SessionStopLines {
         let taken: [String]
     }
 
+    struct Report: Sendable {
+        var lines: [String: String] = [:]
+        /// From a cancelled opening to the last row shown before the Stop.
+        var anchors: [String: String] = [:]
+    }
+
     @concurrent static func lines(_ items: [SessionItem], _ snapshot: TranscriptSnapshot?, stops: [Date],
-                                  elsewhere: Set<String>) async -> [String: String] {
-        all(items, snapshot, stops: stops, elsewhere: elsewhere)
+                                  elsewhere: Set<String>) async -> Report {
+        report(items, snapshot, stops: stops, elsewhere: elsewhere)
     }
 
     static func all(_ items: [SessionItem], _ snapshot: TranscriptSnapshot?, stops: [Date], elsewhere: Set<String>) -> [String: String] {
+        report(items, snapshot, stops: stops, elsewhere: elsewhere).lines
+    }
+
+    private static func report(_ items: [SessionItem], _ snapshot: TranscriptSnapshot?, stops: [Date], elsewhere: Set<String>) -> Report {
         let rows = (snapshot?.rows.values.map { ($0.msgId, $0.payload, $0.createdAt) } ?? [])
             + (snapshot?.turnOpenings.values.map { ($0.msgId, $0.payload, $0.createdAt) } ?? [])
         let messages = Set(items.compactMap { if case .message(let message) = $0 { message.id } else { nil } })
@@ -29,10 +39,18 @@ nonisolated enum SessionStopLines {
             summaries[id] = fields["turnSummary"]?.objectValue
             joined[id] = fields["steeredTurnId"]?.text
         }
-        guard !stops.isEmpty || !summaries.isEmpty else { return [:] }
+        guard !stops.isEmpty || !summaries.isEmpty else { return Report() }
         let times = Dictionary(rows.map { ($0.0, $0.2) }, uniquingKeysWith: { first, _ in first })
         let grouped = turns(items, times, summaries, joined)
-        return SessionStopMarks.marks(turns: grouped, stops: stops, elsewhere: elsewhere).mapValues(\.text)
+        let marks = SessionStopMarks.marks(turns: grouped, stops: stops, elsewhere: elsewhere)
+        var report = Report(lines: marks.mapValues(\.text))
+        for turn in grouped where turn.cancelled {
+            if let first = turn.entries.first, let last = turn.entries.last(where: { marks[$0.id] != nil }),
+               marks[last.id] != .byYou {
+                report.anchors[first.id] = last.id
+            }
+        }
+        return report
     }
 
     private static func turns(_ items: [SessionItem], _ times: [String: Int], _ summaries: [String: SessionRow.Fields],

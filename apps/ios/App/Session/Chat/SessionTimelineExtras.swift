@@ -29,9 +29,29 @@ final class SessionTimelineExtras {
     func readStops(_ model: SessionModel) async {
         let reason = Self.reason(model)
         let items = (model.chat.page?.items ?? []) + SessionOutgoing.taken(model)
-        let lines = await SessionStopLines.lines(items, model.store.transcript.value?.read.snapshot,
-                                                 stops: reason.stops, elsewhere: reason.elsewhere)
-        if !Task.isCancelled, lines != stopped { stopped = lines }
+        var report = await SessionStopLines.lines(items, model.store.transcript.value?.read.snapshot,
+                                                   stops: reason.stops, elsewhere: reason.elsewhere)
+        guard !Task.isCancelled else { return }
+        stopped = report.lines
+        var after = "0"
+        while !Task.isCancelled, !report.anchors.isEmpty {
+            let query = CloudPromptListQuery(chatId: model.key.chatID, after: after, includePayload: .omitted)
+            guard let page = try? await model.store.transport.prompts(model.key, query: query), !Task.isCancelled else { return }
+            for item in page.items {
+                guard let anchor = report.anchors.removeValue(forKey: item.receipt.userMessageId),
+                      case .known(.cancelled) = item.state, item.cancelCause == .person || item.stoppedByUserId != nil else { continue }
+                var line = SessionStopMarks.Words.elsewhere.text
+                if let id = item.stoppedByUserId, id != model.workspace.account.accountID,
+                   let name = await model.workspaces.memberName(id, displayOnly: true)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !name.isEmpty {
+                    line = String(localized: "Stopped by \(name)")
+                }
+                guard !Task.isCancelled else { return }
+                stopped[anchor] = line
+            }
+            guard let next = page.nextAfter, let position = Int64(next), position > (Int64(after) ?? 0) else { return }
+            after = next
+        }
     }
 }
 

@@ -884,9 +884,10 @@ final class WorkspaceStore {
     }
 
     /// The people of the organization, for a name in a workspace's details.
-    func memberName(_ id: String) async -> String? {
+    func memberName(_ id: String, displayOnly: Bool = false) async -> String? {
         if members == nil { members = try? await transport.members(owner) }
-        return members?.first { $0.id == id }?.name
+        let member = members?.first { $0.id == id }
+        return displayOnly ? member?.displayName : member?.name
     }
 
     func sentMessages(_ key: ChatCacheKey) async throws -> [CloudSentMessage] { try await transport.sentMessages(key) }
