@@ -13,7 +13,7 @@ import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CLOUD_V2_BACKUP_DELAY_MS, CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS, CLOUD_V2_LOSS_CONFIRM_MS, CLOUD_V2_LOSS_UNCONFIRMED_ALERT, CLOUD_V2_MAINTENANCE_LEASE_SECONDS,
   CLOUD_V2_MAINTENANCE_ADOPT_STALE_MS, CLOUD_V2_MAINTENANCE_STALE_MS, CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2TimingRecord } from "./lifecycle.js";
-import { CLOUD_V2_BACKUP_REMOVAL_AT_SQL, CloudV2Store, setCloudV2RetentionDocuments } from "./store.js";
+import { CLOUD_V2_BACKUP_REMOVAL_AT_SQL, CloudV2Store, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments } from "./store.js";
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
 import { scheduleCloudDeletion } from "./deletion.js";
 import { CloudV2ReadyCopies } from "./ready-copies.js";
@@ -1092,6 +1092,18 @@ d("cloud v2 retention", () => {
     const visible = async () => (await pool.query(`SELECT state, boat_sandbox_id, updated_at, active_at, worker_token_hash, stop_generation FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0];
     const catalog = async () => Number((await pool.query("SELECT count(*) AS n FROM security_events WHERE payload->>'workspaceId'=$1", [id])).rows[0].n);
     const resumes = (machine = vm) => boat.calls.filter(call => call.op === "resume" && call.args[0] === machine);
+
+    it("does not extend the wake window when upkeep stops the machine again", async () => {
+      await sleeping(10.6);
+      setCloudV2SleepRuleDocuments(true);
+      try {
+        const until = (await store.get(id, user)).wakesOnUseUntil;
+        expect(Date.parse(until!)).toBe((await row()).stopped_at.getTime() + 10 * 60_000);
+        await lifecycle().tick();
+        expect(resumes()).toHaveLength(1);
+        expect((await store.get(id, user)).wakesOnUseUntil).toBe(until);
+      } finally { setCloudV2SleepRuleDocuments(false); }
+    });
 
     it("wakes a machine 10 days after Boat stopped it, invisibly: same document, no catalog event, no token, no activity", async () => {
       await sleeping(10.6);

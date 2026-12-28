@@ -291,6 +291,15 @@ it("reads CLOUD_V2_SHARED_BASE_SNAPSHOT as the shared base override: a name pins
   expect(auto).not.toHaveProperty("sharedBaseSnapshot");
 });
 
+it("leaves the sleep rules off unless enabled explicitly", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2).toMatchObject({ sleepRules: false });
+  expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: " TRUE " }).cloudV2).toMatchObject({ sleepRules: true, retention: false });
+  expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "false" }).cloudV2).toMatchObject({ sleepRules: false });
+  expect(() => loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "1" })).toThrow("CLOUD_V2_SLEEP_RULES_ENABLED");
+});
+
 it("keeps retention off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
