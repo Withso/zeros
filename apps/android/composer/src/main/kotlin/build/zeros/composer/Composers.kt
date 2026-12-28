@@ -27,6 +27,8 @@ import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
+import build.zeros.core.composer.EditedWords
+import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.link.WorkspaceLink
@@ -100,10 +102,16 @@ public class Composers(
     /** Of messages that were being changed when Android built the screen again. The field it opens next goes on. */
     private val rebuilt = mutableMapOf<ChatAddress, OpenDraft>()
 
-    /**
-     * The person picked this chat for something, or was writing in it when Android built the screen again. So its field
-     * opens with the cursor in it.
-     */
+    /** Keep only the selection and reference, never a reader tied to the old screen. */
+    private class Paused(
+        val edited: EditedWords,
+        val reference: Pill?,
+        val wasWriting: Boolean,
+    )
+
+    private val paused = mutableMapOf<ChatAddress, Paused>()
+
+    /** The person picked this chat for a share, so its field opens with the cursor in it. */
     private var picked: ChatAddress? = null
 
     init {
@@ -190,7 +198,13 @@ public class Composers(
         val desk = desk(chat.workspace, link, place)
         val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
         val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
-        if (chat == picked) composer.state.write()
+        val before = paused.remove(chat)?.takeIf { it.edited.words == draft.now.words }
+        if (before != null) composer.state.words.show(before.edited)
+        if (before?.reference != null) {
+            composer.open(before.reference, before.wasWriting)
+        } else if (chat == picked || before?.wasWriting == true) {
+            composer.state.write()
+        }
         bigUploads.name(chat, session.news)
         return composer
     }
@@ -216,11 +230,15 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
-        if (isRebuilt && composer.state.wasWriting) {
-            picked = composer.chat
+        if (isRebuilt) {
+            val state = composer.state
+            val reference = state.over as? Over.Reference
+            val before = Paused(state.words.edited, reference?.pill, reference?.wasWriting ?: state.wasWriting)
+            val chat = composer.chat
+            paused[chat] = before
             scope.launch {
                 delay(BUILT_WITHIN)
-                if (picked == composer.chat) picked = null
+                paused.remove(chat, before)
             }
         }
         if (composer.draft.moving.value != null) {

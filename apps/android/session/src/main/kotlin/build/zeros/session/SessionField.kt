@@ -9,6 +9,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +58,7 @@ internal class SessionField(
     private val chat: OpenedChat,
     private val workspace: Workspace?,
     private val room: Room,
+    private val creator: String?,
 ) {
     val notice: (@Composable () -> Unit)?
         get() = look.notice?.let { { ComposerPill(it, composer) } } ?: abovePill(desk, cards.above, cards)
@@ -71,7 +73,7 @@ internal class SessionField(
     @Composable
     fun Above() {
         val model = desk.trouble?.modelName(look.agent, room.last)
-        cards.Show(desk, composer, chat, workspace, model, isHidden = look.list != null)
+        cards.Show(desk, composer, chat, workspace, model, creator, isHidden = look.list != null)
         ComposerAbove(look, composer, composer.dictation)
     }
 
@@ -161,7 +163,21 @@ internal fun rememberField(
     }
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)
-    return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room)
+    val creator =
+        if (desk.trouble != null ||
+            desk.send.rows.isNotEmpty()
+        ) {
+            home.otherName(workspace?.creatorUserId)
+        } else {
+            null
+        }
+    return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room, creator)
+}
+
+@Composable
+internal fun OrganizationHome.otherName(id: String?): String? {
+    if (id == null || id == viewerId) return null
+    return key(this, id) { remember { memberName(id) }.collectAsState(null).value }
 }
 
 /** Null while the answer might be on a page that goTo is still loading. Read errors have their own notice. */

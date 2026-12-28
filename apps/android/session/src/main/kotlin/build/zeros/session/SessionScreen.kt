@@ -256,7 +256,9 @@ public fun SessionScreen(
 private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
     return remember(writers, former) {
-        writers.mapValues { (_, writer) -> if (writer.isViewer) null else Author(writer.name ?: former) }
+        writers.mapValues { (_, writer) ->
+            if (writer.isViewer) null else Author(writer.name ?: former, writer.picture)
+        }
     }
 }
 

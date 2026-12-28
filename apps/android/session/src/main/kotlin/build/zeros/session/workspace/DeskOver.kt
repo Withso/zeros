@@ -26,10 +26,10 @@ import build.zeros.core.rooms.DetailsProgress
 import build.zeros.core.rooms.DetailsRepository
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.WrittenMessages
-import build.zeros.core.rooms.written
 import build.zeros.core.transcripts.TranscriptUse
 import build.zeros.design.ZerosBack
 import build.zeros.session.WhileStarted
+import build.zeros.session.otherName
 import kotlinx.coroutines.delay
 import java.time.ZonedDateTime
 import build.zeros.core.pulls.PullRequestPage as CorePullRequestPage
@@ -283,13 +283,15 @@ private fun WorkspaceDesk.Sheets() {
     val around = around
     val workspace = workspace
     val sheet = opened.sheet
+    if (sheet == DeskSheet.Details || sheet == DeskSheet.Messages) {
+        LaunchedEffect(home, sheet) { home.refreshMembers() }
+    }
     val close = { opened.sheet = null }
 
     val details = remember(workspace) { workspace?.let { Details.of(it, home.viewerId) } }
     DetailsSheet(
         details = details.takeIf { sheet == DeskSheet.Details },
-        // Nobody tells the app the names of the others yet.
-        maker = null,
+        maker = if (sheet == DeskSheet.Details) home.otherName(details?.makerId) else null,
         isWorking = isAgentWorking,
         progress =
             around
@@ -332,15 +334,18 @@ private fun WorkspaceDesk.Messages(
     onClose: () -> Unit,
 ) {
     val chat = chat
-    var written by remember(chat) { mutableStateOf<WrittenMessages?>(null) }
-    if (isOpen && chat != null) LaunchedEffect(chat) { chat.written().collect { written = it } }
+    var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
+    if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
     YourMessagesSheet(
         written = written.takeIf { isOpen && chat != null },
         onMessage = { message ->
             onClose()
             if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
         },
-        onLoadOlder = { chat?.loadOlder() },
+        onLoadOlder = {
+            if (written.failure != null && chat != null) home.retrySenders(chat)
+            chat?.loadOlder()
+        },
         onClose = onClose,
     )
 }

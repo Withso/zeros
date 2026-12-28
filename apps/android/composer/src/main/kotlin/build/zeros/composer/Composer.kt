@@ -424,8 +424,12 @@ public class Composer internal constructor(
         if (!desk.intake.open(content)) missApp()
     }
 
-    override fun open(pill: Pill) {
-        val wasWriting = (state.over as? Over.Reference)?.wasWriting ?: state.isFocused
+    override fun open(pill: Pill): Unit = open(pill, (state.over as? Over.Reference)?.wasWriting ?: state.isFocused)
+
+    internal fun open(
+        pill: Pill,
+        wasWriting: Boolean,
+    ) {
         if (pill is Pill.Folder || pill is Pill.Skill) {
             state.over = Over.Reference(pill, wasWriting, desk.link.state) { suggestions.read(pill) }
         } else {
