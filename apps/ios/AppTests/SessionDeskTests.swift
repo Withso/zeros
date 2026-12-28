@@ -1643,6 +1643,25 @@ import ZerosCore
         #expect(await server.accepted.map(\.agentId) == [.codex])
     }
 
+    @Test func aRefusedFirstMessageCanChangeAgentsAfterReopening() async throws {
+        let screen = try await screen(agent: "")
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        let id = try await screen.sender.send(SendContent(text: "Keep me"), options: SendOptions(agent: .claude))
+        await screen.sender.posting?.value
+
+        let chat = ChatStore(key: screen.store.key, cache: screen.journal, transport: server, metadata: { _ in nil })
+        await chat.sender.load()
+        let desk = SessionDesk(store: chat, workspaces: screen.workspaces, requests: server)
+        let action = try #require(desk.queue?.action)
+        try #require(action == .chooseAgent(id))
+        desk.pick("gpt", of: "codex")
+        desk.act(action)
+        try await sessionWait { chat.sender.newest == id }
+        #expect(await server.accepted.map(\.agentId) == [.codex])
+        #expect(chat.savedAgent == "codex")
+        #expect(desk.offers.agents.map(\.id) == ["codex"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func theRowsOfTheQueueDoWhatTheySay() async throws {
         let screen = try await screen()
         screen.sender.live = .working

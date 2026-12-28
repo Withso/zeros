@@ -140,8 +140,11 @@ final class ChatStore {
     /// The agent the chat started with. The server refuses a message for another agent in the same chat.
     var savedAgent: String? {
         if let agent = field("agentId") { return agent }
-        if let agent = sender.firstAgent, created || !sender.queue.entries.isEmpty || sender.queue.delivered != nil {
-            return agent.rawValue
+        if let agent = sender.firstAgent {
+            if created || sender.newest != nil || sender.queue.delivered != nil { return agent.rawValue }
+            // A first post reserves the agent while it can still arrive. A refusal leaves the chat free to choose.
+            if let first = sender.queue.entries.first,
+               first.state != .notSent || first.spent || first.reason == ChatSendQueue.notReceived { return agent.rawValue }
         }
         return composer.waiting?.agent.rawValue ?? sender.queue.upload?.agent.rawValue
     }

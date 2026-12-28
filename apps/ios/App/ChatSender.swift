@@ -370,7 +370,7 @@ final class ChatSender {
         guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
         saved.restored()
         queue = saved
-        if let body = saved.entries.first?.plainBody ?? saved.delivered?.body {
+        if let body = saved.delivered?.body ?? saved.entries.first?.plainBody {
             firstAgent = try? JSONDecoder().decode(CloudPromptRequest.self, from: body).agentId
         }
         // Hold the original before any suspension can let the queue drain.
@@ -441,7 +441,7 @@ final class ChatSender {
             posting = Task { await drain() }
             return id
         }
-        if firstAgent == nil { firstAgent = options.agent }
+        rememberFirstAgent(options.agent, for: id)
         sends += 1
         if preamble == carried { preamble = nil }
         // Saved: the composer can clear now, while posting goes on without it.
@@ -449,6 +449,11 @@ final class ChatSender {
             if joins, canSteer { await sendNow(id) } else { await drain() }
         }
         return id
+    }
+
+    /// A refused first request can be replaced under the same id before the server creates the chat.
+    private func rememberFirstAgent(_ agent: CloudAgentID, for id: String) {
+        if newest == nil, queue.delivered == nil, queue.entries.first?.id == id { firstAgent = agent }
     }
 
     /// Throws what `send` would before it saves the message, for something that is done first and can't stay without it.
@@ -1002,6 +1007,7 @@ final class ChatSender {
             try? await persist()
             throw SendError.notSaved
         }
+        if let options { rememberFirstAgent(options.agent, for: current) }
         if editing == id { editing = nil }
         posting = Task { await drain() }
     }
