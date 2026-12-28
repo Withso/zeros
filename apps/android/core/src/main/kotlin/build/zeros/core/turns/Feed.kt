@@ -98,6 +98,7 @@ internal class FeedReader(
                                 attachments = entry.attachments,
                                 author = author,
                                 canChange = entry.canChange && author == null,
+                                handoff = entry.handoff,
                             ),
                         )
                     }

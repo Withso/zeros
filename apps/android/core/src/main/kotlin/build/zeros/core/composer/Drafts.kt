@@ -7,8 +7,11 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -73,6 +76,7 @@ public class Drafts(
     private var written = emptyMap<ChatAddress, Draft>()
     private val ended = mutableListOf<Pair<Placement, String>>()
     private var saving: Job? = null
+    private val transfers = mutableMapOf<ChatAddress, Job>()
 
     /** Made before the saved ones were read, to be made on them again. Null from then on. */
     private var early: MutableList<(Map<ChatAddress, Draft>) -> Map<ChatAddress, Draft>>? = mutableListOf()
@@ -105,6 +109,70 @@ public class Drafts(
         update { it + (address to change(it[address] ?: Draft())) }
     }
 
+    /** Only the owner of a transfer can write this draft until the store answers. Other chats keep saving. */
+    private fun transfer(
+        chat: ChatAddress,
+        work: suspend () -> Boolean,
+    ): Deferred<Boolean> {
+        val earlier = transfers[chat]
+        val writing = saving
+        val job =
+            scope.async(start = CoroutineStart.LAZY) {
+                restored()
+                earlier?.join()
+                writing?.join()
+                work()
+            }
+        transfers[chat] = job
+        job.invokeOnCompletion { if (transfers.remove(chat, job)) save() }
+        job.start()
+        return job
+    }
+
+    /** The queue writes the remaining field in the same transaction that accepts the outgoing message. */
+    public fun submit(
+        chat: ChatAddress,
+        rest: Draft,
+        enqueue: suspend (String?) -> Boolean,
+    ) {
+        val address = chat.lowercase()
+        show(all.value + (address to rest))
+        store(address, rest, enqueue)
+    }
+
+    /** Delete and Undo must commit the field and the queue before either change is confirmed. */
+    internal suspend fun exchange(
+        chat: ChatAddress,
+        rest: Draft,
+        commit: suspend (String?) -> Boolean,
+    ): Draft? =
+        scope
+            .async {
+                restored()
+                val address = chat.lowercase()
+                val before = get(address)
+                val stored =
+                    store(address, rest) { text ->
+                        if (!commit(text)) return@store false
+                        show(all.value + (address to rest))
+                        true
+                    }
+                before.takeIf { stored.await() }
+            }.await()
+
+    private fun store(
+        address: ChatAddress,
+        rest: Draft,
+        enqueue: suspend (String?) -> Boolean,
+    ): Deferred<Boolean> =
+        transfer(address) {
+            val remaining = rest.lasting
+            val text = remaining?.let { withContext(encoding) { it.encoded() } }
+            if (!enqueue(text)) return@transfer false
+            written = if (remaining == null) written - address else written + (address to remaining)
+            true
+        }
+
     /** The first message of a new chat gave it another id. */
     public fun move(
         from: ChatAddress,
@@ -120,6 +188,11 @@ public class Drafts(
         workspaceId: String,
     ) {
         val id = workspaceId.lowercase()
+        transfers
+            .filterKeys { it.isIn(placement, id) }
+            .values
+            .toList()
+            .forEach { it.cancel() }
         ended += placement to id
         update { drafts -> drafts.filterKeys { !it.isIn(placement, id) } }
     }
@@ -150,6 +223,7 @@ public class Drafts(
     /** Waits until all is saved. */
     public suspend fun settled() {
         restored()
+        while (transfers.isNotEmpty()) transfers.values.first().join()
         saving?.join()
     }
 
@@ -161,7 +235,11 @@ public class Drafts(
 
     private fun show(drafts: Map<ChatAddress, Draft>) {
         mutableAll.value = drafts.filterValues { it != Draft() }
-        mutableUnsent.value = drafts.filterValues { !it.isEmpty }.mapValues { it.value.unsent }
+        mutableUnsent.value =
+            drafts
+                .filterValues {
+                    !it.isEmpty || it.handoff != null || it.revision != null
+                }.mapValues { it.value.unsent }
     }
 
     private fun save() {
@@ -173,9 +251,14 @@ public class Drafts(
                         saved.eraseWorkspace(account, placement, workspaceId)
                         written = written.filterKeys { !it.isIn(placement, workspaceId) }
                     }
-                    val chat = (all.value.keys + written.keys).find { all.value[it]?.lasting != written[it] }
+                    val snapshot = all.value
+                    val chat =
+                        (snapshot.keys + written.keys).find {
+                            it !in transfers &&
+                                snapshot[it]?.lasting != written[it]
+                        }
                     if (chat != null) {
-                        val draft = all.value[chat]?.lasting
+                        val draft = snapshot[chat]?.lasting
                         val text = draft?.let { withContext(encoding) { it.encoded() } }
                         saved.save(account, chat, text)
                         written = if (draft == null) written - chat else written + (chat to draft)
@@ -203,7 +286,7 @@ public class Drafts(
 /** What a later launch can go on with, or null. */
 private val Draft.lasting: Draft?
     get() {
-        if (isEmpty) return null
+        if (isEmpty && handoff == null && revision == null) return null
         return copy(
             tiles = tiles.map { if (it.state is TileState.Uploading) it.copy(state = TileState.Waiting) else it },
         )

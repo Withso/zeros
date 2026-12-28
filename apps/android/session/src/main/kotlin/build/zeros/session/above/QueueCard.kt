@@ -144,7 +144,7 @@ private fun FilledCard(
     val isLow = isTyping && !isOpen && !isFull && first.reason.rank > WaitReason.Paused.rank
     // A button that comes, and a list that opens under a finger, are not what that finger was on its way to.
     val key = listOf(only?.message?.id, first.reason.help, isOpen)
-    CardSurface(key, Modifier, "$count, $reason") {
+    CardSurface(key, Modifier, "$count, $reason", liftsRows = true) {
         Box(Modifier.animateContentSize(tween(FOLD))) {
             if (only != null) {
                 val more = actions.choices(only, state.editing)
@@ -321,7 +321,7 @@ private val SendProblem.help: QueueHelp?
 
             SendProblem.AgentNotSetUp, SendProblem.OtherAgent -> QueueHelp.ChooseAgent
 
-            SendProblem.TooLarge -> QueueHelp.Edit
+            SendProblem.TooLarge, SendProblem.HistoryChanged -> QueueHelp.Edit
 
             // Somebody else has to do something first, or nobody can.
             SendProblem.CreatorNotSetUp, SendProblem.CreatorMissing, SendProblem.SessionDeleted -> null
@@ -508,6 +508,10 @@ private fun WaitReason.Problem.words(
 
         SendProblem.NoAccess -> {
             stringResource(R.string.above_queue_no_access)
+        }
+
+        SendProblem.HistoryChanged -> {
+            stringResource(R.string.above_queue_history_changed)
         }
 
         SendProblem.TooLarge -> {

@@ -63,7 +63,7 @@ internal interface DraftDao {
         chat: ChatAddress,
         text: String?,
     ) {
-        val rows = chat.rows(text.orEmpty())
+        val rows = chat.name.draftRows(text.orEmpty())
         with(rows.first()) { erase(organization, placement, workspace, this.chat) }
         if (text != null) add(rows)
     }
@@ -72,13 +72,13 @@ internal interface DraftDao {
 /** In characters. Each takes at most three bytes. */
 private const val MOST_CHARACTERS = 300_000
 
-private fun ChatAddress.rows(text: String): List<DraftRow> =
+internal fun ChatName.draftRows(text: String): List<DraftRow> =
     text.pieces().mapIndexed { part, piece ->
         DraftRow(
-            organization = workspace.organizationId.lowercase(),
-            placement = workspace.placement.wireName,
-            workspace = workspace.workspaceId.lowercase(),
-            chat = chatId,
+            organization = organization,
+            placement = placement,
+            workspace = workspace,
+            chat = chat,
             part = part,
             text = piece,
         )

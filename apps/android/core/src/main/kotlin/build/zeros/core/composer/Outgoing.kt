@@ -155,7 +155,9 @@ public suspend fun Draft.outgoing(
     val text = sent.written
     val segments = sent.segments()
     val attachments = files.map { it.second }
-    val isPlain = files.isEmpty() && segments.none { it is PromptSegment.Mention }
+    // Separate, identical display and retry fields keep even a verbatim pasted handoff visible.
+    val isPlain =
+        files.isEmpty() && segments.none { it is PromptSegment.Mention } && !text.startsWith("<context_handoff")
     return Outgoing(
         text = text,
         // The API of Claude refuses an empty text.

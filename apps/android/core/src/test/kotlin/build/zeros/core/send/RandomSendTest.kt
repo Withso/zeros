@@ -552,7 +552,7 @@ private class Chance(
             new.isUnclear = false
             new.isSaved = it is SendResult.Saved
             new.isDeleted = it !is SendResult.Saved
-        }) { send(content(text), SendPhone.OPTIONS, replaces = item.id) }
+        }) { send(content(text).copy(expectedRevision = 1), SendPhone.OPTIONS, replaces = item.id) }
     }
 
     private fun content(text: String) = MessageContent(text, waitsForFiles = chance(10))

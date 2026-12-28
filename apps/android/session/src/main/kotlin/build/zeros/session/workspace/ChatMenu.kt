@@ -41,6 +41,8 @@ public class ChatMenuActions(
     public val onRename: () -> Unit,
     public val onMarkUnread: () -> Unit,
     public val onDetails: () -> Unit,
+    public val showsInBetween: Boolean,
+    public val onToggleInBetween: () -> Unit,
     public val onUnarchive: () -> Unit,
     public val onClose: () -> Unit,
 )
@@ -71,7 +73,7 @@ public fun ChatMenu(
         onPage = onPage,
         anchor = below.takeIf { LocalDensity.current.isTitleHigh },
         parent = { if (it == ChatMenuPage.Share) ChatMenuPage.Chat else null },
-        hasChecks = { false },
+        hasChecks = { it == ChatMenuPage.Chat },
     ) {
         when (it) {
             ChatMenuPage.Chat -> {
@@ -131,6 +133,11 @@ private fun Rows(
         )
     }
     Row(R.string.workspace_chat_details, R.drawable.ic_workspace_details) { close(actions.onDetails) }
+    ZerosMenuItem(
+        stringResource(R.string.workspace_chat_in_between),
+        { close(actions.onToggleInBetween) },
+        role = ZerosMenuRole.Switch(actions.showsInBetween),
+    )
 
     val canClose = room != null && !room.isClosed && (room.isNew || state.rights.canEdit)
     if (canUnarchive || canClose) ZerosMenuLine()

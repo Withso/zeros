@@ -25,7 +25,11 @@ internal class SampleContent(
             state = WorkspaceState.Running,
             createdAt = ago(days = 9),
             pullRequest = 412,
-            files = mapOf(RULES to RULES_TEXT),
+            files =
+                mapOf(
+                    RULES to RULES_TEXT,
+                    "desktop/src/renderer/shared/ui/run-stream.tsx" to "export const beat = 95",
+                ),
             chats =
                 listOf(
                     chat(1, "Working rows", ago(minutes = 20), redesign()),
@@ -75,7 +79,8 @@ internal class SampleContent(
         messages: List<SampleMessage>,
     ) = SampleChat("55555555-5555-4555-8555-55555555550$number", title, startedAt, messages)
 
-    private fun redesign() = firstTurn() + secondTurn()
+    /** Questions, two groups of tools and answers. */
+    fun redesign() = firstTurn() + secondTurn()
 
     fun firstTurn() =
         listOf(

@@ -11,6 +11,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Transcript
 import build.zeros.core.send.SendQueueChange
+import build.zeros.core.send.SubmittedDraft
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -121,6 +122,28 @@ class SavedSendsTest {
             val half = "😀".take(1)
             store.save(dana, chat, change("""["$half"]""", "a" to """{"text":"cut $half"}"""))
             assertEquals("""["?"]""" to mapOf("a" to """{"text":"cut ?"}"""), store.saved(chat))
+        }
+
+    @Test
+    fun theQueueAndRemainingFieldCommitOrRollBackTogether() =
+        runBlocking {
+            val store = store()
+            store.save(dana, chat, "original and later")
+            val change =
+                SendQueueChange("head", mapOf("a" to "original"), emptySet(), submitted = SubmittedDraft("later"))
+            database { failBefore("INSERT ON send_message") }
+            assertFalse(store.save(dana, chat, change))
+            assertEquals("original and later", store.drafts(dana)[chat])
+            assertNull(store.saved(chat))
+            database { execSQL("DROP TRIGGER full") }
+            assertTrue(store.save(dana, chat, change))
+            val later = store()
+            assertEquals("later", later.drafts(dana)[chat])
+            assertEquals("head" to mapOf("a" to "original"), later.saved(chat))
+            val edit = SendQueueChange("saved", mapOf("a" to "changed"), emptySet(), submitted = SubmittedDraft(null))
+            assertTrue(later.save(dana, chat, edit))
+            assertNull(later.drafts(dana)[chat])
+            assertEquals("saved" to mapOf("a" to "changed"), later.saved(chat))
         }
 
     @Test

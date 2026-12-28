@@ -60,6 +60,11 @@ public interface ChatRequests {
     /** Puts a message back into the field, to send it again in other words. */
     public fun change(asked: Asked)
 
+    public fun quote(
+        messageId: String,
+        words: String,
+    )
+
     /** Starts a chat beside this one that knows everything up to this answer. */
     public fun branch(said: Said)
 
@@ -148,6 +153,11 @@ public class OpenedChat internal constructor(
             requests.change(asked)
         }
     }
+
+    override fun quote(
+        messageId: String,
+        words: String,
+    ): Unit = requests.quote(messageId, words)
 
     override fun branch(said: Said): Unit = requests.branch(said)
 

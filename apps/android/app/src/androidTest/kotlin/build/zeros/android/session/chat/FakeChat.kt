@@ -108,6 +108,13 @@ internal class FakeChat : ChatActions {
         calls += "change ${asked.id}"
     }
 
+    override fun quote(
+        messageId: String,
+        words: String,
+    ) {
+        calls += "quote $messageId $words"
+    }
+
     override fun branch(said: Said) {
         calls += "branch ${said.id}"
     }

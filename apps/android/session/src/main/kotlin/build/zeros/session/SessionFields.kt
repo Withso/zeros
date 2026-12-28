@@ -76,6 +76,7 @@ public class SessionFields(
         work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         sessions.clear()
         this.home = home
+        home.attachDrafts(composers.drafts)
         follow(home)
     }
 

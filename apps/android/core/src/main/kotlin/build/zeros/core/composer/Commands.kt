@@ -70,9 +70,33 @@ internal fun slashCommands(
     found: List<SlashCommand>,
 ): List<SlashCommand> {
     val always = alwaysThere(agent)
+    // File ids repeat across repositories. The worker gives each such skill a distinct full name.
+    val byId = skills.groupBy { it.name }
+    val byLabel = skills.associateBy { it.label }
+    val live =
+        found.mapNotNull { command ->
+            if (command.kind != SlashCommand.Kind.Skill) return@mapNotNull command
+            val files = byId[command.name].orEmpty()
+            val file = byLabel[command.name] ?: files.singleOrNull()
+            when {
+                file != null -> file.copy(description = command.description.ifEmpty { file.description })
+                files.isEmpty() -> command
+                else -> null
+            }
+        }
     // Codex can have a command and a skill of one name.
-    val key = { it: SlashCommand -> if (agent == CODEX) "${it.kind}:${it.name}" else it.name }
-    val named = (skills + found).filter { it.name.isNotEmpty() }
+    val key = { item: SlashCommand ->
+        val id =
+            if (item.kind == SlashCommand.Kind.Skill &&
+                byId[item.name].orEmpty().size > 1
+            ) {
+                item.label
+            } else {
+                item.name
+            }
+        if (agent == CODEX) "${item.kind}:$id" else id
+    }
+    val named = (skills + live).filter { it.name.isNotEmpty() }
     val kept = if (agent == CODEX) always.filter { floor -> named.none { it.name == floor.name } } else always
     return (kept + named)
         .associateBy(key)
@@ -80,18 +104,15 @@ internal fun slashCommands(
         .filterNot { it.kind == SlashCommand.Kind.Command && it.name in MAC_ONLY[agent].orEmpty() }
         .map { command ->
             when {
-                command.kind == SlashCommand.Kind.Skill -> command.withFileOf(skills)
+                command.kind == SlashCommand.Kind.Skill -> command
                 CommandAct.of(agent, command.name) == null -> command
                 else -> always.firstOrNull { it.name == command.name } ?: command
             }
         }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, SlashCommand::name).thenBy { it.kind })
 }
 
-/** An agent names its skills without saying where their files are. */
-private fun SlashCommand.withFileOf(skills: List<SlashCommand>): SlashCommand {
-    val file = skills.firstOrNull { it.name == name || it.label == name } ?: return this
-    return copy(label = file.label, path = file.path)
-}
+internal val SlashCommand.title: String
+    get() = if (kind == SlashCommand.Kind.Skill && ':' in label) label else name
 
 /** At most this many rows, as on the Mac. */
 private const val MOST_COMMANDS = 50
@@ -99,7 +120,14 @@ private const val MOST_COMMANDS = 50
 /** The best ones first: where the letters stand earliest in the name. */
 internal fun List<SlashCommand>.matching(query: String): List<SlashCommand> {
     val asked = query.lowercase()
-    return filter { asked in it.name.lowercase() }.sortedBy { it.name.lowercase().indexOf(asked) }.take(MOST_COMMANDS)
+    return filter { asked in it.name.lowercase() || asked in it.title.lowercase() }
+        .sortedBy {
+            it.name
+                .lowercase()
+                .indexOf(asked)
+                .takeIf { index -> index >= 0 }
+                ?: it.title.lowercase().indexOf(asked)
+        }.take(MOST_COMMANDS)
 }
 
 /** They open a terminal or a window of the Mac, or the workspace refuses them. */

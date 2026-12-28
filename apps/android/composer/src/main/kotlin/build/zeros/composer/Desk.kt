@@ -8,12 +8,14 @@ import build.zeros.core.composer.AgentChoices
 import build.zeros.core.composer.ChatContext
 import build.zeros.core.composer.ChatTools
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.OfferedAgents
 import build.zeros.core.composer.SendState
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.Suggestions
 import build.zeros.core.composer.Uploads
+import build.zeros.core.composer.Words
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.updated
 import build.zeros.core.link.LinkState
@@ -87,9 +89,10 @@ internal class Desk(
     fun waitFor(
         message: WaitingMessage,
         draft: OpenDraft,
+        tapped: Draft,
         /** The files need the workspace to run. */
         startWorkspace: () -> Unit,
-        onReady: () -> Unit,
+        onReady: (Draft, Words) -> Unit,
     ) {
         stopWaiting(message)
         mutableWaiting.update { it + message }
@@ -99,9 +102,28 @@ internal class Desk(
                     untilItStops(startWorkspace)
                     stopWaiting(message)
                 }
-                draft.all(message.changed).first { it?.sendState != SendState.Waiting }
+                // Only the copies and uploads of the tiles present at Send may join the submission.
+                var keptStart = true
+                val ready =
+                    draft
+                        .all(message.changed)
+                        .map snapshot@{ current ->
+                            val tiles = current?.tiles?.associateBy { it.id } ?: return@snapshot null
+                            // Once replaced, even an identical start belongs to the new sentence.
+                            if (!current.words.startsWith(tapped.words)) keptStart = false
+                            tapped.copy(tiles = tapped.tiles.map { tiles[it.id] ?: return@snapshot null })
+                        }.first { it?.sendState != SendState.Waiting }
                 stopWaiting(message)
-                onReady()
+                val now = draft.of(message.changed)?.words ?: return@launch
+                if (ready != null) {
+                    val left =
+                        if (keptStart && now.startsWith(tapped.words)) {
+                            now.copy(text = now.text.drop(tapped.words.text.length))
+                        } else {
+                            now
+                        }
+                    onReady(ready, left)
+                }
             }
     }
 
@@ -148,3 +170,6 @@ internal class Desk(
         }
     }
 }
+
+private fun Words.startsWith(start: Words): Boolean =
+    text.startsWith(start.text) && start.text.all { it !in Words.Marks || pills[it] == start.pills[it] }

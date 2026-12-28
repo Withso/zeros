@@ -8,11 +8,11 @@ internal interface WaitingMessages {
     /** How many there are that the server doesn't have. */
     suspend fun count(chat: ChatAddress): Int
 
-    /** While it is held, none of it leaves the phone. That ends with the app. */
+    /** False if the deletion or its undo could not be saved. */
     suspend fun hold(
         chat: ChatAddress,
         isHeld: Boolean,
-    )
+    ): Boolean
 
     /** Deletes it for good. What is on its way can still arrive. */
     suspend fun clear(chat: ChatAddress): Cleared

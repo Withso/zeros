@@ -86,10 +86,20 @@ internal class SampleStore :
         }
     }
 
+    var blockDraftClear = false
+
     override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> = drafts.toMap()
 
     override suspend fun save(
         account: AccountKey,
+        chat: ChatAddress,
+        draft: String?,
+    ) {
+        if (blockDraftClear && draft == null) kotlinx.coroutines.awaitCancellation()
+        replace(chat, draft)
+    }
+
+    fun replace(
         chat: ChatAddress,
         draft: String?,
     ) {

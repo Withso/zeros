@@ -37,7 +37,9 @@ import build.zeros.core.markdown.blocksOf
 import build.zeros.core.rooms.Room
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.SendOptions
+import build.zeros.core.send.SendProblem
 import build.zeros.core.send.asDraft
+import build.zeros.core.send.choice
 import build.zeros.core.send.options
 import build.zeros.core.sharedCheckoutPath
 import build.zeros.core.trouble.Trouble
@@ -147,7 +149,16 @@ internal class SessionCards(
                 tell { asked.await()?.let { leaveEdit(it.id) } }
                 throw left
             }
-        change(message.id, message.content.asDraft, message.options)
+        val draft = message.content.asDraft
+        val next =
+            if (message.problem ==
+                SendProblem.HistoryChanged
+            ) {
+                draft.copy(expectedRevision = session.revision)
+            } else {
+                draft
+            }
+        change(message.id, next, message.options)
         return true
     }
 
@@ -155,14 +166,17 @@ internal class SessionCards(
         id: String,
         words: Draft,
         options: SendOptions,
+        selected: AgentChoice = options.choice,
     ) {
         composer.edit(
             MessageToChange(
+                restorable = true,
                 id = id,
                 message = words,
-                onSave = { changed, choice ->
+                choice = selected,
+                onSave = { changed, choice, rest ->
                     val now = choice?.options ?: options
-                    session.save(id, changed, now) { refused ->
+                    session.save(id, changed, now, rest) { refused ->
                         val cards = session.cards
                         cards?.change(id, refused, now)
                         cards != null
@@ -201,23 +215,26 @@ internal class SessionCards(
     override fun dismiss(notice: AskNotice): Unit = desk.dismiss(notice)
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft)
+    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft.copy(expectedRevision = session.revision))
 
     private fun sayAgain(
         id: String,
         message: Draft,
+        selected: AgentChoice? = null,
     ) {
         composer.edit(
             MessageToChange(
+                restorable = true,
                 id = id,
                 message = message,
                 isInSession = true,
-                onSave = { words, choice ->
+                choice = selected,
+                onSave = { words, choice, rest ->
                     above.changing = null
-                    session.sayAgain(id, words, choice) { refused ->
+                    session.sayAgain(id, words, choice, rest) { refused ->
                         // Meanwhile the person can change another one.
                         val cards = session.cards?.takeUnless { it.composer.look.value.isChanging }
-                        cards?.sayAgain(id, refused)
+                        cards?.sayAgain(id, refused, choice)
                         cards != null
                     }
                 },
@@ -234,6 +251,18 @@ internal class SessionCards(
     // What only the screen can do
 
     suspend fun follow(startChat: (AgentChoice?) -> Unit): Nothing {
+        composer.savedRevision()?.let { saved ->
+            if (saved.isInSession) {
+                sayAgain(saved.id, saved.message, saved.choice)
+            } else {
+                val held = session.edit(saved.id).await()
+                if (held != null) {
+                    change(held.id, saved.message, held.options, saved.choice ?: held.options.choice)
+                } else {
+                    composer.returnRevision(saved)
+                }
+            }
+        }
         session.events.collect { event ->
             when (event) {
                 is DeskEvent.Asked -> help(event, startChat)

@@ -7,6 +7,7 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.ChatSize
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
+import build.zeros.core.transcripts.isHandoffPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -55,7 +56,11 @@ internal class RoomLines(
 
     /** What an earlier start of the app saved. */
     fun restore(saved: Map<String, RoomLine>) {
-        for ((id, line) in saved) if (line.revision > (lines[id]?.revision ?: UNREAD)) lines[id] = line
+        for ((id, line) in saved) {
+            // Old previews were shortened before the hidden prefix was removed.
+            if (listOf(line.live, line.settled).any { it?.isHandoffPreview == true }) continue
+            if (line.revision > (lines[id]?.revision ?: UNREAD)) lines[id] = line
+        }
     }
 
     fun saved(ids: Collection<String>): Map<String, RoomLine> = lines.filterKeys { it in ids }
