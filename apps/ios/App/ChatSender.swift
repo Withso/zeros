@@ -533,7 +533,7 @@ final class ChatSender {
 
     /// Sends what can go now, one message at a time.
     func drain() async {
-        guard loaded, valid, pathOnline, !closing else { return }
+        guard loaded, valid, pathOnline, !closing, composer?.uploadsPaused != true else { return }
         guard !draining else { drainAgain = true; return }
         draining = true
         defer {
@@ -568,7 +568,7 @@ final class ChatSender {
                 return
             }
             // You began to change it while that was saved: it hasn't left, so it waits for you.
-            if editing != nil || closing || queue.needsResume == true {
+            if editing != nil || closing || queue.needsResume == true || composer?.uploadsPaused == true {
                 queue.settle(head.id, .neverLeft, at: now())
                 if closing || queue.needsResume == true { queue.workspaceStopped() }
                 try? await persist()
@@ -985,6 +985,7 @@ final class ChatSender {
     }
 
     func resume() async {
+        composer?.trackUploads(userInitiated: true)
         // What you stopped before it began goes too, unless the chat has it after all.
         queue.dropStopped { inChat($0) == true }
         for entry in queue.entries where entry.wasStopped { _ = renewed(entry.id) }
@@ -1021,6 +1022,7 @@ final class ChatSender {
     func retry(_ id: String) async {
         guard let id = renewed(id) else { return }
         queue.retry(id)
+        composer?.trackUploads(userInitiated: true)
         try? await persist()
         await drain()
     }
@@ -1308,7 +1310,10 @@ final class ChatSender {
         }
         lastSave = save
         try await save.value
-        if valid { savedQueue(self) }
+        if valid {
+            composer?.trackUploads()
+            savedQueue(self)
+        }
     }
 }
 

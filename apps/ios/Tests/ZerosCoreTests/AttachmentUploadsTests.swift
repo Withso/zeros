@@ -270,6 +270,7 @@ struct AttachmentUploadsTests {
         var reported: [Int] = []
         var batches: [AttachmentProgress] = []
         var starts = 0
+        var foreground = true
         var finished: [Bool] = []
         var probes = 0
         var offsets: [Int] = []
@@ -310,6 +311,9 @@ struct AttachmentUploadsTests {
         }
 
         func answer(_ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
+            if params["resolve"] == true {
+                throw AttachmentRequestError.refused(code: "ATTACHMENT_UNAVAILABLE", message: "The saved attachment is not available — attach it again.")
+            }
             guard case .object(let resume) = params["resume"], params["abort"] == nil else {
                 Issue.record("Expiration must leave the partial upload intact")
                 throw AttachmentRequestError.closed
@@ -337,6 +341,7 @@ struct AttachmentUploadsTests {
         let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { op, params, _ in
             try await bench.workspace.answer(op, params)
         }, now: { bench.clock.now }, begin: { _, expire in
+            #expect(transfer.foreground)
             transfer.starts += 1
             transfer.expire = expire
             return transfer
@@ -344,8 +349,9 @@ struct AttachmentUploadsTests {
         await uploads.add(Array(files.prefix(2)))
         await uploads.settled()
         #expect(transfer.starts == 1 && transfer.finished.isEmpty)
-        await uploads.add([files[2]])
         await uploads.sending(Set(files.map(\.id)), userInitiated: true)
+        transfer.foreground = false
+        await uploads.add([files[2]])
         #expect(transfer.batches.last?.title == "3 files")
         #expect(transfer.batches.last?.total == (mebibyte + 3) * 3)
         await bench.workspace.leave(nil)
@@ -756,14 +762,14 @@ struct AttachmentUploadsTests {
         #expect(await bench.saved("half") == bytes(mebibyte + 9))
     }
 
-    @Test func aFileThatIsAlreadyThereIsFoundInsteadOfWrittenOver() async throws {
+    @Test func anExistingFileOfADifferentSizeIsNeitherReplacedNorSent() async throws {
         let bench = Bench(), uploads = bench.uploads()
         await bench.workspace.put(bytes(3), at: bench.workspace.path("a", "a.bin"))
         await uploads.add([try await bench.item("a", bytes(900))])
         await uploads.settled()
         #expect(await bench.workspace.refusals.contains { $0.contains("already exists") })
         #expect(await bench.saved("a") == bytes(3))
-        #expect(await bench.heard.last("a")?.state == bench.there("a"))
+        #expect(await bench.heard.last("a")?.state == .failed)
     }
 
     @Test func whatCanNeverGoSaysSoAtOnce() async throws {

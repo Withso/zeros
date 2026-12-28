@@ -5,24 +5,21 @@ import ZerosCore
 /// One system progress display for a transfer the person started in the foreground.
 @MainActor final class BackgroundUpload: AttachmentActivity {
     private let id: String
-    private let name: String
-    private let size: Int
+    private var batch: AttachmentProgress
     private let expire: @Sendable () async -> Void
     private var task: BGContinuedProcessingTask?
-    private var sent = 0
     private var finished = false
 
-    private init(id: String, item: ComposerItem, expire: @escaping @Sendable () async -> Void) {
+    private init(id: String, batch: AttachmentProgress, expire: @escaping @Sendable () async -> Void) {
         self.id = id
-        name = item.name
-        size = item.size
+        self.batch = batch
         self.expire = expire
     }
 
-    static func begin(_ item: ComposerItem, expire: @escaping @Sendable () async -> Void) -> BackgroundUpload? {
+    static func begin(_ batch: AttachmentProgress, expire: @escaping @Sendable () async -> Void) -> BackgroundUpload? {
         guard UIApplication.shared.applicationState == .active, let bundle = Bundle.main.bundleIdentifier else { return nil }
         let id = bundle + ".upload." + UUID().uuidString
-        let upload = BackgroundUpload(id: id, item: item, expire: expire)
+        let upload = BackgroundUpload(id: id, batch: batch, expire: expire)
         let scheduler = BGTaskScheduler.shared
         guard scheduler.register(forTaskWithIdentifier: id, using: .main, launchHandler: { [weak upload] task in
             MainActor.assumeIsolated {
@@ -32,7 +29,7 @@ import ZerosCore
                 upload.start(continued)
             }
         }) else { return nil }
-        let request = BGContinuedProcessingTaskRequest(identifier: id, title: item.name, subtitle: "0%")
+        let request = BGContinuedProcessingTaskRequest(identifier: id, title: batch.title, subtitle: upload.percent)
         request.strategy = .fail
         do {
             try scheduler.submit(request)
@@ -51,21 +48,23 @@ import ZerosCore
                 await expire()
             }
         }
-        task.progress.totalUnitCount = Int64(size)
-        progress(sent)
+        progress(batch)
     }
 
-    func progress(_ bytes: Int) {
-        sent = min(bytes, size)
-        task?.progress.completedUnitCount = Int64(sent)
-        task?.updateTitle(name, subtitle: "\(sent * 100 / size)%")
+    private var percent: String { "\(batch.sent * 100 / max(1, batch.total))%" }
+
+    func progress(_ batch: AttachmentProgress) {
+        self.batch = batch
+        task?.progress.totalUnitCount = Int64(batch.total)
+        task?.progress.completedUnitCount = Int64(batch.sent)
+        task?.updateTitle(batch.title, subtitle: percent)
     }
 
     func finish(_ success: Bool) {
         guard !finished else { return }
         finished = true
         if let task {
-            if success { progress(size) }
+            if success { task.progress.completedUnitCount = Int64(batch.total) }
             task.setTaskCompleted(success: success)
             self.task = nil
         } else {

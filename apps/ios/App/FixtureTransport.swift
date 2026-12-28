@@ -9,6 +9,7 @@ actor FixtureTransport: ShellTransport {
     static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
     static let uploadStopped = Mutex(false)
     static let resumeFile = ProcessInfo.processInfo.arguments.contains("-fixture-resume-file")
+    static let away = Mutex(false)
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
@@ -770,7 +771,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 partial.probed = true
                 return partial.bytes
             }
-            guard partial.probed, params["offset"] as? Int == partial.bytes,
+            // The first piece has to arrive while the phone is away. Returning may finish the rest.
+            guard (partial.bytes > 0 || FixtureTransport.away.withLock({ $0 })),
+                  partial.probed, params["offset"] as? Int == partial.bytes,
                   let encoded = resume["chunk"] as? String, let data = Data(base64Encoded: encoded),
                   data.count == min(total - partial.bytes, AttachmentPolicy.pieceBytes) else {
                 throw ShellError.missingFixture

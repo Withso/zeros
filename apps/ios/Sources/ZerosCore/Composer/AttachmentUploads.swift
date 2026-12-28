@@ -28,9 +28,15 @@ public struct AttachmentUpdate: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct AttachmentProgress: Sendable, Equatable {
+    public let title: String
+    public let sent: Int
+    public let total: Int
+}
+
 /// Optional system time for a transfer the person started. Only the workspace can confirm progress.
 @MainActor public protocol AttachmentActivity: Sendable {
-    func progress(_ bytes: Int)
+    func progress(_ batch: AttachmentProgress)
     func finish(_ success: Bool)
 }
 
@@ -48,13 +54,19 @@ public actor AttachmentUploads {
     private let files: AttachmentFiles
     private let request: @Sendable (_ op: String, _ params: [String: CloudJSONValue],
                                  _ timeout: Duration) async throws -> CloudJSONValue
-    private let begin: (@MainActor @Sendable (ComposerItem, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)?
+    private let begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)?
     private let updated: @Sendable (AttachmentUpdate) async -> Void
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
 
     /// In the order they were added.
     private var jobs: [Job] = []
+    private var activityID: UUID?
+    private var activity: (any AttachmentActivity)?
+    private var suspended = false
+    private var sending: Set<String> = []
+    private var covered: Set<String> = []
+    private var lastProgress: AttachmentProgress?
     /// Why nothing goes up now, until the app says it can.
     private var blocked: AttachmentUpdate.Wait?
     /// Counts what the app said, so a try that began before the good news doesn't wait for news that already came.
@@ -77,10 +89,7 @@ public actor AttachmentUploads {
         var updatedAt: ContinuousClock.Instant?
         var digest: String?
         var legacy = false
-        var userInitiated = false
-        var activityID: UUID?
-        var activity: (any AttachmentActivity)?
-        var suspended = false
+        var mayBeSaved = false
         var cancelled = false
         var task: Task<Void, Never>?
 
@@ -100,7 +109,7 @@ public actor AttachmentUploads {
                                      _ timeout: Duration) async throws -> CloudJSONValue,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                begin: (@MainActor @Sendable (ComposerItem, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)? = nil,
+                begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)? = nil,
                 updated: @escaping @Sendable (AttachmentUpdate) async -> Void) {
         self.chat = chat
         self.files = files
@@ -115,7 +124,7 @@ public actor AttachmentUploads {
 
     /// Takes these after the ones already here. `fromDraft`: an earlier launch may have sent them, so the workspace is
     /// asked before anything goes. One that is already here only tells again how it stands.
-    public func add(_ items: [ComposerItem], fromDraft: Bool = false) {
+    public func add(_ items: [ComposerItem], fromDraft: Bool = false) async {
         for item in items {
             if let known = job(item.id) {
                 tell(known)
@@ -128,53 +137,126 @@ public actor AttachmentUploads {
             // One you took away a moment ago may have arrived all the same.
             let known = fromDraft || jobs.contains { $0.item.id == item.id }
             let job = Job(item, places: known ? [0] : [])
-            job.userInitiated = !fromDraft
+            job.mayBeSaved = known
             if item.state == .failed { job.state = .failed }
             if item.size > AttachmentPolicy.maxBytes { job.state = .tooLarge }
             jobs.append(job)
             tell(job)
         }
+        await updateActivity(starting: !fromDraft)
+        start()
+    }
+
+    /// Until a send is accepted, the same task also covers the wait for its receipt.
+    public func sending(_ ids: Set<String>, userInitiated: Bool = false) async {
+        sending = ids
+        await updateActivity(starting: userInitiated)
         start()
     }
 
     /// Try again, for one that failed.
-    public func retry(_ id: String) {
+    public func retry(_ id: String) async {
         guard let job = job(id), job.state == .failed else { return }
         job.tries = 0
-        job.userInitiated = true
+        job.mayBeSaved = true
         job.places.insert(0)
         job.state = .waiting
         tell(job)
+        await updateActivity(starting: true)
         start()
     }
 
     /// Forgets an item, whatever became of it. Nothing more is told about it, but for an update already on its way, and
     /// the workspace drops the part it has; a file that arrived stays there. A piece on its way is answered first,
     /// because the workspace refuses to drop a file while it writes one.
-    public func cancel(_ id: String) {
+    public func cancel(_ id: String) async {
         guard let job = job(id) else { return }
         job.cancelled = true
         outbox.removeAll { $0.id == id }
         job.task?.cancel()
         if job.task == nil, job.places.isEmpty { jobs.removeAll { $0 === job } }
+        let unfinished = if case .uploaded = job.state { false } else { true }
+        await updateActivity(removed: unfinished)
         start()
     }
 
     /// The message was sent, or access to the workspace ended.
-    public func cancelAll() {
-        for job in jobs where !job.cancelled { cancel(job.item.id) }
+    public func cancelAll() async {
+        await finishActivity(false)
+        for job in jobs where !job.cancelled { await cancel(job.item.id) }
     }
 
     /// Only returning to the foreground resumes work that iOS ended.
     public func foreground() {
-        for job in jobs { job.suspended = false }
+        suspended = false
         start()
     }
 
-    private func expire(_ id: UUID) {
-        guard let job = jobs.first(where: { $0.activityID == id }) else { return }
-        job.suspended = true
-        job.task?.cancel()
+    private func expire(_ id: UUID) async {
+        guard activityID == id else { return }
+        suspended = true
+        for job in jobs where !job.cancelled { job.task?.cancel() }
+        await finishActivity(false)
+    }
+
+    private func finishActivity(_ success: Bool) async {
+        let ending = activity
+        activity = nil
+        activityID = nil
+        covered.removeAll()
+        lastProgress = nil
+        await ending?.finish(success)
+    }
+
+    private func updateActivity(starting: Bool = false, removed: Bool = false) async {
+        guard let begin, !suspended, starting || activityID != nil else { return }
+        let pending = jobs.filter { job in
+            guard !job.cancelled else { return false }
+            switch job.state {
+            case .waiting, .uploading: return true
+            default: return false
+            }
+        }
+        if activityID == nil {
+            guard pending.contains(where: { $0.item.size > AttachmentPolicy.pieceBytes }) else { return }
+            let id = UUID()
+            activityID = id
+            let first = progress(of: pending)
+            let granted = await begin(first) { [weak self] in await self?.expire(id) }
+            guard activityID == id else {
+                await granted?.finish(false)
+                return
+            }
+            guard let granted else { return await finishActivity(false) }
+            activity = granted
+            // The main actor may have admitted another file or removed one during registration.
+            return await updateActivity()
+        }
+        guard let activity else { return }
+        covered.formUnion(pending.map { $0.item.id })
+        let batch = jobs.filter { !$0.cancelled && covered.contains($0.item.id) }
+        let waitingForReceipt = batch.contains { job in
+            if case .uploaded = job.state { return sending.contains(job.item.id) }
+            return false
+        }
+        if pending.isEmpty && !waitingForReceipt {
+            let complete = batch.allSatisfy { if case .uploaded = $0.state { true } else { false } }
+            return await finishActivity(complete && !removed)
+        }
+        let current = progress(of: batch)
+        guard current != lastProgress else { return }
+        lastProgress = current
+        await activity.progress(current)
+    }
+
+    private func progress(of batch: [Job]) -> AttachmentProgress {
+        let total = batch.reduce(0) { $0 + $1.item.size }
+        let sent = batch.reduce(0) { bytes, job in
+            if case .uploaded = job.state { return bytes + job.item.size }
+            return bytes + (job.received ?? 0)
+        }
+        return AttachmentProgress(title: batch.count == 1 ? batch[0].item.name : "\(batch.count) files",
+                                  sent: sent, total: total)
     }
 
     /// The live connection is up again.
@@ -195,26 +277,15 @@ public actor AttachmentUploads {
     // MARK: One file
 
     private func start() {
-        guard blocked == nil else { return }
-        for job in jobs where job.task == nil && (job.cancelled || (!job.suspended && job.state == .waiting)) {
+        guard blocked == nil, !suspended, activityID == nil || activity != nil else { return }
+        for job in jobs where job.task == nil && (job.cancelled || job.state == .waiting) {
             let going = jobs.filter { $0.task != nil }
             guard going.count < AttachmentPolicy.uploadsAtOnce else { return }
             // One that was taken away and added again starts once the first has gone.
             guard !going.contains(where: { $0.item.id == job.item.id }) else { continue }
             job.task = Task {
-                if !job.cancelled, job.userInitiated, job.item.size > AttachmentPolicy.pieceBytes, let begin {
-                    job.userInitiated = false
-                    let id = UUID()
-                    job.activityID = id
-                    job.activity = await begin(job.item) { [weak self] in await self?.expire(id) }
-                }
                 await run(job)
-                job.activityID = nil
-                if let activity = job.activity {
-                    let success = if case .uploaded = job.state { true } else { false }
-                    await activity.finish(success)
-                    job.activity = nil
-                }
+                await updateActivity()
                 job.task = nil
                 if job.cancelled { jobs.removeAll { $0 === job } }
                 start()
@@ -227,7 +298,9 @@ public actor AttachmentUploads {
             let heard = news
             do {
                 let place = try await upload(job)
+                if !job.cancelled { try Task.checkCancellation() }
                 job.places = []
+                guard !job.cancelled else { return }
                 job.state = place
                 return tell(job)
             } catch where Task.isCancelled {
@@ -294,8 +367,11 @@ public actor AttachmentUploads {
                 job.legacy = true
             }
         }
+        // A worker can lose its short-lived receipt while the finished file is still there.
+        if job.digest != nil, job.received == 0, job.mayBeSaved,
+           let place = try await find(job, size: file.size) { return place }
         if job.digest == nil {
-            if !job.places.isEmpty, let place = try await find(job) { return place }
+            if !job.places.isEmpty, let place = try await find(job, size: file.size) { return place }
             job.places.remove(file.size)
         }
         while true {
@@ -305,9 +381,9 @@ public actor AttachmentUploads {
     }
 
     /// Nil when the workspace doesn't have it.
-    private func find(_ job: Job) async throws -> ComposerItem.State? {
+    private func find(_ job: Job, size: Int) async throws -> ComposerItem.State? {
         do {
-            return try await ask(job, ["resolve": .bool(true)])
+            return try await ask(job, ["resolve": .bool(true)], expected: size)
         } catch AttachmentRequestError.refused("ATTACHMENT_UNAVAILABLE", _) {
             return nil
         }
@@ -342,10 +418,16 @@ public actor AttachmentUploads {
         let before = job.places
         let end = offset + count
         job.places.insert(end)
+        if end == file.size { job.mayBeSaved = true }
         let place: ComposerItem.State?
         do {
             place = try await ask(job, ["offset": .integer(Int64(offset)), "totalBytes": .integer(Int64(file.size)),
                                         "base64": .string(piece.base64EncodedString())], expected: end)
+        } catch AttachmentRequestError.refused("ATTACHMENT_INVALID", let message)
+            where end == file.size && message == "An attachment already exists at this path. Resolve it before uploading again." {
+            try Task.checkCancellation()
+            guard let saved = try await find(job, size: file.size) else { throw AttachmentRequestError.closed }
+            return saved
         } catch let error as AttachmentRequestError where error.isMisplaced {
             job.places = before.subtracting([offset])
             throw error
@@ -368,7 +450,7 @@ public actor AttachmentUploads {
         if end == total || job.updatedAt.map({ time - $0 >= Self.updateEvery }) ?? true {
             job.updatedAt = time
             tell(job)
-            await job.activity?.progress(end)
+            await updateActivity()
         }
     }
 
@@ -381,7 +463,7 @@ public actor AttachmentUploads {
             "attachmentId": .string(item.id), "uploadId": .string(item.id), "filename": .string(item.name),
             "mimeType": .string(item.mimeType),
         ].merging(more) { $1 }
-        if let digest = job.digest {
+        if let digest = job.digest, more["resolve"] == nil {
             var resume: [String: CloudJSONValue] = ["sha256": .string(digest)]
             resume["probe"] = params.removeValue(forKey: "probe")
             resume["chunk"] = params.removeValue(forKey: "base64")
@@ -392,7 +474,11 @@ public actor AttachmentUploads {
         do {
             // A task of its own: cancelling the item never cuts off a request the workspace is already working on.
             let answer = try await Task { try await request("attachment.write", params, Self.timeout) }.value
+            if !job.cancelled { try Task.checkCancellation() }
             guard case .object(let fields) = answer else { throw AttachmentRequestError.closed }
+            if more["resolve"] != nil, let expected, fields["bytes"] != .integer(Int64(expected)) {
+                throw Final(state: .failed)
+            }
             if job.digest != nil, case .integer(let total) = more["totalBytes"] {
                 guard case .integer(let bytes) = fields["bytes"], (0...total).contains(bytes),
                       (fields["pending"] == .bool(true)) == (bytes < total) else { throw AttachmentRequestError.closed }

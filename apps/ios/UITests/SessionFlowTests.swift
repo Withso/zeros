@@ -172,7 +172,8 @@ final class SessionFlowTests: SessionAsksCase {
         let app = sendWithHeldFile("-fixture-resume-file")
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        // iOS may keep the process running. The fixture accepts the first chunk only in the background.
+        _ = app.wait(for: .runningBackgroundSuspended, timeout: 10)
         app.activate()
         XCTAssertTrue(message(app, "Check this").waitForExistence(timeout: 25))
         goes(app, "queue-card")
