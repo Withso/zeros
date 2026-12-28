@@ -127,6 +127,18 @@ public class PullRequestPage internal constructor(
         mutableState.update { it.copy(mergeFailure = null) }
     }
 
+    /** One look from the chat. Only opening the review starts reading comments, checks and local changes. */
+    public suspend fun refreshMerge() {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            val asked = number ?: return@withContext
+            if (state.value.isViewOnly || state.value.pull?.mergedAt != null) return@withContext
+            val answer = ask { github.pull(asked) }.value ?: return@withContext
+            if (number != asked || !answer.result.isMerged || state.value.isViewOnly) return@withContext
+            accept(answer)
+            publish(failure = null, isMissed = false)
+        }
+    }
+
     /** Reads everything again, from after this call on. */
     public suspend fun refresh() {
         withContext(scope.coroutineContext.minusKey(Job)) {

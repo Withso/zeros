@@ -875,6 +875,49 @@ class PullsAppTest {
     }
 
     @Test
+    fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
+        open()
+        waitFor(BOX)
+        val first = count("gh.prGet")
+        letTimePass(180)
+        assertEquals(first, count("gh.prGet"))
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        pull.merge()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-foreground")
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheChatReturns() {
+        open()
+        waitFor(BOX)
+        compose.pressBack()
+        waitForHome()
+        pull.merge()
+        tap(running.name)
+        waitForSession()
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-chat")
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheStreamReturns() {
+        open()
+        waitFor(BOX)
+        app.cloud.isOnline = false
+        letTimePass()
+        pull.merge()
+        app.cloud.isOnline = true
+        letTimePass()
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-reconnect")
+    }
+
+    @Test
     fun aMergeOnTheMacAppearsInTheOpenChat() {
         open()
         waitFor(BOX)

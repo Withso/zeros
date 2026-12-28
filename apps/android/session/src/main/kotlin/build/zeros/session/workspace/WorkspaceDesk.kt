@@ -63,6 +63,7 @@ import build.zeros.core.turns.Merge
 import build.zeros.session.WhileStarted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
@@ -268,16 +269,11 @@ public class WorkspaceDesk internal constructor(
         val place = workspace?.pullRequestPlace() ?: return emptyList()
         val page = opened.pullRequest.collectAsState().value
         val records by opened.merges.collectAsState()
-        WhileStarted(opened, place.repository, place.known?.number, place.known?.state) {
-            opened.refreshMerges(place.repository)
-        }
-        // Wherever it was merged, the workspace knows that it was, but not when.
-        if (page != null && place.known?.state == "merged") {
-            WhileStarted(page) {
-                if (page.state.value.pull
-                        ?.mergedAt == null
-                ) {
-                    page.refresh()
+        WhileStarted(opened, page, sessions.current?.id, place.repository, place.known?.number, place.known?.state) {
+            launch { opened.refreshMerges(place.repository) }
+            if (page != null && place.known?.number != null) {
+                home.isLive.collectLatest { connected ->
+                    if (connected) page.refreshMerge()
                 }
             }
         }
