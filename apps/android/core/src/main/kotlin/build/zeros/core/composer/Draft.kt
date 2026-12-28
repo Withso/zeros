@@ -153,8 +153,20 @@ public sealed interface TileContent {
         val path: String?,
         val line: Int?,
         val url: String?,
+        val source: CommentSource? = null,
     ) : TileContent
 }
+
+/** The draft keeps the attachment as it was picked, even if the review changes before Send. */
+@Serializable
+public data class CommentSource(
+    val repository: String,
+    val number: Int,
+    val document: String,
+    /** Boundaries in the original document, since a comment can itself contain Markdown that looks like a reply. */
+    val replyStarts: List<Int> = emptyList(),
+    val bodyStart: Int? = null,
+)
 
 /** How far a tile is. Only files and pasted text travel; everything else is ready at once. */
 @Serializable

@@ -31,6 +31,7 @@ import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
+import build.zeros.core.composer.TileContent
 import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -121,6 +122,16 @@ public class Composers(
             val waiting = waiting() ?: return@launch
             intake.forgetAllBut((drafts.all.value.values + waiting).ids)
         }
+    }
+
+    /** Like a share, this goes to the named draft even if another field is now on screen. */
+    public fun attach(
+        chat: ChatAddress,
+        comment: TileContent.Comment,
+    ): Boolean {
+        val address = chat.lowercase()
+        val field = shown.lastOrNull { it.chat == address && it.draft.changing.value == null }
+        return field?.attach(comment, focus = false) ?: attaching(OpenDraft(address, drafts)).attach(comment)
     }
 
     /**

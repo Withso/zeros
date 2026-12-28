@@ -6,11 +6,16 @@ import org.commonmark.ext.gfm.tables.TableBlock
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.AbstractVisitor
 import org.commonmark.node.BlockQuote
+import org.commonmark.node.Code
 import org.commonmark.node.FencedCodeBlock
 import org.commonmark.node.Heading
 import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
+import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Link
 import org.commonmark.node.ListBlock
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -31,7 +36,10 @@ private const val MOST_CELLS = 100_000
 /** The parser looks at every open bracket again for every link. */
 private const val MOST_LOOKS_AT_BRACKETS = 10_000_000L
 
-private val parser =
+private val parser = markdownParser(IncludeSourceSpans.BLOCKS)
+private val withCodeLocations = markdownParser(IncludeSourceSpans.BLOCKS_AND_INLINES)
+
+private fun markdownParser(spans: IncludeSourceSpans) =
     Parser
         .builder()
         .extensions(
@@ -41,7 +49,7 @@ private val parser =
                 TaskListItemsExtension.create(),
                 AutolinkExtension.create(),
             ),
-        ).includeSourceSpans(IncludeSourceSpans.BLOCKS)
+        ).includeSourceSpans(spans)
         .maxOpenBlockParsers(DEEPEST)
         .build()
 
@@ -52,11 +60,93 @@ private val parser =
 public fun blocksOf(
     text: String,
     isBeingWritten: Boolean = false,
+): List<Block> = readBlocks(text, isBeingWritten, null)
+
+/** Leave the original Markdown intact outside hidden comments, including in code examples. */
+internal fun visibleReview(text: String): String {
+    if ("<!--" !in text) return text
+    val code = BooleanArray(text.length)
+    if (cellsIn(text) <= MOST_CELLS && looksAtBrackets(text) <= MOST_LOOKS_AT_BRACKETS) {
+        withCodeLocations.parse(text).accept(
+            object : AbstractVisitor() {
+                private fun keep(node: Node) {
+                    for (span in node.sourceSpans) {
+                        code.fill(true, span.inputIndex, span.inputIndex + span.length)
+                    }
+                }
+
+                override fun visit(node: Code) = keep(node)
+
+                override fun visit(node: FencedCodeBlock) = keep(node)
+
+                override fun visit(node: IndentedCodeBlock) = keep(node)
+            },
+        )
+    }
+    return buildString {
+        var start = 0
+        while (start < text.length) {
+            val at = text.indexOf("<!--", start)
+            if (at < 0) {
+                append(text, start, text.length)
+                break
+            }
+            append(text, start, at)
+            if (code[at]) {
+                append("<!--")
+                start = at + 4
+            } else {
+                val end = text.indexOf("-->", at + 4)
+                if (end < 0) break
+                start = end + 3
+            }
+        }
+    }
+}
+
+// Reusing a single long link hundreds of times must not create megabytes of clickable spans.
+private const val MOST_REVIEW_DESTINATIONS = 128 * 1024
+
+/** GitHub images are descriptions. Only the Markdown parser can tell HTML from literal example code. */
+internal fun reviewBlocks(
+    text: String,
+    describe: (String) -> String,
+): List<Block> = readBlocks(text, false, describe)
+
+private fun readBlocks(
+    text: String,
+    isBeingWritten: Boolean,
+    describe: ((String) -> String)?,
 ): List<Block> {
     val whole = text.replace("\r\n", "\n").replace('\r', '\n')
     val markdown = whole.substring(0, endOfMarkdown(whole))
     if (cellsIn(markdown) > MOST_CELLS || looksAtBrackets(markdown) > MOST_LOOKS_AT_BRACKETS) return plain(whole)
     val document = parser.parse(markdown)
+    if (describe != null) {
+        var destinationLength = 0L
+        document.accept(
+            object : AbstractVisitor() {
+                override fun visit(link: Link) {
+                    destinationLength += link.destination.length
+                    visitChildren(link)
+                }
+
+                override fun visit(image: Image) {
+                    destinationLength += image.destination.length
+                    visitChildren(image)
+                }
+
+                override fun visit(htmlBlock: HtmlBlock) {
+                    htmlBlock.literal = describe(htmlBlock.literal)
+                }
+
+                override fun visit(htmlInline: HtmlInline) {
+                    htmlInline.literal = describe(htmlInline.literal)
+                }
+            },
+        )
+        if (destinationLength > MOST_REVIEW_DESTINATIONS) return plain(whole)
+    }
     if (markdown.length < whole.length) return blocksIn(document) + plain(whole.substring(markdown.length))
     val ready = if (isBeingWritten) readyPart(markdown, document) else markdown
     return blocksIn(if (ready == markdown) document else parser.parse(ready))

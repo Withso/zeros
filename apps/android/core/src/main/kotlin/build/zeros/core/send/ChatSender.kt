@@ -2,7 +2,6 @@ package build.zeros.core.send
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
-import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
@@ -782,7 +781,7 @@ public class ChatSender internal constructor(
     private suspend fun QueuedMessage.encoded(): EncodedPrompt {
         body?.let { return EncodedPrompt(it) }
         val selected = content.copy(handoff = content.handoff ?: queue.handoff)
-        if (selected.handoff == null) return EncodedPrompt(WireJson.encodeToString(request()))
+        if (selected.handoff == null) return EncodedPrompt(request().encodedWithComments(selected, MOST_BYTES))
         return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
     }
 
@@ -1360,7 +1359,7 @@ public class ChatSender internal constructor(
                 } else {
                     request.copy(bubble = request.bubble?.copy(retryText = null))
                 }
-            return WireJson.encodeToString(required).encodeToByteArray().size > MOST_BYTES
+            return required.encodedWithComments(content, MOST_BYTES).encodeToByteArray().size > MOST_BYTES
         }
 
     private fun QueuedMessage.request(): PromptBody {

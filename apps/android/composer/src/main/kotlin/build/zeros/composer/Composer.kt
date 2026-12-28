@@ -183,8 +183,17 @@ public class Composer internal constructor(
 
     /** A quote, a comment or a chat, with the cursor behind it. */
     public fun attach(content: TileContent) {
-        attaching.attach(listOf(content))
-        state.write()
+        attach(content, focus = true)
+    }
+
+    /** The pull request stays in front, so the keyboard waits. */
+    internal fun attach(
+        content: TileContent,
+        focus: Boolean,
+    ): Boolean {
+        val added = if (content is TileContent.Comment) attaching.attach(content) else attaching.attach(listOf(content))
+        if (focus) state.write()
+        return added
     }
 
     /** What another app shared. Its words go behind the ones that are there, wherever the cursor was. */
@@ -298,11 +307,10 @@ public class Composer internal constructor(
         if (draft.moving.value != null || ready.sendState != SendState.Ready) return
         val current = draft.of(changed) ?: return
         val sent = ready.copy(revision = null).send()
-        val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
         val rest =
             current.copy(
                 words = left,
-                tiles = current.tiles.filterNot { it.id in ids },
+                tiles = current.tiles - sent.message.tiles.toSet(),
                 handoff = null,
             )
         draft.submit(rest, changed) { remaining -> deliver(sent.message, remaining) }

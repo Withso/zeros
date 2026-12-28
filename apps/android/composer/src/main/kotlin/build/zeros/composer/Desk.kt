@@ -14,6 +14,7 @@ import build.zeros.core.composer.OfferedAgents
 import build.zeros.core.composer.SendState
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.Suggestions
+import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Uploads
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.sendState
@@ -111,7 +112,13 @@ internal class Desk(
                             val tiles = current?.tiles?.associateBy { it.id } ?: return@snapshot null
                             // Once replaced, even an identical start belongs to the new sentence.
                             if (!current.words.startsWith(tapped.words)) keptStart = false
-                            tapped.copy(tiles = tapped.tiles.map { tiles[it.id] ?: return@snapshot null })
+                            val completed =
+                                tapped.tiles.map {
+                                    val latest = tiles[it.id] ?: return@snapshot null
+                                    // A comment can be updated in place while a file travels.
+                                    if (it.state is TileState.Ready) it else latest
+                                }
+                            tapped.copy(tiles = completed)
                         }.first { it?.sendState != SendState.Waiting }
                 stopWaiting(message)
                 val now = draft.of(message.changed)?.words ?: return@launch

@@ -132,8 +132,13 @@ private fun WorkspaceDesk.FollowChanges(
 
 @Composable
 private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
-    val current by around.pullRequest.collectAsState()
-    val page = current ?: return
+    val pages by around.pullRequests.collectAsState()
+    val repository = visit.repository
+    val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
+    if (page == null) {
+        LaunchedEffect(Unit) { closePage() }
+        return
+    }
     val state by page.state.collectAsState()
     val changes by around.changes.state.collectAsState()
     val conflicts =
@@ -144,7 +149,8 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.map { it.path }
                 ?.ifEmpty { null }
         }
-    WhileStarted(page) { page.stayCurrent() }
+    val comments = remember(page, this) { PullCommentActions(this) }
+    WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
         onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
@@ -155,12 +161,14 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     }
     PullRequestPage(
         state = state,
+        comments = comments,
         actions = remember(this, page) { PageActions(this, page) },
         conflictingFiles = conflicts,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
     )
+    comments.Over(state)
 }
 
 private class PageActions(
@@ -350,11 +358,8 @@ private fun WorkspaceDesk.Messages(
     )
 }
 
-/** The page here is only about the main repository. The others open on GitHub. */
 private fun WorkspaceDesk.openPullRequest(repository: DetailsRepository) {
-    val url = repository.pullRequest?.url
-    val isMain = repository.repository.equals(workspace?.repository, ignoreCase = true)
-    if (isMain || url == null) openPullRequest() else browse(url)
+    openPullRequestFor(repository.repository)
 }
 
 @Composable

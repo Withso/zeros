@@ -45,19 +45,22 @@ internal fun PromptBody.encodedWithHandoff(
     val preamble = if (content.isContinuation) TurnRecord.CONTINUATION else ""
     val rest = prompt.withoutWords(words)
 
+    fun request(
+        prefix: String,
+        retry: Boolean = true,
+    ) = copy(
+        prompt = listOf(PromptPart.Text(preamble + prefix + words)) + rest,
+        bubble =
+            visible.copy(
+                retryText = if (retry) preamble + prefix + words else null,
+                displayText = visible.displayText ?: content.text,
+            ),
+    )
+
     fun body(
         prefix: String,
         retry: Boolean = true,
-    ) = WireJson.encodeToString(
-        copy(
-            prompt = listOf(PromptPart.Text(preamble + prefix + words)) + rest,
-            bubble =
-                visible.copy(
-                    retryText = if (retry) preamble + prefix + words else null,
-                    displayText = visible.displayText ?: content.text,
-                ),
-        ),
-    )
+    ) = WireJson.encodeToString(request(prefix, retry))
 
     // Both copies are JSON strings. Measure after mentions, file references and inline resources are final.
     val room = limit - body("").encodeToByteArray().size
@@ -77,8 +80,16 @@ internal fun PromptBody.encodedWithHandoff(
 
     // A long question may fit twice (prompt and display), but not a third time in the optional retry field.
     val once = limit - body("", retry = false).encodeToByteArray().size
-    val prefix = handoff.fitting(once) ?: return EncodedPrompt(WireJson.encodeToString(this), missing = true)
-    return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
+    val prefix = handoff.fitting(once)
+    if (prefix != null) return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
+
+    // Even the shortest history needs room, so fit review replies against the complete request.
+    val shortest = handoff.prefix.substringBefore('\n') + Handoff.OMITTED + "\n" + Handoff.END
+    for (history in listOf(handoff.prefix, shortest)) {
+        val fitted = request(history, retry = false).encodedWithComments(content, limit)
+        if (fitted.encodeToByteArray().size <= limit) return EncodedPrompt(fitted, handoff.copy(prefix = history))
+    }
+    return EncodedPrompt(WireJson.encodeToString(this), missing = true)
 }
 
 private fun List<PromptPart>.withoutWords(words: String): List<PromptPart> =

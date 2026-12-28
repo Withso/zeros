@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.WireJson
 import build.zeros.core.chat.FakeHistory
+import build.zeros.core.composer.CommentSource
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.Tile
@@ -35,6 +36,30 @@ class SideChatPromptTest {
 
     private fun MessageContent.body(agent: AgentId = AgentId.Claude) =
         PromptBody("chat", "message", agent, "model", null, null, null, null, parts, 12, bubble)
+
+    @Test
+    fun `a side chat and a long review share the final request budget`() =
+        runTest {
+            val document = "Root" + "earlier ".repeat(500) + "Newest"
+            val source = CommentSource("repo", 1, document, listOf(4, document.length - 6), bodyStart = 0)
+            val comment = TileContent.Comment("id", "Writer", "Root", null, null, null, source)
+            val tile = Tile("review", comment, TileState.Ready())
+            val content = Draft(Words("Fix"), listOf(tile), handoff = handoff).message(null)
+            val result = content.body().encodedWithHandoff(content, 4096)
+            assertFalse(result.missing)
+            assertTrue(result.body.encodeToByteArray().size <= 4096)
+            val request = WireJson.decodeFromString<PromptBody>(result.body)
+            assertEquals(PromptPart.Text(handoff.prefix + "Fix"), request.prompt.first())
+            assertEquals(2, request.prompt.size)
+            assertEquals(
+                document,
+                (
+                    content.asDraft.tiles
+                        .single()
+                        .content as TileContent.Comment
+                ).source?.document,
+            )
+        }
 
     @Test
     fun `the queue keeps one private copy across an edit and a restart`() =
