@@ -60,7 +60,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { isRemoteChatRow } from "../../state/remote-destination";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
-import { dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
+import { dbDeleteChat, dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { columnChatFor, columnChatIdForSideChat, isSideChat, rememberColumnChat } from "../../features/agent/side-chat";
 import {
@@ -543,9 +543,10 @@ export function ConversationPaneLayout({
           const drafts = useWorkspaceStore.getState().chatComposerDrafts;
           const draft = draftHasContent(getLiveChatDraft(chat.id)) || draftHasContent(drafts[chat.id]);
           dispatch({ type: "DELETE_CHAT", id: chat.id });
-          if (!isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat)) void dbDeleteUnusedChat(chat.id, draft).catch(() => {});
-        }
-        else editChat(dispatch, chat.id, { archived: true }, { busy });
+          // Leaving the list deletes nothing, so the tab asks for it.
+          if (isCloudWorkspace(chat.folder)) void dbDeleteChat(chat.id).catch(() => {});
+          else if (!isRemoteChatRow(chat)) void dbDeleteUnusedChat(chat.id, draft).catch(() => {});
+        } else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {
           if (next) {
