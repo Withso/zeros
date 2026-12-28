@@ -1260,10 +1260,14 @@ class DetailsAppTest {
     @Test
     fun onlyOneNoticeStandsBelowTheTitle() {
         makeLong()
-        app.cloud.status(chat, LiveState.Working)
         open()
         waitFor("Question $TURNS")
-        app.waitUntil { app.cloud.isConnected(running) }
+        // The status read before Stop must find the same running turn as the chat.
+        compose.onNode(hasSetTextAction()).performTextInput("Check this answer")
+        waitForButton("Send")
+        button("Send").performClick()
+        app.closeKeyboard()
+        app.waitUntil { chat.state == LiveState.Working && app.cloud.isConnected(running) }
         app.cloud.routes[STOP] = { throw SampleRefusal(500, "internal") }
         button("Stop the agent").performClick()
         waitFor(NOT_STOPPED)
