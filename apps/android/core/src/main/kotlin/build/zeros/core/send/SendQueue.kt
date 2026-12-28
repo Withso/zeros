@@ -16,7 +16,7 @@ internal data class PendingStop(
 @Serializable
 internal data class LocalRetry(
     val id: String,
-    val handoff: Handoff,
+    val handoff: Handoff?,
     val words: String? = null,
     val isContinuation: Boolean = false,
 ) {
@@ -96,17 +96,16 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
-        isRetry: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
         // A retry belongs to its own turn, even when another message goes first.
-        val pending = message.content.handoff?.takeUnless { isRetry }
+        val pending = message.content.handoff?.takeUnless { message.isRetry }
         val placed =
             message.copy(
                 isFirst = place == SendPlace.First,
                 joinsTurn = place == SendPlace.ThisTurn,
-                content = if (isRetry) message.content else message.content.copy(handoff = null),
+                content = if (message.isRetry) message.content else message.content.copy(handoff = null),
             )
         val queue =
             copy(

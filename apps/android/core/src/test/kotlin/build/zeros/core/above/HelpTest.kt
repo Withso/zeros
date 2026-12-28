@@ -17,6 +17,7 @@ import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.trouble.TroubledChat
 import build.zeros.core.trouble.TroubledChat.Companion.provider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.JsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -35,6 +36,52 @@ private val TOO_LONG: TroubledChat.() -> Unit = { prompt("u1", stopReason = "pro
 
 /** What a tap on the card does. */
 class HelpTest {
+    @Test
+    fun theSecondModelGetsTheLongRequestAfterRestart() =
+        desk { phone ->
+            val words = "x".repeat(140_000) + "Review both"
+            val screen =
+                phone.shown {
+                    row(
+                        "u1",
+                        "text",
+                        """{"role":"user","text":"Review both","retryText":"$words",
+                            "turnSummary":{"status":"failed","agentId":"claude"}}""",
+                    )
+                    failure("u1", provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.TryAgain)
+            val first =
+                phone.chat.prompts.items
+                    .single()
+            assertEquals(words.length, first.text.length)
+            val bubble = first.request.getValue("bubble") as JsonObject
+            assertEquals("Continue", bubble.text("displayText"))
+            first.state = PromptState.Failed
+            first.begun = true
+            phone.shows {
+                row(
+                    first.id,
+                    "text",
+                    """{"role":"user","text":"Continue","turnSummary":{"status":"failed","agentId":"claude"}}""",
+                )
+                failure(first.id, provider("model-unavailable"))
+            }
+            phone.pass(1.minutes)
+            screen.leaves()
+            phone.start()
+            phone.live(LiveState.Idle)
+            val again = phone.opens()
+            phone.pass(1.minutes)
+            phone.taps(again, Action.TryAgain)
+            assertEquals(2, phone.chat.prompts.items.size)
+            val second =
+                phone.chat.prompts.items
+                    .last()
+            assertEquals(words.length, second.text.length)
+            assertEquals(true, second.text == words)
+        }
+
     @Test
     fun aFailedManualCompactionSupersedesTheProviderFailure() =
         desk { phone ->

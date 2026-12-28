@@ -107,7 +107,7 @@ class SideChatPromptTest {
         val other = QueuedMessage("other", MessageContent("Next"), OPTIONS, 13)
         val queue =
             SendQueue()
-                .with(again, SendPlace.Last, isRetry = true)
+                .with(again.copy(isRetry = true), SendPlace.Last)
                 .with(other, SendPlace.Last)
                 .moved(other.id, again.id)
         assertEquals(other, queue.next(isBusy = false))
@@ -157,14 +157,21 @@ class SideChatPromptTest {
                     .message.content
             val request = queued.body().encodedWithHandoff(queued, limit)
             assertTrue(request.body.encodeToByteArray().size <= limit)
-            assertNotNull(request.localRetry)
+            assertNotNull(request.localRetry?.handoff)
         }
 
     @Test
     fun `a second cut preserves the end of an already shortened answer and counts the continuation`() {
         val answer = "💡".repeat(74_000) + "Conclusion"
         val first = MessageContent("Again", handoff = Handoff(start + "## Assistant\n\n" + answer + end))
-        val shortened = assertNotNull(first.body().encodedWithHandoff(first, limit).localRetry)
+        val shortened =
+            assertNotNull(
+                first
+                    .body()
+                    .encodedWithHandoff(first, limit)
+                    .localRetry
+                    ?.handoff,
+            )
         val next =
             first.copy(
                 text = "Continue",
@@ -192,8 +199,10 @@ class SideChatPromptTest {
         assertEquals(handoff.prefix + words, (prompt.prompt.first() as PromptPart.Text).text)
         assertEquals(words, prompt.bubble?.displayText)
         assertNull(prompt.bubble?.retryText)
-        val retry = LocalRetry("first", assertNotNull(encoded.localRetry))
-        val queue = SendQueue(localRetry = retry).finished("first")
+        val retry = assertNotNull(encoded.localRetry)
+        assertEquals(handoff, retry.handoff)
+        assertEquals("message", retry.id)
+        val queue = SendQueue(localRetry = retry).finished(retry.id)
         val saved = queue.changeFrom(SendQueue())
         val restored = SavedSendQueue(assertNotNull(saved.head), saved.messages).queue()
         assertEquals(queue, restored)

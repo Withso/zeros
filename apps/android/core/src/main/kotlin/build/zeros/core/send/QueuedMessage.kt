@@ -111,6 +111,7 @@ public data class QueuedMessage(
     internal val earlierIds: List<String> = emptyList(),
     /** Only read from queues saved by the build that scheduled retries. */
     internal val notBefore: Long? = null,
+    internal val isRetry: Boolean = false,
 ) {
     @Serializable
     public enum class State {

@@ -27,6 +27,81 @@ class RecoveryFlowTest : AboveFlow() {
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
 
     @Test
+    fun aLongSideChatSurvivesTwoModelChangesAndARestart() = retrySideChat(140_000)
+
+    @Test
+    fun anOversizeSideChatKeepsTheEndAndBothFilesOnBothAttempts() = retrySideChat(270_000)
+
+    private fun retrySideChat(size: Int) {
+        val prefix = "<context_handoff from=\"Work\" kind=\"side_chat\">\n"
+        val end = "Conclusion\n</context_handoff>\n\nUser message:\nReview both"
+        val words = prefix + "## Assistant\n\n" + "x".repeat(size) + end
+        val files =
+            WireJson.parseToJsonElement(
+                """[{"name":"a.png","kind":"image","mimeType":"image/png","diskPath":".context/a.png"},
+                {"name":"b.txt","kind":"file","mimeType":"text/plain","diskPath":".context/b.txt"}]""",
+            )
+        app.cloud.say(
+            chat,
+            SampleMessages.person("Review both", "start", "failed", attachments = files, retryText = words),
+            SampleMessages.failure("start", "model-unavailable"),
+        )
+        open()
+        press("Choose a model")
+        press("Sonnet 5.6")
+        app.waitUntil { prompts.isNotEmpty() && chat.state == LiveState.Working }
+        val first = prompts.single()
+        assertEquals(JsonPrimitive("claude-sonnet-5-6"), first.body["model"])
+        assertEquals("Continue", first.shown)
+        if (size < 256 * 1024) {
+            assertEquals(true, first.text == words)
+        } else {
+            assertEquals(true, first.text.startsWith(prefix))
+            assertEquals(true, "Earlier messages were omitted" in first.text)
+            assertEquals(true, "Conclusion" in first.text)
+            assertEquals(true, first.text.endsWith(end.substringAfter("Conclusion")))
+        }
+        compose.runOnIdle {
+            first.state = "failed"
+            val bubble = first.body.getValue("bubble") as JsonObject
+            app.cloud.say(
+                chat,
+                SampleMessages.person(
+                    first.shown,
+                    first.id,
+                    "failed",
+                    attachments = first.attachments,
+                    retryText = (bubble["retryText"] as? JsonPrimitive)?.content,
+                ),
+                SampleMessages.failure(first.id, "model-unavailable"),
+            )
+            app.cloud.status(chat, LiveState.Idle)
+        }
+        waitFor(hasText("Choose a model"))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        press("Choose a model")
+        press("Haiku 5.5")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(JsonPrimitive("claude-haiku-5-5"), prompts.last().body["model"])
+        assertEquals(first.text.length, prompts.last().text.length)
+        assertEquals(true, first.text == prompts.last().text)
+        for (attempt in prompts) {
+            assertEquals("Continue", attempt.shown)
+            assertEquals(
+                true,
+                attempt.body
+                    .toString()
+                    .encodeToByteArray()
+                    .size <= 256 * 1024,
+            )
+            val prompt = attempt.body.getValue("prompt").toString()
+            assertEquals(true, ".context/a.png" in prompt && ".context/b.txt" in prompt)
+        }
+    }
+
+    @Test
     fun aPhotoThatOnlyHistoryNamesNeedsToBeAttachedAgain() {
         val files = WireJson.parseToJsonElement("""[{"name":"a.png","mimeType":"image/png","kind":"image"}]""")
         val photo = SampleMessages.person("Look here", "photo", "failed", attachments = files)

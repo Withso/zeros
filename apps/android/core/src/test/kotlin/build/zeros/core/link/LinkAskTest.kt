@@ -37,7 +37,10 @@ class LinkAskTest {
         phone { phone ->
             phone.open()
             val request = phone.machine.socket.request
-            assertEquals("merge-preview-v1", request.headers["X-Zeros-Client-Features"])
+            assertEquals(
+                "interaction-result-v1, context-compact-v1, merge-preview-v1",
+                request.headers["X-Zeros-Client-Features"],
+            )
             request.onProtocol?.invoke("zeros.cloud.v2")
             assertFailsWith<CloudFailure> { phone.link.request("git.mergePreview", json("{}")) }
             assertTrue(phone.received().isEmpty())

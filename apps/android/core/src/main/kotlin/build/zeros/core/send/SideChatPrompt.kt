@@ -6,30 +6,31 @@ import build.zeros.core.trouble.TurnRecord
 
 internal class EncodedPrompt(
     val body: String,
-    val localRetry: Handoff? = null,
+    val localRetry: LocalRetry? = null,
     val missing: Boolean = false,
 )
 
 /** The transcript supplies the private prefix even when the cached message only has the words and files. */
 internal fun MessageContent.sideChatRetry(
-    history: Handoff,
+    history: Handoff?,
     localWords: String?,
-    continuation: String?,
+    label: String?,
+    continuing: Boolean,
 ): MessageContent {
     val original = bubble?.retryText ?: text
     val request = localWords ?: original
-    val shown = continuation ?: text
+    val shown = label ?: text
     return copy(
         text = shown,
         handoff = history,
-        isContinuation = continuation != null,
+        isContinuation = continuing,
         parts = if (request == original) parts else listOf(PromptPart.Text(request)) + parts.withoutWords(original),
-        draft = draft.takeIf { continuation == null },
+        draft = draft.takeIf { label == null },
         bubble =
             (bubble ?: PromptBubble()).copy(
                 retryText = request,
                 displayText = shown,
-                segments = bubble?.segments?.takeIf { continuation == null },
+                segments = bubble?.segments?.takeIf { label == null },
             ),
     )
 }
@@ -39,8 +40,16 @@ internal fun PromptBody.encodedWithHandoff(
     content: MessageContent,
     limit: Int,
 ): EncodedPrompt {
-    val handoff = content.handoff ?: return EncodedPrompt(WireJson.encodeToString(this))
+    val handoff = content.handoff
     val words = bubble?.retryText ?: content.text
+    if (handoff == null) {
+        val body = WireJson.encodeToString(this)
+        if (bubble?.retryText == null || body.encodeToByteArray().size <= limit) return EncodedPrompt(body)
+        return EncodedPrompt(
+            WireJson.encodeToString(copy(bubble = bubble.copy(retryText = null))),
+            LocalRetry(userMessageId, null, words),
+        )
+    }
     val visible = bubble ?: PromptBubble()
     val preamble = if (content.isContinuation) TurnRecord.CONTINUATION else ""
     val rest = prompt.withoutWords(words)
@@ -78,7 +87,17 @@ internal fun PromptBody.encodedWithHandoff(
     // A long question may fit twice (prompt and display), but not a third time in the optional retry field.
     val once = limit - body("", retry = false).encodeToByteArray().size
     val prefix = handoff.fitting(once) ?: return EncodedPrompt(WireJson.encodeToString(this), missing = true)
-    return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
+    return EncodedPrompt(
+        body(prefix, retry = false),
+        LocalRetry(
+            userMessageId,
+            handoff.copy(prefix = prefix),
+            words.takeUnless {
+                it == content.text
+            },
+            content.isContinuation,
+        ),
+    )
 }
 
 private fun List<PromptPart>.withoutWords(words: String): List<PromptPart> =

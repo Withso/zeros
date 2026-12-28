@@ -197,7 +197,17 @@ private const val OPENING = -1
 
 private val Transcript.all: List<Message>
     get() {
-        val first = opening?.let { Message(OPENING, it.id, it.kind, it.payload, it.createdAt, contextFull = it.contextFull) }
+        val first =
+            opening?.let {
+                Message(
+                    OPENING,
+                    it.id,
+                    it.kind,
+                    it.payload,
+                    it.createdAt,
+                    contextFull = it.contextFull,
+                )
+            }
         return listOfNotNull(first) + messages
     }
 

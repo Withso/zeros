@@ -470,7 +470,11 @@ public class ChatDesk internal constructor(
         val turn = visit?.turn?.takeIf { it.id == messageId }
         val local = sender.localRetry(messageId)
         val history = message?.handoff ?: local?.handoff ?: content?.handoff
-        if (continuing && (history == null || turn?.isFromOtherChat == true)) return send(MessageContent(CONTINUE))
+        if (continuing &&
+            (history == null || turn?.isFromOtherChat == true)
+        ) {
+            return send(MessageContent(CONTINUE), selected)
+        }
         return when {
             // Another model or more room is all that helps there.
             turn?.isFromOtherChat == true -> {
@@ -478,26 +482,21 @@ public class ChatDesk internal constructor(
             }
 
             content != null && history != null -> {
-                val goOn = continuing || content.isContinuation || local?.isContinuation == true
-                send(content.sideChatRetry(history, local?.words, CONTINUE.takeIf { goOn }))
+                val goOn =
+                    continuing || content.isContinuation || local?.isContinuation == true ||
+                        (retry && turn?.worked != false)
+                val label = CONTINUE.takeIf { retry || goOn }
+                send(content.sideChatRetry(history, local?.words, label, goOn), selected)
             }
 
             content != null -> {
-                val request = content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
-                val next = if (retry) request.continued(turn?.worked != false, CONTINUE) else request
-                val options = selected ?: return false
-                val place = if (retry && sender.state.value.isPaused) SendPlace.First else SendPlace.Last
-                val result = sender.send(next, options, place)
-                if (retry && result == SendResult.TooLarge) {
-                    // Rejected before enqueue. Keep the full prompt and omit only its duplicate in the bubble.
-                    sender.send(
-                        next.copy(bubble = next.bubble?.copy(retryText = null)),
-                        options,
-                        place,
-                    ) is SendResult.Saved
-                } else {
-                    result is SendResult.Saved
-                }
+                val request =
+                    if (local?.words != null) {
+                        content.sideChatRetry(null, local.words, label = null, continuing = false)
+                    } else {
+                        content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
+                    }
+                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, selected)
             }
 
             text != null -> {

@@ -28,7 +28,12 @@ internal class LinkTicket(
         if (!isSafe || LinkProtocol.NAME !in protocols || !protocols.all(TOKEN::matches)) {
             throw CloudFailure(CloudFailure.Reason.Refused, code = "invalid_ticket")
         }
-        return HttpRequest("GET", url, mapOf("X-Zeros-Client-Features" to "interaction-result-v1, context-compact-v1, merge-preview-v1"), onProtocol = onProtocol)
+        return HttpRequest(
+            "GET",
+            url,
+            mapOf("X-Zeros-Client-Features" to "interaction-result-v1, context-compact-v1, merge-preview-v1"),
+            onProtocol = onProtocol,
+        )
     }
 
     override fun toString(): String = "ticket"
