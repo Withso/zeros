@@ -28,6 +28,18 @@ describe("Boat API boundary", () => {
     expect(headers.get("x-zeros-preview-id")).toBe(preview.id);
     expect(headers.has("x-boat-org")).toBe(false);
   });
+  it.each(["/saved-snapshots", "/saved-snapshots/sample", "/saved-snapshots?limit=10", "/saved-snapshots-other"])(
+    "translates only saved snapshot routes on the preview gateway (%s)", async path => {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true }));
+      const preview = { id: "abcd1234", proof: "a".repeat(64) };
+      await new BoatApiClient({ preview, fetch: fetcher, timeoutMs: 1000 }).request(path);
+      await new BoatApiClient({ apiKey: "synthetic-unused-key", fetch: fetcher, timeoutMs: 1000 }).request(path);
+      const gatewayPath = path.endsWith("-other") ? path : path.replace("saved-snapshots", "named-snapshots");
+      expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+        `https://internal.zeros.build/dev-boat/v1${gatewayPath}`, `https://boat.dev/api/v1${path}`,
+      ]);
+    },
+  );
   it("permits a bounded saved-tree response above the ordinary API limit", async () => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json({ ok: true, type: "snapshot.tree", padding: "x".repeat(1_100_000) }));
@@ -47,6 +59,21 @@ describe("Boat API boundary", () => {
     expect(error).toBeInstanceOf(BoatBootPendingError);
     expect(error).toMatchObject({ code: "provider_request_failed", retryable: true, httpStatus: 409 });
     expect(JSON.stringify(error)).not.toContain("private-canary");
+  });
+  it.each([
+    [402, "credit_required", "computer_snapshot_credit_required", "provider_budget_exhausted"],
+    [403, "plan_required", "computer_snapshot_plan_required", "provider_credential_rejected"],
+    [409, "save_in_progress", "computer_snapshot_save_in_progress", "provider_request_failed"],
+    [409, "snapshot_name_exists", "provider_request_failed", "provider_request_failed"],
+  ] as const)("limits %i %s classification to saving a snapshot", async (status, code, saveCode, otherCode) => {
+    const f = fixture();
+    f.fetcher.mockImplementation(async () => Response.json({ ok: false, type: "sandbox.error", status, code,
+      message: "private-canary", error: { code, status } }, { status }));
+    const error = await f.client.request("/saved-snapshots", { method: "POST" }).catch(error => error);
+    expect(error).toMatchObject({ code: saveCode, retryable: false, httpStatus: status });
+    expect(JSON.stringify(error)).not.toContain("private-canary");
+    await expect(f.client.request("/saved-snapshots")).rejects.toMatchObject({ code: otherCode });
+    await expect(f.client.request("/sandboxes", { method: "POST" })).rejects.toMatchObject({ code: otherCode });
   });
   it("carries only the HTTP status class into lifecycle diagnostics", async () => {
     const f=fixture();
@@ -113,10 +140,10 @@ describe("Boat API boundary", () => {
       ["/sandboxes/bx_23456789/usage", undefined],
       ["/sandboxes/bx_23456789", { method: "DELETE", confirmDelete: "bx_23456789" }],
       ["/deletion-operations/bdop_test", undefined],
-      ["/named-snapshots", { method: "POST", body: { sandboxId: "bx_23456789", name: "test-snapshot" } }],
-      ["/named-snapshots", undefined],
-      ["/named-snapshots/test-snapshot", undefined],
-      ["/named-snapshots/test-snapshot", { method: "DELETE", confirmDelete: "test-snapshot" }],
+      ["/saved-snapshots", { method: "POST", body: { sandboxId: "bx_23456789", name: "test-snapshot" } }],
+      ["/saved-snapshots", undefined],
+      ["/saved-snapshots/test-snapshot", undefined],
+      ["/saved-snapshots/test-snapshot", { method: "DELETE", confirmDelete: "test-snapshot" }],
       ["/limits", undefined],
     ];
     for (const [path, input] of requests) await client.request(path, input);
@@ -155,14 +182,14 @@ describe("Boat API boundary", () => {
     const f = fixture(), timeout = vi.spyOn(AbortSignal, "timeout");
     f.fetcher.mockImplementation(async () => Response.json({ ok: true }));
     try {
-      await f.client.request("/named-snapshots", { method: "POST", timeoutMs: 120_000 });
-      await f.client.request("/named-snapshots");
+      await f.client.request("/saved-snapshots", { method: "POST", timeoutMs: 120_000 });
+      await f.client.request("/saved-snapshots");
       expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([120_000, 1000]);
     } finally { timeout.mockRestore(); }
   });
   it.each([99, 610_001, 1.5, Infinity])("rejects an unsafe per-request deadline before dispatch: %s", async timeoutMs => {
     const f = fixture();
-    await expect(f.client.request("/named-snapshots", { timeoutMs })).rejects.toThrow("Invalid Boat request deadline");
+    await expect(f.client.request("/saved-snapshots", { timeoutMs })).rejects.toThrow("Invalid Boat request deadline");
     expect(f.fetcher).not.toHaveBeenCalled();
   });
   it.each([

@@ -41,12 +41,31 @@ describe("the window doesn't get", () => {
   it("reload keys: it only hears of ⌘R, which runs", () => {
     const { press } = fakeWindow();
     expect(press({ shift: true })).toBe(true);
-    expect(press({ meta: false, control: true })).toBe(true);
+    expect(press({ meta: false, control: true, shift: true })).toBe(true);
+    expect(press({ control: true })).toBe(true);
     expect(press({ key: "F5", code: "F5", meta: false })).toBe(true);
     expect(mocks.emitEvent).not.toHaveBeenCalled();
     expect(press({})).toBe(true);
     expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("shortcut-pressed", PRESSED);
     expect(press({ meta: false })).toBe(false);
+  });
+
+  it("⌃R on a Mac only while the page of a Browser tab has the keyboard: a terminal needs it", () => {
+    const { press, contents } = fakeWindow(), search = { meta: false, control: true };
+    expect(press(search)).toBe(false);
+    expect(press({ ...search, isAutoRepeat: true })).toBe(false);
+    contents.focusedFrame = null;
+    expect(press(search)).toBe(false);
+    contents.focusedFrame = {};
+    expect(press(search)).toBe(true);
+    expect(mocks.emitEvent).not.toHaveBeenCalled();
+  });
+
+  it("⌃R on other systems: it only hears of it, and it runs", () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const { press } = fakeWindow();
+    expect(press({ meta: false, control: true })).toBe(true);
+    expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("shortcut-pressed", { ...PRESSED, meta: false, control: true });
   });
 
   it("the repeats of a held side key", () => {
@@ -80,11 +99,13 @@ describe("while a row waits for keys", () => {
     expect(press({})).toBe(true);
     press({ isAutoRepeat: true });
     expect(mocks.emitEvent).toHaveBeenCalledExactlyOnceWith("shortcut-pressed", PRESSED);
+    expect(press({ meta: false, control: true })).toBe(true);
+    expect(mocks.emitEvent).toHaveBeenLastCalledWith("shortcut-pressed", { ...PRESSED, meta: false, control: true });
     recordShortcuts(null);
     expect(ignore).toHaveBeenLastCalledWith(false);
     expect(mocks.pause).toHaveBeenLastCalledWith(false);
     expect(press({ shift: true })).toBe(true);
-    expect(mocks.emitEvent).toHaveBeenCalledOnce();
+    expect(mocks.emitEvent).toHaveBeenCalledTimes(2);
   });
 
   it.each<[string, (fake: ReturnType<typeof fakeWindow>) => void]>([
