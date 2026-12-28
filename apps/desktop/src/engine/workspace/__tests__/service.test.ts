@@ -242,8 +242,13 @@ describe("WorkspaceService", () => {
     }
   });
 
+  it("reserves repository removal and its preview for this computer", () => {
+    for (const op of ["project.removalWorkspaces", "project.removalChanges", "workspace.deleteFromRepository"])
+      expect(svc.isRemoteAllowed(op)).toBe(false);
+  });
+
   it("keeps recovery and snapshot disposal local and validates the archive date", async () => {
-    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
+    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.reconnectRepository", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
     await expect(
@@ -6423,6 +6428,24 @@ describe("WorkspaceService", () => {
       query: "needle",
     })) as { hits: { chatId: string }[] };
     expect(local.hits.some((h) => h.chatId === "s1")).toBe(true);
+  });
+
+  it("answers messages.search with one message per chat when it names the chats, never for remote", async () => {
+    const message = (msgId: string) => ({
+      msgId, kind: "text", payload: JSON.stringify({ role: "user", text: "needle haystack" }), createdAt: 1,
+    });
+    for (const [chatId, count] of [["s1", 3], ["s2", 1], ["s3", 1]] as const) {
+      await svc.handle("chats.upsert", { chat: { id: chatId, title: "t" } });
+      await svc.handle("messages.import", { chatId, messages: Array.from({ length: count }, (_, n) => message(`${chatId}-${n}`)) });
+    }
+    const search = async (params: Record<string, unknown>, options?: { remote: boolean }) =>
+      ((await svc.handle("messages.search", { query: "needle", ...params }, options)) as { hits: { chatId: string }[] }).hits.map((hit) => hit.chatId).sort();
+    expect(await search({ chatIds: ["s1", "s2", 7] })).toEqual(["s1", "s2"]);
+    expect(await search({ chatIds: [] })).toEqual([]);
+    // A named chat keeps every message, as before.
+    expect(await search({ chatId: "s1", chatIds: ["s2"] })).toEqual(["s1", "s1", "s1"]);
+    expect(await search({})).toEqual(["s1", "s1", "s1", "s2", "s3"]);
+    expect(await search({ chatIds: ["s1", "s2"] }, { remote: true })).toEqual([]);
   });
 
   it("does not reap processes in a foreign folder that replaced a stale workspace path", async () => {

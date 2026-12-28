@@ -189,7 +189,7 @@ database("electron:cloud seed and confirmed resource drain", () => {
     const rows = new Map<string, unknown>([
       ["/sandboxes/bx_22222222", { sandbox: { id: "bx_22222222", name: sandboxName("ws", workspaceId) } }],
       ["/sandboxes/bx_33333333", { sandbox: { id: "bx_33333333", name: sandboxName("build", buildId) } }],
-      [`/named-snapshots/${snapshot}`, { snapshot: { name: snapshot, status: "ready" } }],
+      [`/saved-snapshots/${snapshot}`, { snapshot: { name: snapshot, status: "ready" } }],
       ["/sandboxes/bx_44444444", { sandbox: { id: "bx_44444444", name: "unrelated-alpha-workspace" } }],
     ]);
     const fail = new Set<string>(), sticky = new Set<string>();
@@ -236,11 +236,11 @@ database("electron:cloud seed and confirmed resource drain", () => {
     // The organization is on the shared base: its build holds only a reference to it.
     await pool.query("UPDATE cloud_v2_computer_builds SET base_shared=true,snapshot_id=$2 WHERE id=$1", [f.buildId, `${own}@${f.buildId}`]);
     await pool.query("UPDATE cloud_v2_computers SET snapshot_name=$1", [`${own}@${f.buildId}`]);
-    f.rows.delete(`/named-snapshots/${f.snapshot}`);
-    for (const name of [own, retry, ...others]) f.rows.set(`/named-snapshots/${name}`, { snapshot: { name, status: "ready" } });
+    f.rows.delete(`/saved-snapshots/${f.snapshot}`);
+    for (const name of [own, retry, ...others]) f.rows.set(`/saved-snapshots/${name}`, { snapshot: { name, status: "ready" } });
     f.rows.set("/sandboxes/bx_66666666", { sandbox: { id: "bx_66666666", name: sandboxName("build", builder) } });
     await expect(f.drain()).resolves.toEqual({ complete: true, pending: 0 });
-    expect([...f.rows.keys()].sort()).toEqual(["/sandboxes/bx_44444444", ...others.map(name => `/named-snapshots/${name}`)].sort());
+    expect([...f.rows.keys()].sort()).toEqual(["/sandboxes/bx_44444444", ...others.map(name => `/saved-snapshots/${name}`)].sort());
     expect(f.provider.request.mock.calls.some(([path]) => others.some(name => path.includes(name)))).toBe(false);
     expect((await pool.query("SELECT name,state,deleted_at IS NOT NULL AS gone,builder_deleted_at IS NOT NULL AS builder_gone FROM cloud_v2_shared_bases ORDER BY name")).rows)
       .toEqual([
@@ -286,7 +286,7 @@ database("electron:cloud seed and confirmed resource drain", () => {
     await pool.query("UPDATE cloud_v2_computer_builds SET state='building',operation_until=now()+interval '35 minutes' WHERE id=$1", [f.buildId]);
     expect(await f.drain()).toEqual({ complete: false, pending: 1 });
     expect((await pool.query("SELECT state,cleanup_requested_at FROM cloud_v2_computer_builds WHERE id=$1", [f.buildId])).rows[0]).toMatchObject({ state: "cancelled", cleanup_requested_at: expect.any(Date) });
-    expect(f.rows.has(`/named-snapshots/${f.snapshot}`)).toBe(true);
+    expect(f.rows.has(`/saved-snapshots/${f.snapshot}`)).toBe(true);
     await pool.query("UPDATE cloud_v2_computer_builds SET operation_until=now()-interval '1 second' WHERE id=$1", [f.buildId]);
     await expect(f.drain()).resolves.toEqual({ complete: true, pending: 0 });
   });
@@ -308,7 +308,7 @@ database("electron:cloud seed and confirmed resource drain", () => {
     await pool.query("UPDATE cloud_v2_computer_builds SET snapshot_id=$2 WHERE id=$1", [f.buildId, other]);
     await pool.query("UPDATE cloud_v2_computers SET snapshot_name=$1", [other]);
     expect(await f.drain()).toEqual({ complete: false, pending: 1 });
-    expect(f.provider.request.mock.calls.some(([path]) => path === `/named-snapshots/${other}`)).toBe(false);
+    expect(f.provider.request.mock.calls.some(([path]) => path === `/saved-snapshots/${other}`)).toBe(false);
     expect((await pool.query("SELECT snapshot_name FROM cloud_v2_computers")).rows[0].snapshot_name).toBe(other);
   });
 

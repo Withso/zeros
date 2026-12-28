@@ -2,6 +2,17 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0382_organization_plans.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_plans, organization_plan_changes FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON SEQUENCE organization_plan_changes_id_seq FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION organization_plan_at(uuid,timestamptz), record_organization_plan_change(), guard_organization_plan_history(), purge_organization_plan_actor(uuid) FROM PUBLIC;`,
+    ],
+    "truncate-guard": [
+      `CREATE TRIGGER organization_plan_history_no_truncate BEFORE TRUNCATE ON organization_plan_changes
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_organization_plan_history();`,
+    ],
+  },
   "0376_cloud_v2_prompt_begun_interrupted.sql": {
     "prompt-fence-begun": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER

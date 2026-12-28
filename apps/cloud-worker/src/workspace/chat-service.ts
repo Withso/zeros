@@ -4,6 +4,7 @@ import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
 import { ExpectedHistorySchema, type CutGuard, type ResetUndo, type SessionStore, type WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
+import { resettableSpan } from "@zeros/protocol/turns";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
 
@@ -64,7 +65,7 @@ export class ChatService {
           const turn = this.store.turnRecord(id, turnId);
           // A duplicate may have waited for the first reset to finish.
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
-          const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
+          const span = resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
             const resetUuid = randomUUID();
@@ -78,13 +79,14 @@ export class ChatService {
               if (mode === "transcriptOnly") return;
               result = await this.turns.reset(id, resetUuid, span);
               if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
+              reset.paths = result.undoPaths ?? [];
               reset.snapshot = result.preResetSnapshot;
               reset.postSnapshot = result.postResetSnapshot;
             };
             if (!guard) await apply();
             const truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined);
             await this.turns.prune(id).catch(() => {});
-            return { ...result, resetId, resetPaths, truncated };
+            return { ...result, resetId, resetPaths: reset.paths, truncated };
           });
         }, guard);
       }
@@ -95,7 +97,8 @@ export class ChatService {
           const current = this.store.resetRecord(resetId);
           if (!current) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
           const { record, chatId: id } = current;
-          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot) : [];
+          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot,
+            record.turns.length ? record.turns : this.store.turnRecords(id, { resettableOnly: true })) : [];
           const result = await this.store.undoReset(id, resetId);
           await this.turns.prune(id).catch(() => {});
           return { restored, ...result, chatId: id };

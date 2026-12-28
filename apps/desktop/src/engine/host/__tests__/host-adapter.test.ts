@@ -4834,6 +4834,27 @@ describe("shared host turns", () => {
     expect(host.db.prepare("SELECT s.operation_id FROM host_transcript t JOIN host_transcript_senders s USING (turn_id, seq) WHERE t.kind = 'user' ORDER BY t.seq DESC LIMIT 1").pluck().get()).toBe(id);
   });
 
+  it.each(["read", "stopped before read"])("keeps a Remote Codex Send now message exactly once (%s)", async action => {
+    const host = await sharedChat(), mine = host.send(me, "correction");
+    await host.run(mine);
+    let settle!: (result: "steered" | "turn-ended") => void;
+    Object.assign(host.port, { steerTurn: () => new Promise(resolve => { settle = resolve; }) });
+    const asked = host.run(request("AGENT_STEER", host.destination,
+      { chatId: host.chatId, prompt: "correction", replaces: mine.input.operationId, turnId: host.turnId }, me));
+    await vi.waitFor(() => expect(settle).toBeDefined());
+    const read = action === "read";
+    if (!read) await host.stop(me, host.turnId);
+    settle(read ? "steered" : "turn-ended");
+    await asked;
+    await flush();
+    const queue = await queueOf(host);
+    const count = host.db.prepare("SELECT count(*) FROM host_transcript_senders WHERE operation_id = ?").pluck().get(mine.input.operationId);
+    expect(count).toBe(read ? 1 : 0);
+    expect(queue.waiting.map(row => row.text)).toEqual(read ? [] : ["correction"]);
+    if (!read) expect(queue.paused?.reason).toBe("stopped");
+    expect(host.prompts()).toEqual(["first"]);
+  });
+
   it("leaves a waiting message in its place, and out of the record, when this computer stops before the turn took it", async () => {
     const host = await sharedChat(), mine = host.send(me, "mine"), id = mine.input.operationId;
     await host.run(mine);

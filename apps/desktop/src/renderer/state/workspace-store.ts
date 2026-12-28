@@ -198,6 +198,7 @@ export type Action =
       projectId: string;
       repoRoot: string;
       workspaceFolders?: string[];
+      retainedRoots?: string[];
     }
   | {
       type: "REMOVE_WORKSPACE_UI_STATE";
@@ -1212,6 +1213,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           action.projectId,
           projects,
           removedFolders,
+          action.retainedRoots,
         );
       pruneOrganizationDestinations(destination => folderWasRemoved(destination.folder));
       const removedActiveRepo = state.activeRepoId === action.projectId;
@@ -1368,6 +1370,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const moveMaybe = (folder: string | null) =>
         folder && belongsToMovedWorkspace(folder) ? moveFolder(folder) : folder;
       const remembered = state.lastWorkspaceByRepoRoot[action.repoRoot];
+      const movingRepo = action.repoRoot === action.fromFolder;
+      let lastWorkspaceByRepoRoot = state.lastWorkspaceByRepoRoot;
+      if (remembered && (movingRepo || belongsToMovedWorkspace(remembered))) {
+        if (movingRepo) lastWorkspaceByRepoRoot = removeRecordKey(lastWorkspaceByRepoRoot, action.repoRoot);
+        const key = movingRepo ? action.toFolder : action.repoRoot;
+        lastWorkspaceByRepoRoot = setBoundedRecord(lastWorkspaceByRepoRoot, key,
+          (movingRepo && lastWorkspaceByRepoRoot[key]) || moveMaybe(remembered) || remembered);
+      }
       return {
         ...state,
         chats: state.chats.map((chat) =>
@@ -1375,14 +1385,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
             ? { ...chat, folder: moveFolder(chat.folder) }
             : chat,
         ),
-        lastWorkspaceByRepoRoot:
-          remembered && belongsToMovedWorkspace(remembered)
-            ? setBoundedRecord(
-                state.lastWorkspaceByRepoRoot,
-                action.repoRoot,
-                moveFolder(remembered),
-              )
-            : state.lastWorkspaceByRepoRoot,
+        lastWorkspaceByRepoRoot,
         lastWorkspaceFolder: moveMaybe(state.lastWorkspaceFolder),
         newAgentFolder: moveMaybe(state.newAgentFolder),
         activeChatByFolder: moveRecordKeysMatching(

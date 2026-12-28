@@ -805,6 +805,34 @@ export function searchMessages(
   return db.prepare(sql).all(...params) as MessageSearchHit[];
 }
 
+/** The chats among `chatIds` that match, best first, each with its best
+ *  message. Every chat takes one place, so a long one can't use up `limit`.
+ *  The list goes in as one JSON value, however long it is. CROSS JOIN keeps
+ *  the full-text index first; payloads are read only for the rows returned. */
+export function searchChats(
+  query: string,
+  limit: number,
+  chatIds: readonly string[],
+): MessageSearchHit[] {
+  flushStreamingChatMessages();
+  const match = literalMessageSearch(query);
+  if (!match || chatIds.length === 0) return [];
+  return openZerosDb()
+    .prepare(
+      `WITH best AS (
+         SELECT m.rowid AS id, min(f.rank) AS score
+           FROM chat_messages_fts f
+           CROSS JOIN chat_messages m ON m.rowid = f.rowid
+          WHERE chat_messages_fts MATCH ? AND m.chat_id IN (SELECT value FROM json_each(?))
+          GROUP BY m.chat_id
+          ORDER BY score, id LIMIT ?)
+       SELECT m.chat_id AS chatId, m.msg_id AS msgId, m.payload AS payload, m.created_at AS createdAt
+         FROM best JOIN chat_messages m ON m.rowid = best.id
+        ORDER BY best.score, best.id`,
+    )
+    .all(match, JSON.stringify(chatIds), limit) as MessageSearchHit[];
+}
+
 // ── Delta sync ──────────────────────────────────────────────
 
 /** A transcript row changed since a pull cursor — carries its owning `chatId`

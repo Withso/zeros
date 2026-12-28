@@ -28,6 +28,13 @@ function display(m: AgentMessage, roots: HostPathRoots): RemoteHistoryMessage {
         locations: m.locations, content: m.resultRetracted ? undefined : m.content, rawInput: m.rawInput,
       }, roots, { running: m.status === "pending" || m.status === "in_progress" });
       if (live?.sessionUpdate !== "tool_call") return { kind: "omitted", turnId };
+      // A paired Mac shares saved rows, without the cancellation event.
+      // Keep the command limited to the same projected title as a live row.
+      if (live.kind === "execute" && m.status === "completed" && !m.resultRetracted &&
+          (m.rawOutput as { _zerosToolCompletion?: unknown } | null)?._zerosToolCompletion === "stopped") {
+        live.content = [{ type: "text", text: live.title }];
+        live.title = "Stopped";
+      }
       const stamp = m.resultRetracted ? null : readQuestionStamp(m.rawOutput);
       return { kind: m.kind, turnId, title: live.title, toolCallId: m.toolCallId, toolKind: live.kind,
         status: m.status, display: m.display, parentToolId: m.parentToolId, updatedAt: m.updatedAt, settledAt: m.settledAt,

@@ -70,7 +70,7 @@ import {
   RemoteAgentsListResultSchema,
   RemoteMessageSearchResultSchema, answersRemoteSearch, type RemoteMessageSearchResult,
   RemoteAgentUpdateSchema,
-  RemoteSessionCapabilitiesResultSchema,
+  RemoteDeferredEventSchema, type RemoteChatFocus, RemoteSessionCapabilitiesResultSchema,
   REMOTE_SESSION_CAPABILITIES_AT_ONCE,
   RemoteStopReasonSchema,
   RemoteOptionAnswerSchema, RemotePermissionOptionsSchema,
@@ -268,6 +268,8 @@ export interface ConnectOptions {
    * `agentSessions` says whether the host accepted agent sessions.
    */
   announce?: readonly RemoteSessionCapability[];
+  focus?: () => RemoteChatFocus;
+  onFocus?: (chats: RemoteChatFocus) => void;
   onEvent?: (event: RemoteHostEventView, cursor: RemoteEventCursor) => void;
   /**
    * Called once the session caught up, before any event that came after the
@@ -455,14 +457,14 @@ const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.stri
 const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  RemoteDeferredEventSchema, textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
   refusedEvent,
 ]);
 /** What a session that negotiated agent sessions may see: a provider's activity and every stop reason too. */
 export const RemoteAgentSessionEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
+  RemoteDeferredEventSchema, textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema, RemoteRewoundEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: RemoteStopReasonSchema }).strict(),
   refusedEvent,
@@ -1698,6 +1700,7 @@ export class RemoteHostController {
         alive: current,
         relay,
         announce: options.announce ?? CONTROLLER_SESSION_CAPABILITIES,
+        focus: options.focus, onFocus: options.onFocus,
         ...(options.onEvent ? { onEvent: options.onEvent } : {}),
         ...(options.onSync ? { onSync: options.onSync } : {}),
         ...(options.onWorkspaces ? { onWorkspaces: (rows, known) => {
@@ -2021,6 +2024,8 @@ export interface RemoteHostSessionOptions {
   announce?: readonly RemoteSessionCapability[];
   /** False once the host was forgotten: nothing from this session reaches anyone after that. */
   alive: () => boolean;
+  focus?: ConnectOptions["focus"];
+  onFocus?: ConnectOptions["onFocus"];
   onEvent?: ConnectOptions["onEvent"];
   onSync?: ConnectOptions["onSync"];
   onWorkspaces?: ConnectOptions["onWorkspaces"];
@@ -2359,6 +2364,36 @@ export class RemoteHostSession {
   private readonly waiting: (() => void)[] = [];
   /** Set once, before catching up, from the host's answer to `session.capabilities`. */
   private agentSessionsAccepted = false;
+  private focusAccepted = false;
+  private selection: RemoteChatFocus = null;
+  private desired: RemoteChatFocus = null;
+  private changing?: Promise<boolean>;
+
+  focus(chats: RemoteChatFocus): Promise<boolean> {
+    if (!this.focusAccepted) return Promise.resolve(true);
+    this.desired = chats;
+    if (this.changing) return this.changing;
+    if (JSON.stringify(chats) === JSON.stringify(this.selection)) return Promise.resolve(true);
+    return this.changing = this.sendFocus();
+  }
+
+  private async sendFocus(): Promise<boolean> {
+    try {
+      do {
+        const chats = this.desired;
+        const reply = await this.call("chat-focus", { chats });
+        if (!reply?.ok || reply.result !== true) {
+          this.hangUp(reply ? "bad-result" : "no-answer", "chat-focus");
+          return false;
+        }
+        this.selection = chats;
+        if (this.live && this.options.alive() && !this.closed) this.options.onFocus?.(chats);
+      } while (!this.closed && JSON.stringify(this.desired) !== JSON.stringify(this.selection));
+      return true;
+    } finally {
+      this.changing = undefined;
+    }
+  }
   private transcriptBindingAccepted = false;
   /** Likewise: the host answers `relay.recoveryPass` on this connection. */
   private relayRecoveryAccepted = false;
@@ -2508,7 +2543,7 @@ export class RemoteHostSession {
     if (!isPushed(kind)) return false;
     if (kind === "event") {
       const parsed = (this.announcedAgentSessions ? AgentSessionEventFrameSchema : EventFrameSchema).safeParse(frame);
-      if (!parsed.success || !this.owned(parsed.data.cursor)) {
+      if (!parsed.success || !this.owned(parsed.data.cursor) || (parsed.data.event.kind === "deferred" && !this.focusAccepted)) {
         this.hangUp("bad-event");
         return true;
       }
@@ -2655,6 +2690,7 @@ export class RemoteHostSession {
       if (holding()) return end("revalidating");
       if (!await this.negotiate(this.options.announce)) return end("no-answer");
     }
+    if (this.options.focus && !await this.focus(this.options.focus())) return end("no-answer");
     const { onWorkspaces } = this.options, known = this.controller.knownWorkspaces(this.host.hostId);
     let listed: boolean | undefined;
     // Asked before a replay: once one was given, the host sends no snapshot on this connection.
@@ -2728,6 +2764,7 @@ export class RemoteHostSession {
     // A consumer that refuses it throws: the admission fails as sync-failed and closes the run before the cursor moves
     // past the catch-up point, so the next connection syncs again.
     this.options.onSync?.({ mode: this.mode!, snapshot, requests });
+    if (this.selection) this.options.onFocus?.(this.selection);
     // Installed only once the consumer took the snapshot: one it refused leaves nothing of itself behind.
     if (resynced) this.controller.learnWorkspaces(this.host.hostId, snapshot.workspaces, !snapshot.workspacesTruncated);
     const listed = new Set(requests.map(request => request.requestId));
@@ -2762,6 +2799,7 @@ export class RemoteHostSession {
     if (!result || result.reason === "not-available") return false;
     const accepted = result.ok ? RemoteSessionCapabilitiesResultSchema.safeParse(result.result).data?.accepted ?? [] : [];
     if (accepted.some(name => !announce.includes(name))) return true;
+    this.focusAccepted ||= accepted.includes("chat-focus");
     this.agentSessionsAccepted ||= accepted.includes("agent-sessions");
     this.transcriptBindingAccepted ||= accepted.includes("transcript-binding");
     this.relayRecoveryAccepted ||= accepted.includes("relay-recovery");

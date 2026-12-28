@@ -108,6 +108,6 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("works witho
   await runGit(repo, ["add", "file"]);
   const index = await createCommitIndexSnapshot(repo, git(repo, "rev-parse", "HEAD"));
   expect(path.dirname(index.directory)).toBe(path.join(root, "data", "private"));
-  expect(await snapshotWorkingTree(repo, "refs/zeros/test")).toMatch(/^[0-9a-f]{40}$/);
+  expect(await snapshotWorkingTree(repo, "refs/zeros/test", { largeFiles: [] })).toMatch(/^[0-9a-f]{40}$/);
   expect(existsSync(marker)).toBe(false);
 });

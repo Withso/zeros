@@ -770,6 +770,17 @@ describe("scoped navigation memory", () => {
     expect(state.lastWorkspaceFolder).toBe(rootA);
   });
 
+  it("keeps the last linked checkout when its repository moves", () => {
+    const { rootA, rootB } = identities();
+    const folder = "/external/linked";
+    const { dispatch } = useWorkspaceStore.getState();
+    dispatch({ type: "OPEN_WORKSPACE", folder, repoRoot: rootA, chatId: null });
+    dispatch({ type: "MOVE_WORKSPACE_UI_STATE", fromFolder: rootA, toFolder: rootB, repoRoot: rootA });
+    const { lastWorkspaceByRepoRoot } = useWorkspaceStore.getState();
+    expect(lastWorkspaceByRepoRoot[rootA]).toBeUndefined();
+    expect(lastWorkspaceByRepoRoot[rootB]).toBe(folder);
+  });
+
   it("moves restored workspace chats and folder-keyed navigation atomically", () => {
     const { rootA } = identities();
     const fromFolder = `${rootA}/archived-worktree`;

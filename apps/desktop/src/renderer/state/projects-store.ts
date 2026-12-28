@@ -28,7 +28,7 @@ import { forgetSidebarRepositoryFilter } from "./sidebar-list-preferences";
 import { createComposerDrafts } from "./create-composer-drafts";
 import { getSetting, setSetting } from "../platform/settings";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
-import { isWorktreePath, findProjectForFolder } from "./workspace-resolution";
+import { isWorktreePath, folderIsOwnedByProject } from "./workspace-resolution";
 import type { InspectFolderResult } from "../platform/git";
 import { getCloudProjects } from "./cloud-workspace-catalog";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -73,6 +73,7 @@ export function projectGitRevision(id: string): number {
 }
 
 export interface Project {
+  canonicalId?: string;
   id: string;
   name: string;
   repoRoot: string;
@@ -81,6 +82,8 @@ export interface Project {
   originUrl: string | null;
   /** Absent in legacy caches and older engines; native origin writes use CAS. */
   originRevision?: number;
+  /** The engine's original real folder when this entry was added through a link. */
+  registeredRoot?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
@@ -197,6 +200,20 @@ function saveProjects(projects: Project[]): void {
   }
 }
 
+/** The engine already committed the move. Preserve the curated project id
+ * or, when already added, the destination's own entry. */
+export function commitProjectMove(from: string, project: Project): void {
+  const old = normalizeProjectRoot(from);
+  const root = normalizeProjectRoot(project.repoRoot);
+  if (old === root) return;
+  const projects = loadStoredProjects();
+  const added = projects.some(p => (p.registeredRoot ?? p.repoRoot) === root);
+  saveProjects(projects.flatMap(p => (p.registeredRoot ?? p.repoRoot) !== old ? [p] : added ? [] :
+    [{ ...p, repoRoot: root, registeredRoot: undefined, canonicalId: project.canonicalId ?? p.canonicalId,
+      repoSlug: project.repoSlug || p.repoSlug,
+      originUrl: project.originUrl, originRevision: project.originRevision }]));
+}
+
 // ── Engine write-through ─────────────────────────────────────
 //
 // localStorage stays the desktop's boot cache, but the engine's `repos` table
@@ -217,9 +234,17 @@ function pushUpsert(p: Project): void {
     originUrl: p.originUrl,
     ...(p.originRevision === undefined ? {} : { originRevision: p.originRevision }),
   }).then(native => {
-    if (native && getActiveBridge() === bridge && applyNativeProjectOrigin(p, revision, native)) {
-      for (const listener of nativeOriginListeners) listener();
-    }
+    if (!native || getActiveBridge() !== bridge) return;
+    const root = normalizeProjectRoot(native.repoRoot);
+    if (root !== p.repoRoot) {
+      const projects = loadStoredProjects();
+      const saved = projects.find(row => row.id === p.id && row.repoRoot === p.repoRoot);
+      if (!saved || saved.registeredRoot || revision !== projectGitRevision(p.id)) return;
+      saved.registeredRoot = root;
+      if (native.canonicalId) saved.canonicalId = native.canonicalId;
+      saveProjects(projects);
+    } else if (!applyNativeProjectOrigin(p, revision, native)) return;
+    for (const listener of nativeOriginListeners) listener();
   }).catch(() => {});
 }
 
@@ -241,13 +266,13 @@ function applyNativeProjectOrigins(owners: ReturnType<typeof captureProjectOrigi
     const owner = owners.get(project.id);
     if (!owner || owner.project.repoRoot !== project.repoRoot || owner.project.originUrl !== project.originUrl ||
         owner.revision !== projectGitRevision(project.id)) return project;
-    const row = origins.get(project.repoRoot);
+    const row = origins.get(project.registeredRoot ?? project.repoRoot);
     if (!row || row.originRevision === undefined || row.originRevision < (project.originRevision ?? 0) ||
-        row.originUrl === project.originUrl && row.originRevision === project.originRevision) return project;
+        row.originUrl === project.originUrl && row.originRevision === project.originRevision && row.canonicalId === project.canonicalId) return project;
     changed = true;
     if (project.originUrl !== row.originUrl)
       gitRevisions.set(project.id, projectGitRevision(project.id) + 1);
-    return { ...project, originUrl: row.originUrl, originRevision: row.originRevision };
+    return { ...project, canonicalId: row.canonicalId, originUrl: row.originUrl, originRevision: row.originRevision };
   });
   if (changed) saveProjects(next);
   return changed;
@@ -319,10 +344,11 @@ export function syncProjectsToEngine(): Promise<boolean> {
       }
     }
     const owners = captureProjectOrigins(projects);
-    await bridgeProjectBulkUpsert(
+    const skipped = await bridgeProjectBulkUpsert(
       bridge,
       projects.map((p) => ({
-        repoRoot: p.repoRoot,
+        ...(p.canonicalId && { canonicalId: p.canonicalId }),
+        repoRoot: p.registeredRoot ?? p.repoRoot,
         repoSlug: p.repoSlug,
         name: p.name,
         originUrl: p.originUrl,
@@ -332,6 +358,15 @@ export function syncProjectsToEngine(): Promise<boolean> {
     try {
       const native = await requestProjectList(bridge);
       if (getActiveBridge() !== bridge || bridge.status !== "connected") return false;
+      if (skipped?.length && projectMutationRevision === revision) {
+        const kept = projects.filter(p => !skipped.includes(p.registeredRoot ?? p.repoRoot));
+        const local = native.filter(p => !isCloudWorkspace(p.repoRoot));
+        if (local.length) {
+          saveProjects(normalizeProjectList([...kept, ...local]).projects);
+          applyNativeProjectOrigins(owners, native);
+          return true;
+        }
+      }
       return applyNativeProjectOrigins(owners, native);
     } catch { return false; }
   })().finally(() => {
@@ -494,16 +529,17 @@ export function applyProjectGitInspection(
 /** Update both boot copies without re-upserting the engine's own result.
  * Engine IDs may differ from legacy renderer IDs; roots join the two, while
  * the captured renderer ID/revision fence removal, re-add and explicit edits. */
-export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision">): boolean {
+export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision" | "canonicalId">): boolean {
   const projects = loadStoredProjects();
   const project = projects.find(row => row.id === owner.id && row.repoRoot === owner.repoRoot);
   if (!project || normalizeProjectRoot(native.repoRoot) !== owner.repoRoot || projectGitRevision(owner.id) !== revision ||
       native.originRevision === undefined || native.originRevision < (project.originRevision ?? 0) ||
       project.originUrl !== owner.originUrl) return false;
-  if (project.originUrl === native.originUrl && project.originRevision === native.originRevision) return false;
+  if (project.originUrl === native.originUrl && project.originRevision === native.originRevision && (!native.canonicalId || native.canonicalId === project.canonicalId)) return false;
   // A revision-only acknowledgement does not invalidate a concurrent repair
   // of the same URL. A changed URL still fences every earlier observation.
   if (project.originUrl !== native.originUrl) gitRevisions.set(project.id, revision + 1);
+  if (native.canonicalId) project.canonicalId = native.canonicalId;
   project.originUrl = native.originUrl;
   project.originRevision = native.originRevision;
   saveProjects(projects);
@@ -513,20 +549,23 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
 export function removeProject(projectId: string): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
+  if (!target) return;
+  const next = projects.filter(p => p.id !== projectId && !isCloudWorkspace(p.repoRoot) && !isRemoteProject(p));
+  // An empty primary restores the backup on launch. Commit the backup first
+  // so a failed write leaves the old primary available for a retry.
+  const previousBackup = getSetting<Project[]>(BACKUP_KEY, []);
+  if (!setSetting(BACKUP_KEY, next)) throw new Error("Could not save the repository list.");
+  if (!setSetting(STORAGE_KEY, next)) {
+    setSetting(BACKUP_KEY, previousBackup);
+    throw new Error("Could not save the repository list.");
+  }
+  projectMutationRevision += 1;
   gitRevisions.delete(projectId);
   forgetRepoHistoryPreference(projectId);
   forgetSidebarRepositoryFilter(projectId);
-  createComposerDrafts.removeLocalProject(root => findProjectForFolder(root, projects)?.id === projectId);
+  createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  const next = projects.filter((p) => p.id !== projectId);
-  saveProjects(next);
-  // Removing the LAST project must ALSO clear the backup. saveProjects() leaves
-  // the backup untouched on an empty list (so an accidental wipe can recover),
-  // but an explicit removal is intentional — and without this, loadProjects()
-  // sees the empty primary, restores the just-removed repo from the stale
-  // backup, and it reappears ("the only repo left won't delete").
-  if (next.length === 0) setSetting(BACKUP_KEY, []);
-  if (target) pushRemove(target.repoRoot);
+  pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────

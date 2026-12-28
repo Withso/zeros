@@ -64,6 +64,7 @@ describe("dbChangedKinds", () => {
     "workspace.archive",
     "workspace.delete",
     "workspace.deleteMissing",
+    "workspace.deleteFromRepository",
     "workspace.createFromBranch",
     "workspace.adoptExisting",
     "workspace.proposeBranchName",
@@ -101,6 +102,14 @@ describe("dbChangedKinds", () => {
     "detach.stop",
   ])("classifies previously uncovered mutation %s as workspace state", (op) => {
     expect(dbChangedKinds(op)).toEqual(["workspaces"]);
+  });
+
+  it("only publishes a committed repository repair, including to a caller that timed out", () => {
+    const op = "workspace.reconnectRepository";
+    expect(dbChangedKinds(op, { status: "different" })).toBeNull();
+    expect(dbChangedKinds(op, { status: "working" })).toBeNull();
+    expect(dbChangedKinds(op, { status: "repaired" })).toEqual(["projects", "workspaces", "chats", "settings"]);
+    expect(dbChangedIncludesOriginator(op)).toBe(true);
   });
 
   it.each(["workspace.restore", "workspace.recover", "workspace.locate"])("publishes both workspace and chat state when %s can rebind folders", (op) => {
@@ -183,7 +192,8 @@ describe("dbChangedKinds", () => {
 
   it("keeps LONG_LIFECYCLE_OPS a strict subset of workspace mutations", () => {
     for (const op of LONG_LIFECYCLE_OPS) {
-      const result = op === "gh.prSync" ? { number: 191 } : op === "project.reconcileGithubRemote" ? { changed: true } : undefined;
+      const result = op === "workspace.reconnectRepository" ? { status: "repaired" }
+        : op === "gh.prSync" ? { number: 191 } : op === "project.reconcileGithubRemote" ? { changed: true } : undefined;
       expect(dbChangedKinds(op, result)).toContain("workspaces");
     }
   });
