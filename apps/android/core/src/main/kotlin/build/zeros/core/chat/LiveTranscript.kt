@@ -100,6 +100,7 @@ internal class LiveTranscript(
     private fun MessageWindow.contains(id: String) = opening?.id == id || rows.any { it.id == id }
 
     private fun Transcript.before(id: String): Transcript {
+        if (opening?.id == id) return copy(messageCount = first, messages = emptyList(), opening = null)
         val at = messages.indexOfFirst { it.id == id }
         return if (at < 0) this else copy(messageCount = first + at, messages = messages.take(at))
     }

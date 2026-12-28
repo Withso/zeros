@@ -289,6 +289,23 @@ internal class SessionCards(
                 }
             }
         }
+        // Bring a newly refused rewrite back to the field once. Keep a later draft or another edit in front.
+        work.launch {
+            var previous = emptySet<String>()
+            desk.sender.state.collect { state ->
+                val changed =
+                    state.rows
+                        .mapNotNull { row ->
+                            row.message.takeIf { it.problem == SendProblem.HistoryChanged }?.id
+                        }.toSet()
+                val arrived = changed - previous
+                previous = changed
+                val field = composer.look.value
+                if (!field.isChanging && field.tiles.isEmpty() && composer.state.words.words.isBlank) {
+                    arrived.firstOrNull()?.let { change(it) }
+                }
+            }
+        }
         session.events.collect { event ->
             when (event) {
                 is DeskEvent.Asked -> help(event, startChat)

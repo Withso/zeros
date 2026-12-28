@@ -9,11 +9,13 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -26,7 +28,10 @@ class OriginalRequestTest : AboveFlow() {
             """[{"name":"draft.txt","kind":"file","size":312,"mimeType":"text/plain","diskPath":".context/draft.txt"}]""",
         )
 
-    private fun openPage(known: Boolean = true) {
+    private fun openPage(
+        known: Boolean = true,
+        start: SampleMessage = SampleMessages.person("Review the draft", "first", "failed", attachments = files),
+    ) {
         // Only the indexed range arrived. The live window and the previous page are unavailable.
         app.cloud.operations["messages.window"] = { _, _ -> throw SampleRefusal(403, "forbidden") }
         val route = "POST /v1/cloud-v2/workspaces/{id}/history"
@@ -40,7 +45,6 @@ class OriginalRequestTest : AboveFlow() {
             }
             reply(it)
         }
-        val start = SampleMessages.person("Review the draft", "first", "failed", attachments = files)
         val follow = SampleMessages.person("Include the tests", "extra", joins = if (known) "first" else "unknown")
         val steps = List(398) { SampleMessages.reading("Test$it.kt") }
         app.cloud.say(chat, start, follow, *steps.toTypedArray(), SampleMessages.failure("first", null))
@@ -74,13 +78,109 @@ class OriginalRequestTest : AboveFlow() {
         field.assertTextContains("Review the draft")
         assertEquals(0, prompts.size)
         Screenshots.save(compose.pictureWithDialogs(), "session-027-opening")
+        val expected = chat.revision
         field.performTextReplacement("Review both")
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         val cut = app.cloud.frames.single { it.text("op") == "messages.truncateFrom" }
         assertEquals("first", cut.getValue("params").jsonObject.text("fromMsgId"))
+        assertEquals(expected.toString(), cut.getValue("params").jsonObject["expectedRevision"].toString())
         assertEquals("Review both", prompts.single().text)
         assertEquals(true, ".context/draft.txt" in prompts.single().attachments.toString())
+    }
+
+    private fun edit() {
+        compose.onNodeWithText("Include the tests").performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+    }
+
+    @Test
+    fun anArrivalAfterTheFirstReadKeepsBothMessages() {
+        openPage()
+        edit()
+        field.performTextReplacement("Review both")
+        val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val read = app.cloud.routes.getValue(route)
+        var arrived = false
+        app.cloud.routes[route] = { request ->
+            val reply = read(request)
+            if (!arrived && request.body.text("op") == "messages.range" &&
+                request.body
+                    .getValue("params")
+                    .jsonObject["toIndex"]
+                    .toString() == "1"
+            ) {
+                arrived = true
+                app.cloud.say(chat, SampleMessages.person("Written on Mac", "mac"))
+            }
+            reply
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(true, arrived)
+        assertEquals(0, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+        assertEquals(0, prompts.size)
+        assertEquals(true, "Written on Mac" in chat.range(0, 500).toString())
+        field.assertTextContains("Review both")
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+    }
+
+    @Test
+    fun bothListsContributeTheirFilesOnlyOnce() {
+        val parts =
+            WireJson.parseToJsonElement(
+                """
+            [{"type":"text","text":"Review the draft"},
+            {"type":"attachment","name":"image.png","kind":"image","mimeType":"image/png",
+            "diskPath":".context/image.png","attachmentId":"pic"},
+            {"type":"attachment","name":"image.png","kind":"image","mimeType":"image/png",
+            "diskPath":".context/image.png","attachmentId":"pic"}]
+            """,
+            )
+        openPage(
+            start = SampleMessages.person("Review the draft", "first", "failed", attachments = files, segments = parts),
+        )
+        edit()
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(
+            listOf("draft.txt", "image.png"),
+            prompts.single().attachments!!.jsonArray.map {
+                it.jsonObject.text("name")
+            },
+        )
+    }
+
+    @Test
+    fun editingAContinuationRecoversTheRequest() {
+        val retry =
+            "Continue the interrupted request below. Check the current state and preserve completed work; " +
+                "do not repeat completed actions.\n\nOriginal request:\nReview the draft"
+        openPage(start = SampleMessages.person("Continue", "first", "failed", retryText = retry))
+        edit()
+        field.assertTextContains("Review the draft")
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Review the draft", prompts.single().text)
+    }
+
+    @Test
+    fun removedFollowUpDisappearsBeforeHistoryReturns() {
+        openPage()
+        edit()
+        field.performTextReplacement("Review both")
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            app.cloud.holdHistory = true
+            cut(ws, body)
+        }
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        compose.mainClock.advanceTimeBy(2000)
+        compose.onNodeWithText("Review both").assertExists()
+        compose.onNodeWithText("Include the tests").assertDoesNotExist()
     }
 
     @Test

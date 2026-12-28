@@ -133,7 +133,7 @@ public val OutgoingMessage.asked: Asked
 public val Asked.asDraft: Draft
     get() =
         Draft(
-            words = Words(text),
+            words = Words(editText ?: text),
             handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->

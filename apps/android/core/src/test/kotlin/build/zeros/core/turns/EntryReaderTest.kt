@@ -112,6 +112,18 @@ class EntryReaderTest {
     }
 
     @Test
+    fun attachmentSegmentsAloneDoNotReplaceTheWords() {
+        val asked =
+            person(
+                """
+            "text":"Review the draft",
+            "segments":[{"type":"attachment","name":"image.png","mimeType":"image/png","kind":"image"}]
+            """,
+            )
+        assertEquals("Review the draft", asked.text)
+    }
+
+    @Test
     fun `an older message has its files beside its text`() {
         val asked =
             person(

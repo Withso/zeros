@@ -29,6 +29,8 @@ public data class Asked(
     val handoff: Handoff? = null,
     /** The original request when the page begins with a follow-up and the earlier rows are still missing. */
     val original: Asked? = null,
+    /** The request behind a retry whose bubble says only Continue. */
+    val editText: String? = null,
 ) : ChatItem
 
 public data class Author(

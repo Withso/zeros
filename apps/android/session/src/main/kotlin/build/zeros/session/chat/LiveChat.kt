@@ -251,7 +251,11 @@ private class Pages {
 /** Without the message [id] and all after it. */
 private fun ChatPage.before(id: String?): ChatPage {
     if (id == null) return this
-    val place = items.indexOfFirst { it.id == id || (it is Turning && it.promptId == id) }
+    val place =
+        items.indexOfFirst {
+            it.id == id || (it is Asked && it.original?.id == id) ||
+                (it is Turning && it.promptId == id)
+        }
     return if (place < 0) this else copy(items = items.take(place))
 }
 

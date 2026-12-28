@@ -4,6 +4,7 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
+import build.zeros.core.chat.messageFiles
 import build.zeros.core.known
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PromptAttachment
@@ -73,17 +74,13 @@ internal class SentBefore(
                     )
                 }
             val attachments =
-                if (inline.isEmpty()) {
-                    named
-                } else {
-                    named.orEmpty() +
-                        inline.filterNot { file ->
-                            named.orEmpty().any {
-                                (it.diskPath != null && it.diskPath == file.diskPath) ||
-                                    (it.attachmentId != null && it.attachmentId == file.attachmentId)
-                            }
-                        }
-                }
+                messageFiles(
+                    named.orEmpty(),
+                    inline,
+                    PromptAttachment::attachmentId,
+                    PromptAttachment::diskPath,
+                    PromptAttachment::name,
+                ).ifEmpty { null }
             val files = attachments.orEmpty().map { it.reference ?: return null }
             if (hasFiles && files.isEmpty()) return null
             val bubble =

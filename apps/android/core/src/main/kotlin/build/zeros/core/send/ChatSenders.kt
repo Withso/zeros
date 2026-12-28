@@ -36,7 +36,12 @@ public class ChatSenders internal constructor(
     private val saved: SavedSends,
     private val files: MessageFiles,
     /** Takes a message of a session and all after it out of it, and ends what runs there. Throws [CloudFailure]. */
-    private val takeOut: suspend (ChatAddress, messageId: String) -> Unit,
+    private val takeOut: suspend (
+        ChatAddress,
+        messageId: String,
+        revision: Long,
+        check: suspend () -> Boolean,
+    ) -> Boolean,
     private val sends: Boolean,
     private val chats: Chats,
     private val isOnline: StateFlow<Boolean>,
@@ -137,7 +142,7 @@ public class ChatSenders internal constructor(
                 saved = lasting,
                 signs = signs,
                 files = files,
-                takeOut = { takeOut(address, it) },
+                takeOut = { id, revision, check -> takeOut(address, id, revision, check) },
                 sends = sends,
                 scope = scope,
                 clock = clock,

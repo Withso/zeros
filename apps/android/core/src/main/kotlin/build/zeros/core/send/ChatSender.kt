@@ -63,7 +63,7 @@ public class ChatSender internal constructor(
     private val signs: SendSigns,
     private val files: MessageFiles,
     /** Takes a message and all after it out of the session, and ends what runs there. Throws [CloudFailure]. */
-    private val takeOut: suspend (messageId: String) -> Unit,
+    private val takeOut: suspend (messageId: String, revision: Long, check: suspend () -> Boolean) -> Boolean,
     /** Without it nothing ever leaves the phone. */
     private val sends: Boolean,
     private val scope: CoroutineScope,
@@ -1054,22 +1054,43 @@ public class ChatSender internal constructor(
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
-        // What runs ends with it, and that isn't someone's Stop.
-        isStopKnown = true
+        var started = false
         var isAnswered = false
         try {
-            takeOut(checkNotNull(message.replaces))
+            // Saving the queue and opening the link can both take time. Older workers ignore expectedRevision.
+            val removed =
+                takeOut(checkNotNull(message.replaces), expected) {
+                    val current = client.messages(chat, 0 until 1).revision
+                    if (sessionDeleted || archived || stop == StopState.Stopping || isHeld ||
+                        queue.next(isBusy) != message
+                    ) {
+                        return@takeOut false
+                    }
+                    if (current != expected) {
+                        fail(message, SendProblem.HistoryChanged)
+                        return@takeOut false
+                    }
+                    // What runs ends with it, and that isn't someone's Stop.
+                    isStopKnown = true
+                    started = true
+                    true
+                }
+            if (!removed) return
             isAnswered = true
             // What was at work is over.
             asking.end()
             change(mustSave = false) { it.replaced(message.id) }
         } catch (failure: CloudFailure) {
-            isAnswered = failure.reason == CloudFailure.Reason.Refused
-            isStopKnown = !isAnswered
+            if (started) {
+                isAnswered = failure.reason == CloudFailure.Reason.Refused
+                isStopKnown = !isAnswered
+            }
             throw failure
         } finally {
-            if (!isAnswered) takingOut = settling()
-            forgetStop()
+            if (started) {
+                if (!isAnswered) takingOut = settling()
+                forgetStop()
+            }
         }
     }
 

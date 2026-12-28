@@ -4,8 +4,11 @@ import build.zeros.core.WireJson
 import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.chat.messageFiles
 import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.retryHandoff
 import build.zeros.core.transcripts.withoutHandoff
+import build.zeros.core.trouble.TurnRecord
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -195,8 +198,10 @@ private fun JsonObject.toPerson(
     val attached = parts?.filter { it["type"].string == "attachment" }.orEmpty()
     val action = this["autoAction"].string?.ifEmpty { null }
     val name = this["text"].string.orEmpty()
-    val written = parts?.joinToString("") { it.partWords() }
+    val written = parts?.takeIf { it.size > attached.size }?.joinToString("") { it.partWords() }
     val retry = this["retryText"].string
+    val continued = retry?.takeIf { name == "Continue" && it != name }?.removePrefix(TurnRecord.CONTINUATION)
+    val context = continued?.retryHandoff(name)
     val shown = if (retry != null) written ?: name else (written ?: name).withoutHandoff()
     return Entry.Person(
         id = id,
@@ -207,11 +212,16 @@ private fun JsonObject.toPerson(
             } else {
                 shown
             }.trimEnd(),
-        handoff = if (retry != null) retry.handoff(name) else name.handoff() ?: written?.handoff(),
+        handoff = if (retry != null) context ?: retry.handoff(name) else name.handoff() ?: written?.handoff(),
+        editText = continued?.removePrefix(context?.prefix.orEmpty()),
         attachments =
-            attached
-                .ifEmpty { this["attachments"].elements.orEmpty() }
-                .mapNotNull { it.fields?.toAttachment() },
+            messageFiles(
+                this["attachments"].elements.orEmpty().mapNotNull { it.fields?.toAttachment() },
+                attached.map { it.toAttachment() },
+                Attachment::attachmentId,
+                Attachment::path,
+                Attachment::name,
+            ),
         summary = this["turnSummary"].fields?.toSummary(),
         joins = this["steeredTurnId"].string,
         isNote = this["localNote"].fields != null,

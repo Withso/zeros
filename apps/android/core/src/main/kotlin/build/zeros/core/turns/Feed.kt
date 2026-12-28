@@ -89,6 +89,7 @@ internal class FeedReader(
             author = author,
             canChange = canChange && author == null,
             handoff = handoff,
+            editText = editText,
         )
     }
 
