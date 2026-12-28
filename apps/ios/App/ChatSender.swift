@@ -140,6 +140,7 @@ final class ChatSender {
     enum StopNote: Equatable {
         /// The turn ended by itself before the Stop: nothing was cancelled.
         case alreadyFinished
+        case notSent
         /// Another device stopped the chat first, and a turn that started after that is running: this Stop doesn't
         /// reach forward to it.
         case newerTurn
@@ -149,7 +150,13 @@ final class ChatSender {
     private(set) var queue = ChatSendQueue()
     private(set) var loaded = false
     private(set) var stop = StopState.idle
-    private(set) var stopNote: StopNote?
+    private(set) var stopNote: StopNote? {
+        didSet { if let stopNote, stopNote != oldValue { sayStop(stopNote) } }
+    }
+    @ObservationIgnored var sayStop: (StopNote) -> Void = { _ in }
+    @ObservationIgnored var stopOpening: () -> (id: String, result: CloudPromptState?)? = { nil }
+    private var waitingForIdle = false
+    private var sendsAtStop = 0
     /// When you tapped Stop, for the "Stopped by you" line once the server confirms it.
     private var stopTappedAt: Date?
     /// The chat's turn from the account stream; nil when idle or unknown.
@@ -253,7 +260,20 @@ final class ChatSender {
         }
     }
 
-    var canStop: Bool { atWork || queue.delivered != nil }
+    /// The request can finish well before the worker. A later turn has its own Stop.
+    var isStopping: Bool {
+        if case .unconfirmed = stop { return false }
+        if stop == .stopping || shownLive == .stopping { return true }
+        return waitingForIdle && !turnSinceStop && queue.delivered == nil
+    }
+
+    var visibleStops: [Date] {
+        var times = queue.stops ?? []
+        if isStopping, let tapped = stopTappedAt, times.last == tapped { times.removeLast() }
+        return times
+    }
+
+    var canStop: Bool { isStopping || atWork || queue.delivered != nil }
 
     /// While a Stop is on its way or unanswered, nothing new may start.
     private var holdsQueue: Bool {
@@ -294,6 +314,7 @@ final class ChatSender {
         saved.restored()
         queue = saved
         loaded = true
+        waitingForIdle = queue.stopTarget != nil && (queue.pendingStop != nil || queue.delivered == nil)
         awaitingCheck = queue.entries.contains { $0.state == .unconfirmed }
         // The saved Stop is the one to check, taken before the save: a receipt read while that runs can settle it, and
         // it still needs its check to land "Stopped by you" where you tapped it.
@@ -425,6 +446,7 @@ final class ChatSender {
             switch outcome {
             case .accepted:
                 tries = 0
+                waitingForIdle = false
                 newest = head.id
                 accepted()
                 continue
@@ -483,6 +505,7 @@ final class ChatSender {
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
                 queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
+                waitingForIdle = false
                 newest = entry.id
                 accepted()
                 break
@@ -510,6 +533,7 @@ final class ChatSender {
                                                                              limit: asked.count == 1 ? 1 : 100,
                                                                              includePayload: .omitted)), valid else { break }
             for status in page.items where left.remove(status.receipt.userMessageId) != nil {
+                readStopResult(status)
                 queue.observe(status, at: now(), pausing: pausesAfterError, inChat: inChat(status.receipt.userMessageId))
             }
             epoch = page.epoch
@@ -518,6 +542,7 @@ final class ChatSender {
         }
         guard valid, let epoch else { return }
         queue.observe(epoch: epoch)
+        finishStopIfKnown()
         let kept = Set(queue.unsettled.map(\.id) + queue.entries.map(\.id))
         unread += asked.filter { !kept.contains($0.id) && inChat($0.id) == false }
         if queue.delivered == nil { lastLive = live }
@@ -530,8 +555,48 @@ final class ChatSender {
     func chatRead(toItsEnd: Bool = true) async {
         if toItsEnd { unread = [] }
         guard loaded, valid else { return }
+        if let target = queue.stopTarget, let opening = stopOpening(), opening.id == target.id, let result = opening.result {
+            queue.stopTarget?.result = result
+            finishStopIfKnown()
+            try? await persist()
+        }
         if queue.dropStopped(shown: { inChat($0) == true }) { try? await persist() }
         if queue.stopping != nil { await refreshDelivered() }
+    }
+
+    private func readStopResult(_ status: CloudPromptStatus) {
+        guard queue.stopTarget?.id == status.receipt.userMessageId, case .known(let state) = status.state else { return }
+        if state == .accepted, queue.delivered?.id == status.receipt.userMessageId { queue.agentBegan() }
+        guard state.isTerminal else { return }
+        let other = status.startFailed || (status.cancelCause != nil && status.cancelCause != .person)
+        queue.stopTarget?.result = state == .cancelled && other ? .failed : state
+    }
+
+    /// Only a matching cancellation earns a mark. A completion can race the POST in either direction.
+    private func finishStopIfKnown() {
+        guard stop == .idle, let target = queue.stopTarget, let result = target.result else { return }
+        queue.stopTarget = nil
+        waitingForIdle = false
+        if result == .cancelled {
+            queue.markStopped(at: target.tapped)
+        } else if result == .completed, !turnSinceStop, sendsAtStop == sends, queue.delivered == nil {
+            stopNote = .alreadyFinished
+        }
+    }
+
+    private func acknowledged(at tapped: Date) {
+        lastLive = live
+        // Older saved queues and turns with no known opening have only the tap time.
+        if queue.stopTarget == nil { queue.markStopped(at: tapped) }
+        stop = .idle
+        finishStopIfKnown()
+    }
+
+    private func stopNotSent() {
+        queue.stopTarget = nil
+        waitingForIdle = false
+        stop = .failed
+        stopNote = .notSent
     }
 
     /// Ends the running turn at once. Queued messages stay, paused until Resume.
@@ -539,30 +604,47 @@ final class ChatSender {
         if !loaded { await load() }
         // Pressed again while the first one has no answer: what became of that one is read first.
         if case .unconfirmed = stop {
-            await checkStop()
-            guard stop == .idle, atWork else { return }
+            guard await checkStop(), atWork else { return }
         }
-        guard valid, loaded, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
+        guard valid, loaded, !isStopping, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
         stopNote = nil
-        stopTappedAt = now()
+        let tapped = now(), delivered = queue.delivered
+        let opening = stopOpening()
+        let target = delivered?.id ?? (opening?.result == nil ? opening?.id : nil)
+        queue.stopTarget = target.map { .init(id: $0, tapped: tapped) }
+        stopTappedAt = tapped
+        sendsAtStop = sends
         turnSinceStop = false
+        waitingForIdle = target != nil || atWork
         // What is queued at the tap is what the Stop covers: a message sent while it gets under way means "go on". One
         // on its way then that comes back to wait is not a new one.
         let fence = queue.entries.map(\.id)
         let epoch: String
         do {
-            epoch = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)).epoch
+            let after = String(max(0, (delivered?.place ?? 1) - 1))
+            let page = try await transport.prompts(key, query: .init(chatId: key.chatID, after: after, limit: 1, includePayload: .omitted))
+            epoch = page.epoch
+            if let status = page.items.first, status.receipt.userMessageId == target {
+                readStopResult(status)
+                if status.state == .known(.completed), let delivered = queue.delivered, delivered.id == target {
+                    queue.observe(status, at: now())
+                    if inChat(delivered.id) == false { unread.append(delivered) }
+                }
+            }
         } catch {
-            stop = .failed
+            stopNotSent()
             // What was sent meanwhile waited only for the Stop.
             await drain()
             return
         }
         guard valid else { return }
         // The turn ended by itself while you reached for Stop: nothing runs, so nothing is stopped. What waited still
-        // holds for Resume, as you asked. Only the account stream can say it ended: while it is away the Stop is sent.
-        if !busy, queue.delivered == nil, liveProven() {
+        // holds for Resume, as you asked. A disconnected stream alone cannot prove the turn ended.
+        let finished = queue.stopTarget?.result == .completed
+        if finished || (!busy && queue.delivered == nil && liveProven()) {
+            queue.stopTarget = nil
+            waitingForIdle = false
             // Nothing else records this pause, so it shows once saved: until then the Stop reads as stopping and nothing
             // posts, and a phone killed meanwhile never showed a pause its next launch doesn't have.
             var paused = queue
@@ -575,12 +657,12 @@ final class ChatSender {
                 stop = .idle
                 // Said only while the chat is still where the tap found it: a message sent since means "go on", and a
                 // turn started since is newer, so the note would outlast either.
-                if !busy, !queue.entries.contains(where: { !fence.contains($0.id) }) { stopNote = .alreadyFinished }
+                if !turnSinceStop, !queue.entries.contains(where: { !fence.contains($0.id) }) { stopNote = .alreadyFinished }
             } catch {
                 // The pause holds on this phone until Resume, but unsaved a relaunch would send what waits: the Stop
                 // is reported as not taken, not as a turn that had finished.
                 queue.stopSeen(fence: fence)
-                stop = .failed
+                stopNotSent()
             }
             // A message sent since the tap means "go on", as Resume would.
             await drain()
@@ -589,8 +671,8 @@ final class ChatSender {
         queue.requestStop(through: epoch, at: stopTappedAt, fence: fence)
         do { try await persist() } catch {
             queue.withdrawStop(through: epoch)
+            stopNotSent()
             try? await persist()
-            stop = .failed
             await drain()
             return
         }
@@ -602,8 +684,10 @@ final class ChatSender {
     }
 
     /// After an unanswered Stop, reads the epoch instead of stopping again.
-    func checkStop() async {
-        guard valid, case .unconfirmed(let sent) = stop else { return }
+    /// Returns true only if a second, explicit tap can still send the Stop.
+    @discardableResult
+    func checkStop() async -> Bool {
+        guard valid, case .unconfirmed(let sent) = stop else { return false }
         checkingStop = true
         defer { checkingStop = false }
         stop = .stopping
@@ -613,16 +697,19 @@ final class ChatSender {
         guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)),
               valid else {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
-            return
-        }
-        // The epoch moved past the one the Stop named: it took.
-        if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
-            queue.markStopped(at: tapped ?? now())
-            lastLive = live
+            return false
         }
         queue.settleStop(epoch: page.epoch)
-        stop = .idle
+        if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
+            acknowledged(at: tapped ?? now())
+            if queue.stopping != nil { await refreshDelivered() }
+        } else {
+            queue.stopTarget = nil
+            waitingForIdle = false
+            stop = .idle
+        }
         try? await persist()
+        return page.epoch == sent && !turnSinceStop
     }
 
     private func sendStop(through epoch: String) async {
@@ -633,11 +720,12 @@ final class ChatSender {
             switch outcome {
             case .epochAdvanced:
                 queue.stopped(through: epoch)
-                queue.markStopped(at: tapped ?? now())
-                lastLive = live
+                acknowledged(at: tapped ?? now())
             // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
             case .readEpochAndOfferStop:
                 queue.settleStop(epoch: epoch)
+                queue.stopTarget = nil
+                waitingForIdle = false
                 // A turn still stopping was stopped from somewhere else; only one that runs on is newer.
                 if Self.running(live) { stopNote = .newerTurn }
             }
@@ -874,12 +962,16 @@ final class ChatSender {
         if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }
         if !busy, stopNote == .newerTurn { stopNote = nil }
         // A turn starting after the Stop is one Send now can join; a stream that never left the stopped turn is not.
-        if busy, live != .stopping, !Self.running(old) { turnSinceStop = true }
+        if busy, live != .stopping, !Self.running(old), old != nil || !waitingForIdle {
+            turnSinceStop = true
+            waitingForIdle = false
+        }
         if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {
             queue.stopSeen()
             Task { try? await persist() }
         }
         guard !busy else { return }
+        if liveProven() { waitingForIdle = false }
         Task {
             await refreshDelivered()
             await drain()

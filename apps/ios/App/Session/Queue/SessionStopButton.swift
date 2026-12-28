@@ -15,6 +15,6 @@ struct SessionStopButton: View {
     static func isShown(_ model: SessionModel) -> Bool { model.desk.showsStop }
 
     var body: some View {
-        if desk.showsStop { SessionStopDisc(state: desk.sender.stop, side: side) { desk.stop() } }
+        if desk.showsStop { SessionStopDisc(state: desk.sender.isStopping ? .stopping : desk.sender.stop, side: side) { desk.stop() } }
     }
 }

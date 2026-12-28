@@ -218,6 +218,7 @@ nonisolated struct SessionPageInputs: Equatable, Sendable {
     var waitsForTasks = false
     /// The agent waits for your answer or your permission, which is asked for above the field.
     var waitsForYou = false
+    var stopping = false
 }
 
 /// A command or helper that goes on while you talk with the agent, as the workspace lists it.

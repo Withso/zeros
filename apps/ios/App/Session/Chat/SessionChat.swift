@@ -56,8 +56,11 @@ final class SessionChat {
     /// older page never comes after a newer one.
     func follow(_ source: @escaping @MainActor () -> SessionPageSource?) async {
         await Self.each(source) { [maker] source in
-            let next = await maker.make(source.snapshot, source.inputs)
+            var next = await maker.make(source.snapshot, source.inputs)
             guard !Task.isCancelled else { return }
+            if source.inputs.stopping {
+                next.live = SessionLive(text: String(localized: "Stopping…"), since: nil, waits: true)
+            }
             if self.page != next { self.page = next }
             if let cut = self.change.cut, source.cut != cut { self.change.cut = nil }
         }
@@ -106,7 +109,7 @@ extension SessionPageSource {
             working: sender.atWork, delivered: delivered?.id,
             deliveredAt: delivered.map { Int($0.deliveredAt.timeIntervalSince1970 * 1000) },
             showsNotes: chat.showsNotes, tasks: chat.tasks, awaitsTasks: model.awaitsTasks, waitsForTasks: chat.waitsForTasks,
-            waitsForYou: sender.shownLive == .waiting)
+            waitsForYou: sender.shownLive == .waiting, stopping: sender.isStopping)
         guard let snapshot = model.store.transcript.value?.read.snapshot ?? model.store.openingRows else { return nil }
         self.init(history: snapshot, newest: chat.newest, cut: chat.change.cut, inputs: inputs)
     }

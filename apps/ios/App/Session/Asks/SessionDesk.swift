@@ -49,6 +49,7 @@ final class SessionDesk {
         self.settings = settings
         closed = Set(settings.stringArray(forKey: Self.closedPlans) ?? [])
         store.sender.pausesAfterError = true
+        store.sender.sayStop = { [weak self] in self?.hooks.say(SessionStopNotice($0).text) }
         // The chat may be left before the workspace has taken the answer; its words still have to go.
         store.asks.says = { [weak store, weak workspaces, weak self] text in
             guard let store else { return }
@@ -676,12 +677,7 @@ final class SessionDesk {
         return sender.canStop && canAct
     }
 
-    func stop() {
-        Task {
-            await sender.stopTurn()
-            if let note = sender.stopNote { hooks.say(SessionStopNotice(note).text) }
-        }
-    }
+    func stop() { Task { await sender.stopTurn() } }
 
     func checkStop() { Task { await sender.checkStop() } }
 }

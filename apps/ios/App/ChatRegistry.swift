@@ -70,6 +70,7 @@ final class ChatStore {
         self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
+        sender.stopOpening = { [weak self] in SessionStopLines.latest(self?.transcript.value?.read.snapshot) }
         sender.accepted = { [weak self] in
             guard let self else { return }
             summaryLookup = Task { await self.accepted() }
