@@ -23,7 +23,17 @@ final class QuoteBackTests: SessionAsksCase {
             app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 115, dy: title.frame.midY + below)).press(forDuration: 1)
             if copy.waitForExistence(timeout: 2) || add.exists { break }
         }
-        for _ in 0..<3 where !add.waitForExistence(timeout: 1) { press(app.buttons["Forward"].firstMatch) }
+        // The next-page button has no accessible name on iOS 27. Find it at the end of the selection menu.
+        for _ in 0..<3 where !add.waitForExistence(timeout: 1) {
+            let items = app.menuItems.allElementsBoundByIndex.filter { $0.isHittable && !$0.label.isEmpty }
+            guard let last = items.max(by: { $0.frame.maxX < $1.frame.maxX }) else { break }
+            let edge = last.frame
+            let next = app.buttons.allElementsBoundByIndex.first {
+                $0.isHittable && $0.frame.midX > edge.maxX && abs($0.frame.midY - edge.midY) < edge.height / 2
+            }
+            if let next { press(next) }
+            else { last.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: 16, dy: 0)).tap() }
+        }
         press(add)
         let tile = element(app, "composer-tile")
         XCTAssertTrue(eventually(12) { tile.exists && tile.value as? String == "Quote from this chat" })
