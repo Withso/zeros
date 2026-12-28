@@ -192,8 +192,11 @@ class SideChatPromptTest {
         assertEquals(handoff.prefix + words, (prompt.prompt.first() as PromptPart.Text).text)
         assertEquals(words, prompt.bubble?.displayText)
         assertNull(prompt.bubble?.retryText)
-        val queue = SendQueue(localRetry = LocalRetry("first", assertNotNull(encoded.localRetry)))
+        val retry = LocalRetry("first", assertNotNull(encoded.localRetry))
+        val queue = SendQueue(localRetry = retry).finished("first")
         val saved = queue.changeFrom(SendQueue())
-        assertEquals(queue, SavedSendQueue(assertNotNull(saved.head), saved.messages).queue())
+        val restored = SavedSendQueue(assertNotNull(saved.head), saved.messages).queue()
+        assertEquals(queue, restored)
+        assertEquals(setOf(retry.id), restored.sentIds)
     }
 }

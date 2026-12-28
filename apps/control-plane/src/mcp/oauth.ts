@@ -10,7 +10,7 @@ import { openMcpMaterial, sealMcpMaterial, type McpEnvelope } from "./envelope.j
 import { McpOAuthProvider, MCP_CALLBACK_PATH, MCP_CLIENT_PATH, type OAuthMaterial } from "./oauth-provider.js";
 import { joinBasePath } from "../base-url.js";
 import { mcpPublicUrl, safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
-import { defaultMcpAccount, mcpAccountBinding, mcpAccountIdentity, mcpGrantTable, type McpGrantSource } from "./accounts.js";
+import { MCP_REFRESH_CLAIM_MS, defaultMcpAccount, mcpAccountBinding, mcpAccountIdentity, mcpGrantTable, type McpGrantSource } from "./accounts.js";
 import { McpStore, mcpConflict, mcpNotFound, uuid, type McpResolutionOptions, type McpRow } from "./store.js";
 import type { McpConfig, McpSecrets } from "./model.js";
 
@@ -436,7 +436,7 @@ export class McpOAuth {
       if (grant.refresh_claim) {
         // An expired claim is ambiguous provider spend, never permission to
         // replay a rotating refresh token. Require a fresh sign-in.
-        if (grant.refresh_started_at && grant.refresh_started_at.getTime() < Date.now() - 60_000) throw authRequired();
+        if (grant.refresh_started_at && grant.refresh_started_at.getTime() < Date.now() - MCP_REFRESH_CLAIM_MS) throw authRequired();
         throw authBusy();
       }
       if (!material.tokens?.refresh_token) throw authRequired();

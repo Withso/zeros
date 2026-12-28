@@ -206,7 +206,7 @@ public class OrganizationHome internal constructor(
             takeOut = { chat, messageId ->
                 val workspaceId = chat.workspace.workspaceId
                 links.open(workspaceId).takeOut(chat.chatId, messageId)
-                chats.open(workspaceId, chat.chatId).askAgain()
+                chats.open(workspaceId, chat.chatId).removed(messageId)
             },
             sends = sends,
             chats = chats,
@@ -285,13 +285,13 @@ public class OrganizationHome internal constructor(
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
-    /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */
+    /** The known writers in [chat], by the id of the message. Nobody else does where nothing is shared. */
     @OptIn(ExperimentalCoroutinesApi::class)
     public fun writers(chat: Chat): Flow<Map<String, Writer>> =
         workspace(chat.address.workspace.workspaceId)
             .map { it?.following != null }
             .distinctUntilChanged()
-            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =

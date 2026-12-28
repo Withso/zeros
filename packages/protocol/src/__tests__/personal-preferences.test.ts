@@ -37,3 +37,18 @@ describe("store answer order", () => {
     expect(isOlderPersonalPreferencesRevision({ boot: "run-1", seq: 0 }, null)).toBe(false);
   });
 });
+
+describe("code font", () => {
+  it("reads one family without changing the appearance document", () => {
+    const code_font = { v: 1, family: 'Mono "É", 日本語' };
+    expect(readPersonalPreferences({ code_font }).preferences).toEqual({ code_font });
+  });
+
+  it.each([null, 42, {}, { v: 2, family: "Future" }, ...[
+    1, "", " ", "Geist Mono", ".Hidden", "a\nb", "x".repeat(129), "a; } body {", "bad\ud800",
+  ].map(family => ({ v: 1, family }))])("ignores an unreadable family %j", code_font => {
+    expect(readPersonalPreferences({ code_font, send_key: "enter" })).toEqual({
+      ignored: ["code_font"], preferences: { send_key: "enter" },
+    });
+  });
+});

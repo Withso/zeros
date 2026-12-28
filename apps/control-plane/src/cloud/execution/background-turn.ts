@@ -31,6 +31,7 @@ export const reusableBackgroundPromptSql = (context: string, opening: string, ne
   AND ${next}.payload->>'planReview' IS NULL
   AND ${next}.payload->>'model' IS NOT DISTINCT FROM ${opening}.payload->>'model'
   AND ${next}.payload->>'effort' IS NOT DISTINCT FROM ${opening}.payload->>'effort'
+  AND (${next}.payload->>'speed' IS NULL OR ${next}.payload->>'speed'=${opening}.payload->>'speed')
   AND (${next}.payload->>'permissionMode' IS NULL
     OR ${next}.payload->>'permissionMode'=coalesce(${opening}.payload->>'permissionMode','bypass'))
 )`;

@@ -76,7 +76,9 @@ internal class SampleContent(
     ) = SampleChat("55555555-5555-4555-8555-55555555550$number", title, startedAt, messages)
 
     /** Questions, two groups of tools and answers. */
-    fun redesign() =
+    fun redesign() = firstTurn() + secondTurn()
+
+    fun firstTurn() =
         listOf(
             person("how does the run stream loader work on iOS?"),
             reading(GLYPH),
@@ -92,6 +94,10 @@ internal class SampleContent(
                 - **Cycle:** 1,520 ms for a full pass
                 """.trimIndent(),
             ),
+        )
+
+    private fun secondTurn() =
+        listOf(
             person("use it for the working rows, and match the desktop easing"),
             thought("The desktop moves its tiles with cubic-bezier(0.55, 0, 0.25, 1). The app still has ease-in-out."),
             editing(

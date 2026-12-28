@@ -30,7 +30,7 @@ import org.junit.runners.model.MultipleFailureException
 internal class SampleApp(
     private val compose: AndroidComposeTestRule<*, out ComponentActivity>,
 ) : ExternalResource() {
-    val cloud = SampleCloud()
+    val cloud = SampleCloud { scope }
 
     /** Before [start]: false for the app as it is until messages may leave the phone. */
     var canSend = true
