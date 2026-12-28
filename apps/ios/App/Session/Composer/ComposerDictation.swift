@@ -156,9 +156,6 @@ struct ComposerDictationLine: View {
             ComposerLine(String(localized: "Nothing heard"), "Try again", action: again)
         case .microphone:
             ComposerSettingsLine(text: String(localized: "The microphone is off for Zeros"))
-        // Speech recognition has a switch of its own on the same page.
-        case .speech:
-            ComposerSettingsLine(text: String(localized: "Dictation can’t start right now"))
         case .language, .failed:
             ComposerLine(String(localized: "Dictation can’t start right now"), "Try again", action: again)
         }

@@ -224,6 +224,43 @@ struct ComposerTextInputTests {
         #expect(pill.height == page.input.style.line)
     }
 
+    @Test func aLongFileNameEndsBetweenWords() throws {
+        let long = ComposerPill(kind: .file, value: "ComposerAttachmentUploadAndRetryTests.swift")
+        let cut = ComposerPill(kind: .file, value: "ComposerAttachment…Tests.swift")
+        let page = try Page(ComposerText("look at \(mark) first", pills: [long]), width: 370)
+        let pill = try #require(page.input.frame(ofPillAt: 8))
+        let style = page.input.style
+        #expect(abs(pill.width - style.width(of: cut)) < 1, "\(pill.width) instead of \(style.width(of: cut))")
+        #expect(style.shortened(long.label, to: pill.width - 34) == cut.label)
+        #expect(page.input.held.pills == [long])
+        page.layOut(width: 640)
+        let wide = try #require(page.input.frame(ofPillAt: 8))
+        #expect(abs(wide.width - style.width(of: long)) < 1)
+        page.layOut(width: 370)
+        #expect(page.input.frame(ofPillAt: 8)?.width == pill.width)
+    }
+
+    @Test func aPartialWordDoesNotFillTheSpaceBeforeTheEllipsis() {
+        let categories: [UIContentSizeCategory] = [.extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge,
+            .extraExtraExtraLarge, .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge,
+            .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge]
+        let name = "ComposerAttachmentUploadAndRetryTests.swift"
+        for size in categories {
+            let style = ComposerTextStyle(UITraitCollection(preferredContentSizeCategory: size))
+            func width(_ label: String, limit: CGFloat = .infinity) -> CGFloat {
+                style.width(of: ComposerPill(kind: .file, value: label), limit: limit)
+            }
+            let around = 34 * style.line / 24
+            let partial = width("ComposerAttachmentUp…Tests.swift")
+            let whole = "ComposerAttachmentUpload…Tests.swift"
+            #expect(style.shortened(name, to: partial - around) == "ComposerAttachment…Tests.swift", "\(size.rawValue)")
+            #expect(width(name, limit: partial) == width("ComposerAttachment…Tests.swift"))
+            #expect(style.shortened(name, to: width(whole) - around) == whole)
+            #expect(style.shortened(name, to: width(name) - around) == name)
+            #expect(width(name, limit: 277) <= 277)
+        }
+    }
+
     // MARK: Its height
 
     @Test func itGrowsToSixLinesAndThenScrolls() throws {
