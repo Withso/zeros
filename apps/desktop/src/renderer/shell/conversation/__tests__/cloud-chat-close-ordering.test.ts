@@ -36,6 +36,7 @@ function harness(local = false, running = false, pristine = false) {
   const wait = new Promise<boolean>(resolve => { confirm = resolve; });
   const closeSession = vi.fn(() => local ? undefined : wait);
   const spawn = vi.fn();
+  const deleteChat = vi.fn(async () => {});
   const toast = { error: vi.fn() };
   const edits: Array<{ id: string; change: unknown; options?: { busy?: boolean } }> = [];
   const context = vm.createContext({
@@ -45,7 +46,7 @@ function harness(local = false, running = false, pristine = false) {
       edits.push({ id, change, options });
       send("title" in change ? { type: "UPDATE_CHAT_TITLE", id, title: change.title } : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id });
     },
-    ...close, isCloudWorkspace, readOnly: false, EMPTY_CHATS: [],
+    ...close, isCloudWorkspace, dbDeleteChat: deleteChat, readOnly: false, EMPTY_CHATS: [],
     useWorkspaceStore: { getState: () => state },
     useSessionsStore: { getState: () => ({ sessions: { [chat.id]: { ...BLANK, status: "ready", executionId: "warm-execution",
       messages: pristine ? [] : [{ kind: "text", text: "retained" }] } } }) },
@@ -56,7 +57,7 @@ function harness(local = false, running = false, pristine = false) {
     setPaneActiveChat: vi.fn(), resolvePaneActiveChatId: () => chat.id, layout: {}, previousPaneChat: () => null,
   });
   vm.runInContext(code, context);
-  return { state, chat, actions, spawn, confirm, closeSession, toast, edits,
+  return { state, chat, actions, spawn, confirm, closeSession, toast, edits, deleteChat,
     close: () => (context.closeTab as (paneId: string, chat: unknown) => void)("pane", chat) };
 }
 
@@ -65,6 +66,14 @@ describe("cloud tab close is instant", () => {
     const h = harness(local, false, true); h.close();
     expect(h.actions[0]).toEqual({ type: "DELETE_CHAT", id: h.chat.id });
     expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(...(local ? [h.chat.id] : [h.chat.id, { reason: "idle-tab" }]));
+    // Leaving the list deletes no cloud chat, so the tab has to ask for it.
+    expect(h.deleteChat.mock.calls).toEqual(local ? [] : [[h.chat.id]]);
+  });
+
+  it.each([[false], [true]])("asks for no deletion when a cloud chat was used (still working: %s)", running => {
+    const h = harness(false, running); h.close();
+    expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
+    expect(h.deleteChat).not.toHaveBeenCalled();
   });
 
   it("archives an idle shared cloud chat and releases only the view at once", () => {
