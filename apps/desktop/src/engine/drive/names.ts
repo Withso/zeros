@@ -81,14 +81,21 @@ export function beside(path: string, author: string, time: number, taken: (path:
   }
 }
 
-const keyPattern =
-  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:gh[pousr]_[a-zA-Z0-9_]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9_-]{16,}|xox[a-z]-[a-zA-Z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16,})/;
+// Credential shapes from protocol/scrub plus provider tokens. Keep matches bounded
+// so adjacent scan blocks can overlap without losing a key at a boundary.
+const keys = [
+  /-----BEGIN (?:[A-Z0-9 ]{1,64} )?PRIVATE KEY-----/,
+  /\b(?:gh[pousr]_[\w-]{16}|ghs_[\w-]{4,128}\.[\w-]{8}|github_pat_\w{20}|zghrb_v1\.[\w-]{1,128}\.[\w-]+)/,
+  /\b(?:(?:z0d|zws|zwh|zwb|zwp|zsh|zgw|zgp|zgn|zwa)_[\w-]{43}|zeros-cloud-token\.[\w-]{63})/,
+  /\b(?:sk-(?=[\w-]{0,255}\d)[\w-]{20}|xox[a-z]-[a-zA-Z0-9-]{10}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:pk|sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/,
+  /\b(?:npm_|glpat-|hf_|pscale_)[\w-]{16}/,
+  /\b(?:Bearer|Basic)\s{1,16}[A-Za-z0-9._~+/=-]{8}|\beyJ[\w-]{8,256}\.[\w-]{8,128}\.[\w-]{4}/i,
+  /\b(?:password|passwd|secret|token|access_token|refresh_token|refresh_?binding|id_token|api_?key|authorization|client_secret|private_key|session_key)(?:\\?")?\s{0,16}[=:]\s{0,16}(?:\\?")?[^\s&"',;\\]+/i,
+];
 
 export function checkContent(bytes: Uint8Array): void {
   if (bytes.length > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
-  const decoder = new TextDecoder();
-  for (let i = 0; i < bytes.length; i += 65536) {
-    if (keyPattern.test(decoder.decode(bytes.subarray(i, i + 65536 + 128))))
-      throw new DriveError("Remove the private key or access token before saving.");
-  }
+  const text = new TextDecoder().decode(bytes);
+  if (keys.some((pattern) => pattern.test(text)))
+    throw new DriveError("Remove the private key or access token before saving.");
 }

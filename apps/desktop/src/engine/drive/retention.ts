@@ -1,26 +1,88 @@
+import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 
 const day = 86_400_000;
 const historyBytes = 5_000_000_000;
 
-export function prune(db: Database.Database, now: number) {
-  db.prepare("DELETE FROM drive_files WHERE deleted_at <= ?").run(now - 30 * day);
-  // Rank before excluding the head so it can be the day's last save too.
-  db.prepare(
-    `WITH daily AS (
-    SELECT v.id, f.newest_id, v.created_at,
-      row_number() OVER (PARTITION BY v.file_id, v.created_at / 86400000 ORDER BY v.number DESC) AS rank
-    FROM drive_versions v JOIN drive_files f ON f.id=v.file_id
-  ) DELETE FROM drive_versions WHERE id IN (
-    SELECT id FROM daily WHERE id<>newest_id AND (created_at <= ? OR (created_at < ? AND rank>1))
-  )`,
-  ).run(now - 30 * day, now - day);
-  db.prepare(
-    `WITH history AS (
-    SELECT v.id, sum(v.bytes) OVER (PARTITION BY f.drive_id ORDER BY v.created_at DESC,v.rowid DESC ROWS UNBOUNDED PRECEDING) AS total
-    FROM drive_versions v JOIN drive_files f ON f.id=v.file_id WHERE v.id<>f.newest_id
-  ) DELETE FROM drive_versions WHERE id IN (SELECT id FROM history WHERE total>?)`,
-  ).run(historyBytes);
+// Page by file and version number. The scratch index keeps the byte-budget
+// pass ordered without a blocking sort of the entire history or a long lock.
+export async function prune(db: Database.Database, now: number, signal?: AbortSignal) {
+  const files = db.prepare("SELECT id,deleted_at FROM drive_files WHERE drive_id=?");
+  const versions = db.prepare(`SELECT rowid,number,bytes,created_at,replaced_at,
+    EXISTS(SELECT 1 FROM drive_copies c WHERE c.file_id=v.file_id AND c.version_id=v.id) pinned
+    FROM drive_versions v WHERE file_id=? AND number>? ORDER BY number LIMIT 256`);
+  const expire = db.prepare(
+    "DELETE FROM drive_files WHERE id=? AND NOT EXISTS(SELECT 1 FROM drive_copies WHERE file_id=?)",
+  );
+  const remove = db.prepare(`DELETE FROM drive_versions WHERE rowid=? AND replaced_at IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM drive_copies c WHERE c.file_id=drive_versions.file_id AND c.version_id=drive_versions.id)`);
+  for (const drive of db.prepare("SELECT id FROM drives").pluck().all() as string[]) {
+    db.exec(
+      "CREATE TEMP TABLE drive_history (stamp INTEGER, ref INTEGER, bytes INTEGER, PRIMARY KEY(stamp,ref)) WITHOUT ROWID",
+    );
+    try {
+      const keep = db.prepare("INSERT INTO drive_history VALUES(?,?,?)");
+      const list = files.all(drive) as { id: string; deleted_at: number | null }[];
+      let at = 0,
+        number = 0,
+        total = 0;
+      const batch = db.transaction(() => {
+        let left = 256;
+        while (at < list.length && left > 0) {
+          const file = list[at];
+          if (file.deleted_at !== null && file.deleted_at <= now - 30 * day && expire.run(file.id, file.id).changes) {
+            at++;
+            left -= 32;
+            continue;
+          }
+          const rows = versions.all(file.id, number) as {
+            rowid: number;
+            number: number;
+            bytes: number;
+            created_at: number;
+            replaced_at: number | null;
+            pinned: number;
+          }[];
+          for (const row of rows) {
+            number = row.number;
+            const stamp = row.replaced_at;
+            if (stamp === null) continue;
+            const daily = Math.floor(row.created_at / day) < Math.floor(stamp / day);
+            if (!row.pinned && (stamp <= now - 30 * day || (!daily && stamp < now - day))) {
+              remove.run(row.rowid);
+              continue;
+            }
+            total += row.bytes;
+            if (!row.pinned) keep.run(stamp, row.rowid, row.bytes);
+          }
+          left -= rows.length + 1;
+          if (rows.length < 256) {
+            at++;
+            number = 0;
+          }
+        }
+      });
+      while (at < list.length) {
+        if (signal?.aborted) return;
+        batch();
+        await setImmediate();
+      }
+      const oldest = db.prepare("SELECT * FROM drive_history ORDER BY stamp,ref LIMIT 256");
+      const discard = db.prepare("DELETE FROM drive_history WHERE stamp=? AND ref=?");
+      const trim = db.transaction(() => {
+        const rows = oldest.all() as { stamp: number; ref: number; bytes: number }[];
+        for (const row of rows) {
+          if (total <= historyBytes) break;
+          if (remove.run(row.ref).changes) total -= row.bytes;
+          discard.run(row.stamp, row.ref);
+        }
+        return rows.length;
+      });
+      while (!signal?.aborted && total > historyBytes && trim()) await setImmediate();
+    } finally {
+      db.exec("DROP TABLE temp.drive_history");
+    }
+  }
 }
 
 export function sizes(db: Database.Database, scope: { drive: string } | { organization: string | null }) {

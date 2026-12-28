@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { checkContent, checkPath, DriveError, maxBytes } from "./names";
 
 export interface BlobInfo {
@@ -9,8 +10,25 @@ export interface BlobInfo {
   bytes: number;
 }
 
-export function digest(data: Uint8Array) {
-  return createHash("sha256").update(data).digest("hex");
+const block = 256 * 1024;
+
+export async function digest(data: Uint8Array, scan = false) {
+  const hash = createHash("sha256");
+  for (let at = 0; at < data.length; at += block) {
+    if (at) await setImmediate();
+    if (scan) checkContent(data.subarray(at, at + block + 512));
+    hash.update(data.subarray(at, at + block));
+  }
+  return hash.digest("hex");
+}
+
+export async function snapshot(data: Uint8Array) {
+  const result = Buffer.allocUnsafe(data.length);
+  for (let at = 0; at < data.length; at += block) {
+    if (at) await setImmediate();
+    result.set(data.subarray(at, at + block), at);
+  }
+  return result;
 }
 
 async function directory(path: string, create: boolean) {
@@ -49,9 +67,9 @@ async function checkedRead(root: string, relative: string) {
       (await realpath(path)).normalize("NFC") !== join(await realpath(root), relative).normalize("NFC")
     )
       throw new DriveError("The file moved. Try again.");
-    const data = Buffer.alloc(info.size);
+    const data = Buffer.allocUnsafe(info.size);
     for (let at = 0; at < data.length; ) {
-      const { bytesRead } = await file.read(data, at, data.length - at, at);
+      const { bytesRead } = await file.read(data, at, Math.min(block, data.length - at), at);
       if (!bytesRead) throw new DriveError("The file changed. Try again.");
       at += bytesRead;
     }
@@ -78,8 +96,8 @@ export class DriveBlobs {
     const drive = await directory(join(this.dataDir, "drive"), create);
     return directory(join(drive, "blobs"), create);
   }
-  async put(data: Uint8Array, sha256 = digest(data)): Promise<BlobInfo> {
-    checkContent(data);
+  async put(data: Uint8Array, knownHash?: string): Promise<BlobInfo> {
+    const sha256 = knownHash ?? (await digest(data, true));
     const bucket = await directory(join(await this.root(true), sha256.slice(0, 2)), true);
     const temp = join(bucket, randomUUID() + ".tmp");
     const file = await open(temp, "wx", 0o600);
@@ -106,7 +124,7 @@ export class DriveBlobs {
     if (!/^[a-f0-9]{64}$/.test(info.sha256)) throw new DriveError("Invalid Drive content identifier.");
     const bucket = await directory(join(await this.root(false), info.sha256.slice(0, 2)), false);
     const data = await checkedRead(bucket, info.sha256);
-    if (data.length !== info.bytes || digest(data) !== info.sha256)
+    if (data.length !== info.bytes || (await digest(data)) !== info.sha256)
       throw new DriveError("Drive content failed verification.");
     return data;
   }

@@ -83,7 +83,8 @@ it("merges independent edits and remembers the unmerged working copy for the nex
   const first = await save("a\nb");
   const left = await save("A\nb", first.id);
   const right = await save("a\nB", first.id);
-  const branch = right.second_parent_id!;
+  const branch = right.saved.id;
+  expect(right.second_parent_id).toBe(branch);
   expect(right.parent_id).toBe(left.id);
   expect((await save("a\nB", first.id)).id).toBe(right.id);
   store.recordCopy("workspace", branch, 123.45);
@@ -248,7 +249,7 @@ it("rejects links, directories, oversize files and key text without reporting th
   ])
     await expect(store.saveFile(drive, source, name, null, person)).rejects.toThrow();
   for (const prefix of ["gh" + "p_", "sk-" + "proj-", "xox" + "b-", "rk_" + "live_"]) {
-    const secret = prefix + "a".repeat(40);
+    const secret = prefix + "a".repeat(40) + "1";
     await expect(save(secret)).rejects.toThrow(/^Remove the private key or access token before saving\.$/);
   }
   expect(store.list(drive)).toHaveLength(0);
@@ -301,7 +302,7 @@ it("lists 10,000 files and updates one at capacity", async () => {
   db.transaction(() => {
     const file = db.prepare("INSERT INTO drive_files SELECT ?,drive_id,?,?,?,NULL FROM drive_files WHERE id=?");
     const version = db.prepare(
-      "INSERT INTO drive_versions SELECT ?,?,1,sha256,bytes,NULL,NULL,kind,who,NULL,NULL,NULL,created_at FROM drive_versions WHERE id=?",
+      "INSERT INTO drive_versions SELECT ?,?,1,sha256,bytes,NULL,NULL,kind,who,NULL,NULL,NULL,created_at,NULL FROM drive_versions WHERE id=?",
     );
     for (let i = 1; i < 10000; i++) {
       const name = "note" + i;
@@ -365,4 +366,89 @@ it("separates different verified ids at the same name, and independent non-GitHu
   expect(await store.project(project("a", remote).canonicalId)).not.toBe(
     await store.project(project("b", remote).canonicalId),
   );
+});
+
+it("ages daily versions from replacement even after forty idle days", async () => {
+  const { store, save } = await setup();
+  const day = 86400000,
+    start = Date.UTC(2026, 0, 1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const a = await save("good");
+  clock.mockReturnValue(start + 40 * day);
+  await save("mistake", a.id);
+  for (const days of [40, 45, 69, 70]) {
+    clock.mockReturnValue(start + days * day);
+    await store.cleanup();
+    expect(store.history(a.file_id)).toHaveLength(days === 70 ? 1 : 2);
+  }
+});
+
+it("protects resting places under age and size pressure", async () => {
+  const { store, save, db } = await setup();
+  const a = await save("pinned");
+  store.recordCopy("resting", a.id, 1);
+  const b = await save("old", a.id);
+  await save("new", b.id);
+  db.prepare("UPDATE drive_versions SET bytes=5000000000 WHERE id=?").run(b.id);
+  await store.cleanup();
+  expect(store.history(a.file_id).map((v) => v.number)).toEqual([3, 1]);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86400000 * 40);
+  await store.cleanup();
+  expect(String(await store.read(a.id))).toBe("pinned");
+});
+
+it.each(["head", "start"])("saves beside a damaged %s", async (which) => {
+  const { store, drive, save } = await setup();
+  const a = await save("a\nb");
+  const b = await save("A\nb", a.id);
+  rmSync(blobPath(which === "head" ? b.sha256 : a.sha256));
+  const next = await save("a\nB", a.id);
+  expect(String(await store.read(next.id))).toBe("a\nB");
+  expect(store.list(drive)).toHaveLength(2);
+});
+
+it("leaves both bound drives usable when the combined drive would overflow", async () => {
+  const { store, drive, save, db } = await setup();
+  const other = await store.project(project("other", "https://github.com/o/a").canonicalId);
+  await save("x");
+  db.prepare(
+    `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+  INSERT INTO drive_files SELECT n,?,n,n,n,NULL FROM seq`,
+  ).run(other);
+  expect(await store.project(project("notes", "https://github.com/o/a").canonicalId)).toBe(drive);
+  expect(store.details(other)).toBeDefined();
+});
+
+it("replays an earlier accepted save after another change without conflicting", async () => {
+  const { store, drive, save } = await setup();
+  const a = await save("a");
+  const b = await save("b", a.id);
+  const c = await save("c", b.id);
+  const retry = await save("b", a.id);
+  expect(retry.id).toBe(c.id);
+  expect(retry).toMatchObject({ path: "notes.md", saved: { id: b.id } });
+  expect(store.list(drive)).toHaveLength(1);
+});
+
+it("evicts by replacement order across different files", async () => {
+  const { store, save, db } = await setup();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1);
+  const older = await save("a");
+  const later = await save("b", null, "other");
+  await save("B", later.id, "other");
+  clock.mockReturnValue(2);
+  await save("A", older.id);
+  db.exec("UPDATE drive_versions SET bytes=3000000000 WHERE number=1");
+  await store.cleanup();
+  expect(store.history(older.file_id)).toHaveLength(2);
+  expect(store.history(later.file_id)).toHaveLength(1);
+});
+
+it("keeps large edits beside one another and checks tokens across scan blocks", async () => {
+  const { store, drive, save } = await setup();
+  const initial = await save("a\nb");
+  await save("A\nb", initial.id);
+  await save("a\n" + "B".repeat(1_000_000), initial.id);
+  expect(store.list(drive)).toHaveLength(2);
+  await expect(save(" ".repeat(262140) + "npm_" + "x".repeat(36))).rejects.toThrow(/access token/);
 });

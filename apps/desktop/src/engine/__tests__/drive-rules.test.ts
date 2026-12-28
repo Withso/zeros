@@ -54,3 +54,13 @@ it.each([
 ])("allows ordinary notes %s", (text) => {
   expect(() => checkContent(Buffer.from(text))).not.toThrow();
 });
+
+it.each(["sk-estimator-doc-link", "sk-parallel-item-very-long-name", "sk-short1"])("allows markup %s", (text) => {
+  expect(() => checkContent(Buffer.from(text))).not.toThrow();
+});
+it.each(["glpat-", "hf_", "npm_", "pscale_", "z0d_", "zws_", "zeros-cloud-token.", "Bearer ", "pk_" + "live_", "sk-"])(
+  "filters provider credentials starting with %s",
+  (prefix) => {
+    expect(() => checkContent(Buffer.from(prefix + "1".repeat(64)))).toThrow();
+  },
+);

@@ -2045,7 +2045,7 @@ MIGRATIONS.push({
   up: `
     CREATE TABLE drives (
       id TEXT PRIMARY KEY NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'project' CHECK (kind = 'project'),
+      kind TEXT NOT NULL DEFAULT 'project',
       organization_id TEXT,
       github_id TEXT,
       repository TEXT,
@@ -2077,12 +2077,13 @@ MIGRATIONS.push({
       bytes INTEGER NOT NULL CHECK (bytes >= 0),
       parent_id TEXT,
       second_parent_id TEXT,
-      kind TEXT NOT NULL CHECK (kind IN ('saved','merged','beside','restored','deleted')),
+      kind TEXT NOT NULL,
       who TEXT NOT NULL CHECK (who IN ('agent','person','app')),
       author TEXT,
       chat_id TEXT,
       workspace_id TEXT,
       created_at INTEGER NOT NULL,
+      replaced_at INTEGER,
       UNIQUE(file_id, number)
     );
     CREATE INDEX drive_blob_refs ON drive_versions(sha256);
@@ -2094,6 +2095,7 @@ MIGRATIONS.push({
       mtime_ms REAL NOT NULL,
       PRIMARY KEY(place, file_id)
     );
+    CREATE INDEX drive_copy_file ON drive_copies(file_id,version_id);
   `,
 });
 

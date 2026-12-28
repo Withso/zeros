@@ -26,12 +26,16 @@ function githubName(origin: string | null) {
   }
 }
 
-export function checkRoom(db: Db, drive: string, extra = 1) {
+function hasRoom(db: Db, drive: string, extra: number) {
   const count = db
     .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
     .pluck()
     .get(drive) as number;
-  if (count + extra > maxFiles) throw new DriveError("A Drive holds up to 10,000 files.");
+  return count + extra <= maxFiles;
+}
+
+export function checkRoom(db: Db, drive: string) {
+  if (!hasRoom(db, drive, 1)) throw new DriveError("A Drive holds up to 10,000 files.");
 }
 
 export function availableName(db: Db, drive: string, path: string, author: string, time: number) {
@@ -56,7 +60,7 @@ function absorb(db: Db, keep: string, other: string) {
   const files = db
     .prepare("SELECT id,path FROM drive_files WHERE drive_id=? AND deleted_at IS NULL ORDER BY rowid")
     .all(other) as { id: string; path: string }[];
-  checkRoom(db, keep, files.length);
+  if (!hasRoom(db, keep, files.length)) return false;
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
     const path = availableName(db, keep, file.path, "project", Date.now());
@@ -65,6 +69,7 @@ function absorb(db: Db, keep: string, other: string) {
   db.prepare("UPDATE drive_files SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("UPDATE drive_projects SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
+  return true;
 }
 
 export function resolveDrive(db: Db, canonicalId: string, organization: string | null) {
@@ -96,7 +101,7 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
       ? undefined
       : (db
           .prepare(
-            `SELECT rowid,* FROM drives WHERE organization_id IS ? AND
+            `SELECT rowid,* FROM drives WHERE kind='project' AND organization_id IS ? AND
     (github_id=? OR (repository=? AND (github_id IS NULL OR ? IS NULL))) AND id<>?
     ORDER BY github_id=? DESC, created_at, rowid LIMIT 1`,
           )
@@ -107,7 +112,7 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
     const older =
       bound.created_at < match.created_at || (bound.created_at === match.created_at && bound.rowid < match.rowid);
     id = older ? bound.id : match.id;
-    absorb(db, id, older ? match.id : bound.id);
+    if (!absorb(db, id, older ? match.id : bound.id)) return bound.id;
   }
   if (!id) {
     id = randomUUID();

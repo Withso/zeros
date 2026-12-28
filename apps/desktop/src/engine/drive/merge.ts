@@ -1,5 +1,7 @@
 import { diffArrays } from "diff";
 
+export const maxTextBytes = 1_000_000;
+
 interface Edit {
   start: number;
   end: number;
@@ -7,7 +9,7 @@ interface Edit {
 }
 
 function edits(base: string[], next: string[]): Edit[] | null {
-  const changes = diffArrays(base, next, { maxEditLength: 4096 });
+  const changes = diffArrays(base, next, { maxEditLength: 4096, timeout: 8 });
   if (!changes) return null;
   const result: Edit[] = [];
   let at = 0;
@@ -27,7 +29,7 @@ function edits(base: string[], next: string[]): Edit[] | null {
 export function mergeLines(start: Uint8Array, current: Uint8Array, incoming: Uint8Array): Uint8Array | null {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const encoder = new TextEncoder();
-  if ([start, current, incoming].some((bytes) => bytes.includes(0))) return null;
+  if ([start, current, incoming].some((bytes) => bytes.length > maxTextBytes || bytes.includes(0))) return null;
   let original, saved, next;
   try {
     original = decoder.decode(start);
@@ -40,12 +42,13 @@ export function mergeLines(start: Uint8Array, current: Uint8Array, incoming: Uin
   if (original === saved) return incoming;
   if (!original) return encoder.encode(saved + (saved.endsWith("\n") ? "" : "\n") + next);
   // Keep pathological line counts out of the diff. Both originals survive as files.
-  const limit = 1_000_000;
+  const limit = 25_000;
   const [base, first, second] = [original, saved, next].map((text) => text.split("\n", limit));
   if ([base, first, second].some((lines) => lines.length === limit)) return null;
-  const left = edits(base, first),
-    right = edits(base, second);
-  if (!left || !right) return null;
+  const left = edits(base, first);
+  if (!left) return null;
+  const right = edits(base, second);
+  if (!right) return null;
   const ordered = [...left, ...right].sort((a, b) => a.start - b.start || a.end - b.end);
   const out: string[] = [];
   let cursor = 0;
