@@ -311,6 +311,8 @@ final class SessionFlowTests: SessionAsksCase {
     @MainActor func testMissingAgentTakesTheMessageToANewChat() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-missing-agent")
         say("Check the examples", app)
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Cursor isn’t available") })
         press(app.buttons["choose-agent"])
         press(app.buttons["Codex"])
         press(app.buttons["GPT-5.5"])

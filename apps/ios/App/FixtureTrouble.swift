@@ -4,14 +4,14 @@ import ZerosCore
 
 /// Planning session as another device left it. This phone has no local send for the opening.
 nonisolated enum FixtureTrouble: String, CaseIterable {
-    case limit, creator, mine, refused, mineRefused, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
+    case limit, creator, mine, refused, mineRefused, signedOutCursor, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
 
     static let chosen = allCases.first { ProcessInfo.processInfo.arguments.contains("-fixture-trouble-" + $0.rawValue) }
     static let creatorID = "11111111-aaaa-4111-8111-111111111111"
     private static let now = Int(Date().timeIntervalSince1970 * 1000)
     private static let reset = now + 15_000
     private static let request = "Check the notebook"
-    private var agent: String { canCompact || self == .shared ? "cursor" : "claude" }
+    private var agent: String { canCompact || self == .shared || self == .signedOutCursor ? "cursor" : "claude" }
     var canCompact: Bool { self == .compact || self == .failedCompact || self == .superseded }
     var cause: String? {
         switch self {
@@ -34,7 +34,7 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
     }
 
     func chat(compacted: Bool) -> [String: Any] {
-        let count = cause != nil || self == .refused || self == .mineRefused || self == .plan || self == .weekly ? 1 : 2
+        let count = cause != nil || self == .refused || self == .mineRefused || self == .signedOutCursor || self == .plan || self == .weekly ? 1 : 2
         return ["id": "chat-1", "title": "Planning session", "agentId": agent,
                 "model": agent == "cursor" ? "auto" : "claude-opus-5-5",
                 "historyCache": ["revision": compacted ? 2 : 1, "messageCount": count + (compacted ? (self == .superseded ? 2 : 1) : 0)]]
@@ -48,7 +48,7 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
         if index == 0 {
             let status: String = switch self {
             case .reconnecting: "running"
-            case .tool, .plan, .weekly, .refused, .mineRefused, .compact: "completed"
+            case .tool, .plan, .weekly, .refused, .mineRefused, .signedOutCursor, .compact: "completed"
             default: cause == nil ? "failed" : "cancelled"
             }
             var summary: [String: Any] = ["agentId": agent, "status": status, "startedAt": time]
@@ -104,7 +104,8 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
     }
 
     func options(_ agents: inout [[String: Any]]) {
-        if agent == "cursor" {
+        if self == .mineRefused { agents.removeAll { $0["id"] as? String == "codex" } }
+        if agent == "cursor", self != .signedOutCursor {
             agents[2]["available"] = true
             agents[2]["defaultModel"] = "auto"
             agents[2]["models"] = [["id": "auto", "label": "Auto", "effortLevels": []] as [String: Any]]

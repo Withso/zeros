@@ -68,6 +68,7 @@ final class SessionTroubleCardTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         let queue = app.buttons["queue-card"]
         XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Maya has to connect Claude Code") })
+        XCTAssertTrue(app.buttons["choose-agent"].exists)
         XCTAssertFalse(element(app, "trouble-card").exists)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Read the notes", app).waitForExistence(timeout: 10))
@@ -84,8 +85,28 @@ final class SessionTroubleCardTests: SessionAsksCase {
             queue.exists && queue.label.contains("Claude Code is signed out")
                 && queue.label.contains("Sign in again in Zeros on your Mac")
         })
+        XCTAssertFalse(app.buttons["choose-agent"].exists)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Check my account", app).waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testASignedOutAgentCanBeReplacedWhileTheMessageWaits() {
+        let app = open("signedOutCursor")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check the examples", into: app.textViews["composer-text"])
+        press(app.buttons["composer-send"])
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) {
+            queue.exists && queue.label.contains("Cursor is signed out")
+                && queue.label.contains("Sign in again in Zeros on your Mac")
+        })
+        let choose = app.buttons["choose-agent"]
+        XCTAssertEqual(choose.label, "Choose agent")
+        press(choose)
+        press(app.buttons["Codex"])
+        press(app.buttons["GPT-5.5"])
+        XCTAssertTrue(bubble("Check the examples", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(bubble("Check the notebook", app).exists)
     }
 
     @MainActor func testThePlanWarningStaysClosedForTheSameCycle() {
