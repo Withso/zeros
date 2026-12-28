@@ -147,6 +147,8 @@ struct SessionCardMenu<Items: View>: View {
     var body: some View {
         Menu(content: items) {
             Image("lucide-ellipsis").font(.body).foregroundStyle(ZerosColor.ink).frame(width: 20, height: 30)
+                // The circle stays the same size at accessibility text sizes.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
         .buttonStyle(.bordered).buttonBorderShape(.circle).tint(ZerosColor.quietButton)
         .menuOrder(.fixed)

@@ -55,7 +55,7 @@ function cacheApps(apps: OpenAppDetection[]) {
   const cached = new Map(getDetectedOpenApps()?.map(app => [app.id, app]));
   const rows = apps.flatMap(app => {
     const previous = cached.get(app.id);
-    if ("uncertain" in app) return previous && !previous.added ? [previous] : [];
+    if ("uncertain" in app) return previous ? [previous] : [];
     return !app.iconDataUrl && previous?.iconDataUrl ? { ...app, iconDataUrl: previous.iconDataUrl } : app;
   });
   const known = setSetting(DETECTED_KEY, rows.filter(app => !app.added));
@@ -88,15 +88,23 @@ export async function chooseOpenApp() {
 }
 
 export async function removeOpenApp(id: string) {
+  const added = getDetectedOpenApps()?.filter(app => app.added) ?? [];
+  const index = added.findIndex(app => app.id === id);
+  const removed = added[index];
   const token = await nativeInvoke<string>("remove_open_app", { appId: id });
   const wasDefault = getOpenInDefaultId() === id;
   forgetOpenApp(id);
   if (wasDefault) setOpenInDefaultId(FINDER_APP_ID);
   return async () => {
     await nativeInvoke("undo_remove_open_app", { token });
-    setSetting(CHANGE_KEY, crypto.randomUUID());
+    const apps = (getDetectedOpenApps() ?? SYSTEM_APPS).filter(app => app.id !== id);
+    if (removed) {
+      const first = apps.findIndex(app => app.added);
+      apps.splice(first < 0 ? apps.length : first + index, 0, removed);
+    }
+    publishChange(apps);
     if (wasDefault && getOpenInDefaultId() === FINDER_APP_ID) setOpenInDefaultId(id);
-    await refreshDetectedOpenApps();
+    void refreshDetectedOpenApps();
   };
 }
 

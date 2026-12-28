@@ -19,11 +19,15 @@ import Observation
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// How often the offer was closed: an answer that comes after that shows nothing.
     @ObservationIgnored private var closes = 0
+    /// An unfinished count from the way out must not consume a new picture on the way back.
+    @ObservationIgnored private var visit = 0
     private static let key = "composer-copies-seen"
+    private static let pendingKey = "composer-picture-offered"
 
     init(read: @escaping @Sendable () async -> Copied, defaults: UserDefaults = .standard) {
         self.read = read
         self.defaults = defaults
+        pending = defaults.object(forKey: Self.pendingKey) as? Int
     }
 
     /// The count when you were last here, also after Zeros was closed.
@@ -32,22 +36,38 @@ import Observation
         set { defaults.set(newValue, forKey: Self.key) }
     }
 
+    /// Save only the change count. After a restart, show nothing until it matches the clipboard again.
+    @ObservationIgnored private var pending: Int? {
+        didSet {
+            if oldValue != pending { defaults.set(pending, forKey: Self.pendingKey) }
+            isShown = pending != nil
+        }
+    }
+
     /// A chat opened, or you came back to it.
     @discardableResult func look() -> Task<Void, Never> {
+        visit += 1
         let before = closes
         return ask { offer, now in
-            if let seen = offer.seen, now.count != seen { offer.isShown = now.isPicture && offer.closes == before }
+            let fresh = offer.seen.map { $0 != now.count } ?? false
+            let wanted = offer.closes == before && now.isPicture && (fresh || offer.pending == now.count)
+            offer.pending = wanted ? now.count : nil
             offer.seen = now.count
         }
     }
 
-    /// You leave the chat. The count can also go up by itself while you write, so it is read again here.
-    @discardableResult func leave() -> Task<Void, Never> { ask { $0.seen = $1.count } }
+    /// A copy in Zeros, or one last check on the way out. The count can go up by itself while you write.
+    @discardableResult func checkForReplacement() -> Task<Void, Never> {
+        ask { [visit] offer, now in
+            guard visit == offer.visit else { return }
+            if !now.isPicture || offer.pending != now.count { offer.pending = nil }
+            offer.seen = now.count
+        }
+    }
 
-    /// You pasted, you write, or Zeros is no longer on the screen.
     func close() {
         closes += 1
-        isShown = false
+        if pending != nil { pending = nil }
     }
 
     /// One question after the other, so the answers come in the order of what you did.

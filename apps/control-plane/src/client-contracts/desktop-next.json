@@ -1649,6 +1649,10 @@
                 "begun": {
                   "type": "boolean",
                   "const": true
+                },
+                "modelOverloaded": {
+                  "type": "boolean",
+                  "const": true
                 }
               },
               "required": [

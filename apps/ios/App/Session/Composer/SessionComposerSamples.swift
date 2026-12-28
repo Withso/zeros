@@ -59,6 +59,9 @@ extension SessionSample {
     /// Puts into the field what the drawing holds.
     @MainActor static func fill(_ model: SessionModel) async {
         let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-fixture-copied-picture"), model.key.chatID == "chat-1", filled.insert(model.key).inserted {
+            await ComposerAddLab.copyPicture(for: .shared)
+        }
         guard let flag = arguments.firstIndex(of: "-session-sample"), arguments.indices.contains(flag + 1) else { return }
         // What an earlier test copied would offer itself above the field.
         await ComposerPasteOffer.forget()

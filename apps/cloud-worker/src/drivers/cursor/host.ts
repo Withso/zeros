@@ -5,7 +5,7 @@ import type { HostErrorDetail, HostEvent, NativeAgent, NativeRun, NativeSDK, Ope
 import { CURSOR_INTERACTIVE_MESSAGE, CURSOR_VERSION } from "./native-types";
 import { CursorModelCatalog, type CursorModelRecord } from "./model-selection";
 
-interface Turn { id: string; run?: NativeRun; cancelled: boolean; accepting: boolean; steers: number; cancel?: Promise<void>; done: Promise<void>; finish(): void }
+interface Turn { id: string; manual: boolean; run?: NativeRun; cancelled: boolean; accepting: boolean; steers: number; cancel?: Promise<void>; done: Promise<void>; finish(): void }
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 function isQuestion(value: unknown, depth = 0): boolean {
   const row = record(value);
@@ -55,7 +55,7 @@ export class CursorHost {
   constructor(private readonly sdk: NativeSDK, private readonly publish: (event: HostEvent) => Promise<void>, private readonly apiKey: string,
     private readonly listModels: (options: { apiKey: string }) => Promise<CursorModelRecord[]>) {}
 
-  async open(params: OpenParams): Promise<{ nativeSessionId: string; version: string }> {
+  async open(params: OpenParams): Promise<{ nativeSessionId: string; version: string; canSummarize?: true }> {
     if (this.agent || this.opening || this.disposed) throw new Error("Cursor host has already been opened.");
     this.opening = true;
     const models = new CursorModelCatalog(await this.listModels({ apiKey: this.apiKey }));
@@ -76,13 +76,14 @@ export class CursorHost {
     if (this.disposed || !agent.agentId || (params.nativeSessionId && agent.agentId !== params.nativeSessionId)) {
       agent.close(); throw new Error("Cursor returned a different or closed native session.");
     }
-    this.agent = agent; this.models = models; return { nativeSessionId: agent.agentId, version: CURSOR_VERSION };
+    this.agent = agent; this.models = models; return { nativeSessionId: agent.agentId, version: CURSOR_VERSION,
+      ...(typeof agent.summarize === "function" && !params.botParent ? { canSummarize: true } : {}) };
   }
 
-  async prompt(params: PromptParams): Promise<{ runId: string }> {
+  async prompt(params: PromptParams | { turnId: string; summarize: true }): Promise<{ runId: string }> {
     if (!this.agent || this.disposed || this.turn) throw new Error("Cursor is not ready for another prompt.");
     let finish!: () => void;
-    const turn: Turn = { id: params.turnId, cancelled: false, accepting: true, steers: 0, done: new Promise(resolve => { finish = resolve; }), finish: () => finish() };
+    const turn: Turn = { id: params.turnId, manual: "summarize" in params, cancelled: false, accepting: true, steers: 0, done: new Promise(resolve => { finish = resolve; }), finish: () => finish() };
     this.turn = turn;
     const emit = async (kind: "delta" | "step", value: unknown) => {
       if (this.turn !== turn || this.disposed || turn.cancelled || !turn.accepting) return;
@@ -95,16 +96,21 @@ export class CursorHost {
       await this.publish({ t: "event", turnId: turn.id, kind, value });
     };
     try {
-      const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context, params.frozenSpeed), record = this.models!.nativeRecord(model);
-      // The SDK retries a dropped connection inside send and the run. The
-      // worker shows it and holds its request timeout until `connected`.
-      const onConnectionStateChange = (state: { state: string }) => {
-        if (this.turn !== turn || this.disposed) return;
-        void this.publish({ t: "event", turnId: turn.id, kind: "connection", value: { state: state.state === "reconnecting" ? "reconnecting" : "connected" } }).catch(() => {});
-      };
-      turn.run = await this.agent.send(params.content, { mode: cursorSdkMode(params.modeId ?? "agent"), model, local: { force: true, onConnectionStateChange },
-        idempotencyKey: `zeros-${turn.id}`, onDelta: ({ update }) => emit("delta", update), onStep: ({ step }) => emit("step", step) },
-      record ? { localModelCatalog: [record] } : undefined);
+      if ("summarize" in params) {
+        if (!this.agent.summarize) throw new Error("Cursor cannot compact this session.");
+        turn.run = await this.agent.summarize();
+      } else {
+        const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context, params.frozenSpeed), record = this.models!.nativeRecord(model);
+        // The SDK retries a dropped connection inside send and the run. The
+        // worker shows it and holds its request timeout until `connected`.
+        const onConnectionStateChange = (state: { state: string }) => {
+          if (this.turn !== turn || this.disposed) return;
+          void this.publish({ t: "event", turnId: turn.id, kind: "connection", value: { state: state.state === "reconnecting" ? "reconnecting" : "connected" } }).catch(() => {});
+        };
+        turn.run = await this.agent.send(params.content, { mode: cursorSdkMode(params.modeId ?? "agent"), model, local: { force: true, onConnectionStateChange },
+          idempotencyKey: `zeros-${turn.id}`, onDelta: ({ update }) => emit("delta", update), onStep: ({ step }) => emit("step", step) },
+        record ? { localModelCatalog: [record] } : undefined);
+      }
       if (this.disposed || this.turn !== turn) { await this.cancel(turn); throw new Error("Cursor turn was closed during send."); }
       await this.publish({ t: "event", turnId: turn.id, kind: "started", value: { agentId: this.agent.agentId, runId: turn.run.id } });
       if (turn.cancelled) await this.cancel(turn);
@@ -118,7 +124,7 @@ export class CursorHost {
 
   async steer(turnId: string, text: string): Promise<"delivered" | "queued" | "interrupted"> {
     const turn = this.turn;
-    if (!turn || turn.id !== turnId || turn.cancelled || !turn.accepting || !turn.run?.steer || this.disposed || turn.steers >= 128) return "queued";
+    if (!turn || turn.manual || turn.id !== turnId || turn.cancelled || !turn.accepting || !turn.run?.steer || this.disposed || turn.steers >= 128) return "queued";
     turn.steers++;
     try {
       const outcome = await Promise.race([turn.run.steer(text), turn.done.then(() => "uncertain")]);
@@ -155,9 +161,13 @@ export class CursorHost {
           await this.publish({ t: "event", turnId: turn.id, kind: "error", value: interactiveError().message });
           throw interactiveError();
         }
-        if (!turn.cancelled) await this.publish({ t: "event", turnId: turn.id, kind: "message", value });
+        // Summary text is private context. Only a matching status belongs on the compaction row.
+        if (turn.manual && message.type !== "summary") continue;
+        if (!turn.cancelled) await this.publish({ t: "event", turnId: turn.id, kind: "message", value: turn.manual
+          ? { type: "summary", status: message.status, fallback: message.fallback === true } : value });
       }
-      const result = await turn.run!.wait();
+      const native = await turn.run!.wait();
+      const result = turn.manual ? { id: native.id, status: native.error ? "error" : native.status } : native;
       turn.accepting = false;
       terminal = { t: "event", turnId: turn.id, kind: "result", value: { result: turn.cancelled ? { ...result, status: "cancelled" } : result, billed: await this.usage() } };
     } catch (error) {

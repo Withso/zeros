@@ -99,11 +99,7 @@ struct SessionComposer: View {
             case .words(let words): ComposerLine(words)
             }
         } else if ComposerPasteOffer.shared.isShown, composer.isEmpty {
-            ComposerPasteButton { pictures in
-                composer.add(pictures)
-                ComposerPasteOffer.shared.close()
-            }
-            .padding(.leading, 4)
+            ComposerPasteButton(paste: paste).padding(.leading, 4)
         }
     }
 
@@ -183,6 +179,17 @@ struct SessionComposer: View {
             if model.changesSent { SessionFilesSwitch(model: model).padding(.top, SessionField.barGap).padding(.horizontal, 16) }
             buttons.padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
         }
+        .overlay(alignment: .top) {
+            if field.isFull {
+                // Only the padding above the tiles or words. Their own pans and selection handles stay in UIKit.
+                Color.clear.frame(height: ComposerTiles.gap).contentShape(.rect)
+                    .gesture(DragGesture().onEnded { drag in
+                        let move = drag.translation
+                        if move.height > ComposerSize.touch && move.height > abs(move.width) { field.isFull = false }
+                    })
+                    .accessibilityHidden(true)
+            }
+        }
         .overlay(alignment: .topTrailing) {
             if showsArrow {
                 ComposerRoundButton(image: field.isFull ? "lucide-minimize-2" : "lucide-maximize-2",
@@ -205,7 +212,7 @@ struct SessionComposer: View {
             text: $composer.text, selection: $composer.selection, isEditing: $model.fieldFocused, placeholder: placeholder,
             fillsHeight: field.isFull, workspace: model.workspace.workspaceID, isListOpen: field.picking?.isOpen == true,
             pillMenu: pillMenu, key: press,
-            pastes: { composer.add($0) }, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 })
+            pastes: paste, pastesLong: { composer.addPasted($0) }, overflows: { field.overflows = $0 })
             .id(model.key)
     }
 
@@ -277,6 +284,11 @@ struct SessionComposer: View {
     }
 
     // MARK: Words and lists
+
+    private func paste(_ pictures: [NSItemProvider]) {
+        composer.add(pictures)
+        ComposerPasteOffer.shared.close()
+    }
 
     private func changed() {
         composer.note = nil
