@@ -8,6 +8,7 @@
 
 import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
 import { isContextFolderPath } from "@zeros/protocol/attachment-policy";
+import { changedSubmodules } from "./git-programs";
 import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
@@ -588,6 +589,33 @@ async function diffNameStatus(
     ...rangeArgs,
   ]);
   return parseNameStatusZ(stdout);
+}
+
+export async function removalChangeCount(ws: Workspace): Promise<number> {
+  if (ws.archivedAt == null) {
+    if (ws.present === false) throw new Error("Workspace unavailable");
+    // Take a fresh reading, outside the badge's short-lived snapshot. A new
+    // file inside a submodule appears in status but not in the HEAD diff.
+    const { stdout } = await runGitRead(ws.path, ["status", "--porcelain=v2", "-z", "-uall",
+      "--no-renames", "--ignore-submodules=none", "--branch", "--no-ahead-behind"]);
+    const { parsed, head } = parseLocalStatus(stdout, false);
+    const paths = new Set<string>();
+    addVisibleChanges(paths, parsed.conflicted, () => true);
+    addVisibleChanges(paths, await diffNameStatus(ws.path, [head ?? await emptyTree(ws.path)]), () => true);
+    addVisiblePaths(paths, [...parsed.untracked, ...changedSubmodules(stdout)], () => true);
+    return paths.size;
+  }
+  // Archive evicts the checkout. Only the saved tree relative to its original
+  // HEAD measures work at risk, even if the branch has since advanced.
+  if (!ws.archiveSnapshot) {
+    if (ws.stashRef) throw new Error("Archive unavailable");
+    return 0;
+  }
+  if (!ws.archivedHead || ![ws.archivedHead, ws.archiveSnapshot].every(sha => /^[0-9a-f]{40,64}$/.test(sha)))
+    throw new Error("Archive unavailable");
+  const paths = new Set<string>();
+  addVisibleChanges(paths, await diffNameStatus(ws.repoRoot, [ws.archivedHead, ws.archiveSnapshot, "--"]), () => true);
+  return paths.size;
 }
 
 /** Lightweight, path-free summary for the Changes badge and scope menu.

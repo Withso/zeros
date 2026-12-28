@@ -292,8 +292,11 @@ import {
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
+  repositoryRemovalWorkspaces,
+  verifyRemovalOwner,
 } from "../git/worktree";
 import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
+import { removalChangeCount } from "../git/diff";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
 import { searchFiles } from "../files/file-search";
@@ -3420,6 +3423,35 @@ export class WorkspaceService {
         return listHostDirectories(optStr(params, "path"), remote);
       }
 
+      case "project.removalWorkspaces": {
+        const repoRoot = reqStr(params, "repoRoot");
+        const workspaces = await repositoryRemovalWorkspaces(repoRoot, optStr(params, "registeredRoot"));
+        if (!workspaces) return { workspaces: [], entryOnly: true };
+        const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
+        // The live sidebar index omits archived rows. Protect their saved
+        // folders too, even when they are descendants of a removed checkout.
+        const ids = new Set(workspaces.map(ws => ws.id));
+        const retainedRoots = new Set<string>(), retainedChatIds: string[] = [];
+        const roots = new Set([repoRoot, ...workspaces.map(ws => ws.path)].map(WorkspaceService.normalizeFolder));
+        const overlaps = (folder: string) => {
+          for (let path = WorkspaceService.normalizeFolder(folder); path.startsWith("/"); path = path.slice(0, path.lastIndexOf("/")))
+            if (roots.has(path)) return true;
+          return false;
+        };
+        const owners = openZerosDb().prepare<[], { id: string; path: string; chat: string | null; folder: string | null }>(
+          "SELECT w.id, w.path, c.id AS chat, c.folder FROM workspaces w LEFT JOIN chats c ON c.workspace_id = w.id",
+        );
+        for (const row of owners.iterate()) {
+          if (ids.has(row.id)) continue;
+          if (overlaps(row.path)) retainedRoots.add(row.path);
+          if (row.chat && row.folder && overlaps(row.folder)) retainedChatIds.push(row.chat);
+        }
+        return { workspaces, aliases, retainedRoots: [...retainedRoots], retainedChatIds };
+      }
+      case "project.removalChanges": {
+        const ws = await verifyRemovalOwner(reqStr(params, "workspaceId"), reqStr(params, "repoRoot"));
+        return { uncommitted: await removalChangeCount(ws) };
+      }
       case "project.list": {
         // Projects come from the repos table — populated ONLY by explicit user
         // actions (desktop "open folder" → project.upsert write-through). We do
@@ -5883,16 +5915,21 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteFromRepository":
       case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
         const missingOnly = op === "workspace.deleteMissing";
+        const fromRepository = op === "workspace.deleteFromRepository";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
+            expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
+            registeredRoot: fromRepository ? optStr(params, "registeredRoot") : undefined,
+            expectedUncommitted: params.expectedUncommitted === null ? null : optNum(params, "expectedUncommitted"),
           },
           async () => {
             // Same single-flight + ownership rule as archive.

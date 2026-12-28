@@ -2200,14 +2200,21 @@ export async function bridgeWorkspaceCreateFromBranchStatus(
 
 export async function bridgeWorkspaceDelete(
   bridge: RuntimeClient,
-  { workspaceId, includeBranch, missingOnly }: { workspaceId: string; includeBranch: boolean; missingOnly?: boolean },
+  { workspaceId, includeBranch, missingOnly, expectedRepoRoot, registeredRoot, expectedUncommitted }: {
+    workspaceId: string; includeBranch: boolean; missingOnly?: boolean; expectedRepoRoot?: string;
+    registeredRoot?: string; expectedUncommitted?: number | null;
+  },
 ): Promise<void> {
   if (missingOnly) {
     // Older engines must reject this intent rather than run unrestricted deletion.
     await workspaceOp(bridge, "workspace.deleteMissing", { workspaceId }, 60_000);
     return;
   }
-  // Allow extra time for process and worktree cleanup; repository removal may proceed after a client timeout.
+  if (expectedRepoRoot !== undefined) {
+    // An older engine must reject the request instead of ignoring the owner.
+    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot, registeredRoot, expectedUncommitted }, 60_000);
+    return;
+  }
   await workspaceOp(bridge, "workspace.delete", { workspaceId, includeBranch }, 60_000);
 }
 

@@ -430,6 +430,9 @@ export interface RestoreResult {
 }
 
 export interface DeleteOptions {
+  expectedRepoRoot?: string;
+  registeredRoot?: string;
+  expectedUncommitted?: number | null;
   workspaceId: string;
   /** Retire an unavailable workspace record without mutating its Git checkout. */
   missingOnly?: boolean;

@@ -10,6 +10,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { useCloudListPending } from "../../state/cloud-list-pending";
+import { workspaceProjectKey } from "../../state/workspace-resolution";
 import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
@@ -379,8 +380,8 @@ export function DashboardPage() {
     chats,
     active,
   );
-  const projectBySlug = useMemo(
-    () => new Map(projects.map((project) => [project.repoSlug, project])),
+  const projectByOwner = useMemo(
+    () => new Map(projects.map((project) => [workspaceProjectKey(project), project])),
     [projects],
   );
   const projectGroupOf = useMemo(
@@ -422,11 +423,11 @@ export function DashboardPage() {
         ? EMPTY_PENDING_ROWS
         : filterDashboardPending(
             dedupedPending,
-            projectBySlug,
+            projectByOwner,
             repoFilter,
             query,
           ),
-    [dedupedPending, projectBySlug, repoFilter, query, preferences.archive, by],
+    [dedupedPending, projectByOwner, repoFilter, query, preferences.archive, by],
   );
   // Confirmed archived and missing rows share this column. Archive intent
   // alone never inserts a row; its confirmed commit removes the live card
@@ -537,7 +538,7 @@ export function DashboardPage() {
             <PendingDashboardCard
               key={pending.token}
               label={dashboardPendingLabel(pending)}
-              {...dashboardPendingRepository(pending, projectBySlug, projectGroupOf)}
+              {...dashboardPendingRepository(pending, projectByOwner, projectGroupOf)}
               showRepoChip={showRepoChip}
             />
           )),
@@ -584,7 +585,7 @@ export function DashboardPage() {
         </FilterTab>
         {projects.map((p) => (
           <FilterTab
-            key={p.repoSlug}
+            key={p.id}
             active={repoFilter === p.repoSlug}
             onClick={() => setRepoFilter(p.repoSlug)}
           >
