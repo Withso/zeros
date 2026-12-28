@@ -41,7 +41,10 @@ final class SessionModel {
     var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     let field = SessionField()
     var dictating: Bool { field.voice.active }
-    private(set) var editing: SessionEditing?
+    private(set) var editing: SessionEditing? {
+        get { store.editing }
+        set { store.editing = newValue }
+    }
     /// A picture or file is being dragged over the chat.
     var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
@@ -62,7 +65,10 @@ final class SessionModel {
     /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
     private var showsCards = false
     /// The cards above the field, and what their buttons do.
-    @ObservationIgnored private(set) lazy var desk = SessionDesk(self)
+    @ObservationIgnored private(set) lazy var desk: SessionDesk = {
+        store.screen = self
+        return SessionDesk(self)
+    }()
 
     private(set) var said: SessionNotice?
     @ObservationIgnored private var saying: Task<Void, Never>?
@@ -73,8 +79,6 @@ final class SessionModel {
         self.scope = scope
         self.showStatus = showStatus
         self.select = select
-        // You left the chat while you changed a waiting message: the queue still waits for you, and so do your words.
-        editing = store.sender.editing.map { SessionEditing(message: .queued(id: $0)) }
     }
 
     var key: ChatCacheKey { store.key }

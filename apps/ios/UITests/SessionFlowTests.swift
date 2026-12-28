@@ -126,6 +126,37 @@ final class SessionFlowTests: SessionAsksCase {
         shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
     }
 
+    @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
+        // Another chat looks up the selected workspace in Home's list.
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"]
+        app.launch()
+        let workspace = app.buttons["workspace-" + Self.own]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
+        press(workspace)
+        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
+        choose("Planning session", app)
+        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check this", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Another chat"])
+        press(app.buttons["chat-chat-6"].firstMatch)
+        press(app.buttons["chats-done"])
+        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
+        press(send)
+        XCTAssertTrue(send.label.hasPrefix("Waiting for your files"))
+        type(" next", into: field)
+        let first = message(app, "Check this")
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        XCTAssertFalse(first.label.contains("next"))
+        XCTAssertTrue(eventually { (field.value as? String)?.contains("next") == true })
+        press(send)
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
+        press(app.buttons["queue-card"])
+        XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
+    }
+
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")

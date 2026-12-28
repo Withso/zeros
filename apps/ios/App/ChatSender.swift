@@ -11,6 +11,14 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var permissionMode: CloudPromptPermissionMode?
     /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
     var planReview: CloudPromptPlanReview?
+    /// A tap can fix the absence of context too. Other callers take the next preamble as before.
+    enum Preamble: Equatable, Sendable { case current, fixed(SessionSideChat.Preamble?) }
+    var preamble: Preamble = .current
+
+    func carried(_ current: SessionSideChat.Preamble?) -> SessionSideChat.Preamble? {
+        if case .fixed(let words) = preamble { return words }
+        return current
+    }
 
     init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
          permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
@@ -187,6 +195,9 @@ final class ChatSender {
 
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
+    /// Before the first server summary arrives, the first queued message already has the chat's agent.
+    private(set) var firstAgent: CloudAgentID?
+    @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
     private(set) var loaded = false
     private(set) var stop = StopState.idle
     private(set) var stopNote: StopNote? {
@@ -359,6 +370,11 @@ final class ChatSender {
         guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
         saved.restored()
         queue = saved
+        if let body = saved.entries.first?.plainBody ?? saved.delivered?.body {
+            firstAgent = try? JSONDecoder().decode(CloudPromptRequest.self, from: body).agentId
+        }
+        // Hold the original before any suspension can let the queue drain.
+        if case .queued(let id, _) = saved.upload?.target { editing = id }
         loaded = true
         waitingForIdle = queue.stopTarget != nil && (queue.pendingStop != nil || queue.delivered == nil)
             && (busy || !liveProven())
@@ -369,12 +385,21 @@ final class ChatSender {
             stopTappedAt = queue.pendingStopAt
             stop = .unconfirmed(throughEpoch: pending)
         }
+        if let upload = saved.upload { await resumeUpload(upload) }
         try? await persist()
         await checkStop()
         awaitingCheck = false
         if queue.entries.contains(where: { $0.state == .unconfirmed }) { await check() }
         await refreshDelivered()
         await drain()
+    }
+
+    func keepUpload(_ upload: WaitingUpload?) async throws {
+        if !loaded { await load() }
+        guard loaded, valid else { throw SendError.notSaved }
+        guard queue.upload != upload else { return }
+        queue.upload = upload
+        try await persist()
     }
 
     /// Saves the message on the phone, then sends it when the chat is free.
@@ -399,12 +424,13 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         let id = known ?? uuid().uuidString.lowercased()
         guard !queue.entries.contains(where: { $0.id == id }) else { return id }
-        let created = now(), carried = preamble
+        let created = now(), carried = options.carried(preamble)
         let (pending, breaks) = try self.pending(content, id: id, options: options, at: created)
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
                                  replaced: replaced, sideChatBreaks: breaks), first: first)
+        if queue.upload?.id == id { queue.upload = nil }
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -416,6 +442,7 @@ final class ChatSender {
             posting = Task { await drain() }
             return id
         }
+        if firstAgent == nil { firstAgent = options.agent }
         sends += 1
         if preamble == carried { preamble = nil }
         // Saved: the composer can clear now, while posting goes on without it.
@@ -443,7 +470,7 @@ final class ChatSender {
     /// The message as it is posted, behind what the chat before it hands on.
     private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date)
         throws -> (CloudPendingSend, [Int]?) {
-        try content.fitting(preamble) { content in
+        try content.fitting(options.carried(preamble)) { content in
             // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
             let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
                                              effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
@@ -941,6 +968,7 @@ final class ChatSender {
         guard queue.change(id, body: pending.body, text: content.text, attachments: content.names,
                            sideChatBreaks: breaks) else { throw SendError.gone }
         edited(id, old.prompt, editedPrompt)
+        if case .queued(let target, _) = queue.upload?.target, target == id { queue.upload = nil }
         // One the server had taken needs an id of its own before it can go again.
         let current = renewed(id) ?? id
         do { try await persist() } catch {

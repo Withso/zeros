@@ -194,6 +194,44 @@ extension CloudPromptState {
     }
 }
 
+/// A tap on Send whose files are still on their way. It belongs to the same journal as the queue it will join.
+public struct WaitingUpload: Codable, Sendable, Equatable {
+    public enum Target: Codable, Sendable, Equatable {
+        case message
+        case queued(String, picked: Bool)
+        case sent(String)
+        case answer(String)
+    }
+
+    public let id: String
+    public let target: Target
+    public var text: ComposerText
+    public var items: [ComposerItem]
+    /// An interrupted queued edit still holds the original, but needs another tap on Save.
+    /// Absent on older records, which are all sends in progress.
+    public var needsSave: Bool?
+    public let agent: CloudAgentID
+    public let model: String?
+    public let effort: String?
+    public let permissionMode: CloudPromptPermissionMode?
+    public let preamble: String?
+    public let sideChatBreaks: [Int]?
+
+    public init(target: Target, text: ComposerText, items: [ComposerItem], agent: CloudAgentID, model: String?,
+                effort: String?, permissionMode: CloudPromptPermissionMode?, preamble: String?, sideChatBreaks: [Int]? = nil) {
+        id = UUID().uuidString.lowercased()
+        self.target = target
+        self.text = text
+        self.items = items
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.permissionMode = permissionMode
+        self.preamble = preamble
+        self.sideChatBreaks = sideChatBreaks
+    }
+}
+
 /// The phone's own queue for one chat, like the Mac's queued messages card: messages wait here while the agent works,
 /// and go one at a time in order. Stop pauses it and keeps every message.
 public struct ChatSendQueue: Codable, Sendable, Equatable {
@@ -240,6 +278,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let at: Date
     }
 
+    public var upload: WaitingUpload?
     public private(set) var entries: [QueuedSend] = []
     public private(set) var pausedAfterStop = false
     public private(set) var delivered: Delivered?
@@ -296,7 +335,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public var isFull: Bool { entries.count >= Self.limit }
 
     /// Nothing waits, is on its way or still has to be read.
-    public var isEmpty: Bool { entries.isEmpty && pendingStop == nil && unsettled.isEmpty }
+    public var isEmpty: Bool { upload == nil && entries.isEmpty && pendingStop == nil && unsettled.isEmpty }
 
     /// Nothing is worth keeping either: how the last turn ended is, because the card about it stays after a relaunch.
     public var holdsNothing: Bool { isEmpty && lastEnd == nil }

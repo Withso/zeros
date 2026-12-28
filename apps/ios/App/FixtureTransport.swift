@@ -4,6 +4,11 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    /// The upload test releases the write by typing in the still occupied field. Finishing also
+    /// releases a write that starts after the typing, on a busy simulator.
+    static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
+    static let uploadGate = AsyncStream<Void>.makeStream()
+
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
@@ -779,6 +784,18 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 for await _ in FixtureTransport.countSaved.stream {}
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
+        case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
+            && FixtureTransport.uploadAfterNext:
+            guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
+                  let name = params["filename"] as? String, let encoded = params["base64"] as? String,
+                  let data = Data(base64Encoded: encoded) else { return }
+            // A small transcript in one piece, after the empty first write.
+            let path = ".context/attachments/\(id)/\(name)"
+            let result: [String: Any] = data.isEmpty
+                ? ["pending": true, "bytes": 0, "absolutePath": "", "relativePath": "", "mimeType": "text/plain"]
+                : ["relativePath": path, "absolutePath": "/workspace/" + path, "bytes": data.count, "mimeType": "text/plain"]
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write",
+                  "result": result])
         default: break
         }
     }

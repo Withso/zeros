@@ -39,6 +39,9 @@ final class ChatStore {
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
     /// The message you are writing in this chat, with its pills and uploads.
     let composer: ComposerModel
+    var editing: SessionEditing?
+    /// A live question or a change to sent history needs the current screen.
+    @ObservationIgnored weak var screen: SessionModel?
     /// Files wait beside the words.
     var hasFiles: Bool { !composer.items.isEmpty }
     /// Keeps the text past this store and this launch, and says whether files wait beside it.
@@ -108,6 +111,8 @@ final class ChatStore {
             if draft != words { draft = words } else { drafted(words, hasFiles) }
         }
         composer.usesExactRequestSize = { [weak sender] in sender?.usesExactRequestSize == true }
+        composer.record = { [weak sender] in try await sender?.keepUpload($0) }
+        sender.resumeUpload = { [weak self] in await self?.resume($0) }
         composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
     }
 
@@ -133,7 +138,13 @@ final class ChatStore {
     }
 
     /// The agent the chat started with. The server refuses a message for another agent in the same chat.
-    var savedAgent: String? { field("agentId") }
+    var savedAgent: String? {
+        if let agent = field("agentId") { return agent }
+        if let agent = sender.firstAgent, created || !sender.queue.entries.isEmpty || sender.queue.delivered != nil {
+            return agent.rawValue
+        }
+        return composer.waiting?.agent.rawValue ?? sender.queue.upload?.agent.rawValue
+    }
 
     private func field(_ key: String) -> String? {
         guard case .string(let value) = metadata?.fields[key], !value.isEmpty else { return nil }
@@ -143,7 +154,11 @@ final class ChatStore {
     /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
     /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
-        guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
+        guard case .options(let options) = read else {
+            var options = SendOptions(continuing: metadata)
+            if let agent = savedAgent.flatMap(CloudAgentID.init(rawValue:)) { options.agent = agent }
+            return options
+        }
         return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
     }
 
@@ -414,6 +429,7 @@ final class ChatRegistry {
         guard let chats = try? await cache.chatsWithSends(owner.account) else { return }
         for chat in chats {
             guard let queue = try? await cache.sendQueue(chat) else { return }
+            if let upload = queue.upload { kept.formUnion(upload.items.compactMap(\.file)) }
             kept.formUnion(await Self.sourceIDs(queue))
         }
         try? await cache.attachments.sweep(owner.account, keeping: kept, before: began)
@@ -495,7 +511,15 @@ final class ChatRegistry {
                          into target: ChatCacheKey) async throws {
         let queue = try await cache.sendQueue(key)
         let saved = try await cache.attachments.draft(key)
-        let field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
+        var field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
+        var edit = edit
+        if let upload = queue.upload {
+            if case .queued(let id, _) = upload.target {
+                if edit == nil { edit = .init(id: id, text: upload.text, items: upload.items) }
+            } else if field.isEmpty {
+                field = ComposerDraft(text: upload.text, items: upload.items, changedAt: now())
+            }
+        }
         let waiting = queue.entries.filter { !$0.wasStopped }
         if !waiting.isEmpty || !field.isEmpty {
             guard let store = store(for: target) else { return }
