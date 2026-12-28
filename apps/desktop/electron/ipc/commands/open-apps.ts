@@ -325,10 +325,12 @@ function usualPaths(spec: OpenAppSpec) {
 
 // Conventional names also cover preview builds with other IDs. Spotlight
 // results and explicit picks must match their bundle IDs.
-async function probeApp(spec: OpenAppSpec): Promise<LaunchTarget | null | undefined> {
+async function probeApp(spec: OpenAppSpec, missing?: SavedOpenApp): Promise<LaunchTarget | null | undefined> {
   let uncertain = false;
   const markUncertain = () => { uncertain = true; };
   for (const candidate of usualPaths(spec)) {
+    // A different bundle may have replaced the picked copy at its old path.
+    if (candidate === missing?.path || candidate === missing?.foundPath) continue;
     try {
       await access(candidate);
       return { appPath: candidate };
@@ -606,7 +608,7 @@ async function renamedBundle(row: SavedOpenApp, uncertain: () => void): Promise<
 }
 
 // undefined means confirmed absent. A timeout or inconclusive lookup (null)
-// hides the app for now, but must never authorize eviction at the limit.
+// keeps a cached row and must never authorize eviction or switching copies.
 function locate(row: SavedOpenApp): Promise<SavedOpenApp | null | undefined> {
   return bounded((async () => {
     let uncertain = false;
@@ -723,17 +725,19 @@ export const undoRemoveOpenApp: CommandHandler = async ({ token }) => {
 export const detectOpenApps: CommandHandler = async () => {
   if (process.platform !== "darwin") return [];
   const saved = registrations();
+  const lookups = saved.map(async original => {
+    const row = await locate(original);
+    return row && { row, original, app: await publicRow(row) };
+  });
   const builtIns = Promise.all(OPEN_APPS.map(async (spec): Promise<OpenAppDetection | null> => {
-    if (saved.some(row => row.id === spec.id)) return null;
-    const target = await bounded(probeApp(spec));
+    const index = saved.findIndex(row => row.id === spec.id);
+    if (index >= 0 && await lookups[index] !== undefined) return null;
+    const target = await bounded(probeApp(spec, saved[index]));
     if (!target && spec.kind !== "system") return target === null ? { id: spec.id, uncertain: true } : null;
     const iconDataUrl = target?.appPath ? await bounded(appIconDataUrl(target.appPath)) : null;
     return { id: spec.id, name: spec.name, kind: spec.kind, iconDataUrl };
   }));
-  const resolved = await Promise.all(saved.map(async original => {
-    const row = await locate(original);
-    return row ? { row, original, app: await publicRow(row) } : null;
-  }));
+  const resolved = await Promise.all(lookups);
   const moved = resolved.filter(hit => hit && (hit.row.name !== hit.original.name ||
     (hit.row.path !== hit.original.path && hit.row.path !== hit.original.foundPath)));
   if (moved.length) {
@@ -756,9 +760,11 @@ export const detectOpenApps: CommandHandler = async () => {
     }
   }
   const known = await builtIns;
-  const picks = resolved.map(hit => hit?.app ?? null);
+  const picks = resolved.map((hit, index): OpenAppDetection | null =>
+    hit === null ? { id: saved[index].id, uncertain: true } : hit?.app ?? null,
+  );
   const entries = OPEN_APPS.map((spec, index) => picks.find(row => row?.id === spec.id) ?? known[index]);
-  entries.splice(-1, 0, ...picks.filter(row => row?.added));
+  entries.splice(-1, 0, ...picks.filter((_, index) => isAdded(saved[index])));
   return entries.filter((entry): entry is OpenAppDetection => entry !== null);
 };
 
@@ -861,7 +867,7 @@ export const openInApp: CommandHandler = async (args, event) => {
   }
 
   const selected = saved && await locate(saved);
-  const target = !saved && spec ? await bounded(probeApp(spec))
+  const target = selected === undefined && spec ? await bounded(probeApp(spec, saved))
     : selected && { appPath: selected.path, bundleId: selected.bundleId };
   const item = resolveItem();
   if (target === null) throw new NativeCommandError("App lookup failed.", "openFailed");

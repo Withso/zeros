@@ -9,7 +9,7 @@ import { setCloudItemFolderResolver } from "../ipc/commands/shell";
 
 const mac = vi.hoisted(() => ({
   bundles: new Map<string, string>(), registered: new Map<string, string>(),
-  slowArtwork: false, spotlight: "", slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
+  cli: "", slowArtwork: false, spotlight: "", slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
 }));
 vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: mac.picker } }));
 vi.mock("node:fs", async original => {
@@ -23,6 +23,7 @@ vi.mock("node:fs/promises", async original => {
     mkdtemp: async () => "/tmp/mock-icon",
     rm: async () => {},
     readFile: async () => Buffer.from("icon"),
+    stat: async (p: string) => ({ isFile: () => p === mac.cli }),
     access: async (p: string) => {
       if (mac.slowArtwork && p.endsWith(".icns")) return;
       if (mac.slowArtwork && p === "/Applications/Rider.app") await new Promise(resolve => setTimeout(resolve, 2000));
@@ -55,7 +56,8 @@ vi.mock("node:child_process", async original => ({
     queueMicrotask(() => done(value || cmd.endsWith("osascript") ? null : Error("missing"), value ?? ""));
   }),
   spawn: vi.fn(() => {
-    const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn(), unref: vi.fn() });
+    queueMicrotask(() => child.emit("spawn"));
     if (mac.exit !== null) queueMicrotask(() => child.emit("close", mac.exit));
     return child;
   }),
@@ -83,6 +85,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mac.bundles.clear();
   mac.registered.clear();
+  mac.cli = "";
   mac.stalled = "";
   mac.slowArtwork = false;
   mac.spotlight = "";
@@ -267,12 +270,36 @@ it("refuses a different bundle at a known app's chosen path", async () => {
   expect((await list()).some(row => row.id === "rider")).toBe(false);
 });
 
-it("uses only the chosen bundle ID even when another edition is installed", async () => {
-  const { app } = await pick("/Volumes/Disk/Zed.app", "dev.zed.Zed-Preview");
-  mac.bundles.delete("/Volumes/Disk/Zed.app");
-  mac.bundles.set("/Applications/Zed.app", "dev.zed.Zed");
-  await expect(launch(app.id)).rejects.toMatchObject({ code: "appGone" });
+it("uses the automatic installation only while the chosen edition is missing", async () => {
+  const automatic = "/Applications/Rider.app";
+  mac.bundles.set(automatic, "com.jetbrains.rider.eap");
+  const { app } = await pick(path, "com.jetbrains.rider");
+  mac.bundles.delete(path);
+  expect((await list()).filter(row => row.id === app.id)).toEqual([expect.objectContaining({ name: "Rider" })]);
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", automatic, root], expect.anything());
+  expect(saved()[0]).toMatchObject({ path, bundleId: "com.jetbrains.rider" });
+  mac.bundles.set(path, "com.jetbrains.rider");
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", path, root], expect.anything());
+});
+
+it("falls back to the built-in CLI when the chosen desktop app is gone", async () => {
+  const { app } = await pick(path, "ai.opencode.desktop");
+  mac.bundles.delete(path);
+  mac.cli = "/opt/homebrew/bin/opencode";
+  await launch(app.id);
+  expect(spawn).toHaveBeenCalledWith("osascript", ["-e", expect.stringContaining(mac.cli)], expect.anything());
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, kind: "cli" }));
+});
+
+it("never switches copies on an inconclusive lookup", async () => {
+  const { app } = await pick(path, "com.jetbrains.rider");
+  mac.unreadable = path;
+  mac.bundles.set("/Applications/Rider.app", "com.jetbrains.rider.eap");
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "openFailed" });
   expect(spawn).not.toHaveBeenCalled();
+  expect(await list()).toContainEqual({ id: app.id, uncertain: true });
 });
 
 it("prefers the chosen copy after its drive comes back", async () => {
@@ -404,7 +431,7 @@ it("searches both folders in one call when a moved app is renamed", async () => 
   expect(saved()[0]).toMatchObject({ path, foundPath: "/Other/Renamed.app" });
 });
 
-it("marks only unpicked built-ins as uncertain on a stalled lookup", async () => {
+it("marks both added and built-in apps as uncertain on a stalled lookup", async () => {
   await pick();
   const data = saved();
   data[0].path = "/Volumes/slow/Old.app";
@@ -414,7 +441,7 @@ it("marks only unpicked built-ins as uncertain on a stalled lookup", async () =>
   const rows = list();
   await vi.advanceTimersByTimeAsync(5100);
   expect(await rows).toContainEqual({ id: "rider", uncertain: true });
-  expect((await rows).some(row => row.id === data[0].id)).toBe(false);
+  expect(await rows).toContainEqual({ id: data[0].id, uncertain: true });
 });
 
 it("reuses the exact named installation when the picker finds an early-access ID", async () => {
