@@ -199,7 +199,7 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["Edit"])
         press(app.buttons["composer-tile-remove"].firstMatch)
         let field = app.textViews["composer-text"]
-        type(" again", into: field)
+        type("again", into: field)
         let edited = field.value as? String ?? ""
         XCTAssertTrue(edited.contains("again"))
         press(app.buttons["model-menu"])

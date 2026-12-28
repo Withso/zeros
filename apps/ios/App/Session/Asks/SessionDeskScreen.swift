@@ -43,7 +43,8 @@ extension SessionModel {
     }
 
     @discardableResult
-    func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil) async -> Bool {
+    func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil,
+                       edited: WaitingUpload? = nil, waitedForFiles: Bool = false) async -> Bool {
         if let id, store.sender.queue.entries.first(where: { $0.id == id })?.replaced != nil {
             guard await bringBack() else { return false }
         }
@@ -54,7 +55,8 @@ extension SessionModel {
         }
         // Keep the same workspace-wide message ID across both saves. The old queue stays blocked until the new one owns it.
         do {
-            let upload = id.flatMap { moving in store.sender.queue.entries.first { $0.id == moving }?.upload }
+            // An edit with no files also supersedes the original. Only a direct retry uses the old record.
+            let upload = edited ?? id.flatMap { moving in store.sender.queue.entries.first { $0.id == moving }?.upload }
             // Removing the old row releases its copies. First give the new chat its own.
             for item in upload?.items ?? [] {
                 guard let url = composer.url(of: item), let file = item.file else { continue }
@@ -65,7 +67,7 @@ extension SessionModel {
                     try await next.composer.files.saveSource(item, in: chat)
                 }
             }
-            try await next.sender.send(content, options: options, id: id, files: upload)
+            try await next.sender.send(content, options: options, id: id, files: upload, waitedForFiles: waitedForFiles)
         } catch {
             say(SessionNotice(id: "new-chat", words: String(localized: "iPhone is full, not saved")))
             return false
