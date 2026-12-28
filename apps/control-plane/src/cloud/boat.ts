@@ -21,6 +21,12 @@ export type BoatMachine =
   | { kind: "workspace" | "backup-copy" | "recovery"; workspaceId: string; organizationId: string }
   | { kind: "ready-copy" | "ready-copy-test" | "computer-build"; organizationId: string }
   | { kind: "base-build" };
+export type CleanMachinePolicy = boolean | ReadonlySet<string>;
+
+export function cleanMachineEnabled(policy: CleanMachinePolicy, machine: BoatMachine): boolean {
+  return typeof policy === "boolean" ? policy : machine.kind !== "base-build" && policy.has(machine.organizationId.toLowerCase());
+}
+
 export type BoatCreateInput = BoatMachine & { key: string; requestedAt?: string; from?: string; name: string; env: Record<string, string> };
 export type BoatForkInput = BoatMachine & { key: string; name?: string; ttlSeconds: number };
 
@@ -131,7 +137,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: boolean;
+    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy;
       unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {}
 
@@ -150,7 +156,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
         body: {
           type: this.machineType, ...body, monitoring: false, labels,
           // Keep files written by an install script when starting from an existing disk.
-          ...(this.settings.cleanMachines ? { noEnv: true, ...(copy ? { keepFiles: true } : {}) } : {}),
+          ...(cleanMachineEnabled(this.settings.cleanMachines ?? false, input) ? { noEnv: true, ...(copy ? { keepFiles: true } : {}) } : {}),
         },
       });
     } catch (error) {
