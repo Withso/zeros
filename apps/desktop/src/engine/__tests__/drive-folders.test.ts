@@ -441,3 +441,24 @@ it("keeps organization Drives out of the Local Finder sweep", async () => {
   await driveFolders()!.poll();
   expect(existsSync(join(root, "data/drive", store.details(id)!.finder_name))).toBe(false);
 });
+
+it("checks Git only on first use, changes to exclusions, a lost mark or reopening", async () => {
+  const probes = vi.spyOn(await import("../git/git-exec"), "runGitProbeSync");
+  const sync = driveFolders()!;
+  await open(a);
+  const finish = await sync.begin(null, a, { chatId: "a" });
+  for (let i = 0; i < 20; i++) await sync.pollTurns();
+  expect(probes).toHaveBeenCalledTimes(3);
+  write(join(a, ".git/info/exclude"), "# changed");
+  await sync.pollTurns();
+  expect(text(join(a, ".git/info/exclude"))).toContain("/.context/drive");
+  expect(probes).toHaveBeenCalledTimes(6);
+  rmSync(join(folder(a), ".zeros-drive"));
+  await sync.pollTurns();
+  expect(probes).toHaveBeenCalledTimes(9);
+  await finish!();
+  write(note(folder(a)), "tracked");
+  git(a, "add", "-f", ".context/drive/note");
+  await open(a);
+  expect(existsSync(note(finder))).toBe(false);
+});

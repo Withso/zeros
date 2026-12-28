@@ -635,3 +635,35 @@ it("archives a private Drive folder even when both intake attempts fail", async 
     vi.unstubAllEnvs();
   }
 }, 30000);
+
+it.each(["switched off again", "folder of another app", "own folder, look fails at the start"])("forks and archives preserve private Drive files without a receipt, %s", async (how) => {
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  try {
+    const { driveFolders } = await import("../../drive/folders");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    upsertRepoByRoot({ repoRoot });
+    const from = await source();
+    await driveFolders()!.open(from.id);
+    const file = ".context/drive/last";
+    write(from.path, file, "unsaved");
+    if (how === "switched off again") vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    if (how === "folder of another app") write(from.path, ".context/drive/.zeros-drive", "another");
+    if (how.startsWith("own")) {
+      const { openDriveStore } = await import("../../drive/store");
+      vi.spyOn(openDriveStore()!, "project").mockRejectedValue(new Error("database is locked"));
+    }
+    const fork = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+    expect.soft(tree(fork.path)[file]).toBe("unsaved");
+    const archived = await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+    const inSnapshot = git(repoRoot, "ls-tree", "-r", "--name-only", archived.archiveSnapshot!).includes(file);
+    const inCopy = Object.values(tree(path.join(workdir, "state/archived-contexts"))).includes("unsaved");
+    const restored = await restoreWorkspace(from.id);
+    const back = tree(restored.path)[file];
+    expect.soft(inSnapshot).toBe(true);
+    expect.soft(inCopy).toBe(true);
+    expect(back).toBe("unsaved");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 30000);

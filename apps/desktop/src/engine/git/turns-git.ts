@@ -323,14 +323,16 @@ export async function snapshotWorkingTree(
           { env, signal: opts.signal },
         );
       }
-      if (opts.storedDrive) {
-        // A private Drive directory may be absent from the ordinary context
-        // selection. Include refused files even then, without adding nested repos.
+      // Archives and forks must keep private Drive files even when the
+      // service is disabled, unavailable or belongs to a different app.
+      if (opts.keepContext && (await fs.lstat(nodePath.join(cwd, ".context/drive")).catch(() => null))?.isDirectory()) {
         const options = { env, signal: opts.signal, maxBufferBytes: 32 * 1024 * 1024 };
         const local = await runGit(cwd, ["ls-files", "--others", "-z", "--", ".context/drive"], options);
         await updateIndex(["--add", "--remove", "--replace"], local.stdout.split("\0").filter(name => name && !name.endsWith("/")));
-        const index = await runGit(cwd, ["ls-files", "--stage", "-z", "--", ".context/drive"], options);
-        await updateIndex(["--force-remove"], storedPaths(opts.storedDrive, index.stdout));
+        if (opts.storedDrive?.size) {
+          const index = await runGit(cwd, ["ls-files", "--stage", "-z", "--", ".context/drive"], options);
+          await updateIndex(["--force-remove"], storedPaths(opts.storedDrive, index.stdout));
+        }
       }
       if (!opts.keepContext) await dropUntrackedContext(cwd, env, opts.signal);
       timings.forceAddMs = Date.now() - forceStartedAt;

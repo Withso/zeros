@@ -4,7 +4,7 @@ import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
 import type { Workspace } from "../git/types";
 import { openDriveStore, type DriveStore, type Writer } from "./store";
-import { relativeDrive, readMark, type Place, absent } from "./folder-io";
+import { relativeDrive, type Place, absent } from "./folder-io";
 import { watchFinder } from "./watch";
 import { Reconciler, type Options } from "./reconcile";
 
@@ -76,12 +76,14 @@ export class DriveFolders {
     const details = this.store.details(drive)!;
     return { key: "finder:" + drive, root: join(dirname(worktreesRoot()), "drive", details.finder_name), drive };
   }
-  private async bind(ws: Target) {
+  private async bind(ws: Target): Promise<Place | undefined> {
     if (ws.placement === "cloud" || ws.organizationId || ws.archivedAt != null) return;
     const project = projectForRoot(ws.repoRoot);
     if (!project) return;
     const drive = await this.store.project(project.canonicalId, ws.organizationId ?? null);
     const place = { drive, key: ws.id, root: join(ws.path, relativeDrive), workspace: ws.id };
+    const previous = this.places.get(ws.id);
+    if (previous?.root === place.root && previous.drive === drive) return previous;
     this.places.set(ws.id, place);
     return place;
   }
@@ -122,17 +124,7 @@ export class DriveFolders {
       return await this.syncer.sync(place, input);
     } catch (error) {
       if (!options.end && !options.archive && !options.removing) throw error;
-      try {
-        return await this.syncer.sync(place, { ...input, retry: true });
-      } catch (retryError) {
-        // Empty means we own the private folder but cannot vouch for any
-        // of its contents. The ordinary context walk skips private folders.
-        if (options.archive && (await readMark(place.root))?.id === place.drive) {
-          console.warn("[drive] Including the whole folder after failed intake.");
-          return { changed: false, stored: new Map() };
-        }
-        throw retryError;
-      }
+      return this.syncer.sync(place, { ...input, retry: true });
     }
   }
   private async redirects(drive: string) {
@@ -206,7 +198,11 @@ export class DriveFolders {
       const ws = local(id, cwd);
       if (!ws || (!options.archive && !options.removing && !options.restore && getWorkspaceLifecycle(ws.id))) return;
       const place = await this.bind(ws);
-      if (place) return this.update(place, options);
+      if (place) {
+        // Reopening also checks whether the repository now tracks this folder.
+        if (!options.end) place.exclusion = undefined;
+        return this.update(place, options);
+      }
     });
   }
   async release(id: string) {

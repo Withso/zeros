@@ -3472,7 +3472,7 @@ async function archiveWorkspaceInner(
       const hasConfiguredIgnoredData = archiveIncludePaths.some((relative) =>
         existsSync(path.resolve(ws.path, relative)),
       );
-      if (stdout.length > 0 || hasConfiguredIgnoredData) {
+      if (stdout.length > 0 || hasConfiguredIgnoredData || existsSync(path.join(ws.path, ".context/drive"))) {
         throw new GitError({
           code: "STASH_FAILED",
           message: `Couldn't capture the working tree for ${ws.path}`,

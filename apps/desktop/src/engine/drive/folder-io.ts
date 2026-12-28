@@ -8,7 +8,14 @@ import { checkPath, DriveError, maxBytes, maxFiles, pathKey } from "./names";
 
 export const mark = ".zeros-drive";
 export const relativeDrive = ".context/drive";
-export type Place = { key: string; root: string; drive: string; workspace?: string; retiring?: boolean };
+export type Place = {
+  key: string;
+  root: string;
+  drive: string;
+  workspace?: string;
+  exclusion?: () => boolean;
+  retiring?: boolean;
+};
 export type Seen = { path: string; stat: Stats };
 export const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 export const reason = (error: unknown) =>
@@ -29,7 +36,10 @@ export async function prepare(place: Place) {
     const workspace = dirname(dirname(place.root));
     const held = openBoundedDirectorySync(workspace);
     try {
-      if (!excludeLocalGitPath(workspace, relativeDrive, true)) return false;
+      if (!place.exclusion?.() || !lstatSync(join(held.path, relativeDrive, mark), { throwIfNoEntry: false })) {
+        place.exclusion = excludeLocalGitPath(workspace, relativeDrive, true) || undefined;
+        if (!place.exclusion) return false;
+      }
       for (const name of [".context", relativeDrive]) {
         const path = join(held.path, name);
         await mkdir(path, { mode: 0o700 }).catch((error) => {
