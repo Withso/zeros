@@ -37,7 +37,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
     /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
     init?(_ choice: AgentChoice) {
         guard let agent = CloudAgentID(rawValue: choice.agent) else { return nil }
-        self.init(agent: agent, model: choice.model, effort: choice.effort,
+        self.init(agent: agent, model: choice.model.isEmpty ? nil : choice.model, effort: choice.effort,
                   permissionMode: CloudPromptPermissionMode(rawValue: choice.permissionMode))
     }
 
@@ -483,6 +483,24 @@ final class ChatSender {
         }
     }
 
+    @ObservationIgnored var savedQueue: (ChatSender) -> Void = { _ in }
+    var choices: CloudAgentOptions?
+
+    /// A queued message can outlive the list the composer used. An unread list proves nothing about availability.
+    private func missingChoice(_ message: QueuedSend) async -> String? {
+        guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: message.plainBody),
+              request.planReview == nil else { return nil }
+        return await readChoices()?.missing(agent: request.agentId.rawValue, model: request.model)
+    }
+
+    /// A normal post can go as chosen if the read fails. Resetting a chat needs a positive answer.
+    func readChoices() async -> CloudAgentOptions? {
+        guard let options = try? await transport.agentOptions(key.workspace),
+              options.workspaceId == key.workspace.workspaceID else { return nil }
+        choices = options
+        return options
+    }
+
     /// Sends what can go now, one message at a time.
     func drain() async {
         guard loaded, valid, !draining else { return }
@@ -492,6 +510,14 @@ final class ChatSender {
             wakeLater()
         }
         while valid, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
+            let missing = await missingChoice(head)
+            guard valid, !holdsQueue, editing == nil else { return }
+            guard queue.next(busy: busy, at: now()) == head else { continue }
+            if let missing {
+                queue.settle(head.id, .refused(missing), at: now())
+                try? await persist()
+                return
+            }
             queue.begin(head.id)
             do { try await persist() } catch {
                 queue.settle(head.id, .neverLeft, at: now())
@@ -1008,7 +1034,7 @@ final class ChatSender {
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
     func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
-                  options: SendOptions, at time: Date? = nil) async throws {
+                  options: SendOptions, at time: Date? = nil, newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
@@ -1023,6 +1049,10 @@ final class ChatSender {
         guard !content.isEmpty else { throw SendError.empty }
         let shown = String(localized: "Continue")
         let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
+        if let newChat {
+            guard await newChat(retry, options) else { throw SendError.inProgress }
+            return
+        }
         do {
             do {
                 try await send(retry, options: options, at: time, first: true)
@@ -1177,6 +1207,7 @@ final class ChatSender {
         }
         lastSave = save
         try await save.value
+        if valid { savedQueue(self) }
     }
 }
 

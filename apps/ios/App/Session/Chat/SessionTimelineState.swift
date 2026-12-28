@@ -19,7 +19,7 @@ nonisolated enum SessionTimelineState: Equatable {
         var hasList = true
         /// The list names it as deleted, or no longer has it.
         var isDeleted = false
-        /// One of this iPhone's messages was accepted, so the server has the chat even before it is listed.
+        /// The first message was accepted here. Its summary can arrive before the first page.
         var isCreated = false
         /// The page is worked out, and how many things stand on it.
         var items: Int?
@@ -35,7 +35,7 @@ nonisolated enum SessionTimelineState: Equatable {
     init(_ facts: Facts) {
         if facts.isDeleted {
             self = .gone
-        } else if (facts.items ?? 0) > 0 || (facts.outgoing > 0 && (facts.items != nil || !facts.isListed)) {
+        } else if (facts.items ?? 0) > 0 || (facts.outgoing > 0 && (facts.items != nil || !facts.isListed || facts.isCreated)) {
             self = .chat
         } else if facts.items != nil || (!facts.isListed && !facts.isCreated && facts.hasList) {
             self = .empty
@@ -59,7 +59,8 @@ extension SessionTimelineState {
         facts.isListed = store.metadata != nil
         facts.hasList = sessions?.value != nil
         facts.isDeleted = !facts.isListed && sessions?.value?.chatDeletions.contains(model.key.chatID) == true
-        facts.isCreated = store.created
+        // Keep the first bubble through listing. In an older chat a new send alone cannot stand for its history.
+        facts.isCreated = store.created && (!facts.isListed || store.metadata?.historyCache?.messageCount == 1)
         facts.items = model.chat.page?.items.count
         facts.isRead = store.transcript.value != nil
         // The first message, while it is changed, leaves a moment before the new one comes.

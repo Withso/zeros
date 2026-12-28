@@ -199,7 +199,7 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
     public enum Target: Codable, Sendable, Equatable {
         case message
         case queued(String, picked: Bool)
-        case sent(String)
+        case sent(String, picked: Bool? = nil)
         case answer(String)
     }
 
@@ -773,6 +773,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// The reason of a message that a Stop ended before the agent had it.
     public static let stoppedEarly = "stopped_early"
+
+    public static let missingAgent = "local_missing_agent"
+    public static let missingModel = "local_missing_model"
     /// The reason of changed words whose earlier version had gone out.
     public static let changedTooLate = "changed_too_late"
     /// The reason of a message that a read didn't find on the server.

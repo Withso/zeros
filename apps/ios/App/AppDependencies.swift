@@ -425,6 +425,7 @@ final class OrganizationStores {
         }
         let bridges = chats.bridges
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
+        chats.savedQueue = { [weak workspaces] in workspaces?.savedQueue($0) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         chats.mayAllow = { [weak self] chat in
             guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }

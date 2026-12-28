@@ -1501,11 +1501,91 @@ import ZerosCore
         #expect(await server.log == ["post one", "post one"])
     }
 
+    @Test func aRetiredModelCardCanOutliveItsAgent() async throws {
+        let screen = try await screen([.failed("Fix login"), .notice("model-unavailable")])
+        let onlyCodex = try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        {"workspaceId":"\#(screen.desk.key.workspaceID)","agents":[
+         {"id":"codex","name":"Codex","available":true,"defaultModel":"gpt","models":[{"id":"gpt","label":"GPT","effortLevels":[]}]}],
+         "permissionModes":[{"id":"plan","label":"Plan"}],"defaultPermissionMode":"plan"}
+        """#.utf8))
+        let list = try #require(screen.workspaces.agentOptions(screen.desk.key))
+        list.retain(.options(onlyCodex))
+        #expect(screen.desk.offers.agents.map(\.id) == ["codex"])
+        let failed = screen.desk.models(for: try trouble(screen))
+        #expect(failed.startsChat && failed.offers.agents.map(\.id) == ["codex"])
+        var retries = 0
+        screen.desk.hooks.retryInNewChat = { content, options in
+            #expect(content.bubble?.retryText == "Fix login" && options.agent == .codex)
+            retries += 1
+            return true
+        }
+        failed.choose("gpt", "codex")
+        failed.choose("gpt", "codex")
+        try await sessionWait { !screen.desk.acting }
+        #expect(retries == 1)
+        try await screen.sender.send("Keep this", options: SendOptions(model: "retired"))
+        await screen.sender.posting?.value
+        let entry = try #require(screen.sender.queue.entries.first)
+        screen.sender.choices = nil
+        let menu = try #require(screen.desk.replacement(for: entry.id))
+        #expect(menu.startsChat && menu.offers.agents.map(\.id) == ["codex"])
+        var moves = 0
+        screen.desk.hooks.moveToNewChat = { id, content, options in
+            #expect(id == entry.id && content.text == "Keep this" && options.agent == .codex)
+            moves += 1
+        }
+        menu.choose("gpt", "codex")
+        menu.choose("gpt", "codex")
+        await sessionSettle()
+        #expect(moves == 1)
+    }
+
+    @Test func anUnreadListPostsTheManualChoiceOnce() async throws {
+        let screen = try await screen()
+        screen.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
+        await server.failReads(true)
+        let options = try #require(screen.store.sendOptions(nil))
+        try await screen.sender.send("Keep this choice", options: options)
+        await screen.sender.posting?.value
+        #expect(await server.log == ["post Keep this choice"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.model == "retired" && sent.permissionMode == .plan)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aMissingModelWaitsForOneChoiceBeforeTheFirstPost() async throws {
+        let screen = try await screen()
+        let file = PromptAttachment(id: UUID().uuidString.lowercased(), name: "rows.txt", content: .text("Keep me"))
+        screen.sender.live = .working
+        let content = SendContent(text: "Check these", attachments: [file])
+        let id = try await screen.sender.send(content, options: SendOptions(agent: .claude, model: "retired", permissionMode: .plan))
+        await screen.sender.posting?.value
+        screen.sender.live = nil
+        await screen.sender.drain()
+        try await sessionWait { screen.desk.queue?.action != nil || screen.sender.queue.delivered != nil }
+        #expect(await server.log.isEmpty)
+        let menu = try #require(screen.desk.replacement(for: id))
+        #expect(menu.offers.agents.map(\.id) == ["claude"])
+        #expect(screen.desk.messages.first?.attachments == ["rows.txt"])
+        for _ in 0..<2 { menu.choose("sonnet", "claude") }
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await screen.sender.drain()
+        #expect(await server.log.count == 1)
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.userMessageId == id)
+        #expect(sent.agentId == .claude && sent.model == "sonnet" && sent.permissionMode == .plan)
+        let recovered = PromptAttachment.recover(sent)
+        #expect(recovered.text == content.text)
+        #expect(recovered.attachments.map(\.name) == [file.name])
+        #expect(recovered.attachments.map(\.content) == [file.content])
+    }
+
     @Test(.timeLimit(.minutes(1))) func anotherAgentTakesTheMessageOnceYouChoseIt() async throws {
         let screen = try await screen(agent: "")
+        await server.failReads(true)
         await server.refuseNext(503, "agent_credentials_unavailable")
         try await screen.sender.send("one", options: SendOptions(agent: .cursor))
         try await sessionWait { screen.desk.queue?.wait == .refused("agent_credentials_unavailable") }
+        await server.failReads(false)
         #expect(screen.desk.why == "Cursor isn’t set up")
         guard case .chooseAgent? = screen.desk.queue?.action else { Issue.record("No choice of agent"); return }
         let action = try #require(screen.desk.queue?.action)
@@ -1793,7 +1873,8 @@ actor SessionTestServer {
     }
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
-        try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        if readsFail { throw URLError(.notConnectedToInternet) }
+        return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[
             {"id":"opus","label":"Claude Opus 5.5","effortLevels":[]},{"id":"sonnet","label":"Claude Sonnet 5.5","effortLevels":[]}]},

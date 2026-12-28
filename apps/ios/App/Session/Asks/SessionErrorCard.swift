@@ -15,7 +15,7 @@ struct SessionErrorCard: SessionDockCard {
             SessionStopCard(checking: desk.sender.checkingStop) { desk.checkStop() }
         } else if let trouble = desk.trouble {
             SessionTroubleCard(trouble: trouble, working: desk.acting, act: { desk.act($0, on: trouble) }, close: close(trouble),
-                               models: SessionModelChoice(desk, without: trouble.missingModel) { desk.act(.chooseModel, on: trouble) })
+                               models: desk.models(for: trouble))
                 .id(trouble.id)
         }
     }

@@ -134,10 +134,13 @@ extension SessionModel {
     }
 
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
-    var sendOptions: SendOptions? { store.sendOptions(optionsRead?.value) }
+    var sendOptions: SendOptions? {
+        if let choice = editing?.choice { return SendOptions(choice) }
+        return store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value)
+    }
 
     var agentMenu: ComposerAgentMenu? {
-        ComposerAgentMenu(agentOptions, wanted: store.picked ?? store.lastRun, savedAgent: store.savedAgent,
+        ComposerAgentMenu(agentOptions, wanted: store.picked ?? store.lastRun, savedAgent: store.savedAgent, edit: editing?.choice,
                           couldntLoad: optionsRead?.missed == true, isTryingAgain: optionsRead?.loading == true)
     }
 
@@ -148,6 +151,9 @@ extension SessionModel {
         switch choice {
         case .retry:
             Task { await workspaces.loadAgentOptions(workspace) }
+        case _ where editing != nil:
+            let picked = menu.pick(choice)
+            pickForEdit(agentOptions?.requested(picked, keeping: nil) ?? picked)
         // The server takes one agent for each chat, so another one starts a new chat, and what you wrote goes along.
         case .agent where store.savedAgent != nil:
             newChat(with: menu.pick(choice), bringing: true)
@@ -190,8 +196,8 @@ extension SessionModel {
         field.isFull = false
         let target: WaitingUpload.Target
         switch editing?.message {
-        case .queued(let id): target = .queued(id, picked: store.picked != nil)
-        case .sent(let id): target = .sent(id)
+        case .queued(let id): target = .queued(id, picked: editing?.picked == true)
+        case .sent(let id): target = .sent(id, picked: editing?.picked)
         case nil:
             if !composer.text.isBlank, let question = desk.answering { target = .answer(question) }
             else { target = .message }
@@ -226,13 +232,21 @@ extension SessionModel {
     }
 }
 
+private extension WaitingUpload {
+    @MainActor var edit: SessionEditing? {
+        let choice = AgentChoice(agent: agent.rawValue, model: model ?? "", effort: effort,
+                                 permissionMode: permissionMode?.rawValue ?? "")
+        switch target {
+        case .queued(let id, let picked): return SessionEditing(message: .queued(id: id), choice: choice, picked: picked)
+        case .sent(let id, let picked): return SessionEditing(message: .sent(id: id), choice: choice, picked: picked == true)
+        case .message, .answer: return nil
+        }
+    }
+}
+
 extension ChatStore {
     func resume(_ upload: WaitingUpload) async {
-        switch upload.target {
-        case .queued(let id, _): editing = SessionEditing(message: .queued(id: id))
-        case .sent(let id): editing = SessionEditing(message: .sent(id: id))
-        case .message, .answer: break
-        }
+        if let edit = upload.edit { editing = edit }
         await composer.recover(upload, editing: editing != nil)
         guard upload.needsSave != true else { return }
         guard composer.canSend else {
@@ -246,31 +260,48 @@ extension ChatStore {
     fileprivate func submit(_ upload: WaitingUpload, resuming: Bool = false) {
         let waits = resuming || upload.items.contains { if case .uploaded = $0.state { false } else { true } }
         composer.send(upload: waits ? upload : nil) { [weak self] content in
-            guard let self, screen?.desk.blocksWriting != true,
-                  savedAgent == nil || savedAgent == upload.agent.rawValue else { throw SendError.notSaved }
-            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
-                                      permissionMode: upload.permissionMode)
+            guard let self, screen?.desk.blocksWriting != true else { throw SendError.notSaved }
+            let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+                                       permissionMode: upload.permissionMode)
+            var options = selected
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })
-            switch upload.target {
-            case .answer(let id):
-                guard let screen, screen.canWrite, screen.desk.answering == id,
-                      screen.desk.take(content.text, files: composer.filesOnly, fileOptions: options) else {
-                    composer.returnWords(upload.text)
-                    throw SendError.inProgress
+            if let savedAgent, savedAgent != upload.agent.rawValue {
+                guard let edit = upload.edit, edit.picked, let screen else { throw SendError.notSaved }
+                let moving: String? = if case .queued(let id) = edit.message { id } else { nil }
+                guard await screen.sendInNewChat(content, options: options, moving: moving) else { throw SendError.inProgress }
+                await sender.stopEditing()
+            } else {
+                switch upload.target {
+                case .answer(let id):
+                    guard let screen, screen.canWrite, screen.desk.answering == id,
+                          screen.desk.take(content.text, files: composer.filesOnly, fileOptions: options) else {
+                        composer.returnWords(upload.text)
+                        throw SendError.inProgress
+                    }
+                    return
+                case .queued(let id, let picked):
+                    try await sender.change(id, to: content, options: picked ? options : nil)
+                case .sent(let id, _):
+                    guard let screen else { throw SendError.notSaved }
+                    try await sender.check(content, options: options)
+                    let list = await sender.readChoices()
+                    guard editing?.message == .sent(id: id), screen.sendOptions == selected,
+                          !screen.desk.blocksWriting else { throw SendError.inProgress }
+                    guard let list else { throw screen.cannotChangeMessage() }
+                    if list.missing(agent: options.agent.rawValue, model: options.model) != nil {
+                        screen.desk.blockedEdit = selected
+                        throw SendError.inProgress
+                    }
+                    try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
+                    if let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
+                case .message:
+                    try await sender.send(content, options: options, id: waits ? upload.id : nil)
+                    if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
+                    return
                 }
-                return
-            case .queued(let id, let picked):
-                try await sender.change(id, to: content, options: picked ? options : nil)
-            case .sent(let id):
-                guard let screen else { throw SendError.notSaved }
-                try await sender.check(content, options: options)
-                try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
-            case .message:
-                try await sender.send(content, options: options, id: waits ? upload.id : nil)
-                if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
-                return
             }
             editing = nil
+            screen?.desk.blockedEdit = nil
             composer.endEditing()
         }
     }

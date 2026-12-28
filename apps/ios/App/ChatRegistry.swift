@@ -151,15 +151,15 @@ final class ChatStore {
         return value
     }
 
-    /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
-    /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
         guard case .options(let options) = read else {
+            if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
             var options = SendOptions(continuing: metadata)
             if let agent = savedAgent.flatMap(CloudAgentID.init(rawValue:)) { options.agent = agent }
             return options
         }
-        return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
+        guard !options.offeredAgents.isEmpty else { return nil }
+        return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
@@ -284,6 +284,7 @@ final class ChatRegistry {
     private let selectionOwner: String
     private let settings: UserDefaults?
     static let lastChatsKey = "session.lastChats"
+    var savedQueue: (ChatSender) -> Void = { _ in }
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
@@ -349,6 +350,10 @@ final class ChatRegistry {
         store.drafted = { [weak self, weak store] text, files in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.drafts.keep(text, files: files, for: key)
+        }
+        store.sender.savedQueue = { [weak self, weak store] sender in
+            guard let self, valid, let store, entries[key]?.store === store else { return }
+            savedQueue(sender)
         }
         store.sender.lastLive = lastLive[key]
         store.sender.inChat = { [weak store] id in
