@@ -106,6 +106,11 @@ database("stable migration owner with rotating NOINHERIT logins", () => {
           )
         ).rows[0].owner,
       ).toBe(owner);
+      const planGrants = await rotated.query(`SELECT table_name, grantee, privilege_type
+        FROM information_schema.role_table_grants
+        WHERE table_schema='public' AND table_name IN ('organization_plans','organization_plan_changes')
+          AND grantee IN ('PUBLIC','zeros_app')`);
+      expect(planGrants.rows).toEqual([{ table_name: "organization_plans", grantee: "zeros_app", privilege_type: "SELECT" }]);
       const cacheTables = ["cloud_v2_history_cache", "cloud_v2_history_changes", "cloud_v2_prompt_cache"];
       await withSystemTx(rotated, async tx => {
         for (const table of cacheTables) {
