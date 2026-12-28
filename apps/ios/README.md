@@ -243,8 +243,9 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-The full workflow runs on four runners after each change to the app on `main` and before a TestFlight upload.
-The `rest` runner covers all tests outside `chat`, `questions` and `flows` and builds both release channels.
+The full workflow runs on five runners after each change to the app on `main` and before a TestFlight upload.
+Each runner uses one simulator so keyboard and clipboard tests can run in isolation.
+The `rest` runner covers all tests outside `composer`, `chat`, `questions` and `flows` and builds both release channels.
 Before merging, run the same steps on a Mac or start the workflow on the branch. To run selected tests on one runner, use
 
 ```sh
