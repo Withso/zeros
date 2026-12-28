@@ -46,6 +46,7 @@ import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { notifyCloudV2WorkerBoot, notifyCloudV2WorkerReady } from "./worker-ready.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import { insertWorkspaceSubmodules, type WorkspaceSubmoduleRow } from "./workspace-submodules.js";
+import { lastingWorkerRefusals, workerRefusal } from "./worker-refusal.js";
 import { CLOUD_V2_HEALABLE_FAILURE_W, cloudV2HealableFailure, cloudV2RecoverableFailure } from "./failure-retry.js";
 
 export type CloudV2WorkspaceState =
@@ -96,6 +97,8 @@ type HistoryInput = {
   messages?: { chatId: string; rows: readonly CloudV2MessageRow[]; replace?: true | undefined; historyState?: CloudV2HistoryState | undefined; digest?: string | undefined } | undefined;
 };
 export type CloudV2WorkerSession = CloudV2Workspace & {
+  /** Internal fence for the configuration read begun at hello. */
+  startGeneration?: string;
   accessEpoch: string; loginRevision: string; executionMode?: "legacy" | "prepared" | "active";
   executionTransitionId?: string;
   recoveryAttemptId?: string;
@@ -346,7 +349,7 @@ export type CloudV2WorkspaceRow = {
   backup_probe?: BackupProbe | null; backup_probe_generation?: string | null; stop_generation?: string; checkpoint_stop_generation?: string | null;
   changed_since_stop_generation?: string | null; machine_gone_at?: Date | null; waiting_for_base_at?: Date | null;
   stop_archive_failed_generation?: string | null;
-  checkpoint_partial?: boolean | null;
+  checkpoint_partial?: boolean | null; worker_refusal_code?: string | null;
   submodules_unrestored?: unknown;
   checkpoint_saved_at?: Date | null; checkpoint_confirmed_at?: Date | null;
   /** When it last entered running (0273). */
@@ -360,7 +363,7 @@ const WORKSPACE_COLUMNS_SQL = sql`id, org_id, creator_user_id, name, number, tit
   lost_work_restored, lost_work_since, keep_set_at, archive_reason, stopped_at, machine_stopped_at, machine_data_expired_at,
   archive_wake_done_at, checkpoint_object, retention_started_at, backup_probe, backup_probe_generation, stop_generation,
   checkpoint_stop_generation, changed_since_stop_generation, machine_gone_at, waiting_for_base_at, stop_archive_failed_generation, checkpoint_partial,
-  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing, bot_parent, person_stopped_at`;
+  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing, bot_parent, person_stopped_at, worker_refusal_code`;
 const COLUMNS = WORKSPACE_COLUMNS_SQL.text;
 export const CLOUD_V2_WORKSPACE_COLUMNS = COLUMNS.split(",").map(value => value.trim());
 
@@ -1420,6 +1423,8 @@ export class CloudV2Store {
            next_attempt_at = CASE WHEN state <> $2 THEN NULL ELSE next_attempt_at END,
            worker_token_hash = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_token_hash END,
            worker_boot_id = CASE WHEN state <> $2 AND $2 = 'starting' THEN NULL ELSE worker_boot_id END,
+           worker_refusal_code = CASE WHEN state <> $2 THEN NULL ELSE worker_refusal_code END,
+           worker_refused_at = CASE WHEN state <> $2 THEN NULL ELSE worker_refused_at END,
            stop_generation = stop_generation + CASE WHEN state <> $2 AND $2 = 'stopping' AND NOT $8::boolean THEN 1 ELSE 0 END,
            person_stopped_at = CASE WHEN $9::boolean THEN date_trunc('milliseconds', clock_timestamp()) ELSE person_stopped_at END,
            updated_at = clock_timestamp(),
@@ -1456,12 +1461,26 @@ export class CloudV2Store {
           SELECT 1 FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND sandbox_id=$2 AND removed_at IS NOT NULL))`,
         [id, locked.lost_work_machine])).rowCount) return null;
     }
+    // The breaker still sees a boot deadline. Keep a passing reason on the failed row so the
+    // healer recognizes this timeout without making every occurrence of that code retryable.
+    let errorCode = patch.errorCode, passingRefusal: string | null = null;
+    if (to === "failed" && errorCode === "worker_boot_timeout") {
+      const refusal = (await tx.query<{ code: string; project: boolean }>(
+        `SELECT worker_refusal_code AS code, project_id IS NOT NULL AND bot_parent IS NULL AS project
+         FROM cloud_v2_workspaces WHERE id=$1 AND worker_boot_id IS NOT NULL AND worker_refusal_code IS NOT NULL
+           AND worker_refused_at>=greatest(updated_at,statement_timestamp()-interval '1 minute') FOR UPDATE`, [id])).rows[0];
+      if (refusal) {
+        errorCode = refusal.code;
+        if (!refusal.project || !lastingWorkerRefusals.has(errorCode)) passingRefusal = errorCode;
+      }
+    }
     const { rows } = await tx.query<Row>(
       `UPDATE cloud_v2_workspaces SET state = CASE WHEN state='stopping' AND $3='stopped'
            AND restart_stop_generation=$8::bigint AND archived_at IS NULL AND $12::boolean THEN 'starting' ELSE $3 END,
          restart_stop_generation = CASE WHEN $3 IN ('stopped','starting','failed','deleting','deleted') THEN NULL ELSE restart_stop_generation END,
          boat_sandbox_id = CASE WHEN $4::boolean THEN $5 ELSE boat_sandbox_id END,
          error_code = CASE WHEN $6::boolean THEN $7 ELSE error_code END,
+         worker_refusal_code = $14, worker_refused_at = NULL,
          worker_token_hash = CASE WHEN $3 IN ('starting','deleted') THEN NULL ELSE worker_token_hash END,
          worker_boot_id = CASE WHEN $3 IN ('starting','deleted') THEN NULL ELSE worker_boot_id END,
          active_at = CASE WHEN $3 = 'running' THEN clock_timestamp() ELSE active_at END,
@@ -1481,8 +1500,8 @@ export class CloudV2Store {
          AND (NOT $9::boolean OR archived_at IS NULL)
          AND (NOT $10::boolean OR boat_sandbox_id IS NOT DISTINCT FROM $11::text) RETURNING ${COLUMNS}`,
       [id, from, to, patch.boatSandboxId !== undefined, patch.boatSandboxId ?? null,
-        patch.errorCode !== undefined, patch.errorCode ?? null, patch.stopGeneration ?? null, patch.unarchived ?? false,
-        patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null, patch.revoke ?? false, patch.stoppedAt ?? null],
+        errorCode !== undefined, errorCode ?? null, patch.stopGeneration ?? null, patch.unarchived ?? false,
+        patch.expectedSandboxId !== undefined, patch.expectedSandboxId ?? null, patch.revoke ?? false, patch.stoppedAt ?? null, passingRefusal],
     );
     if (!rows[0]) return null;
     if (patch.archiveFailed && to === "stopped")
@@ -1744,6 +1763,8 @@ export class CloudV2Store {
          worker_waiting_sequence=CASE WHEN worker_boot_id=$2 THEN worker_waiting_sequence ELSE 0 END,
          state=CASE WHEN state='running' AND worker_boot_id IS DISTINCT FROM $2 THEN 'starting' ELSE state END,
          updated_at=CASE WHEN state='running' AND worker_boot_id IS DISTINCT FROM $2 THEN clock_timestamp() ELSE updated_at END,
+         worker_refusal_code=CASE WHEN worker_boot_id=$2 THEN worker_refusal_code END,
+         worker_refused_at=CASE WHEN worker_boot_id=$2 THEN worker_refused_at END,
          worker_boot_id=$2, acting_user_boot_ids=CASE WHEN $3 THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
          worker_recovery_boot_id=CASE WHEN $4 THEN $2 ELSE NULL END
        FROM prior WHERE w.id=prior.prior_id AND worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
@@ -1762,9 +1783,48 @@ export class CloudV2Store {
     const { rows } = await (transaction ? begin(transaction) : withSystemTx(this.pool, begin));
     const row = rows[0];
     // The same fields as workerSession: hello configures from this snapshot of its bound session.
-    return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
+    return row ? { ...workspace(row), startGeneration: row.stop_generation!, accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
       ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
       ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}), ...(authorityMode ? { authorityMode } : {}) } : null;
+  }
+
+  /** Configuration runs outside the hello transaction. Recheck its complete binding under the row
+   * lock before counting a refusal, including when a different server answered the preceding hello. */
+  async refuseWorkerConfiguration(session: CloudV2WorkerSession, token: string, bootId: string, error: unknown, previousRuntime: boolean): Promise<boolean> {
+    if (!session.startGeneration || !session.boatSandboxId || !["creating", "starting"].includes(session.state)
+      || session.recoveryAttemptId || session.executionTransitionId) return false;
+    const { code, updateRuntime } = workerRefusal(error, previousRuntime);
+    return withSystemTx(this.pool, async tx => {
+      const row = (await tx.query<{ worker_refusal_code: string | null }>(
+        `SELECT worker_refusal_code FROM cloud_v2_workspaces w WHERE id=$1 AND state=$2 AND boat_sandbox_id=$3
+           AND worker_token_hash=$4 AND worker_boot_id=$5 AND stop_generation=$6 AND access_epoch=$7 AND login_revision=$8
+           AND date_trunc('milliseconds',updated_at)=$9 AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL
+           AND ${LIVE_ACCESS} FOR UPDATE`,
+        [session.id, session.state, session.boatSandboxId, hashCloudV2Token(token), bootId, session.startGeneration,
+          session.accessEpoch, session.loginRevision, session.updatedAt])).rows[0];
+      if (!row) return false;
+      if (updateRuntime) {
+        // This hello already bound its boot. Release it so the pin can actually be delivered.
+        await tx.query(`UPDATE cloud_v2_workspaces SET worker_token_hash=NULL, worker_boot_id=NULL, worker_refusal_code=NULL,
+          worker_refused_at=NULL, error_code='worker_runtime_mismatch', next_attempt_at=clock_timestamp() WHERE id=$1`, [session.id]);
+        await tx.query("SELECT pg_notify('zeros_cloud_v2_lifecycle', '')");
+        return false;
+      }
+      if (session.projectId && !session.botParent && lastingWorkerRefusals.has(code) && row.worker_refusal_code === code) {
+        await tx.query(`UPDATE cloud_v2_workspaces SET state='failed', error_code=$2, worker_refusal_code=NULL, worker_refused_at=NULL,
+          attempts=0, next_attempt_at=NULL, worker_token_hash=NULL, worker_route_url=NULL, worker_port_token=NULL,
+          updated_at=clock_timestamp() WHERE id=$1`, [session.id, code]);
+        return true;
+      }
+      await tx.query("UPDATE cloud_v2_workspaces SET worker_refusal_code=$2, worker_refused_at=clock_timestamp() WHERE id=$1", [session.id, code]);
+      return false;
+    });
+  }
+
+  async refusedBootCurrent(id: string, sandboxId: string, bootId: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => !!(await tx.query(
+      "SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 AND state='failed' AND boat_sandbox_id=$2 AND worker_boot_id=$3",
+      [id, sandboxId, bootId])).rowCount);
   }
 
   /** A starting workspace whose worker hello was refused for its runtime: the
@@ -1795,6 +1855,7 @@ export class CloudV2Store {
          worker_history_sequence=CASE WHEN worker_boot_id=$2 THEN worker_history_sequence ELSE 0 END,
          worker_history_digest=CASE WHEN worker_boot_id=$2 THEN worker_history_digest ELSE NULL END,
          worker_waiting_sequence=CASE WHEN worker_boot_id=$2 THEN worker_waiting_sequence ELSE 0 END,
+         worker_refusal_code=NULL, worker_refused_at=NULL,
          worker_boot_id=$2, state=CASE WHEN prior.environment_ready THEN 'running' ELSE 'starting' END, attempts=0, next_attempt_at=NULL,
          -- A boot that reaches running supersedes an earlier boot's failure; a running boot keeps its own condition.
          error_code=CASE WHEN prior.environment_ready AND prior.prior_state<>'running' THEN NULL ELSE error_code END,
@@ -2979,7 +3040,7 @@ export class CloudV2Store {
   async rotateWorkerToken(id: string, delivery?: { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string }): Promise<string | null> {
     const worker = newCloudV2Token("worker");
     const changed = await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL
+      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL
        WHERE id = $1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
          AND ($3::text IS NULL OR (state=$3 AND state IN ('creating','starting') AND boat_sandbox_id=$4
            AND stop_generation=$5::bigint AND worker_boot_id IS NULL))`,

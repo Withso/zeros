@@ -127,20 +127,31 @@ const ERRORS: Record<string, string> = {
 /** A failed restore keeps its checkpoint; Start tries it again. */
 const RETRYABLE = new Set(["checkpoint_restore_failed", "checkpoint_download_failed", "checkpoint_prerequisites_missing", "checkpoint_repository_missing",
   "execution_first_boot_failed"]);
-/** The server marks a failed workspace `recoverable` when it can still run (control plane failure-retry.ts): Start then
- * recovers it (starts it as an ordinary start would). Without the mark, as on an older server or after a create that never
- * ran, the code's own copy stands. */
+const RECOVER_REPOSITORY = "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again.";
 const RECOVER_ERRORS: Record<string, string> = {
   worker_boot_timeout: "The workspace computer did not start in time. Start it to try again.",
   cloud_source_checkout_failed: "The checkout couldn't be prepared and your files were kept. Start it to try again.",
+  cloud_source_review_required: RECOVER_REPOSITORY,
+  mcp_repository_identity_required: RECOVER_REPOSITORY,
+  cloud_repository_setup_review_required: "Zeros can't tell which setup script belongs to this workspace. The work is kept. Start it to try again.",
+  cloud_environment_not_found: "This workspace's saved environment is missing. The work is kept. Start it to try again.",
+  mcp_limit: "More than 128 MCP servers are set up. The work is kept. Remove some in Customize → MCP, then start it again.",
 };
-const RECOVER_ERROR = "This workspace couldn't start. Start it to try again.";
+const RECOVER_ERROR = "This workspace couldn't start right now. The work is kept. Start it to try again.";
 const cloudV2Recoverable = (workspace: CloudV2Workspace) =>
   workspace.state === "failed" && (workspace as Record<string, unknown>).recoverable === true;
 const startable = (workspace: CloudV2Workspace) => workspace.state === "stopped" ||
   (workspace.state === "failed" && (RETRYABLE.has(workspace.errorCode ?? "") || cloudV2Recoverable(workspace)));
-const errorMessage = (workspace: CloudV2Workspace, code: string) => cloudV2Recoverable(workspace) && !RETRYABLE.has(code)
-  ? RECOVER_ERRORS[code] ?? RECOVER_ERROR : ERRORS[code] ?? "This cloud workspace is unavailable.";
+function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudWorkspaceDocument["sharing"]): string {
+  if (!cloudV2Recoverable(workspace) || RETRYABLE.has(code)) return ERRORS[code] ?? "This cloud workspace is unavailable.";
+  if (code === "workspace_creator_required" || code === "member_access_revoked") {
+    const reason = "This workspace's Creator no longer has cloud access. The work is kept.";
+    return sharing?.ownership && sharing.teamWriting && !workspace.privateOwnerUserId
+      ? `${reason} An admin can reassign it, then start it again.`
+      : `${reason} Start it when they have access again.`;
+  }
+  return RECOVER_ERRORS[code] ?? RECOVER_ERROR;
+}
 
 export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocument {
   const [owner, name] = workspace.repository.split("/") as [string, string];
@@ -200,7 +211,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     },
     // The catalog orders observations by the server's workspace update time.
     version: Date.parse(workspace.updatedAt),
-    error: workspace.errorCode ? { code: workspace.errorCode, message: errorMessage(workspace, workspace.errorCode) } : null,
+    error: workspace.errorCode ? { code: workspace.errorCode, message: errorMessage(workspace, workspace.errorCode, sharing) } : null,
     createdAt: iso(workspace.createdAt),
     updatedAt: iso(workspace.updatedAt),
     deletedAt: workspace.state === "deleted" ? iso(workspace.updatedAt) : null,
