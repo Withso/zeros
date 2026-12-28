@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { link, lstat, mkdir, open, opendir, realpath, rm, stat, type FileHandle } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, realpath, rm, stat, statfs, type FileHandle } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import { z } from "zod";
@@ -10,6 +10,8 @@ import { WorkspaceError, reqString, type WorkspaceScope } from "./scope";
 
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const IDLE_MS = 5 * 60_000;
+const RESUME_MS = 24 * 60 * 60_000;
+const DISK_RESERVE = 64 * 1024 * 1024;
 // Omit legacy base64 on every checked request so an older worker refuses it before writing.
 const resumeSchema = z.object({ sha256: z.string().regex(/^[a-f0-9]{64}$/), probe: z.literal(true).optional(),
   chunk: z.string().max(Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4).optional() }).strict();
@@ -31,15 +33,62 @@ type Completion = Pick<Upload, "attachmentId" | "filename" | "mimeType" | "total
 
 interface Upload {
   sha256?: string; owner?: string;
+  lastChunkAt: number; removing?: Promise<void>;
   attachmentId: string; filename: string; mimeType: string; total: number; offset: number;
   path: string; file?: FileHandle; busy: boolean; timer?: ReturnType<typeof setTimeout>;
   done?: Promise<AttachmentWriteResult>;
 }
 const invalid = (message: string) => new WorkspaceError("ATTACHMENT_INVALID", message);
 
+function retention(upload: Upload): number {
+  return upload.sha256 ? RESUME_MS : IDLE_MS;
+}
+
+function active(upload: Upload): boolean {
+  return upload.busy || Date.now() - upload.lastChunkAt < IDLE_MS;
+}
+
+// All checkouts on one worker share the same disk. Serialize admission and the
+// bounded chunk write only. Checksums and publication can proceed independently.
+export class AttachmentBudget {
+  private readonly partials = new Map<Upload, () => Promise<void>>();
+  private tail = Promise.resolve();
+
+  constructor(private readonly maxBytes = 1_000_000_000) {}
+
+  release(upload: Upload): void { this.partials.delete(upload); }
+
+  append(upload: Upload, chunk: Buffer, remove: () => Promise<void>): Promise<void> {
+    const task = this.tail.then(async () => {
+      for (;;) {
+        const disk = await statfs(dirname(upload.path));
+        let bytes = chunk.length;
+        for (const part of this.partials.keys()) bytes += part.offset;
+        if (bytes <= this.maxBytes && (this.partials.has(upload) || this.partials.size < 32) &&
+            disk.bavail * disk.bsize >= DISK_RESERVE + chunk.length) break;
+        const oldest = [...this.partials].find(([part]) => !part.busy);
+        if (!oldest) throw invalid("Not enough space for this upload.");
+        await oldest[1]();
+        if (this.partials.has(oldest[0])) throw invalid("Could not free attachment space.");
+      }
+      this.partials.delete(upload);
+      this.partials.set(upload, remove);
+      let written = 0;
+      while (written < chunk.length) {
+        const { bytesWritten } = await upload.file!.write(chunk, written, chunk.length - written, upload.offset + written);
+        if (!bytesWritten) throw invalid("The attachment could not be saved.");
+        written += bytesWritten;
+      }
+      upload.offset += written;
+    });
+    this.tail = task.catch(() => {});
+    return task;
+  }
+}
+
 /** Standalone cloud receiver. The authenticated workspace service selects the
  * owner; a Local source capability or another checkout is never accepted.
- * One bounded chunk per upload, four transfers per VM, private partial files,
+ * One bounded chunk per upload, four active transfers per checkout, private partial files,
  * atomic no-clobber publication. Nothing stores file bytes in prompt/history. */
 export class AttachmentTransfers {
   private readonly completed = new Map<string, Completion>();
@@ -48,10 +97,11 @@ export class AttachmentTransfers {
   private storage?: Promise<void>;
   private storageIdentity?: { dev: number; ino: number; root: string };
   private disposed = false;
-  constructor(private readonly scope: WorkspaceScope, private readonly directory: string, private readonly changed: () => void) {
+  constructor(private readonly scope: WorkspaceScope, private readonly directory: string, private readonly changed: () => void,
+    private readonly budget = new AttachmentBudget()) {
     this.checked = new CheckedFiles(scope);
   }
-  get busy(): boolean { return this.uploads.size > 0; }
+  get busy(): boolean { return [...this.uploads.values()].some(active); }
   private async assertRecordLocation(file: FileHandle, relativePath: string): Promise<void> {
     await this.checked.assertDescriptor(file);
     // Checkpoints deliberately skip symbolic links in attachment layouts.
@@ -73,7 +123,7 @@ export class AttachmentTransfers {
         if (++visited > 128) break;
         if (!/^upload-[a-f0-9-]{36}\.part$/.test(entry.name) || !entry.isFile()) continue;
         const path = join(this.directory, entry.name), file = await lstat(path).catch(() => null);
-        if (file?.isFile() && Date.now() - file.mtimeMs > 24 * 60 * 60_000) await rm(path, { force: true });
+        if (file?.isFile() && Date.now() - file.mtimeMs > RESUME_MS) await rm(path, { force: true });
       }
     })();
     const preparing = this.storage;
@@ -86,14 +136,20 @@ export class AttachmentTransfers {
     const identity = this.storageIdentity!, current = await lstat(this.directory);
     if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || await realpath(this.directory) !== identity.root) throw invalid("Attachment temporary storage changed.");
   }
-  private async remove(id: string, upload: Upload): Promise<void> {
+  private remove(id: string, upload: Upload): Promise<void> {
+    return upload.removing ??= this.unlink(id, upload);
+  }
+  private async unlink(id: string, upload: Upload): Promise<void> {
     if (this.uploads.get(id) === upload) this.uploads.delete(id);
     clearTimeout(upload.timer);
     await upload.file?.close().catch(() => {});
     // The held fd may already be closed, but never traverse a replaced parent.
     try {
       const current = await lstat(this.directory);
-      if (current.dev === this.storageIdentity?.dev && current.ino === this.storageIdentity?.ino) await rm(upload.path, { force: true });
+      if (current.dev === this.storageIdentity?.dev && current.ino === this.storageIdentity?.ino) {
+        await rm(upload.path, { force: true });
+        this.budget.release(upload);
+      }
     } catch { /* Startup cleanup covers an interrupted worker. */ }
   }
   async dispose(): Promise<void> {
@@ -175,6 +231,11 @@ export class AttachmentTransfers {
       return completed.checking ??= this.replay(completed).finally(() => { delete completed.checking; });
     }
     let upload = this.uploads.get(id);
+    // A paused event loop can receive a request before its overdue timer runs.
+    if (upload && !upload.busy && Date.now() - upload.lastChunkAt >= retention(upload)) {
+      void this.remove(id, upload);
+      upload = undefined;
+    }
     if (upload && (upload.sha256 !== resume?.sha256 || upload.owner !== owner)) throw invalid("Attachment transfer changed.");
     if (upload && (upload.attachmentId !== attachmentId || upload.filename !== filename || upload.mimeType !== mimeType)) throw invalid("Attachment metadata changed.");
     if (upload?.busy) throw invalid("The attachment upload is busy.");
@@ -192,9 +253,11 @@ export class AttachmentTransfers {
     if (resume && total > 0 && !base64) throw invalid("An upload chunk must contain bytes.");
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > total || (upload && (upload.total !== total || upload.offset !== offset)) || (!upload && offset !== 0)) throw invalid("Unexpected attachment offset.");
     if (base64.length > Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || (!base64 && offset !== 0)) throw invalid("Invalid attachment chunk.");
+    if ((!upload || !active(upload)) && [...this.uploads.values()].filter(active).length >= 4)
+      throw invalid("Too many attachment uploads. Wait for another to finish.");
     if (!upload) {
-      if (this.uploads.size >= 4) throw invalid("Too many attachment uploads. Wait for another to finish.");
-      upload = { ...(resume ? { sha256: resume.sha256 } : {}), ...(owner ? { owner } : {}), attachmentId, filename, mimeType, total, offset: 0, path: join(this.directory, `upload-${randomUUID()}.part`), busy: true };
+      upload = { lastChunkAt: 0, sha256: resume?.sha256, owner, attachmentId, filename, mimeType, total,
+        offset: 0, path: join(this.directory, `upload-${randomUUID()}.part`), busy: true };
       this.uploads.set(id, upload);
     }
     const current = upload;
@@ -206,15 +269,11 @@ export class AttachmentTransfers {
         await this.prepareStorage();
         current.file ??= await open(current.path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
         if (await realpath(descriptorPath(current.file)) !== current.path) throw invalid("Attachment temporary file moved.");
-        let written = 0;
-        while (written < chunk.length) {
-          const { bytesWritten } = await current.file.write(chunk, written, chunk.length - written, offset + written);
-          if (!bytesWritten) throw invalid("The attachment could not be saved.");
-          written += bytesWritten;
-        }
-        current.offset += written;
+        await this.budget.append(current, chunk, () => this.remove(id, current));
         if (current.offset !== total) {
-          current.timer = setTimeout(() => { void this.remove(id, current); }, IDLE_MS); current.timer.unref();
+          current.lastChunkAt = Date.now();
+          current.timer = setTimeout(() => { void this.remove(id, current); }, retention(current));
+          current.timer.unref();
           return { absolutePath: "", relativePath: "", mimeType, bytes: current.offset, pending: true };
         }
         await current.file.sync();
