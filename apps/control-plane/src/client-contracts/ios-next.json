@@ -5619,6 +5619,50 @@
       }
     },
     {
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-tools-v1",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "chats.tools",
+      "method": "GET",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/chats/{chatId}/tools",
+      "response": {
+        "properties": {
+          "tools": {
+            "items": {
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "enabled",
+                "id",
+                "name",
+                "state"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "body": {
         "title": "Example title"
       },

@@ -11,6 +11,14 @@ class SessionCase: XCTestCase {
         return app
     }
 
+    @MainActor func openDetailsMenu(_ app: XCUIApplication) {
+        let details = app.buttons["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !details.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        details.tap()
+        XCTAssertTrue(app.buttons["Tools"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     /// Keeps a picture of the screen once `element` stands still, or after a short pause.
     @MainActor func shoot(_ app: XCUIApplication, _ name: String, settled element: XCUIElement? = nil) {
         if let element {

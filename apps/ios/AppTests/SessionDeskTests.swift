@@ -2317,7 +2317,7 @@ actor SessionTestServer {
     func startWorkspace(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse { try ask("start"); return try detail(key) }
     func recoverWorkspace(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse { try ask("recover"); return try detail(key) }
     func dismissLostWork(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse { try ask("dismiss"); return try detail(key) }
-    func toolSignIn(_ owner: OrganizationKey, server: String) throws -> URL {
+    func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String]) throws -> URL {
         try ask("sign in")
         return URL(string: "https://example.com/" + server)!
     }

@@ -508,6 +508,8 @@ import ZerosCore
         let body = try JSONDecoder().decode(CloudJSONValue.self, from: #require(sent.last?.httpBody))
         #expect(body == .object(["config": try JSONDecoder().decode(CloudJSONValue.self, from: Data(config.utf8)),
                                  "extensionId": .string(Self.server), "expectedRevision": .integer(7)]))
+        let driverKey = "Linear_" + Self.server.replacingOccurrences(of: "-", with: "")
+        #expect(try await transport.toolSignIn(owner, server: driverKey) == page)
         await server.answer("\(tools)/mcp/oauth/start", #"{"authorizationUrl":"http://linear.example.invalid/sign-in"}"#)
         await #expect(throws: CloudReadFailure.unavailable) { try await transport.toolSignIn(owner, server: Self.server) }
         // One that was removed since asks for nothing more.
@@ -517,6 +519,22 @@ import ZerosCore
             ($0 as? CloudRefusal)?.status == 404
         }
         #expect(await server.sent.count == before + 1)
+    }
+
+    @Test func signInUsesTheRepositoryAccountInsteadOfReplacingTheDefault() async throws {
+        let server = ToolServer(), (transport, owner) = try await signedIn(server)
+        let tools = "/v1/organizations/\(Self.organization)/extensions"
+        let account = "99999999-9999-4999-8999-999999999999"
+        await server.answer(tools, #"""
+        {"extensions":[{"id":"\#(Self.server)","revision":7,"config":{"name":"Linear"},
+          "accounts":[{"id":"other","isDefault":true},{"id":"\#(account)","isDefault":false}],
+          "accountRepositories":[{"repository":"example/project","accountId":"\#(account)"}]}]}
+        """#)
+        await server.answer("\(tools)/mcp/oauth/start", #"{"authorizationUrl":"https://linear.example.invalid/sign-in"}"#)
+        _ = try await transport.toolSignIn(owner, server: Self.server, repositories: ["example/project"])
+        let sent = await server.sent
+        let body = try JSONDecoder().decode(CloudJSONValue.self, from: #require(sent.last?.httpBody))
+        #expect(body.objectValue?["accountId"] == .string(account))
     }
 
     private static func document(_ id: String) -> String {
