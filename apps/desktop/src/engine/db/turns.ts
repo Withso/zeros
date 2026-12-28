@@ -87,6 +87,7 @@ export interface TurnRow {
   preSnapshot: string | null;
   postSnapshot: string | null;
   files: TurnFile[];
+  beforeUntracked?: string[];
   skippedFiles?: SkippedFile[];
   /** Tokens/cost for this turn (null when the agent reported none). */
   usage: TurnUsageJson | null;
@@ -145,7 +146,7 @@ function readRun(raw: string | null | undefined): TurnRunInfo | null {
   try { return cleanTurnRun(JSON.parse(raw)); } catch { return null; }
 }
 
-type TurnObservation = Pick<TurnRow, "files" | "postSnapshot" | "skippedFiles">;
+type TurnObservation = Pick<TurnRow, "files" | "postSnapshot" | "skippedFiles" | "beforeUntracked">;
 
 function readObservation(raw: string | null | undefined): TurnObservation | undefined {
   if (!raw) return;
@@ -201,6 +202,7 @@ export function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
     preSnapshot: r.pre_snapshot,
     postSnapshot: observation ? observation.postSnapshot : r.post_snapshot,
     files: observation?.files ?? readStoredFiles(r.files),
+    ...(resettableOnly && stored?.beforeUntracked ? { beforeUntracked: stored.beforeUntracked } : {}),
     ...(resettableOnly && r.observation != null && !stored ? { skippedFiles: [{ path: "" }] }
       : resettableOnly && stored?.skippedFiles !== undefined ? { skippedFiles: stored.skippedFiles } : {}),
     usage: parseUsage(r.usage),
@@ -225,10 +227,12 @@ export function startTurn(input: {
   summary: string | null;
   startedAt: number;
   preSnapshot: string | null;
+  beforeUntracked?: string[];
   skippedFiles?: SkippedFile[];
 }): void {
   if (!input.chatId || !input.turnId) return;
-  const observation = input.skippedFiles?.length ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles }) : null;
+  const observation = input.skippedFiles?.length || input.beforeUntracked?.length
+    ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles, beforeUntracked: input.beforeUntracked }) : null;
   const db = openZerosDb();
   const existing = db
     .prepare("SELECT ord FROM turns WHERE chat_id = ? AND turn_id = ? LIMIT 1")

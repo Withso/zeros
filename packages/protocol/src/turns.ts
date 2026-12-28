@@ -98,7 +98,7 @@ export function isTurnCommitSha(value: unknown): value is string {
 export type TurnSummary = Omit<TurnInfo,
   "chatId" | "turnId" | "workspaceId" | "folder" | "preSnapshot" | "postSnapshot">;
 
-export { applyTurnReset, applyTurnSpanReset, undoTurnReset, type TurnResetHost, type ResetFileOutcome, type TurnResetResult, type TurnResetStep } from "./turn-reset";
+export { regularTurnBlob, applyTurnReset, applyTurnSpanReset, undoTurnReset, type TurnResetHost, type ResetFileOutcome, type TurnResetResult, type TurnResetStep } from "./turn-reset";
 
 /** Only the two path-specific failures that allow a turn to retain its other changes.
  * Git quotes unusual names. Never guess at an escaped path, or skip a parent directory. */
