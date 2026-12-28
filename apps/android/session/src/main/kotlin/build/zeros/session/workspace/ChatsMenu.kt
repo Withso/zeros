@@ -28,6 +28,7 @@ import build.zeros.design.ZerosMenuRole
 import build.zeros.design.zerosMenuButton
 import build.zeros.session.R
 import build.zeros.session.titleName
+import build.zeros.session.titlePadding
 import build.zeros.session.titlePlace
 
 /**
@@ -80,7 +81,7 @@ internal fun TitlePlace(
     )
 }
 
-private val Density.titleHeight: Dp get() = maxOf(line(titleName) + line(titlePlace), BAR - 4.dp)
+private val Density.titleHeight: Dp get() = maxOf(titlePadding + line(titleName) + line(titlePlace), BAR - 4.dp)
 
 /** The title goes down further than where the menus without a place of their own begin. */
 internal val Density.isTitleHigh: Boolean get() = titleHeight > BAR - 4.dp

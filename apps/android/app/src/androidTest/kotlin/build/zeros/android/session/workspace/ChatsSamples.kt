@@ -185,6 +185,8 @@ internal class FakeChats {
             onTools = { done += "tools" },
             onRename = { done += "rename" },
             onMarkUnread = { done += "unread" },
+            showsInBetween = true,
+            onToggleInBetween = { done += "toggle" },
             onDetails = { done += "details" },
             onUnarchive = { done += "unarchive" },
             onClose = { done += "close" },
