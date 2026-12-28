@@ -67,6 +67,16 @@ function userRow(row: CloudV2MessageRow, openingOnly = false): boolean {
   } catch { return false; }
 }
 
+// A missing anchor or a newer user row, including a steer, invalidates a cut.
+// Tool and answer rows can arrive while the caller stops the running turn.
+export function canCutFromWindow(rows: CloudV2MessageRow[], lastMsgId: string): boolean {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].msgId === lastMsgId) return true;
+    if (userRow(rows[i])) return false;
+  }
+  return false;
+}
+
 /** Array position + 1 is the persisted insertion ordinal. Updating a row never
  * moves it. Tail reads snap contiguously; older pages retain their exact cursor. */
 export function messageWindow(rows: CloudV2MessageRow[], limit = 200, before?: number): MessageWindow {

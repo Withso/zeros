@@ -13,7 +13,7 @@ import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
 import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
+import { canCutFromWindow, coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2Prompt, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { TurnInfo, TurnResetResult } from "@zeros/protocol/turns";
@@ -508,9 +508,8 @@ export type CutGuard = { fromMsgId: string; expected: ExpectedHistory };
 function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
   const index = chat.rows.findIndex(row => row.msgId === fromMsgId);
   // An absent target is already gone, including a retry after a lost reply.
-  // Replacements advance the revision. Appends change the tail, streaming in place does neither.
   if (index >= 0 && expected && ((chat.historyRevision ?? 0) !== expected.revision ||
-      (chat.userRevision ?? 0) !== expected.userRevision || chat.rows.at(-1)?.msgId !== expected.lastMsgId))
+      (chat.userRevision ?? 0) !== expected.userRevision || !canCutFromWindow(chat.rows, expected.lastMsgId)))
     throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
   return index;
 }

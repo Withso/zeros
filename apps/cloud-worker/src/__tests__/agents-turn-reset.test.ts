@@ -4,7 +4,7 @@ import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { PromptInbox } from "../prompt-inbox";
 import { Agents } from "../agents";
-import { SessionStore } from "../sessions/session-store";
+import { recordUser, SessionStore } from "../sessions/session-store";
 import { ChatService } from "../workspace/chat-service";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { browserFrame, config, FakeDriver } from "./worker-fixtures";
@@ -73,7 +73,25 @@ it("passes the last observed sequence to Stop and lets a later delivery survive 
   expect(stops[1]).toEqual({ chatId: "chat", throughEpoch: "0", expectedSequence: "1" });
 });
 
-it.each(["messages.truncateFrom", "turns.reset"])("keeps answering when the transcript changes while %s waits for Stop", async op => {
+it.each(["messages.truncateFrom", "turns.reset"])("allows %s after tool and answer rows arrive during a running turn", async op => {
+  const f = await setup(), driver = f.drivers[0];
+  const dispose = vi.spyOn(driver, "dispose");
+  const window = await f.chats.handle("messages.window", { chatId: "chat" }, { cutRevision: true }) as {
+    messages: { msgId: string }[]; historyState: { revision: number }; userRevision: number };
+  const expectedHistory = { revision: window.historyState.revision, userRevision: window.userRevision, lastMsgId: window.messages.at(-1)!.msgId };
+  driver.emit({ sessionUpdate: "tool_call", toolCallId: "read", title: "Read", kind: "read", status: "completed" });
+  driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "New answer" } });
+  await f.agents.flush();
+  expect(f.store.history("chat").map(row => row.kind)).toEqual(["text", "tool", "text"]);
+  expect(f.store.running("chat")).toBe(true);
+  const result = await f.chats.handle(op, { chatId: "chat", fromMsgId: "first", turnId: "first", mode: "transcriptOnly", expectedHistory });
+  expect(result).toMatchObject(op === "turns.reset" ? { truncated: 3 } : { removed: 3 });
+  expect(f.store.history("chat")).toEqual([]);
+  expect(f.store.running("chat")).toBeFalsy();
+  expect(dispose).toHaveBeenCalledTimes(1);
+});
+
+it.each(["messages.truncateFrom", "turns.reset"])("keeps answering when a person joins the turn while %s waits for Stop", async op => {
   const f = await setup(), hold = gate(), entered = gate();
   const stop = vi.fn(async () => {
     entered.release();
@@ -87,13 +105,16 @@ it.each(["messages.truncateFrom", "turns.reset"])("keeps answering when the tran
   const chunk = (text: string) => f.drivers[0].emit({ sessionUpdate: "agent_message_chunk", messageId: "answer",
     content: { type: "text", text } });
   try {
+    await f.store.update("chat", draft => recordUser(draft, { requestId: "another", userMessageId: "steer",
+      prompt: [{ type: "text", text: "Please also check this" }], startedAt: Date.now() }, "first"));
     chunk("New row");
-    await expect.poll(() => f.store.history("chat").length).toBe(2);
+    await expect.poll(() => f.store.history("chat").length).toBe(3);
   } finally { hold.release(); }
   await expect(attempt).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
   expect(f.drivers[0].disposed).toBe(false);
   expect(f.store.running("chat")).toBe(true);
   expect(stop).toHaveBeenCalledTimes(1);
+  expect(f.store.history("chat")[1].msgId).toBe("steer");
   chunk(" still running");
   await expect.poll(() => f.store.history("chat").at(-1)?.payload).toContain("New row still running");
 });
