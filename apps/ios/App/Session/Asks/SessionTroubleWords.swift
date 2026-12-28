@@ -107,6 +107,8 @@ nonisolated extension SessionTrouble {
         case ChatSendQueue.stoppedEarly: String(localized: "Stopped before it began")
         case ChatSendQueue.changedTooLate: String(localized: "It went out before your change")
         case "creator_login_required" where !mine: creatorConnects(creator, agent)
+        case "agent_login_required" where mine, "creator_login_required" where mine:
+            String(localized: "\(agentName) is signed out") + "\n" + String(localized: "Sign in again in Zeros on your Mac")
         case "agent_login_required", "creator_login_required": String(localized: "\(agentName) isn’t connected")
         case "workspace_creator_required": String(localized: "An admin has to choose a new creator")
         case "agent_credentials_unavailable": String(localized: "\(agentName) isn’t set up")

@@ -1131,6 +1131,7 @@ import ZerosCore
         #expect(try trouble(screen).kind == .cutOff)
         screen.desk.act(.goOn, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted[0].userMessageId != "21f3188b-3153-5557-ba7b-a275e4629332")
         #expect(await server.accepted[0].said == ChatSender.continuation + "Fix the login page")
     }
 
@@ -1147,6 +1148,67 @@ import ZerosCore
         // Deleted again, nothing is on its way any more: the card says once more what stopped the agent.
         screen.desk.act(.delete(try #require(screen.desk.queue?.first)))
         try await sessionWait { screen.cards == [.error] }
+    }
+
+    @Test func bothPhonesUseTheSameContinuationIDWithoutChangingCase() async throws {
+        for (chat, message, expected) in [
+            ("chat-1", "message-1", "97c68fed-7ba4-5720-97ad-6d45adb92486"),
+            ("0b0f7a52-6f0e-4c1c-8a50-0f3f5b8d9a11", "B3E6D7C2-1111-4222-8333-444455556666", "04eb687b-2ecd-58db-9b20-118fe7c13d8d")
+        ] {
+            let key = ChatCacheKey(workspace: SessionTestServer.key.workspace, chatID: chat)
+            let store = ChatStore(key: key, cache: SessionTestJournal(), transport: server, metadata: { _ in nil })
+            try await store.sender.tryAgain(continuing: false, original: "Check", turn: message, options: SendOptions(),
+                                            at: Date().addingTimeInterval(3600))
+            #expect(store.sender.queue.head?.id == expected)
+            store.invalidate()
+        }
+    }
+
+    private func scheduled() async throws -> SessionTestScreen {
+        let screen = try await screen([.failed("Check the notebook", reason: "blocking_limit")])
+        screen.desk.act(.continueThen(Date().addingTimeInterval(3600)), on: try trouble(screen))
+        try await sessionWait { screen.sender.queue.head != nil && !screen.desk.acting }
+        return screen
+    }
+
+    @Test func twoPhonesScheduleOneContinuationButAnEditIsItsOwnMessage() async throws {
+        let first = try await scheduled(), second = try await scheduled()
+        let id = try #require(first.sender.queue.head?.id)
+        #expect(second.sender.queue.head?.id == id)
+        #expect(id == "21f3188b-3153-5557-ba7b-a275e4629332")
+        try #require(first.sender.edit(id) != nil)
+        try await first.sender.change(id, to: SendContent(text: "Use my correction"))
+        let edited = try #require(first.sender.queue.head)
+        #expect(edited.id != id && edited.scheduledTurn == nil)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: edited.body).userMessageId == edited.id)
+        await first.sender.stopTurn()
+        try await first.sender.send("Do this first", options: SendOptions())
+        #expect(first.sender.queue.entries.contains { $0.text == "Use my correction" })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["upload", "other phone", "success"])
+    func onlyOneContinuationAfterManualCompact(change: String) async throws {
+        let other = try await scheduled()
+        let id = try #require(other.sender.queue.head?.id)
+        let screen = try await screen([.failed("Check the notebook", reason: "prompt_too_long")])
+        worker.offerCompact()
+        try await screen.listen()
+        screen.desk.act(.compact, on: try trouble(screen))
+        try await sessionWait { worker.compacts.count == 1 }
+        if change == "upload" {
+            let upload = WaitingUpload(target: .message, text: ComposerText("A correction"), items: [], agent: .claude,
+                                       model: "opus", effort: nil, permissionMode: nil, preamble: nil)
+            try await screen.sender.keepUpload(upload)
+            #expect(screen.desk.trouble == nil)
+        } else if change == "other phone" {
+            await server.alreadySent(id)
+        }
+        await server.append(.tool("shorter", #""toolKind":"compaction","rawInput":{"trigger":"manual"},"status":"completed""#))
+        try await sessionWait(9) { !screen.desk.acting }
+        await screen.sender.posting?.value
+        #expect(await server.accepted.map(\.userMessageId) == (change == "success" ? [id] : []))
+        #expect(screen.sender.queue.entries.isEmpty && screen.said.isEmpty)
+        if change == "other phone" { #expect(screen.desk.trouble == nil) }
     }
 
     @Test(arguments: ["stop", "here", "elsewhere"]) func aScheduledRetryDoesNotOutliveItsTurn(change: String) async throws {
@@ -1362,9 +1424,48 @@ import ZerosCore
         default: await server.requireCreator()
         }
         await watch.value
-        #expect(screen.sender.loginWatch == watch)
+        #expect(screen.sender.loginWatch == nil || screen.sender.loginWatch == watch)
         #expect(await server.log.filter { $0.hasPrefix("post ") }.count == (change == "refused" ? 2 : 1))
         #expect(await server.accepted.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func leavingManyChatsKeepsTheScheduledSendOrLoginWatcher(login: Bool) async throws {
+        let screen = try await screen([.said("Hello")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
+        let key = SessionTestServer.key
+        await scope.workspaces.openWorkspace(key.workspace)
+        func leave() async throws -> String {
+            let store = try #require(scope.chats.store(for: key))
+            await store.sender.load()
+            if login {
+                let model = SessionModel(store: store, scope: scope)
+                try #require(model.desk.canAct)
+                await server.disconnectClaude(true)
+                try await store.sender.send("Read the notes", options: SendOptions(model: "opus"))
+                await store.sender.posting?.value
+                #expect(store.sender.queue.head?.reason == CloudSendOutcome.creatorLoginRequired)
+                #expect(await server.log.allSatisfy { !$0.hasPrefix("post ") })
+                await server.disconnectClaude(false)
+            } else {
+                try await store.sender.tryAgain(continuing: false, original: "Read the notes", turn: "yours",
+                                                options: SendOptions(), at: Date().addingTimeInterval(3600))
+                await store.sender.posting?.value
+            }
+            return try #require(store.sender.queue.head?.id)
+        }
+        let id = try await leave()
+        for index in 0..<15 { _ = scope.chats.store(for: ChatCacheKey(workspace: key.workspace, chatID: "other-\(index)")) }
+        let kept = try #require(scope.chats.existing(key))
+        #expect(kept.sender.queue.head?.id == id)
+        if login {
+            await kept.sender.loginWatch?.value
+            #expect(await server.accepted.map(\.userMessageId) == [id])
+        }
+        scope.invalidate()
     }
 
     @Test func aFullWindowRetiresOnlyThatCycleEvenAfterRelaunch() throws {
@@ -1978,6 +2079,10 @@ actor SessionTestServer {
     private var document = "{}"
     private var turns: [Turn] = []
     private var refusals: [CloudSendOutcome] = []
+    private var disconnected = false
+    func disconnectClaude(_ value: Bool) { disconnected = value }
+    private var duplicate: String?
+    func alreadySent(_ id: String) { duplicate = id }
     private var gone = false
     private var refusal: CloudRefusal?
     private var losesAnswer = false, losesStop = false, readsFail = false
@@ -2032,6 +2137,7 @@ actor SessionTestServer {
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid_request") }
         log.append("post " + (request.prompt.lazy.compactMap { if case .text(let text, _) = $0 { text } else { nil } }.first ?? ""))
         if !refusals.isEmpty { return refusals.removeFirst() }
+        if request.userMessageId == duplicate { return .refused("prompt_conflict") }
         let known = turns.first { $0.request.userMessageId == request.userMessageId }
         let receipt = known?.receipt ?? [
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": request.userMessageId,
@@ -2075,6 +2181,11 @@ actor SessionTestServer {
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         if readsFail { throw URLError(.notConnectedToInternet) }
+        if disconnected {
+            return try decode(["workspaceId": key.workspaceID, "agents": [
+                ["id": "claude", "name": "Claude", "available": false, "defaultModel": NSNull(), "models": []] as [String: Any]
+            ], "permissionModes": [], "defaultPermissionMode": "bypass"] as [String: Any])
+        }
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[

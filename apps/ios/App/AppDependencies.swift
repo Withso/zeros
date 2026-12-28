@@ -507,7 +507,7 @@ final class OrganizationStores {
             if let visibleChat {
                 Task {
                     await visibleChat.open()
-                    await visibleChat.sender.refreshDelivered()
+                    await visibleChat.sender.receiptsChanged()
                 }
             }
         case let .receipt(target, chatID, _):

@@ -796,6 +796,8 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
     private var opened: [SessionTestSocket] = []
     private var received: [SessionTestAnswer] = []
     private var compacting: [(request: String, execution: String)] = []
+    private var supportsCompact = false
+    func offerCompact() { lock.withLock { supportsCompact = true } }
 
     var sockets: Int { lock.withLock { opened.count } }
     var answers: [SessionTestAnswer] { lock.withLock { received } }
@@ -814,7 +816,9 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
         func word(_ key: String) -> String { if case .string(let word)? = frame[key] { word } else { "" } }
         switch word("type") {
         case "AGENT_LOAD_SESSION":
-            socket.push(#"{"type":"AGENT_SESSION_LOADED","executionId":"exec"}"#)
+            socket.push(lock.withLock { supportsCompact }
+                ? #"{"type":"AGENT_SESSION_LOADED","executionId":"exec","canCompact":true}"#
+                : #"{"type":"AGENT_SESSION_LOADED","executionId":"exec"}"#)
             for ask in lock.withLock({ asks }) { socket.push(ask.frame) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let answer = SessionTestAnswer(request: word("id"), ask: word("questionId") + word("permissionId"),

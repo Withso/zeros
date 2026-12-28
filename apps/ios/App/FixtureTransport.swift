@@ -684,11 +684,16 @@ actor FixtureTransport: ShellTransport {
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
     private let answeredAsks = FixtureBridge.Answered()
+    private var lostReceiptPage = false
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
         if key.chatID == "chat-1", let cause = FixtureTrouble.chosen?.cause, mine.isEmpty {
+            if FixtureTrouble.chosen == .silent, query.after == "1", !lostReceiptPage {
+                lostReceiptPage = true
+                throw URLError(.networkConnectionLost)
+            }
             return try decode(FixtureTrouble.receipts(key, query: query, cause: cause))
         }
         if Self.remoteStop, key.chatID == "chat-1" {
@@ -730,10 +735,10 @@ actor FixtureTransport: ShellTransport {
             if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
         }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
-        if FixtureTrouble.chosen == .refused {
+        if FixtureTrouble.chosen == .refused || FixtureTrouble.chosen == .mineRefused {
             guard let refusedForLogin else {
                 self.refusedForLogin = body
-                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)
+                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: FixtureTrouble.chosen == .refused)
             }
             guard body == refusedForLogin else { return .refused("prompt_conflict") }
         }

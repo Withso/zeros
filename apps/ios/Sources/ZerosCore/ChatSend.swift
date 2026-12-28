@@ -65,7 +65,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var spent = false
     /// It goes at this time and not before, and what stands behind it waits too.
     public fileprivate(set) var notBefore: Date?
-    /// Continue then belongs to one failed turn. A later message supersedes that retry.
+    /// A timed or post-Compact continuation belongs to one turn until someone edits it.
     public fileprivate(set) var scheduledTurn: String?
     /// The words the server may already have under this id, for a message changed after a post without an answer.
     fileprivate var posted: Posted?
@@ -419,7 +419,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     @discardableResult public mutating func cancelScheduled(unless turn: String? = nil) -> Bool {
         let count = entries.count
-        entries.removeAll { $0.state == .waiting && $0.scheduledTurn != nil && $0.scheduledTurn != turn }
+        entries.removeAll {
+            guard $0.scheduledTurn != nil, $0.scheduledTurn != turn else { return false }
+            return $0.state == .waiting || ($0.state == .notSent && $0.reason == CloudSendOutcome.creatorLoginRequired)
+        }
         return entries.count != count
     }
 
@@ -559,10 +562,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         return true
     }
 
-    /// Changes a message in its place. Only one the server can't hold: `body` keeps the id, so that if an earlier version
-    /// did arrive after all, the server sees one message and not two.
+    /// An edit keeps the ID for a possible late receipt. Editing a waiting automatic continuation gives it a personal ID.
     @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String],
-                                                    sideChatBreaks: [Int]? = nil, upload: WaitingUpload? = nil) -> Bool {
+                                                    sideChatBreaks: [Int]? = nil, upload: WaitingUpload? = nil, newID: String? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return false }
         // `body` is the plain request: a Send now that was refused is an ordinary message again.
         entries[index].unsteer()
@@ -572,6 +574,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
             entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments,
                                          sideChatBreaks: entry.sideChatBreaks)
         }
+        if let newID { entries[index].id = newID }
+        entries[index].scheduledTurn = nil
         entries[index].body = body
         entries[index].upload = upload
         entries[index].sideChatBreaks = sideChatBreaks
