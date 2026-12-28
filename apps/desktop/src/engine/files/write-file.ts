@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { decodeAs, encodeText, encodingName } from "@zeros/protocol/text-encoding";
+import { encodeText, encodingName } from "@zeros/protocol/text-encoding";
 import { openBoundedDirectorySync, openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 import { isSensitiveRepoPath } from "./read-file";
 import { inspectExpectedWorkspaceContent, WorkspaceFileGuardError } from "./file-content-guard";
@@ -54,23 +54,20 @@ function acceptsUtf8(fd: number): boolean {
   }
 }
 
-/** Refuses to replace a file in an older encoding, unless the save names that encoding and the text it was made from.
- * Returns what identifies the checked file. */
-function assertKeepsEncoding(target: string, root: string, encoding: string | undefined, expected: string | null | undefined): string {
+/** Refuses to replace a file in an older encoding, unless it still holds exactly the bytes the save was made from. */
+function assertKeepsEncoding(target: string, root: string, expected: Uint8Array | undefined): void {
   let real: string;
   try { real = fs.realpathSync(target); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    if (encoding) throw new WorkspaceFileGuardError(CHANGED);
-    return "absent";
+    if (expected) throw new WorkspaceFileGuardError(CHANGED);
+    return;
   }
   // Writing replaces such a link and leaves the file behind it alone.
-  if (!isInside(real, root) && !encoding) return "link";
+  if (!isInside(real, root) && !expected) return;
   if (!isInside(real, root)) throw new WorkspaceFileGuardError(CHANGED);
   const fd = openBoundedFileSync(real);
   try {
-    const info = fs.fstatSync(fd);
-    if (encoding ? decodeAs(readBoundedBufferDescriptorSync(fd, MAX_TEXT_BYTES), encoding) !== expected : !acceptsUtf8(fd)) throw new WorkspaceFileGuardError(CHANGED);
-    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    if (expected ? !readBoundedBufferDescriptorSync(fd, MAX_TEXT_BYTES).equals(expected) : !acceptsUtf8(fd)) throw new WorkspaceFileGuardError(CHANGED);
   } finally { fs.closeSync(fd); }
 }
 
@@ -105,6 +102,8 @@ export function writeWorkspaceFile(
 
   const encoding = opts?.encoding;
   if (encoding !== undefined && (!encodingName(encoding) || typeof opts?.expectedContent !== "string")) return fail(rel, CHANGED);
+  const shown = encoding === undefined ? undefined : encodeText(opts!.expectedContent!, encoding);
+  if (shown && "missing" in shown) return fail(rel, CHANGED);
   const encoded = encoding === undefined || opts?.convert ? undefined : encodeText(content, encoding);
   if (encoded && "missing" in encoded) return { ...fail(rel, "The encoding of this file doesn't have every character of the text."), missingCharacter: encoded.missing };
   const data = encoded ? encoded.bytes : Buffer.from(content, "utf-8");
@@ -178,7 +177,6 @@ export function writeWorkspaceFile(
     const tmp = `${pinnedTarget}.tmp-${process.pid}-${randomUUID()}`;
     try {
       assertStillExpected();
-      const checked = assertKeepsEncoding(safeTarget, realRoot, encoding, opts?.expectedContent);
       fs.writeFileSync(tmp, data, { flag: "wx" });
       // Copy the existing mode; otherwise rename would reset permissions to the temp file's defaults.
       try {
@@ -192,7 +190,7 @@ export function writeWorkspaceFile(
           fs.chmodSync(tmp, creationMode);
       }
       assertStillExpected();
-      if (assertKeepsEncoding(safeTarget, realRoot, encoding, opts?.expectedContent) !== checked && encoding) throw new WorkspaceFileGuardError(CHANGED);
+      assertKeepsEncoding(safeTarget, realRoot, shown?.bytes);
       fs.renameSync(tmp, pinnedTarget);
     } catch (err) {
       try {

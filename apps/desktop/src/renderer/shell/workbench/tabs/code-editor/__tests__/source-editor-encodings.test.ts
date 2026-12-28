@@ -202,6 +202,37 @@ describe.each(["/personal/a", "cloud://organization/a"])("a file in an older enc
     expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café edit →", { expectedContent: "thé", encoding: "windows-1252", convert: true });
   });
 
+  it("keeps a draft that waits for a letter when another program saves the file as UTF-8", async () => {
+    const kept = "The file changed on disk. Your edits are kept. ⌘S replaces the file with your draft.";
+    const view = await open("café");
+    insert(view, " →");
+    await settle();
+    for (const disk of ["café, thé ✓", "café, thé ✓ ✓"]) {
+      await open(disk, null);
+      await settle(2_000);
+      expect(view.state.doc.toString()).toBe("café →");
+      expect(bars().map(bar => bar.textContent)).toEqual([kept]);
+      expect(await journal.read(key())).toMatchObject({ base: "café", draft: "café →" });
+    }
+    expect(controls!.dirty).toBe(true);
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.toast.info).not.toHaveBeenCalled();
+    await act(async () => controls!.save());
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →");
+    expect(bars()).toEqual([]);
+  });
+
+  it("saves a draft that waits for a letter once the same text is UTF-8", async () => {
+    const view = await open("café");
+    insert(view, " →");
+    await settle();
+    await open("café", null);
+    expect(bars()).toEqual([]);
+    await settle();
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(cwd, PATH, "café →");
+    expect(mocks.toast.info).not.toHaveBeenCalled();
+  });
+
   it("reports a refused or unreachable conversion like any failed save", async () => {
     mocks.save.mockRejectedValueOnce(new Error("The workspace is stopped"));
     const view = await open("café");

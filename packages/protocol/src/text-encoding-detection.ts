@@ -1,45 +1,44 @@
-import { ALPHABETS, ENDINGS, FREQUENT, LATIN_LANGUAGES, WESTERN, WRITTEN_IN } from "./text-encoding-languages";
+import { ALPHABETS, FREQUENT, LATIN_LANGUAGES, WESTERN, WRITTEN_IN } from "./text-encoding-languages";
 
-/** How common an encoding is, as a natural logarithm. Encodings that read a file as the same text count as one, the most common. */
+/** The encodings to choose from, with how common each is as a natural logarithm. The last four are rarely written
+ * any more. They are here because their text also reads as something else. */
 const ENCODINGS: Array<readonly [name: string, common: number]> = [
   ["windows-1252", 0],
   ["windows-1250", -2], ["windows-1251", -2], ["gb18030", -2], ["shift_jis", -2], ["euc-kr", -2], ["big5", -2],
-  ["windows-1253", -3], ["windows-1254", -3], ["windows-1255", -3], ["windows-1256", -3], ["windows-1257", -3], ["windows-874", -3], ["euc-jp", -3],
-  ["iso-8859-2", -4], ["iso-8859-7", -4], ["koi8-r", -4], ["iso-8859-15", -5], ["iso-8859-5", -5], ["ibm866", -5], ["windows-1258", -5],
-  ["macintosh", -6], ["koi8-u", -6], ["iso-8859-8", -6], ["iso-8859-6", -6], ["iso-8859-13", -6], ["iso-8859-4", -7], ["iso-8859-16", -7],
-  ["iso-8859-3", -7], ["iso-8859-10", -7], ["iso-8859-14", -7], ["x-mac-cyrillic", -7],
+  ["windows-1253", -3], ["windows-1254", -3], ["windows-1255", -3], ["windows-1256", -3], ["windows-1257", -3], ["windows-874", -3],
+  ["iso-8859-2", -10], ["iso-8859-7", -10], ["koi8-r", -10], ["euc-jp", -10],
 ];
 /** One reading has to be about a thousand times as likely as every other one. */
 const CERTAIN = 7;
-/** How far another Latin reading may lead when the Western one fits everywhere. */
+/** How far another reading may lead when the Western one fits everywhere. */
 const WESTERN_LEAD = 4;
 /** What the file says about itself. It decides between readings that fit, never for one that doesn't. */
 const DECLARED = 12;
+/** Fewer characters outside ASCII than this prove nothing, nor do fewer different ones of another alphabet. */
+const HANDFUL = 10, DIFFERENT = 8;
 const SAMPLE_BYTES = 4_096;
+/** Below this average, letters of another alphabet are misread ones. */
+const RARE = -4.2;
 
 const ODD = 6;
 const FOREIGN = 14;
 const HIRAGANA = /[\u3041-\u309f]/, KATAKANA = /[\u30a0-\u30ff]/, HAN = /\p{Script=Han}/u, HANGUL = /[\uac00-\ud7a3]/;
-const CJK = /[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uffef]/;
-/** Punctuation and signs that belong in ordinary text; the rest of them is rare. */
-const COMMON_SIGNS = "’“”–—…\u00a0«»€£°®™§·•‘„׳״";
-const LATIN_SIGNS = "©¡¿ªº¼½¾×÷±¬¢¥¤¦¨¯´¸¹²³µ¶‚†‡ˆ‰‹›˜ƒ";
 const CJK_SIGNS = "、。，．！？：；（）「」『』《》【】～・　“”‘’…—·〜ー／％＋－＝";
 /** Letters Windows-1252 has where the encodings beside it have other common letters. Alone they prove nothing. */
 const NEIGHBOURS = /[šžýþð]/;
-/** Letters that are a word of their own in some language. */
-const ONE_LETTER_WORDS = "àáéèíóòúøåöőâîавикосуяіжбйзєηοѐ";
-/** Signs that touch a letter on their left, on their right, or on both sides. */
-const AFTER_LETTER = "’”»…®™°\u00a0·“‘†׳", BEFORE_LETTER = "“‘„«§•…\u00a0‹’·»", INSIDE_WORD = "’‘–—·…\u00a0׳״";
+/** Quotation marks come in pairs. */
+const PARTNERS: Record<string, string> = { "“": "”„", "”": "“„”", "„": "“”", "«": "»", "»": "«", "‘": "’" };
 
 const rankedLetters = new Map(Object.entries(ALPHABETS).map(([name, letters]) => {
   // Letter frequencies fall about as steeply with their rank in every alphabet.
   return [name, new Map([...letters].map((letter, rank) => [letter, Math.log(0.13) - 0.115 * rank]))];
 }));
 const frequent = Object.fromEntries(Object.entries(FREQUENT).map(([name, letters]) => [name, new Set(letters)])) as Record<keyof typeof FREQUENT, Set<string>>;
+/** The first bytes of the common Chinese characters, and the most frequent ones. */
+const COMMON_HAN: Record<string, readonly [first: number, last: number, known: Set<string>]> = {
+  gb18030: [0xb0, 0xd7, frequent.simplified], big5: [0xa4, 0xc6, frequent.traditional], shift_jis: [0x88, 0x98, frequent.japanese], "euc-jp": [0xb0, 0xcf, frequent.japanese],
+};
 
-const isLetter = (character: string) => /[\p{L}\p{M}]/u.test(character);
-const isLetterOnly = (character: string) => /\p{L}/u.test(character);
 const isAscii = (character: string) => character < "\u0080";
 const lower = (character: string) => character === "İ" ? character : character.toLowerCase();
 const isUpper = (character: string) => lower(character) !== character || character === "İ";
@@ -49,11 +48,11 @@ interface Reading {
   /** How many characters stand where text doesn't have them. */
   odd: number;
   characters: number;
-  /** Every letter outside ASCII is Latin. */
-  latin: boolean;
-  cjk: boolean;
-  /** Every accented letter sits where a Western language uses it. */
+  /** Every character fits where a Western language uses it. */
   western: boolean;
+  /** Every letter outside ASCII is Latin. */
+  latin?: boolean;
+  cjk?: boolean;
 }
 
 /** Characters no text file has, in any encoding this module reads. */
@@ -61,154 +60,115 @@ export function hasUnreadableCharacters(text: string): boolean {
   return /[\u0000-\u0006\u000e-\u0019\u001c-\u001f\u007f-\u009f\ue000-\uf8ff\ufdd0-\ufdef\ufffd-\uffff]|[\u{f0000}-\u{10ffff}]/u.test(text);
 }
 
-function latinWord(word: string[], languages: string[], scores: Map<string, number>): { best: number; western: boolean } {
+/** Adds how well a word fits each language, and tells whether it fits a Western one. */
+function readLatinWord(word: string[], languages: string[], scores: Map<string, number>): boolean {
   const text = ` ${word.map(lower).join("")} `;
-  let best = -Infinity, western = false;
-  const own = new Map<string, number>();
+  let western = false;
   for (const language of languages) {
-    const letters = LATIN_LANGUAGES[language]!;
     let score = 0, placed = true;
     word.forEach((character, index) => {
       if (isAscii(character)) return;
-      const letter = letters[lower(character)];
+      const letter = LATIN_LANGUAGES[language]![lower(character)];
       if (letter === undefined) { score -= FOREIGN; placed = false; return; }
       const [percent, place] = typeof letter === "number" ? [letter, undefined] : letter;
       score += Math.log(Math.max(percent, 0.05) / 100);
       if (place && !place.test(text.slice(Math.max(0, index - 2), index + 1) + "_" + text.slice(index + 2, index + 6))) { score -= ODD; placed = false; }
     });
     western ||= placed && WESTERN.includes(language) && !NEIGHBOURS.test(text);
-    own.set(language, score);
-    best = Math.max(best, score);
+    scores.set(language, (scores.get(language) ?? 0) + score);
   }
-  // A word of another language than the rest of the file is possible, but less likely.
-  for (const language of own.keys()) scores.set(language, (scores.get(language) ?? 0) + Math.max(own.get(language)!, best - 4));
-  return { best, western };
+  return western;
 }
 
-function alphabetWord(word: string[], scores: Map<string, number>): number {
-  let best = -Infinity;
-  const letters = word.map(lower), last = letters.length - 1;
-  for (const [alphabet, ranks] of rankedLetters) {
-    let score = 0;
-    letters.forEach((letter, index) => {
-      if (isAscii(letter)) return;
-      score += ranks.get(letter) ?? -FOREIGN;
-      if (ENDINGS.only.includes(letter) && index < last || ENDINGS.never.includes(letter) && index === last && last > 0) score -= ODD;
-      if (index === 0 && last > 0 && "ъьы".includes(letter)) score -= ODD;
-      // Thai signs above and below the line need a consonant before them, the vowels before the consonant one after them.
-      if (/[ัิ-ฺ็-๎]/u.test(letter) && !/[ก-ฮิ-ฺ็-๎]/u.test(letters[index - 1] ?? "") || /[เ-ไ]/u.test(letter) && !/[ก-ฮ]/u.test(letters[index + 1] ?? "")) score -= ODD;
-    });
-    scores.set(alphabet, (scores.get(alphabet) ?? 0) + score);
-    best = Math.max(best, score);
-  }
-  return best;
+/** Whether a sign stands where text has it, between the words or characters beside it. */
+function signFits(sign: string, before: string, after: string, index: number, text: string): boolean {
+  const word = (part: string) => /^[\p{L}\p{M}]/u.test(part), digit = (part: string) => /^\d/.test(part), other = (part: string) => !isAscii(part) && !word(part) && part !== "\u00a0";
+  const unit = /^[a-z]{1,2}$/i.test(before), partner = () => [...PARTNERS[sign]!].some(mark => text.includes(mark, index + 1) || text.slice(0, index).includes(mark));
+  if (sign === "\u00a0") return true;
+  if ("€£".includes(sign)) return !word(before) && !word(after) && (digit(before) || digit(after) || !other(before) && !other(after));
+  if (other(before) && !"”’»“…".includes(sign) && !"“„«»‘¿¡".includes(before)) return false;
+  if ("–—…".includes(sign)) return !word(after);
+  if ("·’".includes(sign)) return true;
+  if (sign in PARTNERS) return !((word(before) || digit(before)) && (word(after) || digit(after))) && partner();
+  if ("¿¡".includes(sign)) return !word(before) && (!word(after) || isUpper(after[0]!) || /[áéíúñ]/.test(text));
+  if (sign === "°") return !other(before) && (!word(before) || unit) && (!word(after) || /^[CFK]$/.test(after));
+  if ("ªº²³".includes(sign)) return (digit(before) || unit) && !word(after);
+  if ("™®".includes(sign)) return !word(after);
+  if (sign === "µ") return !word(before) && /^[mslgAVFW]$/.test(after);
+  return "©§•±×¼½¾".includes(sign) && !word(before) && !word(after);
 }
 
 /** How well a single-byte reading looks like text. */
 function readLetters(text: string, encoding: string): Reading {
-  const languages = WRITTEN_IN[encoding] ?? ["french"], characters = [...text], latin = new Map<string, number>(), others = new Map<string, number>();
-  let score = 0, odd = 0, count = 0, allLatin = true, western = true;
-  for (let index = 0; index < characters.length;) {
-    const character = characters[index]!;
-    if (isLetter(character)) {
-      const start = index;
-      while (index < characters.length && isLetter(characters[index]!)) index++;
-      const word = characters.slice(start, index), foreign = word.filter(letter => !isAscii(letter));
-      if (!foreign.length) continue;
-      count += foreign.length;
-      const isLatin = foreign.every(letter => /[\p{Script=Latin}\p{Script=Inherited}]/u.test(letter));
-      const fit = isLatin ? latinWord(word, languages, latin) : { best: alphabetWord(word, others), western: false }, best = fit.best;
-      allLatin &&= isLatin; western &&= fit.western;
-      if (word.length === 1 && !ONE_LETTER_WORDS.includes(lower(word[0]!))) score -= ODD / 2;
-      if (best <= -FOREIGN * 0.9 * foreign.length) odd += foreign.length;
-      if (!isLatin && word.some(letter => /\p{Script=Latin}/u.test(letter))) { score -= FOREIGN * foreign.length; odd += foreign.length; }
-      const upper = word.map(isUpper);
-      word.forEach((letter, at) => {
-        if (at > 0 && upper[at] && !upper[at - 1] && isLetterOnly(word[at - 1]!) && !(isAscii(letter) && isAscii(word[at - 1]!))) { score -= ODD + 2; odd++; }
-        if (!isAscii(letter) && upper[at]) score -= at === 0 ? 2 : 1.5;
-      });
-      if (/\d/.test(characters[start - 1] ?? "") && !isAscii(word[0]!) || /\d/.test(characters[index] ?? "") && !isAscii(word.at(-1)!)) score -= 4;
-      continue;
+  const languages = WRITTEN_IN[encoding] ?? ["french"], latin = new Map<string, number>(), others = new Map<string, number>();
+  const parts = text.match(/[\p{L}\p{M}]+|[^\p{L}\p{M}]/gu) ?? [];
+  let score = 0, odd = 0, count = 0, allLatin = true, western = true, index = 0;
+  parts.forEach((part, at) => {
+    const before = parts[at - 1] ?? "\n", after = parts[at + 1] ?? "\n", start = index;
+    index += part.length;
+    const word = [...part], foreign = word.filter(letter => !isAscii(letter));
+    if (!foreign.length) return;
+    count += foreign.length;
+    if (!/^[\p{L}\p{M}]/u.test(part)) {
+      const fits = signFits(part, before, after, start, text);
+      score -= fits ? 4 : 11;
+      if (!fits) { odd++; western = false; }
+      return;
     }
-    index++;
-    if (isAscii(character)) continue;
-    count++;
-    const around = characters.slice(Math.max(0, index - 11), index - 1).join(""), next = characters.slice(index, index + 5).join("");
-    const usual = character === "©" ? /copyright\s$|\(c\)\s$/i.test(around) || /^\s?\d{4}/.test(next)
-      : "€£¥°±×¼½¾".includes(character) && (/\d\s?$/.test(around) || /^\s?\d/.test(next));
-    score -= usual ? 2 : COMMON_SIGNS.includes(character) ? 4 : LATIN_SIGNS.includes(character) ? 7 : 11;
-    const before = isLetter(characters[index - 2] ?? ""), after = isLetter(characters[index] ?? "");
-    if (character === "°" && /^[CFK](?!\p{L})/u.test(next) || character === "µ" && /^[mslgLAVFW](?!\p{L})/u.test(next) || "ºª".includes(character) && /(?:^|\P{L})[nm]$/iu.test(around)
-      || "¿¡".includes(character) && characters.indexOf(character === "¿" ? "?" : "!", index) > 0) continue;
-    if ("«»".includes(character) && !text.includes(character === "«" ? "»" : "«")) { score -= ODD; odd++; western = false; }
-    const unit = "²³".includes(character) && /(?:^|[^\p{L}])(?:[cdkm]?m|ft|in|[xyrshen])$/iu.test(characters.slice(Math.max(0, index - 4), index - 1).join(""));
-    if (before && after && !INSIDE_WORD.includes(character)) { score -= FOREIGN; odd++; western = false; } else if (before && after ? false : before ? !unit && !AFTER_LETTER.includes(character) : after && !BEFORE_LETTER.includes(character)) { score -= ODD; odd++; western = false; }
-  }
+    const isLatin = foreign.every(letter => /[\p{Script=Latin}\p{Script=Inherited}]/u.test(letter));
+    allLatin &&= isLatin;
+    if (isLatin) western = readLatinWord(word, languages, latin) && western;
+    else for (const [alphabet, ranks] of rankedLetters) others.set(alphabet, (others.get(alphabet) ?? 0) + foreign.reduce((sum, letter) => sum + (ranks.get(lower(letter)) ?? -FOREIGN), 0));
+    if (!isLatin && word.some(letter => /\p{Script=Latin}/u.test(letter))) { score -= FOREIGN * foreign.length; odd += foreign.length; }
+    const upper = word.map(isUpper);
+    word.forEach((letter, place) => {
+      if (place > 0 && upper[place] && !upper[place - 1] && /\p{L}/u.test(word[place - 1]!) && !(isAscii(letter) && isAscii(word[place - 1]!))) { score -= ODD + 2; odd++; western = false; }
+      if (!isAscii(letter) && upper[place]) score -= 2;
+    });
+  });
   for (const scores of [latin, others]) if (scores.size) score += Math.max(...scores.values());
-  return { score, odd, characters: count, latin: allLatin, cjk: false, western: western && allLatin };
+  return { score, odd, characters: count, western: western && allLatin, latin: allLatin };
 }
 
 /** How well a reading as Chinese, Japanese or Korean looks like text. */
 function readCjk(text: string, bytes: Uint8Array, encoding: string): Reading {
-  const characters = [...text];
-  let at = 0, score = 0, odd = 0, count = 0, han = 0, kana = 0, hangul = 0;
   const japanese = encoding === "shift_jis" || encoding === "euc-jp";
-  characters.forEach((character, index) => {
+  const [first, last, known] = COMMON_HAN[encoding] ?? [];
+  let at = 0, score = 0, count = 0;
+  for (const character of text) {
     const lead = bytes[at]!;
-    if (lead < 0x80) { at++; return; }
-    const half = encoding === "shift_jis" && lead >= 0xa1 && lead <= 0xdf;
-    const four = encoding === "gb18030" && bytes[at + 1]! < 0x40, three = encoding === "euc-jp" && lead === 0x8f;
-    const code = lead * 256 + (bytes[at + 1] ?? 0);
-    at += half ? 1 : four ? 4 : three ? 3 : 2;
+    if (lead < 0x80) { at++; continue; }
+    const half = encoding === "shift_jis" && lead >= 0xa1 && lead <= 0xdf, four = encoding === "gb18030" && bytes[at + 1]! < 0x40;
+    at += half ? 1 : four ? 4 : encoding === "euc-jp" && lead === 0x8f ? 3 : 2;
     count++;
-    if (lead >= 0xb0 && lead <= 0xc8 && (code & 0xff) >= 0xa1 || lead <= 0xa0 && (code & 0xff) >= 0x41) hangul++;
     if (CJK_SIGNS.includes(character)) score -= 4.5;
-    else if (HIRAGANA.test(character) || KATAKANA.test(character)) {
-      if (!japanese) { score -= FOREIGN; odd++; } else { kana++; score -= HIRAGANA.test(character) ? 4.3 : 5; }
-    } else if (HANGUL.test(character)) {
-      const listed = code >= 0xb0a1 && (code & 0xff) >= 0xa1;
-      if (!listed) { score -= FOREIGN; } else score -= frequent.korean.has(character) ? 5.3 : 8.7;
-    } else if (HAN.test(character)) {
-      han++;
-      const usual = encoding === "gb18030" ? !four && lead >= 0xb0 && lead <= 0xd7 && (code & 0xff) >= 0xa1
-        : encoding === "big5" ? lead >= 0xa4 && lead <= 0xc6
-        : encoding === "shift_jis" ? code >= 0x889f && code <= 0x9872
-        : encoding === "euc-jp" ? lead >= 0xb0 && lead <= 0xcf : false;
-      const known = (encoding === "gb18030" ? frequent.simplified : encoding === "big5" ? frequent.traditional : frequent.japanese).has(character);
-      // GBK writes traditional characters too, outside the area of the simplified ones.
-      const other = encoding === "gb18030" && (four || frequent.traditional.has(character));
-      if (!usual && !other) odd++;
-      score -= known ? 6.3 : usual ? 9.2 : other ? 10 : FOREIGN;
-    } else { score -= half ? 9 : 10; if (half) odd++; }
-    const beside = (other: string | undefined) => !!other && /[a-z]/i.test(other);
-    // A single one of these characters in the middle of Latin letters is more likely an accented letter.
-    if (!CJK.test(characters[index - 1] ?? "") && !CJK.test(characters[index + 1] ?? "") && (beside(characters[index - 1]) || beside(characters[index + 1]))) { score -= ODD; odd++; }
-  });
-  if (japanese && !kana) score -= han;
-  // Not every engine knows all Korean syllables. Such a file would pass for Chinese.
-  if (!japanese && encoding !== "euc-kr" && count >= 8 && hangul > count * 0.9) odd = count;
-  return { score, odd, characters: count, latin: false, cjk: true, western: false };
+    else if (HIRAGANA.test(character)) score -= japanese ? 4.3 : FOREIGN;
+    else if (KATAKANA.test(character)) score -= japanese ? 5 : FOREIGN;
+    else if (HANGUL.test(character)) score -= frequent.korean.has(character) ? 5.3 : 8.7;
+    else if (HAN.test(character)) score -= known?.has(character) ? 6.3 : lead >= first! && lead <= last! ? 9.2 : FOREIGN;
+    else score -= 10;
+  }
+  return { score, odd: 0, characters: count, latin: false, cjk: true, western: false };
 }
 
-/** The lines that say something: those with letters outside ASCII, from the start of the file. */
-function sample(bytes: Uint8Array): { part: Uint8Array; cut: boolean } {
-  const parts: Uint8Array[] = [];
-  let size = 0, cut = false;
-  for (let start = 0; start < bytes.length && size < SAMPLE_BYTES;) {
-    let end = bytes.indexOf(10, start) + 1;
-    if (!end) end = bytes.length;
-    for (let at = start; at < end; at++) {
-      if (bytes[at]! < 0x80) continue;
-      const line = bytes.subarray(start, Math.min(end, start + SAMPLE_BYTES - size));
-      parts.push(line); size += line.length; cut = start + line.length < end;
-      break;
+/** The different words with bytes outside ASCII, a line each. No encoding here has a byte below "0" inside a character. */
+function words(bytes: Uint8Array): Uint8Array {
+  const found = new Map<string, Uint8Array>();
+  let size = 0;
+  for (let start = 0, first = -1, at = 0; at <= bytes.length; at++) {
+    const byte = bytes[at] ?? 0;
+    if (byte >= 0x80 && first < 0) first = at;
+    if (byte >= 0x30) continue;
+    if (first >= 0) {
+      const word = bytes.subarray(Math.max(start, first - 32), at), key = word.length > 64 ? `${start}` : String.fromCharCode(...word);
+      if (!found.has(key)) { found.set(key, word); size += word.length + 1; }
     }
-    start = end;
+    start = at + 1; first = -1;
   }
-  const result = new Uint8Array(size);
+  const all = new Uint8Array(size).fill(10);
   let at = 0;
-  for (const part of parts) { result.set(part, at); at += part.length; }
-  return { part: result, cut };
+  for (const word of found.values()) { all.set(word, at); at += word.length + 1; }
+  return all;
 }
 
 /** A file that is mostly well-formed UTF-8 is a damaged UTF-8 file, not one in an older encoding. */
@@ -233,7 +193,7 @@ function declared(bytes: Uint8Array): string | undefined {
   const head = String.fromCharCode(...bytes.subarray(0, 1024));
   const label = (/^\s*<\?xml[^>]*?\sencoding\s*=\s*["']([\w.:-]+)/.exec(head)
     ?? /^@charset "([\w.:-]+)"/.exec(head)
-    ?? /<meta[^>]*?\bcharset\s*=\s*["']?([\w.:-]+)/i.exec(head)
+    ?? /<meta[^<>]*?\bcharset\s*=\s*["']?([\w.:-]+)/i.exec(head)
     ?? /^(?:[^\n]*\n)?[ \t\f]*#[^\n]*?coding[:=][ \t]*([\w.-]+)/.exec(head))?.[1];
   if (!label) return undefined;
   try { return new TextDecoder(label).encoding; } catch { return undefined; }
@@ -247,20 +207,20 @@ export function decodeStrictly(bytes: Uint8Array, encoding: string): string | un
   } catch { return undefined; }
 }
 
-export interface Candidate extends Reading { encoding: string; text: string }
+export interface Candidate extends Reading { encoding: string; text: string; declared: boolean }
 
-export function candidates(bytes: Uint8Array): Candidate[] {
-  const { part, cut } = sample(bytes), named = declared(bytes), found = new Map<string, Candidate>();
+export function candidates(bytes: Uint8Array, all = words(bytes)): Candidate[] {
+  const part = all.subarray(0, SAMPLE_BYTES), named = declared(bytes), found = new Map<string, Candidate>();
   for (const [encoding, common] of ENCODINGS) {
     let text: string;
-    try { text = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(part, { stream: cut }); } catch { continue; }
+    try { text = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(part, { stream: all.length > SAMPLE_BYTES }); } catch { continue; }
     if (hasUnreadableCharacters(text)) continue;
     const own = named === encoding || named === "gbk" && encoding === "gb18030";
     const reading = /^(?:gb18030|big5|euc-|shift)/.test(encoding) ? readCjk(text, part, encoding) : readLetters(text, encoding);
-    const score = reading.score + common + (own ? DECLARED : 0);
+    const score = reading.score + (own ? DECLARED : common);
     // Encodings that read the file as the same text don't compete.
     const known = found.get(text);
-    if (!known || score > known.score && !(known.western && known.encoding === "windows-1252")) found.set(text, { encoding, text, ...reading, score });
+    if (!known || own || score > known.score && !(known.western && known.encoding === "windows-1252")) found.set(text, { encoding, text, declared: own, ...reading, score });
   }
   return [...found.values()].sort((a, b) => b.score - a.score);
 }
@@ -268,24 +228,20 @@ export function candidates(bytes: Uint8Array): Candidate[] {
 /** The encoding of a file that isn't UTF-8, or undefined when more than one fits or none does. */
 export function detectEncoding(bytes: Uint8Array): string | undefined {
   if (looksLikeBrokenUtf8(bytes)) return undefined;
-  const all = candidates(bytes), checked = new Map<Candidate, boolean>();
-  const fits = (candidate: Candidate) => {
-    if (!checked.has(candidate)) checked.set(candidate, decodeStrictly(bytes, candidate.encoding) !== undefined);
-    return checked.get(candidate)!;
-  };
-  const beats = (best: Candidate, margin: (rival: Candidate) => number) =>
-    all.every(rival => rival === best || best.score - rival.score >= margin(rival) || !fits(rival));
-  // Western text also reads as other Latin text. It counts as Western when every accented letter fits there.
+  const letters = words(bytes), all = candidates(bytes, letters), fits = ({ encoding }: Candidate) => decodeStrictly(bytes, encoding) !== undefined, best = all.find(fits);
+  if (!best) return undefined;
+  // Western text also reads as other text. It counts as Western when every character of the file fits there.
   const western = all.find(candidate => candidate.encoding === "windows-1252" && candidate.western);
-  if (western && fits(western) && isText(western) && beats(western, rival => rival.latin ? -WESTERN_LEAD : CERTAIN)) return western.encoding;
-  const best = all.find(fits);
-  return best && isText(best) && beats(best, () => CERTAIN) ? best.encoding : undefined;
+  if (western && !best.declared && best.score - western.score <= WESTERN_LEAD && fits(western)
+    && readLetters(new TextDecoder("windows-1252").decode(letters), "windows-1252").western) return western.encoding;
+  const few = best.characters < HANDFUL || !best.latin && new Set([...best.text].filter(character => !isAscii(character))).size < DIFFERENT;
+  if (!isText(best) || few && !best.declared) return undefined;
+  return all.some(rival => rival !== best && best.score - rival.score < CERTAIN && fits(rival)) ? undefined : best.encoding;
 }
 
-/** The likeliest reading can still be no text at all. */
-function isText({ odd, characters, score, cjk }: Candidate): boolean {
-  if (!cjk) return odd <= characters / 50;
-  // Bytes of another language read as characters that exist but are rare.
+/** The likeliest reading can still be no text at all: bytes of another encoding read as characters that exist but are rare. */
+function isText({ odd, characters, score, latin, cjk }: Candidate): boolean {
   const average = score / characters;
-  return average > (characters < 12 ? -10 : -8.9) && (odd <= characters / 50 || odd < characters && average > -7.6);
+  if (!cjk) return odd <= characters / 50 && (latin || average > RARE);
+  return average > -8.9;
 }

@@ -6,7 +6,7 @@ import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
 import { FILE_SEARCH_ENDED_CODE, FileSearchParamsSchema, type FileSearchPage } from "@zeros/protocol/file-search";
 import { FileSearches } from "@zeros/protocol/file-search-pages";
-import { decodeAs, encodeText, encodedSave, encodingName, readText, type EncodedSave } from "@zeros/protocol/text-encoding";
+import { encodeText, encodedSave, encodingName, isUtf8Text, readText, type EncodedSave } from "@zeros/protocol/text-encoding";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
@@ -281,7 +281,7 @@ export class FileService {
           return { kind: documentMime ? "binary" : videoMime ? "video" : "image", path, bytes: info.size, media: { mimeType: mime, version: fileMediaVersion(info) } };
         }
         if (documentMime) return { kind: "binary", path, bytes: info.size };
-        // A file with no preview still streams, bounded, for download.
+        // A file with no preview, or whose text isn't its bytes, still streams, bounded, for download.
         const download = <T extends object>(result: T) =>
           streamMedia && info.size <= MAX_FILE_MEDIA_BYTES
             ? { ...result, media: { mimeType: FILE_DOWNLOAD_MIME_TYPE, version: fileMediaVersion(info) } }
@@ -301,7 +301,8 @@ export class FileService {
         if (exact && (!data.equals(Buffer.from(data.toString("utf8"))) || bytes !== info.size)) throw new Error("Invalid Design text.");
         if (exactUtf8) return { kind: "text", path, bytes, exactUtf8, content:
           new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data) };
-        return { kind: "text", path, bytes, ...text };
+        const result = { kind: "text", path, bytes, ...text };
+        return isUtf8Text(text) ? result : download(result);
       } finally { await file.close(); }
     } catch (error) {
       let missing = false;
@@ -334,13 +335,13 @@ export class FileService {
   }
 
   /** Whether a save leaves the file in its encoding: writing UTF-8 needs an absent or a UTF-8 file. A file in an
-   * older encoding is replaced only by a save that names the encoding and the text it was made from. */
-  private async keepsEncoding(path: string, encoded?: EncodedSave): Promise<boolean> {
+   * older encoding is replaced only while it holds exactly the bytes the save was made from. */
+  private async keepsEncoding(path: string, shown?: Uint8Array): Promise<boolean> {
     let file;
     try { file = await this.checked.file(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return !encoded; throw error; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return !shown; throw error; }
     try {
-      if (encoded) return (await file.stat()).size <= TEXT_LIMIT && decodeAs(await file.readFile(), encoded.encoding) === encoded.expectedContent;
+      if (shown) return (await file.stat()).size === shown.length && (await file.readFile()).equals(shown);
       const decoder = new TextDecoder("utf-8", { fatal: true });
       try {
         for await (const chunk of file.createReadStream({ autoClose: false })) decoder.decode(chunk as Buffer, { stream: true });
@@ -354,7 +355,8 @@ export class FileService {
     let path = input;
     try {
       path = this.scope.relative(input);
-      if (encoded && !encodingName(encoded.encoding)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+      const shown = !encoded ? undefined : encodingName(encoded.encoding) ? encodeText(encoded.expectedContent, encoded.encoding) : { missing: "" };
+      if (shown && "missing" in shown) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
       const written = encoded && !encoded.convert ? encodeText(content, encoded.encoding) : { bytes: Buffer.from(content, "utf8") };
       if ("missing" in written) return { kind: "error", path, bytes: 0, error: "The encoding of this file doesn't have every character of the text.", missingCharacter: written.missing };
       const bytes = written.bytes.length;
@@ -367,7 +369,6 @@ export class FileService {
       // again just before the rename so a change in between is not overwritten.
       let releaseFile: (() => void) | undefined;
       try {
-        if (!mirror && !await this.keepsEncoding(path, encoded)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         if (expectedContent !== undefined && !encoded) {
           const current = await currentText(target, mirror);
           if (current !== expectedContent && !(environment && current === content))
@@ -380,7 +381,7 @@ export class FileService {
         releaseFile = await tryFilePublication(parent, name, environment && expectedContent !== undefined && !encoded ? content : undefined);
         if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         await this.checked.assertDescriptor(parent);
-        if (!mirror && !await this.keepsEncoding(path, encoded)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        if (!mirror && !await this.keepsEncoding(path, shown?.bytes)) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         if (expectedContent !== undefined && !encoded) {
           const current = await currentText(target, mirror);
           if (current !== expectedContent) {

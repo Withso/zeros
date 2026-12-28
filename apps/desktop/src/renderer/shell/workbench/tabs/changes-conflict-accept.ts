@@ -10,6 +10,7 @@ import { writeWorkspaceFile } from "@/renderer/platform/files";
 import { triggerGitRefresh } from "@/renderer/shell/use-git-refresh-key";
 import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
 import { loadWorkspaceFileReadForWrite } from "../../workspace-file-data-cache";
+import { READ_ONLY_ENCODING } from "../read-only-encoding";
 
 /** Accepting from a card writes the file like a save. It writes only over
  * the text the card shows; a file that changed since is refreshed instead. */
@@ -34,6 +35,11 @@ export async function acceptCardConflict(
   if (fresh.kind !== "text" || (fresh.content ?? "") !== shown) {
     toast.info(`${path} changed, so its conflicts were refreshed.`);
     triggerGitRefresh(cwd);
+    return;
+  }
+  // Its text has � for letters that couldn't be read.
+  if (fresh.encoding === "unknown") {
+    toast.error(`Couldn't save ${path}`, { description: READ_ONLY_ENCODING });
     return;
   }
   const content =

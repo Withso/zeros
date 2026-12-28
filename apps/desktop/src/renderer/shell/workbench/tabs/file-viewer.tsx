@@ -69,6 +69,7 @@ import { parseContextAttachmentPath } from "@zeros/protocol/attachment-policy";
 import { encodingName } from "@zeros/protocol/text-encoding";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/renderer/shared/ui/primitives/context-menu";
 import { FileItemMenuItems } from "../file-item-menu";
+import { READ_ONLY_ENCODING } from "../read-only-encoding";
 import { useScrollMemory, useScrollMemoryRef } from "../../scroll-memory";
 import {
   Checkbox,
@@ -664,6 +665,7 @@ export function FileViewer({
   const editorSource = isSvg ? svgSource : isText ? result : null;
   const olderEncoding = encodingName(editorSource?.encoding);
   const unknownEncoding = editorSource?.encoding === "unknown";
+  const encodingShown = fileEditor && isText && olderEncoding !== undefined;
 
   // ── Viewed + Discard (header review actions) ──
   const viewed = !!workspaceId && !!path && isFileViewed(workspaceId, path);
@@ -840,8 +842,8 @@ export function FileViewer({
           data-testid="file-path-actions"
           className="flex min-w-0 items-center gap-1"
         >
-          {path && <PathBreadcrumbs key={JSON.stringify([cwd, path])} path={path} truncateFilename={isMedia || isDocument} cwd={skillSource ? undefined : cwd} />}
-          {fileEditor && isText && olderEncoding && (
+          {path && <PathBreadcrumbs key={JSON.stringify([cwd, path])} path={path} truncateFilename={isMedia || isDocument || encodingShown} cwd={skillSource ? undefined : cwd} />}
+          {encodingShown && (
             <span className="text-fg2 ml-1.5 shrink-0 text-xs whitespace-nowrap">{olderEncoding}</span>
           )}
           {(isMedia || isDocument) && <span ref={setMediaActionsContainer} className="flex shrink-0 items-center gap-1" />}
@@ -1063,7 +1065,7 @@ export function FileViewer({
             )}
             {sourceShown && encodingReadOnly && (
               <div className="flex h-full min-h-0 flex-col">
-                <MessageRow bar role="status">Read only. Zeros can’t save this file’s encoding.</MessageRow>
+                <MessageRow bar role="status">{READ_ONLY_ENCODING}</MessageRow>
                 <div className="min-h-0 flex-1">
                   <CodeEditor
                     readOnly

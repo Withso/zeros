@@ -136,6 +136,9 @@ export function SourceEditor({
   encodingRef.current = encoding;
   // Such a save names the text it replaces, so a file that changed keeps both versions.
   const guarded = guardEnvironmentFile || encoding !== undefined;
+  const guardedRef = useRef(guarded);
+  guardedRef.current = guarded;
+  const wasGuarded = useRef(guarded);
   const [draft, setDraft] = useState(content);
   const baselineRef = useRef(content); // last on-disk content we're in sync with
   const conflictingDraftBase = useRef<string | null>(null);
@@ -242,7 +245,7 @@ export function SourceEditor({
     (text: string, originalBase = baselineRef.current) => {
       if (!mountedRef.current) return;
       currentDraft.current = text;
-      conflictingDraftBase.current = guarded && originalBase !== baselineRef.current ? originalBase : null;
+      conflictingDraftBase.current = guardedRef.current && originalBase !== baselineRef.current ? originalBase : null;
       setDraft(text);
       setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
       setMissing(null);
@@ -250,7 +253,7 @@ export function SourceEditor({
       setEditRevision(version => version + 1);
       setWorkbenchEditorDirty(editorId, text !== baselineRef.current);
     },
-    [editorId, guarded],
+    [editorId],
   );
 
   // Reopening a file brings back what was typed but never saved. It is applied
@@ -343,7 +346,15 @@ export function SourceEditor({
     return () => setWorkbenchEditorDirty(editorId, false);
   }, [editorId, dirty]);
 
+  // A letter that the file's old encoding didn't have may fit in its new one.
   useEffect(() => {
+    if (missingRef.current !== null) setMissing(encoding ? missingCharacter(currentDraft.current, encoding) : null);
+  }, [encoding]);
+
+  useEffect(() => {
+    // A draft that waited in the file's old encoding is still kept when another program made the file UTF-8.
+    const keepsDraft = guarded || wasGuarded.current || conflictingDraftBase.current !== null;
+    wasGuarded.current = guarded;
     const previousBaseline = baselineRef.current;
     const sync = resolveDiskContentSync({
       incoming: content,
@@ -359,7 +370,7 @@ export function SourceEditor({
     if (sync.kind === "adopt-disk") {
       cancelExplicitRetry();
       saveEchoesRef.current = [];
-      if (guarded && draft !== previousBaseline && draft !== content) {
+      if (keepsDraft && draft !== previousBaseline && draft !== content) {
         conflictingDraftBase.current ??= previousBaseline;
         setError(DISK_CHANGED);
         setSavedRevision(version => version + 1);
@@ -533,10 +544,16 @@ export function SourceEditor({
         </MessageRow>
       )}
       {!error && missing !== null && encoding && (
-        <MessageRow tone="warning" bar role="alert" actions={
+        <MessageRow tone="warning" bar role="alert" title={INVISIBLE.test(missing) ? undefined : `${encodingName(encoding)} can’t save “${missing}”.`} actions={
           <Button variant="ghost" size="compact" disabled={saving} onClick={() => { void save(currentDraft.current, true); }}>Save as UTF-8</Button>
         }>
-          {`${encodingName(encoding)} can’t save ${INVISIBLE.test(missing) ? "this text" : `“${missing}”`}.`}
+          {INVISIBLE.test(missing) ? `${encodingName(encoding)} can’t save this text.` : (
+            // In a narrow pane the sentence shortens and the letter stays.
+            <span className="flex">
+              <span className="truncate">{`${encodingName(encoding)} can’t save`}</span>
+              <span className="shrink-0 whitespace-pre">{` “${missing}”.`}</span>
+            </span>
+          )}
         </MessageRow>
       )}
       <div className="min-h-0 flex-1">

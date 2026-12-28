@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { FILE_DOWNLOAD_MIME_TYPE, MAX_FILE_MEDIA_BYTES, fileMediaType, fileMediaVersion, type FileMediaDescriptor } from "@zeros/protocol/file-media";
-import { readText } from "@zeros/protocol/text-encoding";
+import { isUtf8Text, readText } from "@zeros/protocol/text-encoding";
 import { readWorkspaceMediaMetadata } from "./file-media";
 import { openBoundedFileSync, readBoundedBufferDescriptorSync } from "./bounded-read-sync";
 
@@ -113,7 +113,7 @@ export function readWorkspaceFile(
     return fail(rel, code === "ENOENT" ? "file no longer exists on disk" : `cannot safely read file (${code ?? "unknown error"})`);
   }
 
-  // A file with no preview still streams, bounded, for download.
+  // A file with no preview, or whose text isn't its bytes, still streams, bounded, for download.
   const download = (result: ReadFileResult): ReadFileResult =>
     opts?.streamMedia && size <= MAX_FILE_MEDIA_BYTES
       ? { ...result, media: { mimeType: FILE_DOWNLOAD_MIME_TYPE, version: fileMediaVersion(stat) } }
@@ -139,7 +139,8 @@ export function readWorkspaceFile(
     const text = readText(buf, opts?.encoding);
     if (!text) return download({ kind: "binary", path: rel, bytes: size });
 
-    return { kind: "text", path: rel, bytes: size, ...text };
+    const result: ReadFileResult = { kind: "text", path: rel, bytes: size, ...text };
+    return isUtf8Text(result) ? result : download(result);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     return fail(rel, `cannot read file (${code ?? "unknown error"})`);

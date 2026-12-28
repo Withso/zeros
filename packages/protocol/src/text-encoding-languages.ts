@@ -6,11 +6,10 @@ type Letter = number | [percent: number, place: RegExp];
 const CONSONANT = "bcdfghjklmnpqrstvwxz";
 const NOT_S = /_(?!s )/;
 const NOT_IU = /[^i]_[^iu]/;
-const TONED = /[aăâeêioôơuưy]_/;
 
 export const LATIN_LANGUAGES: Record<string, Record<string, Letter>> = {
   french: {
-    é: 1.5, à: [0.49, /[ ljç]_ /], è: [0.27, /[^aeué ]_(?:(?:[bcdfgjlmnprstvz]{1,2}|qu|ch|gn|gu|th)e|s )/],
+    é: 1.5, à: [0.49, /[ ljç]_ /], è: [0.27, /[^aeué ]_(?:(?:[bcdfgjlmnprstvz]{1,2}|qu|ch|gn|gu|th)e|s )| _me /],
     ê: [0.22, /[^aeiouy]_[tmcnlpvs]/], ç: [0.09, /_[aouâ]/], û: [0.06, /[dmr]_ |[msq]_r|[aofl]_t|[ro]_l|b_c|e_n|_[mt]es? /], ù: [0.06, / o_ /],
     â: [0.05, /(?: h|ch|g| p| b|pl|é|m|l)_t|(?: [hmpr]|ch)_l|_(?:ch|cre|cl|g[ei]|mes? |mer|nes? |ni?er|bl|pe|ill)/], î: [0.05, / _l|[aoupg]_t|a_[nc]|d_[nm]e|b_m/], ô: 0.05, œ: [0.05, /_[ui]/], ï: [0.05, /[aou]_[bcdfgklmnpqrstvze]/],
     ë: [0.05, /[aeiou]_/], æ: [0.01, /_[ ct]/], ÿ: 0.01, ü: 0.01,
@@ -18,16 +17,16 @@ export const LATIN_LANGUAGES: Record<string, Record<string, Letter>> = {
   german: { ä: 0.58, ö: 0.44, ü: 1, ß: [0.31, /[aeiouyäöü]_/], é: 0.01 },
   spanish: { á: 0.5, é: 0.43, í: [0.73, NOT_IU], ó: 0.83, ú: 0.17, ü: [0.05, /g_/], ñ: [0.31, /[aeiouáéíóú ]_[aeiouáéíóú]/] },
   portuguese: {
-    ã: [0.73, /_[oe]|[hmçl]_s? | ir_ /], ç: [0.53, /_[aouãõáóôú]/], á: 0.4, é: 0.34, ê: [0.45, /[^i ]_[mstx]|g_m|_n|[cbrvdl]_ /], í: [0.3, NOT_IU], ó: 0.3,
+    ã: [0.73, /_[oe]|[hmnçl]_s? | ir_ /], ç: [0.53, /_[aouãõáóôú]/], á: 0.4, é: 0.34, ê: [0.45, /[^ ]_[mstx]|g_m|_n|[cbrvdl]_ /], í: [0.3, NOT_IU], ó: 0.3,
     ô: 0.1, õ: [0.1, /_es |p_em? /], ú: 0.2, â: [0.1, /_(?:n[cgdt]|ns[aiou]|ni[mo]|nu|m[bp]|mi[dc]|rv)|[ct]_ma/], à: [0.1, / _s? /], ü: 0.03,
   },
   italian: {
     à: [0.64, /[tilrds]_ /], è: [0.26, /(?: |io|ff|ch|[tn])_ /], é: [0.1, /_ /], ì: [0.05, /[sldcngr]_ /], ò: [0.06, /(?:ci|pu|[bcdfglmnprstvz])_ /],
     ù: [0.17, /[itbsgvlr]_ /], í: [0.03, NOT_IU], ó: 0.02,
   },
-  dutch: { ë: [0.1, /[aeio]_/], ï: [0.05, /[aeo]_[nesbt]/], é: 0.1, è: [0.05, /[chipr]_[mnr ]/], ö: 0.03, ü: 0.03, ó: 0.03, ê: [0.02, /_t/] },
+  dutch: { ë: [0.1, /[aeio]_/], ï: [0.05, /[aeo]_[nesbt]/], é: 0.1, è: [0.05, /i_re|[cnpr]_[mnv]e|h_ /], ö: 0.03, ü: 0.03, ó: 0.03, ê: [0.02, /_t/] },
   catalan: {
-    à: [0.5, new RegExp(`_[${CONSONANT} ]`)], è: [0.4, /(?:[bcdfghlmnpqrstvxz]_[bcdfglmnprstvxz ]|i_n[cts])/], é: 0.4, í: [0.4, NOT_IU], ï: [0.05, /[aeiou]_[bcdfglmnprstvxz ]/],
+    à: [0.5, new RegExp(`_[${CONSONANT} ]`)], è: [0.4, /(?:[bcdfghlmnpqrstvxz]_[bcdfglmnprstvxz ]|i_n[cts]|qu_ )/], é: 0.4, í: [0.4, NOT_IU], ï: [0.05, /[aeiou]_[bcdfglmnprstvxz ]/],
     ó: 0.5, ò: [0.2, /[^aeiou ]_[bcdfglmnpqrstvx ]/], ú: 0.1, ü: 0.05, ç: [0.1, /_[aouà ]/],
   },
   swedish: { å: 1.34, ä: 1.8, ö: 1.31, é: 0.05 },
@@ -46,7 +45,7 @@ export const LATIN_LANGUAGES: Record<string, Record<string, Letter>> = {
     ř: [0.38, /_[aeiouyáéíóúýěůňčnk ]/], š: 0.69, ť: [0.05, /_[ aouks]/], ú: 0.05, ů: [0.2, /[^ aeiou]_/], ý: 1, ž: 0.72,
   },
   slovak: {
-    á: 1.2, ä: [0.05, /[mpbv]_/], č: [0.8, NOT_S], ď: [0.1, /_[aouáóúkmnaš ]/], é: 0.9, í: 1, ĺ: [0.02, /[bhkmstv]_[bhkpžnt]/], ľ: [0.4, /_[^eiéí]/], ň: [0.1, /_[ aoukns]/],
+    á: 1.2, ä: [0.05, /[mpbv]_/], č: [0.8, NOT_S], ď: [0.1, /_[aouáóúkmnš ]/], é: 0.9, í: 1, ĺ: [0.02, /[bhkmstv]_[bhkpžnt]/], ľ: [0.4, /_[^eiéí]/], ň: [0.1, /_[ aoukns]/],
     ó: 0.1, ô: 0.2, ŕ: [0.02, /[vtkhmpcs]_[bnkzčmtlž]/], š: 0.7, ť: 0.6, ú: 0.7, ý: 1, ž: 0.8,
   },
   hungarian: { á: 3.4, é: 3.3, í: 0.5, ó: 0.9, ö: 1, ő: 0.85, ú: 0.3, ü: 0.6, ű: [0.2, /[^ ]_/] },
@@ -59,23 +58,16 @@ export const LATIN_LANGUAGES: Record<string, Record<string, Letter>> = {
   },
   lithuanian: { ą: 0.4, č: 0.4, ę: 0.3, ė: [1.4, /[^ ]_/], į: 0.6, š: 1.3, ų: [1.3, /_ |i_/], ū: 0.5, ž: 0.8 },
   latvian: { ā: 3.9, č: 0.1, ē: 1.8, ģ: 0.2, ī: 1.6, ķ: 0.2, ļ: 0.4, ņ: 0.4, š: 1, ū: 0.5, ž: 0.2 },
-  vietnamese: { ă: [0.7, /_[cmnpt\u0300-\u0323]/], â: [1, /_[cmnptuy\u0300-\u0323]/], đ: 2, ê: 1.3, ô: 1.3, ơ: 1.2, ư: 1.7, á: 0.5, à: 1, é: 0.1, è: 0.1, í: 0.2, ó: 0.5, ú: 0.3, ù: 0.2, "\u0300": [1, TONED], "\u0301": [1.5, TONED], "\u0303": [0.5, TONED], "\u0309": [0.7, TONED], "\u0323": [1.5, TONED] },
-  esperanto: { ĉ: 0.6, ĝ: 0.6, ĥ: 0.03, ĵ: 0.1, ŝ: 0.4, ŭ: [0.6, /[aeo]_/] },
-  maltese: { ċ: 0.7, ġ: 1, ħ: 2, ż: 0.8, à: [0.2, /_ /] },
-  welsh: { ŵ: [0.3, /[dgbn]_|_[rn]/], ŷ: 0.1, â: 0.2, ê: 0.1, î: 0.1, ô: 0.2, û: 0.1, ï: 0.05 },
 };
 
 /** The languages Windows-1252 was made for. */
 export const WESTERN = ["french", "german", "spanish", "portuguese", "italian", "dutch", "catalan", "swedish", "danish", "finnish"];
 const CENTRAL = ["polish", "czech", "slovak", "hungarian", "romanian", "croatian", "slovenian", "albanian", "german"];
-const BALTIC = ["lithuanian", "latvian", "estonian", "german", "swedish", "danish", "finnish"];
 
 /** The languages with Latin letters that people write in each encoding. The other encodings have French at most. */
 export const WRITTEN_IN: Record<string, string[]> = {
-  "windows-1252": [...WESTERN, "icelandic", "estonian", "albanian"], "iso-8859-15": [...WESTERN, "icelandic", "estonian", "albanian"], macintosh: [...WESTERN, "icelandic"],
-  "windows-1250": CENTRAL, "iso-8859-2": CENTRAL, "iso-8859-16": [...CENTRAL, "french", "italian"],
-  "windows-1257": BALTIC, "iso-8859-13": BALTIC, "iso-8859-4": BALTIC, "iso-8859-10": [...BALTIC, "icelandic"],
-  "windows-1254": ["turkish", ...WESTERN], "windows-1258": ["vietnamese", "french"], "iso-8859-3": ["esperanto", "maltese"], "iso-8859-14": ["welsh", ...WESTERN],
+  "windows-1252": [...WESTERN, "icelandic", "estonian", "albanian"], "iso-8859-15": [...WESTERN, "icelandic", "estonian", "albanian"],
+  "windows-1250": CENTRAL, "iso-8859-2": CENTRAL, "windows-1257": ["lithuanian", "latvian", "estonian", "german", "swedish", "danish", "finnish"], "windows-1254": ["turkish", ...WESTERN],
 };
 
 /** The letters of other alphabets, the most frequent first. */
@@ -89,9 +81,6 @@ export const ALPHABETS: Record<string, string> = {
   arabic: "اليمنروتبةعدسفهكقحجشطصأخىذءضإزئغثظآؤ",
   thai: "านรอกเงมยลวดทสตัะปบคี่้หแจพชขใ์ไ็โผิืุู๊๋ธณศษซฐฎฏญถฉฝฟภฮฬฆฌๆฯำฤ๑๒๓๔๕๖๗๘๙๐",
 };
-
-/** Letters that only stand in one place of a word. */
-export const ENDINGS = { only: "ςךםןףץىة", never: "σכמנפצ" };
 
 /** The characters that make up about half of any text in these languages. */
 export const FREQUENT = {

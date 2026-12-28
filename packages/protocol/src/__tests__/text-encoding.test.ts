@@ -12,8 +12,8 @@ const written = (text: string, encoding: string) => {
   return result.bytes;
 };
 const ENCODINGS = [
-  ...[1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 874].map(page => `windows-${page}`), ...[2, 3, 4, 5, 6, 7, 8, 10, 13, 14, 15, 16].map(part => `iso-8859-${part}`),
-  "koi8-r", "koi8-u", "ibm866", "macintosh", "x-mac-cyrillic", "gbk", "gb18030", "big5", "shift_jis", "euc-jp", "euc-kr",
+  ...[1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 874].map(page => `windows-${page}`), ...[2, 7].map(part => `iso-8859-${part}`),
+  "koi8-r", "gbk", "gb18030", "big5", "shift_jis", "euc-jp", "euc-kr",
 ];
 
 /** The bytes in the samples were written by another program than the one under test. */
@@ -32,10 +32,25 @@ describe("files written in older encodings", () => {
     expect(edited.subarray(before + 2)).toEqual(bytes.subarray(before));
   });
 
-  it("recognizes nearly all of them", () => {
-    const unknown = samples.filter(({ base64 }) => readText(fromBase64(base64))!.encoding === "unknown").map(({ language, codec }) => `${language} ${codec}`);
+  it("recognizes them, but not the encodings nobody writes any more or a handful of characters", () => {
+    const unknown = samples.filter(({ base64 }) => readText(fromBase64(base64))!.encoding === "unknown").map(({ codec, text }) => text.length < 10 ? text : codec);
     // Node doesn't know all Korean syllables.
-    expect(["estonian cp1257", "estonian cp1257, korean cp949"]).toContain(unknown.join(", "));
+    expect(unknown.filter(name => name !== "cp949")).toEqual(["iso8859_15", "mac_roman", "cp866", "iso8859_5", "cp1258", "你好，世界。", "こんにちは、世界。"]);
+  });
+
+  it.each(samples)("reads $language in $codec the same after a long stretch of ASCII", ({ text, base64 }) => {
+    const bytes = fromBase64(base64), ascii = "{\"id\":12,\"name\":\"value\"},".repeat(400);
+    for (const before of [ascii, `${ascii}\n`]) {
+      const read = readText(new Uint8Array([...utf8(before), ...bytes]))!;
+      expect(read.encoding).toBe(readText(bytes)!.encoding);
+      if (read.encoding !== "unknown") expect(read.content).toBe(before + text);
+    }
+  });
+
+  it("looks at the whole file before it calls a file Western", () => {
+    const western = latin1("résumé, café\n".repeat(1_000));
+    expect(readText(western)!.encoding).toBe("windows-1252");
+    for (const late of [[0x81], [0xd6, 0xd0], [0xcf, 0xf0, 0xe8]]) expect(readText(new Uint8Array([...western, ...late]))!.encoding).toBe("unknown");
   });
 
   it.each([
@@ -48,13 +63,14 @@ describe("files written in older encodings", () => {
 
   it.each([
     ["windows-1254", "Kıbrıs ve Türkiye Birleşik Krallık'tan sonra başladı"], ["windows-1254", "Kıbrıs"], ["windows-1250", "maďarština"], ["windows-1250", "Mađarska"],
-    ["windows-1250", "gyűlés"], ["windows-1257", "rusų"], ["windows-1257", "Spānija"], ["iso-8859-2", "Šri Lanka"], ["iso-8859-2", "życie"],
+    ["windows-1250", "gyűlés"], ["windows-1257", "rusų"], ["windows-1257", "Spānija"], ["iso-8859-2", "Šri Lanka"], ["iso-8859-2", "życie"], ["windows-1250", "życie"],
   ])("never reads %s text as Western: %s", (encoding, text) => {
     expect([text, new TextDecoder().decode(written(text, encoding))]).toContain(readText(written(text, encoding))!.content);
   });
 
   it.each([
     ["<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<a>бег</a>\n", "windows-1251"],
+    ["<meta charset=\"gb2312\">\n<p>你好</p>\n", "gbk"], ["<meta charset=\"shift_jis\">\n<p>こんにちは</p>\n", "shift_jis"],
     ["# -*- coding: iso-8859-2 -*-\nx = \"kůň\"\n", "iso-8859-2"],
   ])("believes a file that names its encoding: %s", (text, encoding) => {
     expect(readText(written(text, encoding))).toEqual({ content: text, encoding });
@@ -85,6 +101,26 @@ describe("files that can't be saved", () => {
   it("leaves a damaged UTF-8 file read only instead of guessing another encoding", () => {
     for (const bytes of [damaged("größe = “12”\n", 0), damaged("你好，世界。", 3), new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0xe9])])
       expect(readText(bytes)).toEqual({ content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes), encoding: "unknown" });
+  });
+
+  it.each(["Price: 20€", "Größe", "naïve", "→ next", "Привет", "你好", "“12”", "12 °C", "don’t"])("never reads one damaged character of %s as another alphabet", text => {
+    const whole = utf8(text);
+    whole.forEach((old, at) => {
+      if (old < 0x80) return;
+      const damages = [new Uint8Array([...whole.subarray(0, at), ...whole.subarray(at + 1)])];
+      for (let byte = 0x80; byte <= 0xff; byte++) if (byte !== old) damages.push(whole.map((old, index) => index === at ? byte : old));
+      for (const read of damages.map(bytes => readText(bytes)!)) if (read.encoding && read.encoding !== "unknown") expect(read.content.replace("\u00a0", "")).toBe(text);
+    });
+  });
+
+  it.each([["windows-1251", "Привет"], ["windows-1253", "Γειά σου"], ["windows-1254", "Kıbrıs"], ["windows-1255", "שלום"], ["gbk", "你好世界"], ["shift_jis", "こんにちは"], ["euc-kr", "안녕하세요"], ["big5", "登入頁面"], ["koi8-r", "Привет"]])(
+    "leaves a handful of characters in %s read only: %s", (encoding, text) => {
+      expect(readText(written(text, encoding))!.encoding).toBe("unknown");
+    });
+
+  it("doesn't take a few letters for another alphabet because they come again and again", () => {
+    for (const text of ["é".repeat(500), Array.from({ length: 200 }, (_, at) => `mot${at}é${"éèàù"[at % 4]}`).join(" ")])
+      expect(readText(latin1(text))!.encoding).toBe("unknown");
   });
 
   it("leaves a file read only when a character has a second code, which a save would change", () => {

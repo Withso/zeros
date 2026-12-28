@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readWorkspaceMediaRange } from "../file-media";
 import { readWorkspaceFile } from "../read-file";
 import { writeWorkspaceFile } from "../write-file";
 
 const CHANGED = "The file changed. Refresh it before saving; your draft is still available.";
-const GBK_HELLO = "c4e3bac3a3accac0bde7a1a3"; // 你好，世界。
+const GBK_LINE = "c4e3bac3a3accac0bde7a1a3c7ebb1a3b4e6cec4bcfea1a3"; // 你好，世界。请保存文件。
 let root: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-encodings-")); });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -25,11 +26,11 @@ describe("a file in an older encoding on this computer", () => {
   });
 
   it("does the same with a Chinese file", () => {
-    put("a.txt", Buffer.from(GBK_HELLO, "hex"));
+    put("a.txt", Buffer.from(GBK_LINE, "hex"));
     const read = readWorkspaceFile(root, "a.txt");
-    expect(read).toMatchObject({ kind: "text", content: "你好，世界。", encoding: "gbk" });
-    expect(writeWorkspaceFile(root, "a.txt", `${read.content} `, { expectedContent: read.content, encoding: "gbk" })).toMatchObject({ kind: "success", bytes: 13 });
-    expect(bytes("a.txt").toString("hex")).toBe(`${GBK_HELLO}20`);
+    expect(read).toMatchObject({ kind: "text", content: "你好，世界。请保存文件。", encoding: "gbk" });
+    expect(writeWorkspaceFile(root, "a.txt", `${read.content} `, { expectedContent: read.content, encoding: "gbk" })).toMatchObject({ kind: "success", bytes: 25 });
+    expect(bytes("a.txt").toString("hex")).toBe(`${GBK_LINE}20`);
   });
 
   it("opens UTF-16 with a byte order mark as text and keeps the mark", () => {
@@ -38,6 +39,19 @@ describe("a file in an older encoding on this computer", () => {
     expect(readWorkspaceFile(root, "a.txt")).toMatchObject({ kind: "text", content: "Name;Größe\r\n", encoding: "utf-16le" });
     expect(writeWorkspaceFile(root, "a.txt", "Name;Größe→\r\n", { expectedContent: "Name;Größe\r\n", encoding: "utf-16le" })).toMatchObject({ kind: "success" });
     expect(bytes("a.txt")).toEqual(file("Name;Größe→\r\n"));
+  });
+
+  it("offers the bytes of a file that isn't UTF-8 for a download, together with its text", async () => {
+    for (const file of [Buffer.from("fffe610092210a00", "hex"), latin1("café"), Buffer.from("Größe 你\xe9", "latin1")]) {
+      put("a.txt", file);
+      const read = readWorkspaceFile(root, "a.txt", { streamMedia: true });
+      expect(read).toEqual({ ...readWorkspaceFile(root, "a.txt"), media: { mimeType: "application/octet-stream", version: expect.any(String) } });
+      await expect(readWorkspaceMediaRange(root, { path: "a.txt", version: read.media!.version, offset: 0, length: read.bytes })).resolves.toMatchObject({ base64: file.toString("base64") });
+    }
+    for (const text of ["\ufeffgröße", "a \ufffd"]) {
+      put("a.txt", Buffer.from(text));
+      expect(readWorkspaceFile(root, "a.txt", { streamMedia: true })).toEqual(readWorkspaceFile(root, "a.txt"));
+    }
   });
 
   it("still calls other files with zero bytes binary", () => {
@@ -92,14 +106,35 @@ describe("a file in an older encoding on this computer", () => {
     expect(fs.readdirSync(root)).toEqual([]);
   });
 
+  it("refuses a save when another program changed only the bytes and not the letters", () => {
+    // Shift JIS has two codes for ∵.
+    const text = Buffer.from("82b182cc", "hex"), usual = Buffer.concat([text, Buffer.from("81e6", "hex")]), second = Buffer.concat([text, Buffer.from("fa5b", "hex")]);
+    const save = (convert?: boolean) => writeWorkspaceFile(root, "a.txt", "この∵ ", { expectedContent: "この∵", encoding: "shift_jis", convert });
+    put("a.txt", second);
+    for (const convert of [undefined, true]) expect(save(convert)).toEqual({ kind: "error", path: "a.txt", bytes: 0, error: CHANGED });
+    expect(bytes("a.txt")).toEqual(second);
+    put("a.txt", usual);
+    expect(save()).toMatchObject({ kind: "success" });
+    expect(bytes("a.txt")).toEqual(Buffer.concat([usual, Buffer.from(" ")]));
+  });
+
+  it("reads a UTF-8 file once to save over it", () => {
+    put("a.txt", Buffer.from("größe\n".repeat(50_000)));
+    const read = vi.spyOn(fs, "readSync");
+    try {
+      expect(writeWorkspaceFile(root, "a.txt", "x")).toMatchObject({ kind: "success" });
+      expect(read.mock.results.reduce((sum, result) => sum + (result.value as number), 0)).toBe(400_000);
+    } finally { read.mockRestore(); }
+  });
+
   it("names a letter the encoding doesn't have and writes nothing", () => {
     put("a.txt", latin1("café"));
     expect(writeWorkspaceFile(root, "a.txt", "café → 😀", { expectedContent: "café", encoding: "windows-1252" }))
       .toMatchObject({ kind: "error", path: "a.txt", bytes: 0, missingCharacter: "→" });
-    put("b.txt", Buffer.from(GBK_HELLO, "hex"));
-    expect(writeWorkspaceFile(root, "b.txt", "你好😀", { expectedContent: "你好，世界。", encoding: "gbk" })).toMatchObject({ kind: "error", missingCharacter: "😀" });
+    put("b.txt", Buffer.from(GBK_LINE, "hex"));
+    expect(writeWorkspaceFile(root, "b.txt", "你好😀", { expectedContent: "你好，世界。请保存文件。", encoding: "gbk" })).toMatchObject({ kind: "error", missingCharacter: "😀" });
     expect(bytes("a.txt")).toEqual(latin1("café"));
-    expect(bytes("b.txt").toString("hex")).toBe(GBK_HELLO);
+    expect(bytes("b.txt").toString("hex")).toBe(GBK_LINE);
     expect(fs.readdirSync(root).sort()).toEqual(["a.txt", "b.txt"]);
   });
 

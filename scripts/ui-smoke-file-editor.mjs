@@ -544,6 +544,26 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       const text = Buffer.from(await bytes()).toString("utf8");
       expect(text.startsWith("é→# Messages de l’application\n")).toBe(true);
       expect(text).not.toContain("\ufffd");
+      // In a narrow pane the file's name shortens, and the letter stays readable.
+      const viewport = fixture.viewportSize();
+      await fixture.setViewportSize({ width: 310, height: 480 });
+      await fixture.evaluate(() => window.__fileEditor.open("locales/messages-de-connexion.fr.properties"));
+      await expect(name).toBeVisible();
+      await prepend(source(), "→");
+      await expect(bar).toBeVisible();
+      const row = [name, fixture.getByTestId("file-path-actions").filter({ visible: true }).getByRole("button", { name: "Copy" })];
+      row.unshift(fixture.getByText("messages-de-connexion.fr.properties", { exact: true }).filter({ visible: true }).last());
+      const letter = bar.getByText("“→”.").last(), utf8 = bar.getByRole("button", { name: "Save as UTF-8", exact: true });
+      for (const items of [row, [letter, utf8]]) {
+        const boxes = await Promise.all(items.map((item) => item.boundingBox()));
+        boxes.forEach((box, at) => {
+          expect(box.width).toBeGreaterThan(8);
+          expect(box.x + box.width).toBeLessThanOrEqual(boxes[at + 1]?.x ?? 310);
+        });
+      }
+      await fixture.keyboard.press("Backspace");
+      await expect(bar).toHaveCount(0);
+      await fixture.setViewportSize(viewport);
       await fixture.evaluate(() => window.__fileEditor.open("data/export.csv"));
       await expect(fixture.getByText("Read only. Zeros can’t save this file’s encoding.", { exact: true })).toBeVisible();
       await expect(source()).toHaveCount(0);

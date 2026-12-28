@@ -1,6 +1,6 @@
 import { chmod, lstat, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import samples from "../../../../../packages/protocol/src/__tests__/fixtures/text-encodings.json";
 import { FileService } from "../files";
 import { repositoryFixture } from "./repository-fixture";
@@ -11,7 +11,7 @@ async function fixture(bytes: Buffer, name = "a.txt") {
   const { scope, root } = await repositoryFixture();
   const files = new FileService(scope), path = join(root, name);
   await writeFile(path, bytes);
-  return { root, path, bytes: () => readFile(path),
+  return { files, root, path, bytes: () => readFile(path),
     read: (params = {}) => files.handle("file.read", { path: name, ...params }) as Promise<Record<string, unknown>>,
     write: (params: Record<string, unknown>) => files.handle("file.write", { path: name, ...params }) };
 }
@@ -54,6 +54,17 @@ describe("a file in an older encoding in a cloud workspace", () => {
       await expect(file.write({ ...request, ...("content" in request ? { content: undefined } : {}) })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
+  it("refuses a save when another program changed only the bytes and not the letters", async () => {
+    // Shift JIS has two codes for ∵.
+    const usual = Buffer.from("82b182cc81e6", "hex"), second = Buffer.from("82b182ccfa5b", "hex"), file = await fixture(second);
+    const save = { encodedText: "この∵ ", encoding: "shift_jis", expectedContent: "この∵" };
+    for (const request of [save, { ...save, convert: true }]) expect(await file.write(request)).toEqual({ kind: "error", path: "a.txt", bytes: 0, error: CHANGED });
+    expect(await file.bytes()).toEqual(second);
+    await writeFile(file.path, usual);
+    expect(await file.write(save)).toMatchObject({ kind: "success" });
+    expect(await file.bytes()).toEqual(Buffer.concat([usual, Buffer.from(" ")]));
+  });
+
   it("names a letter the encoding doesn't have, and makes the file UTF-8 only when asked to", async () => {
     const file = await fixture(latin1("café")), save = { encodedText: "café → 😀", encoding: "windows-1252", expectedContent: "café" };
     await chmod(file.path, 0o755);
@@ -69,6 +80,16 @@ describe("a file in an older encoding in a cloud workspace", () => {
     const file = await fixture(latin1("caf"));
     expect(await file.read()).toEqual({ kind: "text", path: "a.txt", bytes: 3, content: "caf" });
     expect(await file.read({ encoding: "windows-1252" })).toMatchObject({ content: "caf", encoding: "windows-1252" });
+  });
+
+  it("offers the bytes of a file that isn't UTF-8 for a download, together with its text", async () => {
+    for (const bytes of [Buffer.from("fffe610092210a00", "hex"), latin1("café"), Buffer.from([0xc3, 0xb6, 0xe9])]) {
+      const file = await fixture(bytes), read = await file.read({ streamMedia: true }), media = read.media as { version: string };
+      expect(read).toEqual({ ...await file.read(), media: { mimeType: "application/octet-stream", version: expect.any(String) } });
+      expect(await file.files.handle("file.readRange", { path: "a.txt", version: media.version, offset: 0, length: bytes.length })).toEqual({ bytes: bytes.length, base64: bytes.toString("base64") });
+    }
+    const file = await fixture(Buffer.from("\ufeffgröße \ufffd"));
+    expect(await file.read({ streamMedia: true })).toEqual(await file.read());
   });
 
   it("marks a damaged UTF-8 file as unknown and lets no save repair it", async () => {
@@ -90,6 +111,12 @@ describe("a file in an older encoding in a cloud workspace", () => {
 });
 
 describe("UTF-8 in a cloud workspace", () => {
+  it("reads a file once to save over it", async () => {
+    const file = await fixture(Buffer.from("größe\n")), opened = vi.spyOn((file.files as unknown as { checked: { file(path: string): Promise<unknown> } }).checked, "file");
+    expect(await file.write({ content: "x" })).toMatchObject({ kind: "success" });
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["größe → 你好 😀\n", "\ufeffä\r\nb\r\n", ""])("reads and saves %j as before", async text => {
     const file = await fixture(Buffer.from(text));
     expect(await file.read()).toEqual({ kind: "text", path: "a.txt", bytes: Buffer.byteLength(text), content: text });

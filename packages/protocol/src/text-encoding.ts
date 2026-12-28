@@ -10,6 +10,10 @@ export interface ReadText {
    * then the content has � for what couldn't be read, and must not be saved. */
   encoding?: string;
 }
+
+/** Whether writing the content as UTF-8 gives the bytes of the file. */
+export const isUtf8Text = ({ encoding }: { encoding?: string }): boolean => encoding === undefined || encoding === "utf-8";
+
 export type EncodedText = { bytes: Uint8Array } | {
   /** The first character the encoding doesn't have. */
   missing: string;
@@ -36,10 +40,9 @@ export function encodedSave(params: Record<string, unknown>): EncodedSave | unde
 }
 
 const NAMES: Record<string, string> = {
-  "utf-16le": "UTF-16 LE", "utf-16be": "UTF-16 BE", gbk: "GBK", gb18030: "GB18030", big5: "Big5", shift_jis: "Shift JIS", "euc-jp": "EUC-JP", "euc-kr": "EUC-KR",
-  "koi8-r": "KOI8-R", "koi8-u": "KOI8-U", ibm866: "IBM866", macintosh: "Mac Roman", "x-mac-cyrillic": "Mac Cyrillic",
-  ...Object.fromEntries([1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 1258, 874].map(page => [`windows-${page}`, `Windows-${page}`])),
-  ...Object.fromEntries([2, 3, 4, 5, 6, 7, 8, 10, 13, 14, 15, 16].map(part => [`iso-8859-${part}`, `ISO 8859-${part}`])),
+  "utf-16le": "UTF-16 LE", "utf-16be": "UTF-16 BE", gbk: "GBK", gb18030: "GB18030", big5: "Big5", shift_jis: "Shift JIS", "euc-jp": "EUC-JP", "euc-kr": "EUC-KR", "koi8-r": "KOI8-R",
+  ...Object.fromEntries([1250, 1251, 1252, 1253, 1254, 1255, 1256, 1257, 874].map(page => [`windows-${page}`, `Windows-${page}`])),
+  ...Object.fromEntries([2, 7].map(part => [`iso-8859-${part}`, `ISO 8859-${part}`])),
 };
 
 /** The name of an older encoding a file can be saved in. UTF-8 and files that can't be saved have none. */

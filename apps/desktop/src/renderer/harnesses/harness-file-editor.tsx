@@ -139,6 +139,7 @@ const inFrench = encodeText(FRENCH, "windows-1252");
 /** Files that aren't UTF-8 are held as bytes. */
 const encodedFiles = new Map<string, Uint8Array>([
   ["locales/fr.properties", "bytes" in inFrench ? inFrench.bytes : new Uint8Array()],
+  ["locales/messages-de-connexion.fr.properties", "bytes" in inFrench ? inFrench.bytes : new Uint8Array()],
   ["data/export.csv", Uint8Array.from("id;nom;ville\n1;Ren\u00e9e\u0081;Orl\u00e9ans\n2;Zo\u00eb;Paris\n", (letter) => letter.charCodeAt(0))],
 ]);
 for (const [path, bytes] of encodedFiles) initial[path] = readText(bytes)!.content;
