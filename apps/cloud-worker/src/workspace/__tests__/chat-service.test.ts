@@ -25,7 +25,20 @@ it("rechecks expected history inside the cut after waiting for the running turn"
   expect(store.history("a").map(r => r.msgId)).toEqual(["u", "later"]);
 });
 
-it("checks replacement even at the same tail, allows streaming and retries a lost cut reply without another stop", async () => {
+it("allows more text in the same streaming row", async () => {
+  const { store, scope, chat } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First")]);
+  const chunk = () => store.fold("a", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "answer",
+    content: { type: "text", text: "more" } } });
+  await chunk();
+  const expectedHistory = { revision: store.historyRevision("a"), lastMsgId: store.history("a").at(-1)!.msgId };
+  await chunk();
+  const service = new ChatService(store, scope, async () => {}, undefined, { historyReplacement: () => true });
+  await expect(service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory })).resolves.toEqual({ removed: 2 });
+});
+
+it("checks replacement even at the same tail and retries a lost cut reply without another stop", async () => {
   const { store, scope, chat } = await setup();
   await chat("a");
   await store.importMessages("a", [row("u", "user", "First"), row("r", "agent", "In")]);
@@ -34,14 +47,14 @@ it("checks replacement even at the same tail, allows streaming and retries a los
   const cut = (expectedHistory: unknown) => service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory });
   for (const bad of [null, 0, {}, { revision: -1, lastMsgId: "r" }, { revision: 0, lastMsgId: "" }])
     await expect(cut(bad)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
-  await store.importMessages("a", [row("r", "agent", "In progress")]);
-  await store.saveReset("a", { resetId: "reset", snapshot: null, paths: [], rows: [], turns: [] }, "r");
+  await store.saveReset("a", { resetId: "reset", snapshot: null, postSnapshot: null, paths: [], rows: [], turns: [] }, "r");
   await store.undoReset("a", "reset");
   await expect(cut({ revision: 0, lastMsgId: "r" })).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
   expect(stop).not.toHaveBeenCalled();
   const expected = { revision: store.historyRevision("a"), lastMsgId: "r" };
   await expect(cut(expected)).resolves.toEqual({ removed: 2 });
   await store.enqueue("a", { requestId: "next", userMessageId: "next", prompt: [{ type: "text", text: "Next" }], startedAt: 200 });
+  await store.claim("a");
   await expect(cut(expected)).resolves.toEqual({ removed: 0 });
   expect(stop).toHaveBeenCalledTimes(1);
   expect(store.history("a").map(r => r.msgId)).toEqual(["next"]);

@@ -2,7 +2,7 @@
 // shared protocol is imported by the worker; Local remains a separate runtime.
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import type { SessionStore, WindowCursor } from "../sessions/session-store";
+import { ExpectedHistorySchema, type SessionStore, type WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
@@ -32,7 +32,7 @@ export class ChatService {
 
   private files<T>(action: () => Promise<T>): Promise<T> { return this.mutations.files ? this.mutations.files(action) : action(); }
 
-  async handle(op: string, params: Record<string, unknown>): Promise<unknown> {
+  async handle(op: string, params: Record<string, unknown>, client?: { cutRevision?: boolean }): Promise<unknown> {
     this.scope.assertId(params.workspaceId);
     if (params.folder !== undefined) this.scope.folder(params.folder);
     const number = (key: string): number | undefined => typeof params[key] === "number" && Number.isFinite(params[key]) ? params[key] : undefined;
@@ -77,8 +77,11 @@ export class ChatService {
       }
       case "messages.truncateFrom": {
         const id = chatId(), from = reqString(params, "fromMsgId");
+        const expected = ExpectedHistorySchema.optional().safeParse(params.expectedHistory);
+        if (!expected.success) throw new WorkspaceError("VALIDATION_FAILED", "Invalid expected chat history.");
+        if (expected.data && !this.store.checkCut(id, from, expected.data)) return { removed: 0 };
         return this.mutate(id, true, async () => {
-          const removed = await this.store.truncateMessages(id, from);
+          const removed = await this.store.truncateMessages(id, from, expected.data);
           await this.turns.prune(id).catch(() => {});
           return { removed };
         });
@@ -114,7 +117,9 @@ export class ChatService {
       }
       case "messages.window": {
         const id = chatId(), before = number("before"), maxBytes = this.partBytes(params);
-        const extra = { ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+        const extra = { ...(this.mutations.historyReplacement?.() ? {
+          historyState: this.store.historyState(id), ...(client?.cutRevision ? { cutRevision: true } : {}),
+        } : {}),
           // The latest window holds every transcript change up to this number; messages.changes continues from it.
           ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
         // A reader that bounds its replies gets parts; any other reply is unchanged.

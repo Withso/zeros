@@ -193,7 +193,7 @@ describe("worker bridge routing through a fake relay", () => {
   it("announces guarded cuts only on a negotiated window", async () => {
     const { relay, chat, op } = await setup(undefined, "codex", { historyReplacement: 1 });
     await chat();
-    const open = { t: "open" as const, clientId: "guarded", cutRevision: true };
+    const open = { t: "open" as const, clientId: randomUUID(), cutRevision: true };
     await relay.receive(open);
     expect(await op("messages.window", { chatId: "chat" }, open.clientId)).toMatchObject({ result: { cutRevision: true } });
     expect(await op("messages.window", { chatId: "chat" })).not.toHaveProperty("result.cutRevision");

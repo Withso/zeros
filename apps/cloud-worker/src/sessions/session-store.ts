@@ -481,6 +481,21 @@ const STUB_MAX_CHARS = 32 * 1024 * 1024;
 const STUB_KEEP_MS = 120_000;
 const stubKey = (chatId: string, position: { epoch: string; after: number }, msgId: string) => `${chatId}\0${position.epoch}\0${position.after}\0${msgId}`;
 
+export const ExpectedHistorySchema = z.object({
+  revision: z.number().int().nonnegative(),
+  lastMsgId: CloudV2MessageRowSchema.shape.msgId,
+}).strict();
+type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
+
+function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
+  const index = chat.rows.findIndex(row => row.msgId === fromMsgId);
+  // An absent target is already gone, including a retry after a lost reply.
+  // Replacements advance the revision. Appends change the tail, streaming in place does neither.
+  if (index >= 0 && expected && ((chat.historyRevision ?? 0) !== expected.revision || chat.rows.at(-1)?.msgId !== expected.lastMsgId))
+    throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+  return index;
+}
+
 export class SessionStore {
   private readonly stubs = new Map<string, { payload: string; at: number }>();
   private stubChars = 0;
@@ -648,12 +663,19 @@ export class SessionStore {
     });
   }
 
-  async truncateMessages(chatId: string, fromMsgId: string): Promise<number> {
-    return this.change(chatId, draft => this.cut(draft, fromMsgId));
+  // Avoid stopping a newer turn on a stale request or retry. The locked edit checks again after Stop.
+  checkCut(chatId: string, fromMsgId: string, expected: ExpectedHistory): boolean {
+    const chat = this.sessions.get(chatId);
+    if (!chat?.chat) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable.");
+    return cutIndex(chat, fromMsgId, expected) >= 0;
   }
 
-  private cut(draft: SessionData, fromMsgId: string, reset?: ResetUndo): number {
-    const index = draft.rows.findIndex(row => row.msgId === fromMsgId);
+  async truncateMessages(chatId: string, fromMsgId: string, expected?: ExpectedHistory): Promise<number> {
+    return this.change(chatId, draft => this.cut(draft, fromMsgId, undefined, expected));
+  }
+
+  private cut(draft: SessionData, fromMsgId: string, reset?: ResetUndo, expected?: ExpectedHistory): number {
+    const index = cutIndex(draft, fromMsgId, expected);
     if (index < 0) return 0;
     const removed = draft.rows.slice(index), ids = new Set(removed.map(row => row.msgId));
     if (reset) {
