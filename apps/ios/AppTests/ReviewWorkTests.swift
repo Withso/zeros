@@ -130,7 +130,7 @@ import ZerosCore
     }
 }
 
-private actor ReviewScript: WorkspaceActions {
+actor ReviewScript: WorkspaceActions {
     private(set) var calls: [CloudGithubCall] = []
     private var edited = false
     func edit() { edited = true }

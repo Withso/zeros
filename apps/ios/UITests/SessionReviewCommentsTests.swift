@@ -73,6 +73,21 @@ final class SessionReviewCommentsTests: SessionAsksCase {
         XCTAssertTrue(words(app, "can you fix this one?").waitForExistence(timeout: 10))
     }
 
+    @MainActor func testUploadKeepsCodeInsideListsAndQuotesAndDropsHiddenNotes() {
+        let app = comments("-fixture-review-fences")
+        let first = element(app, "review-github:T1")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        hold(first)
+        press(app.buttons["Add to chat"].firstMatch)
+        press(app.buttons["Close"].firstMatch)
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        type("check these examples", into: app.textViews["composer-text"])
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 10), "The upload lost literal code or included hidden notes")
+        XCTAssertTrue(words(app, "check these examples").waitForExistence(timeout: 10))
+    }
+
     @MainActor func testRetryBringsCommentsWithTheChecks() {
         let app = comments("-fixture-review-retry")
         XCTAssertTrue(element(app, "review-github:T1").waitForExistence(timeout: 8))

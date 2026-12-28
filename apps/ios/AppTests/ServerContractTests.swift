@@ -17,6 +17,47 @@ import ZerosCore
     private static let names = [org: "{organizationId}", workspace: "{workspaceId}", request: "{requestId}",
                                 "contract-chat": "{chatId}", "example/project": "{repository}", "contract-model": "{model}"]
 
+    @Test(arguments: [429, 503, 0, 409, 403])
+    func onlyARefusalClearsComments(_ status: Int) async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        try #require(reviews.page(pull)?.rows.count == 2)
+
+        let code = status == 503 ? "maintenance" : status == 429 ? "rate_limited" : "github_authorization_expired"
+        wire.answer(Data(#"{"error":{"code":"\#(code)"}}"#.utf8), status: status)
+        await reviews.read(pull, transport: transport)
+        #expect(wire.sent()?.url?.lastPathComponent == "github")
+        if status == 409 || status == 403 {
+            #expect(reviews.page(pull) == nil)
+        } else {
+            #expect(reviews.page(pull)?.rows.map(\.id) == ["github:T1", "review:2"])
+        }
+    }
+
+    @Test(arguments: ["head", "base"])
+    func checksMovingToAnotherRevisionRetireInlineRows(_ change: String) async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        let pull = PullRequestWork(workspace: key, transport: transport, now: Date.init) { nil }
+        wire.pull(head: "a", base: "b")
+        await pull.read()
+        let reviews = ReviewWork()
+        await reviews.read(pull, transport: ReviewScript())
+        try #require(reviews.page(pull)?.rows.first?.id == "github:T1")
+
+        wire.pull(head: change == "head" ? "new" : "a", base: change == "base" ? "new" : "b")
+        await pull.read()
+        try #require(pull.pull?.headSha == "new" || pull.pull?.baseSha == "new")
+        #expect(reviews.page(pull)?.rows.map(\.id) == ["review:2"])
+    }
+
     @Test func reviewReadsNeedTheRepository() throws {
         for id in ["gh.prReviews", "gh.prInlineReview"] {
             let answer = try sample(id)
@@ -219,17 +260,24 @@ private extension CloudJSONValue {
 /// Answers sign-in as the provider does, and any other request with the answer set last.
 private final class Wire: Sendable {
     let client = UUID().uuidString
-    private struct State { var answer = Data(), sent: URLRequest? }
+    private struct State { var answer = Data(), status = 200, sent: URLRequest? }
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func answer(_ data: Data) { state.withLock { $0 = State(answer: data) } }
+    func answer(_ data: Data, status: Int = 200) { state.withLock { $0 = State(answer: data, status: status) } }
+    func pull(head: String, base: String) {
+        answer(Data(#"""
+        {"authority":{"repository":"org/api"},"result":{"number":7,"state":"ready","headSha":"\#(head)","baseSha":"\#(base)","checks":[]}}
+        """#.utf8))
+    }
     func sent() -> URLRequest? { state.withLock { $0.sent } }
 
     func respond(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         let url = try #require(request.url)
         let ok = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
         guard url.path == "/user_management/authenticate" else {
-            return (state.withLock { $0.sent = request; return $0.answer }, ok)
+            let reply = state.withLock { $0.sent = request; return $0 }
+            guard reply.status != 0 else { throw URLError(.timedOut) }
+            return (reply.answer, try #require(HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: nil)))
         }
         let subject = UUID().uuidString
         let claims = try JSONSerialization.data(withJSONObject: [

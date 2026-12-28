@@ -6,6 +6,7 @@ import ZerosCore
 extension FixtureTransport {
     static let reviews = ProcessInfo.processInfo.arguments.contains("-fixture-review-comments")
 
+    private static let nested = ProcessInfo.processInfo.arguments.contains("-fixture-review-fences")
     private static let attempts = Mutex(0)
     private static let opens = Mutex(0)
 
@@ -19,6 +20,12 @@ extension FixtureTransport {
                   !file.contains("<!-- note -->"), file.contains("use the shared timing from `Easing`"),
                   file.contains("**Jonas**:\n> it is 40 ms slower there, is that fine?"),
                   file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
+            if nested {
+                guard file.contains(">   <!-- list literal -->"), file.contains("> > <!-- quote literal -->"),
+                      file.contains("Keep this"), file.contains("Keep that"), !file.contains("hidden") else {
+                    throw ShellError.missingFixture
+                }
+            }
         }
         let path = AttachmentPolicy.path(id: id, name: name)
         return ["relativePath": path, "absolutePath": "/workspace/" + path]
@@ -50,6 +57,19 @@ extension FixtureTransport {
                  "body": reviewOnly ? "Keep the timing consistent" : "", "url": .string(url + "#pullrequestreview-8")],
             ]
         case .inlineReview:
+            let examples = Self.nested ? """
+
+
+            - ~~~html
+              <!-- list literal -->
+              ~~~
+            Keep this <!-- list hidden -->
+
+            > ~~~html
+            > <!-- quote literal -->
+
+            Keep that <!-- quote hidden -->
+            """ : ""
             if ProcessInfo.processInfo.arguments.contains("-fixture-threads-unavailable") {
                 throw CloudRefusal(status: 403, code: "github_connection_required")
             }
@@ -68,7 +88,7 @@ extension FixtureTransport {
                       "annotationsTruncated": false, "annotationError": nil, "threads": [
                 thread("T1", "Design/ActivityLead.swift", 42, [
                     comment(1, "Maya", "<!-- note -->\nuse the shared timing from `Easing`, not a number of its own"),
-                    comment(2, "Jonas", "it is 40 ms slower there, is that fine?"),
+                    comment(2, "Jonas", "it is 40 ms slower there, is that fine?" + examples),
                     comment(3, "Maya", edited ? "Changed on GitHub" : "yes, the Mac has the same"),
                 ]),
                 thread("T2", "Design/PuzzleGlyph.swift", 17, [comment(4, "Maya", "this runs on every frame, can it stay outside the body?")]),
