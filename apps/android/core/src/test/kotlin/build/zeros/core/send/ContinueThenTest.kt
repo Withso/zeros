@@ -38,6 +38,16 @@ class ContinueThenTest {
         }
 
     @Test
+    fun anAcceptedSuccessorWinsWhileHistoryLags() =
+        planned { phone ->
+            phone.server.others("Mac")
+            phone.server.end("Mac")
+            phone.wait(2.minutes)
+            assertNull(phone.state.planned)
+            assertEquals(listOf("Mac"), phone.server.texts)
+        }
+
+    @Test
     fun bothPhonesUseTheSameCaseSensitiveNames() {
         assertEquals("97c68fed-7ba4-5720-97ad-6d45adb92486", continuationId("chat-1", "message-1"))
         assertEquals(

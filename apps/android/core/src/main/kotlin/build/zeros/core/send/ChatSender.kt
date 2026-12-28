@@ -1028,7 +1028,9 @@ public class ChatSender internal constructor(
                     signs.stillOpen?.invoke() == true && message.stopCount != null && count() == message.stopCount
             val limit = if (eligible) signs.currentLimit(workspace) else null
             if (queue.planned !== message || screen !== foreground.value || isHeld || sessionDeleted) return
-            if (limit?.turnId == message.continueTurn && limit?.until?.toEpochMilli() == at && !isBusy) {
+            if (limit?.turnId == message.continueTurn && limit?.until?.toEpochMilli() == at && !isBusy &&
+                stillLast(message) && screen === foreground.value && !isBusy
+            ) {
                 post(message, screen)
                 return
             }
@@ -1036,6 +1038,14 @@ public class ChatSender internal constructor(
             if (failure.passes) return hold(failure.hold)
         }
         change(mustSave = false) { if (it.planned == message) it.unplanned() else it }
+    }
+
+    /** Prompt admission can be ahead of the transcript. A simultaneous automatic retry shares our ID. */
+    private suspend fun stillLast(message: QueuedMessage): Boolean {
+        val snapshot = client.stopSnapshot(chat, 0, readWake = true)
+        if (snapshot.stopCount != message.stopCount) return false
+        val last = snapshot.items.lastOrNull() ?: return true
+        return last.receipt.userMessageId == message.continueTurn || last.receipt.userMessageId == message.id
     }
 
     /** Order comes from receipts alone. Without a shared sequence the phone cannot date a Stop. */

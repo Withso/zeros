@@ -46,6 +46,21 @@ class RecoveryFlowTest : AboveFlow() {
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
 
     @Test
+    fun aLaterReceiptWithoutHistoryDisarmsContinueThen() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.runOnIdle { receipt("other", "Mac", "completed") }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(listOf("Mac"), prompts.map { it.text })
+        waitFor(hasText("Continue"))
+    }
+
+    @Test
     fun aLongSideChatSurvivesTwoModelChangesAndARestart() = retrySideChat(140_000)
 
     @Test
