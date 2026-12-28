@@ -246,7 +246,20 @@ public data class SendQueue internal constructor(
         }
 
     /** What [id] is said instead of has left the session, which waits for these words now, unless someone stopped it. */
-    internal fun replaced(id: String): SendQueue = changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }
+    internal fun replaced(id: String): SendQueue {
+        val next = changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }
+        // Truncation advances the chat epoch. Keep the workspace stop comparison from the tap.
+        return next.copy(
+            messages =
+                next.messages.map {
+                    if (it.state == State.Waiting && it.body == null && it.stopCount != null) {
+                        it.copy(stopCount = null, refreshWake = true)
+                    } else {
+                        it
+                    }
+                },
+        )
+    }
 
     /** Another ID, because the server ended this one, or has something else under it. */
     internal fun renamed(

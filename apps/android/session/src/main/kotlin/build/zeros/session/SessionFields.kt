@@ -93,6 +93,11 @@ public class SessionFields(
     ) {
         val drafts = composers.drafts
         val workspace = chat.workspace.workspaceId
+        if (message.returnsEdit) {
+            drafts.awaitSubmission(chat)
+            home.senders.open(workspace, chat.chatId).returnEdit(message, drafts)
+            return
+        }
         val rooms = home.rooms.open(workspace)
         rooms.refusedAsDeleted(chat.chatId)
         drafts.awaitSubmission(chat)

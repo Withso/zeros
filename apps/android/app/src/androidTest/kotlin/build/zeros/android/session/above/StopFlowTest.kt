@@ -2,13 +2,17 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
@@ -384,6 +388,58 @@ class TargetStopFlowTest : StopFlowTest() {
         assertEquals("2", stops.single().body.text("expectedSequence"))
         assertEquals(prompts.last().id, stops.single().body.text("expectedUserMessageId"))
         assertEquals(LiveState.Idle, chat.state)
+    }
+
+    @Test
+    fun anExactStopBeforeTheCutLetsTheCorrectionThrough() {
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Run just the first test")
+        press("Send")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(initial.id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("Run just the first test", prompts.last().text)
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+    }
+
+    @Test
+    fun aNewerTurnRefusesTheEditBeforeAnyCut() {
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Keep my correction")
+        val route = app.cloud.routes.getValue(stopRoute)
+        val release = CompletableDeferred<Unit>()
+        app.cloud.routes[stopRoute] = {
+            release.await()
+            replaceTurn()
+            route(it)
+        }
+        press("Send")
+        app.waitUntil { stops.isNotEmpty() }
+        write("And my next thought")
+        release.complete(Unit)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        assertEquals(initial.id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("accepted", prompts.last().state)
+        assertEquals(2, prompts.size)
+        assertEquals(false, app.cloud.frames.any { it.text("op") == "messages.truncateFrom" })
+        val draft = "Keep my correction\nAnd my next thought"
+        field.assertTextContains(draft)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        field.assertTextContains(draft)
+        assertEquals(1, stops.size)
+        assertEquals(2, prompts.size)
     }
 
     @Test

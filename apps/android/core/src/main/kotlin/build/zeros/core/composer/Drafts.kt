@@ -234,10 +234,10 @@ public class Drafts(
         store(address, rest, enqueue)
     }
 
-    /** Delete and Undo must commit the field and the queue before either change is confirmed. */
+    /** Commit the field and the queue together. Include typing during the write when returning an edit. */
     internal suspend fun exchange(
         chat: ChatAddress,
-        rest: Draft,
+        rest: (Draft) -> Draft,
         commit: suspend (String?) -> Boolean,
     ): Draft? =
         scope
@@ -246,9 +246,9 @@ public class Drafts(
                 val address = chat.lowercase()
                 val before = get(address)
                 val stored =
-                    store(address, rest) { text ->
+                    store(address, rest(before)) { text ->
                         if (!commit(text)) return@store false
-                        show(all.value + (address to rest))
+                        show(all.value + (address to rest(get(address))))
                         true
                     }
                 before.takeIf { stored.await() }

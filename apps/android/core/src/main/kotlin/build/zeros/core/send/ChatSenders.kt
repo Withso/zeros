@@ -8,6 +8,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
+import build.zeros.core.chat.Transcript
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.TroubleFacts
@@ -141,6 +142,7 @@ public class ChatSenders internal constructor(
                 stillOpen = { stillOpen(address) },
                 foreground = foreground,
                 currentLimit = { machine -> currentLimit(address, machine) },
+                transcript = { transcript(address) },
                 refreshChat = { chats.open(address.workspace.workspaceId, address.chatId).refresh() },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }
@@ -164,7 +166,8 @@ public class ChatSenders internal constructor(
                 .map { state ->
                     val waiting =
                         state.rows.filter {
-                            it.message.isHere && it.message.problem == SendProblem.SessionDeleted
+                            it.message.isHere &&
+                                (it.message.problem == SendProblem.SessionDeleted || it.message.returnsEdit)
                         }
                     val next = waiting.find { it.message.id == state.editing } ?: waiting.firstOrNull()
                     state.isUnsent to next?.message
@@ -182,12 +185,16 @@ public class ChatSenders internal constructor(
         address: ChatAddress,
         workspace: Workspace,
     ): Trouble.UsageLimit? {
+        val transcript = transcript(address) ?: return null
+        return trouble(TroubleFacts(account.accountId, transcript, workspace = workspace)) as? Trouble.UsageLimit
+    }
+
+    private suspend fun transcript(address: ChatAddress): Transcript? {
         val chat = chats.open(address.workspace.workspaceId, address.chatId)
         chat.refresh()
         val state = chat.state.value
         state.failure?.let { throw it }
-        val transcript = state.transcript ?: return null
-        return trouble(TroubleFacts(account.accountId, transcript, workspace = workspace)) as? Trouble.UsageLimit
+        return state.transcript
     }
 
     private suspend fun isInChat(

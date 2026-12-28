@@ -6,6 +6,8 @@ import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.WorkspaceState
 import build.zeros.core.chat.FakeHistory
+import build.zeros.core.chat.Message
+import build.zeros.core.chat.Transcript
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.FakePrompts.Fault
 import build.zeros.core.send.SendPhone.Companion.OPTIONS
@@ -81,6 +83,35 @@ class StopTest {
             server.others("successor")
             val later = server.client.stopSnapshot(chat, 0)
             assertEquals(StopAction.Newer, later.action(stop, repeat = true, targeted = true))
+        }
+
+    @Test
+    fun `a refused cut survives a restart as words with no permission to cut`() =
+        working { phone ->
+            phone.targeted = true
+            val opening = Message(0, "m1", "text", """{"role":"user"}""", 0)
+            phone.transcript = Transcript(1, 1, listOf(opening), null, null)
+            phone.start()
+            var stopped = 0
+            phone.takeOut = { error("The newer turn must stay") }
+            phone.next("/prompts/stop") {
+                stopped++
+                phone.server.others("next")
+                val response = """{"chatId":"chat","epoch":"0","result":"newer_turn"}"""
+                HttpResponse(200, emptyMap(), response.encodeToByteArray())
+            }
+            val id = phone.sayAgain("first", "keep this")
+            assertEquals(1, stopped)
+            phone.start()
+            phone.wait(3.seconds)
+            val message =
+                phone.state.rows
+                    .single { it.message.id == id }
+                    .message
+            assertTrue(message.returnsEdit)
+            assertNull(message.replaces)
+            assertEquals("keep this", message.content.text)
+            assertEquals(1, stopped)
         }
 
     @Test

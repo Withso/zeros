@@ -121,6 +121,9 @@ public data class QueuedMessage(
     internal val hasWoken: Boolean = false,
     internal val refreshWake: Boolean = false,
 ) {
+    /** An exact Stop refused the edit. It can only come back as a new draft. */
+    public val returnsEdit: Boolean get() = problem == SendProblem.HistoryChanged && replaces == null
+
     @Serializable
     public enum class State {
         /** The server doesn't have it. */

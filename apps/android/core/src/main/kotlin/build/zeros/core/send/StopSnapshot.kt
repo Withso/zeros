@@ -18,6 +18,7 @@ internal enum class StopAction {
 internal class StopSnapshot(
     val epoch: Long,
     val items: List<PromptStatus>,
+    val stopCount: String?,
 ) {
     private val active = items.filter { it.receipt.epoch == epoch && !it.cancelRequested }
     private val pending = active.filter { it.state.known?.isOver != true }
@@ -112,13 +113,14 @@ internal class StopSnapshot(
 internal suspend fun CloudClient.stopSnapshot(
     chat: ChatAddress,
     after: Long,
+    readWake: Boolean = false,
 ): StopSnapshot {
     val items = mutableListOf<PromptStatus>()
     var cursor = after
     while (true) {
-        val page = prompts(chat, cursor)
+        val page = prompts(chat, cursor, readWake = readWake)
         items += page.items
-        val next = page.nextAfter ?: return StopSnapshot(page.epoch, items)
+        val next = page.nextAfter ?: return StopSnapshot(page.epoch, items, page.stopCount)
         if (next <= cursor) throw CloudFailure(CloudFailure.Reason.Unreadable)
         cursor = next
     }

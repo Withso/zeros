@@ -7,6 +7,7 @@ import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.Transcript
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.Drafts
@@ -16,6 +17,7 @@ import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
 import build.zeros.core.trouble.Trouble
+import build.zeros.core.trouble.TurnRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +58,7 @@ internal class SendSigns(
     val stillOpen: (suspend () -> Boolean)? = null,
     val foreground: StateFlow<Any?> = MutableStateFlow(null),
     val currentLimit: suspend (Workspace) -> Trouble.UsageLimit? = { null },
+    val transcript: suspend () -> Transcript? = { null },
     val refreshChat: suspend () -> Unit = {},
 )
 
@@ -455,6 +458,23 @@ public class ChatSender internal constructor(
         return if (sessionDeleted) unplanned().afterDeletion() else this
     }
 
+    /** Keep the refused edit in the queue until the field has taken ownership of its words and files. */
+    public suspend fun returnEdit(
+        message: QueuedMessage,
+        drafts: Drafts,
+    ) {
+        if (!message.returnsEdit) return
+        val edit = message.content.asDraft.copy(choice = message.options.choice)
+        drafts.exchange(chat, edit::followedBy) { text ->
+            here {
+                change(isLast = false, submitted = SubmittedDraft(text)) { now ->
+                    if (now.isUntouched(message)) now.without(message.id) else now
+                }
+            } == true
+        } ?: return
+        here { look() }
+    }
+
     /** A refusal can race a move or a retry. Only the original, definitely unsent row may leave. */
     public suspend fun recover(
         message: QueuedMessage,
@@ -589,7 +609,7 @@ public class ChatSender internal constructor(
         if (drafts == null) return change(discard = deleting) { it }
         val rest = if (deleting) Draft() else discardedDraft ?: Draft()
         val previous =
-            drafts.exchange(chat, rest) { text ->
+            drafts.exchange(chat, { rest }) { text ->
                 here { change(submitted = SubmittedDraft(text), discard = deleting) { it } } == true
             } ?: return false
         discardedDraft = previous.takeIf { deleting }
@@ -836,7 +856,8 @@ public class ChatSender internal constructor(
     ): Boolean =
         saves.withLock {
             val changed = change(queue)
-            if (hasEnded || (moved != null && (changed == queue || discarded))) return@withLock false
+            val transfer = !isLast && submitted != null
+            if (hasEnded || (transfer && (changed == queue || discarded))) return@withLock false
             val remaining = changed.without(cleared).checkedForDeletion()
             // A send can return to the queue while its workspace is archived.
             val next = if (archived && remaining.waiting.isNotEmpty()) remaining.shut() else remaining
@@ -1289,6 +1310,66 @@ public class ChatSender internal constructor(
         change(mustSave = false) { if (it.isUntouched(message)) it.prepared(message.id, content) else it }
     }
 
+    /** A cut has no target on the worker. First ask the outbox to stop exactly the turn we saw. */
+    private suspend fun canCut(
+        message: QueuedMessage,
+        expected: Long,
+    ): Boolean {
+        val snapshot = if (client.targetsStop) client.stopSnapshot(chat, 0, readWake = true) else null
+        if (message.stopCount != null && snapshot?.stopCount != null && message.stopCount != snapshot.stopCount) {
+            pause()
+            return false
+        }
+        if (snapshot == null || (snapshot.current == null && !isBusy)) {
+            if (client.messages(chat, 0 until 1).revision == expected) return true
+            fail(message, SendProblem.HistoryChanged)
+            return false
+        }
+        val before = signs.transcript()
+        if (before?.revision != expected) return refuseCut(message)
+        val turn = TurnRecord.latest(before) ?: return refuseCut(message)
+        val target = snapshot.target(turn.id, null, turn.joined)
+        if (target == null ||
+            (snapshot.current != null && snapshot.current.receipt != target)
+        ) {
+            return refuseCut(message)
+        }
+        if (isStopping || isHeld || queue.next(isBusy) != message || sessionDeleted) return false
+        val answer =
+            try {
+                client.stop(chat, target.epoch, target.sequence, target.userMessageId)
+            } catch (failure: CloudFailure) {
+                if (!failure.rejectsStopFields) throw failure
+                // Older servers only have the worker's stop during the cut.
+                null
+            }
+        if (answer?.result == "newer_turn") return refuseCut(message)
+        // A successor can have a receipt before it appears in history.
+        if (client.stopSnapshot(chat, target.sequence).items.isNotEmpty()) return refuseCut(message)
+        val after = signs.transcript() ?: return refuseCut(message)
+        if (after.revision == expected) return true
+        // Cancellation itself can change the transcript. Never let that excuse a later user message.
+        val latest = TurnRecord.latest(after)
+        if (answer?.result == "stopped" && latest?.id == turn.id && latest.joined == turn.joined &&
+            latest.isStopped
+        ) {
+            return true
+        }
+        return refuseCut(message)
+    }
+
+    private suspend fun refuseCut(message: QueuedMessage): Boolean {
+        stopNotice = StopNotice.NewerTurn
+        change(mustSave = false) {
+            if (!it.isUntouched(message)) {
+                it
+            } else {
+                it.notSent(message.copy(replaces = null), Posted.Refused(SendProblem.HistoryChanged))
+            }
+        }
+        return false
+    }
+
     /** Done twice, it takes out nothing more. */
     private suspend fun replace(message: QueuedMessage) {
         if (message.isTooLarge || message.encoded().missing) return fail(message, SendProblem.TooLarge)
@@ -1296,8 +1377,8 @@ public class ChatSender internal constructor(
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
         // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.
         val expected = message.content.expectedRevision ?: return fail(message, SendProblem.HistoryChanged)
-        if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
-        if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
+        if (!canCut(message, expected)) return
+        if (!change { if (it.next(isBusy) == message) it.cut(begun) else it }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
         // What runs ends with it, and that isn't someone's Stop.
