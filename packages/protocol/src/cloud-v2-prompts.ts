@@ -118,6 +118,16 @@ export const CloudPromptReceiptStreamFrameSchema = z.object({ type: z.literal("C
 export type CloudPromptReceiptStreamFrame = z.infer<typeof CloudPromptReceiptStreamFrameSchema>;
 export const CloudV2PromptStopSchema = z.object({ chatId: CloudV2PromptIdSchema, throughEpoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema }).strict();
+/** Only the person-facing Stop accepts a target. Worker stops and acknowledgements stay strict. */
+export const CLOUD_PROMPT_STOP_TARGET_FEATURE = "prompt-stop-target-v1";
+export const CloudV2TargetedStopSchema = CloudV2PromptStopSchema.extend({
+  expectedSequence: CloudV2PromptCounterSchema.refine(value => value !== "0"),
+  expectedUserMessageId: CloudV2PromptIdSchema,
+});
+export const CloudV2TargetedStopReplySchema = CloudV2PromptStopReplySchema.extend({
+  result: z.enum(["stopped", "already_finished", "newer_turn"]),
+});
+export type CloudV2TargetedStopReply = z.infer<typeof CloudV2TargetedStopReplySchema>;
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),
   held: z.array(CloudV2PromptIdSchema).max(128).optional() }).strict();
 /** A chat name chosen through the Zeros API: 1..120 characters once trimmed,

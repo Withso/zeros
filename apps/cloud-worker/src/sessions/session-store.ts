@@ -346,6 +346,12 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
 function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
   if (BigInt(epoch) <= BigInt(draft.deliveryEpoch ?? "0")) return;
   draft.deliveryEpoch = epoch;
+  // A new delivery can prove a Stop before its notice arrives (or after a restart lost the ack).
+  // Retire stale queue heads now. Agents.stopOutbox still interrupts any older running turn.
+  for (const entry of draft.inbox) if (entry.state === "queued" && entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
+    entry.state = "cancelled";
+    entry.cancelRequested = true;
+  }
   dismissParkedPlan(draft);
 }
 

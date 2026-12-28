@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { CLOUD_PROMPT_STOP_TARGET_FEATURE, CloudV2TargetedStopSchema } from "./prompt-contract.js";
 import { HttpError } from "../authz.js";
 import { readSend } from "./prompt-wake.js";
 import { localDeviceHeaders } from "./local-commands/routes.js";
@@ -52,7 +53,13 @@ export function createCloudV2PromptRoutes(outbox: CloudV2PromptOutbox, authorize
     return c.json(result);
   });
   app.post(`${path}/stop`, body, async c => {
-    const parsed = CloudV2PromptStopSchema.safeParse(await c.req.json().catch(() => null));
+    const input = await c.req.json().catch(() => null);
+    const target = CloudV2TargetedStopSchema.safeParse(input);
+    if (target.success && c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === CLOUD_PROMPT_STOP_TARGET_FEATURE)) {
+      const { chatId, throughEpoch } = target.data;
+      return c.json(await outbox.stop(id(c.req.param("id")), c.get("user").id, chatId, throughEpoch, c.get("user"), "person", undefined, target.data));
+    }
+    const parsed = CloudV2PromptStopSchema.safeParse(input);
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid conversation Stop");
     return c.json(await outbox.stop(id(c.req.param("id")), c.get("user").id, parsed.data.chatId, parsed.data.throughEpoch, c.get("user")));
   });
