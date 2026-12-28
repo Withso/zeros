@@ -81,11 +81,14 @@ vi.mock("../app-server", () => ({
         binarySource: { source: "path", path: "codex" },
         child: { pid: 1000 + boot, killed: false },
         startThread: async () => ({ threadId: rt.startedThread(boot), model: "gpt-5", raw: {} }),
-        resumeThread: async (params: { threadId: string }) => {
+        resumeThread: async (params: { threadId: string; initialTurnsPage?: unknown }) => {
           record.nativeResume = { ...params };
           record.resumed.push({ threadId: params.threadId });
           if (rt.resumeFailure) throw rt.resumeFailure;
-          return { threadId: params.threadId, raw: {} };
+          const initialTurnsPage = params.initialTurnsPage
+            ? rt.replies.get("initialTurnsPage") ?? { data: [{ id: "saved-turn", status: "completed" }] }
+            : null;
+          return { threadId: params.threadId, raw: { initialTurnsPage } };
         },
         runTurn: async (
           params: { threadId?: string },
@@ -216,6 +219,31 @@ describe("resuming a saved Codex chat", () => {
       expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual(safe ? { id: "last", status } : undefined);
     },
   );
+
+  it("rests after a manual compaction supersedes the pending load lookup", async () => {
+    vi.useFakeTimers();
+    const { adapter, clocks } = makeAdapter(() => true);
+    const arm = vi.spyOn(clocks, "arm");
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    await adapter.compactContext({ sessionId: load.executionId });
+    const child = rt.boots[0];
+    const turn = { id: "compact", status: "completed" };
+    child.notify("turn/started", { threadId: load.sessionId, turn: { ...turn, status: "inProgress" } });
+    const item = { threadId: load.sessionId, turnId: turn.id, item: { id: "summary", type: "contextCompaction" } };
+    child.notify("item/started", item);
+    child.notify("item/completed", item);
+    child.notify("turn/completed", { threadId: load.sessionId, turn });
+    finish({ data: [{ id: "older", status: "completed" }] });
+    rt.replies.set("thread/turns/list", { data: [turn] });
+    expect(arm).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_799_999);
+    expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual(turn);
+    expect(child.disposed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.disposed).toBe(true);
+  });
 
   it("does not arm a replacement execution from a previous load", async () => {
     const { adapter, clocks } = makeAdapter(() => true);
@@ -495,6 +523,24 @@ describe("finished Local Codex threads", () => {
     return { ...fixture, sessionId, send, child: rt.boots[0]! };
   }
 
+  it("verifies a rested turn on resume without waiting for a second lookup", async () => {
+    const { child, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
+    rt.calls.mockClear();
+    let release!: () => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => {
+      release = () => resolve({ data: [{ id: "saved-turn", status: "completed" }] });
+    }));
+    const next = send();
+    try {
+      await vi.waitFor(() => expect(rt.boots[1]?.turns).toEqual([{ threadId: "thread-1" }]));
+      expect(rt.boots[1].nativeResume).toMatchObject({ excludeTurns: true,
+        initialTurnsPage: { limit: 1, sortDirection: "desc", itemsView: "notLoaded" } });
+      expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
+    } finally { release(); await next; }
+  });
+
   it.each(["completed", "failed", "interrupted", "child only", "untracked"])(
     "checks the latest parent turn after a child drains (%s)", async ending => {
       const { adapter, child, sessionId, send } = await finished();
@@ -529,7 +575,7 @@ describe("finished Local Codex threads", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(child.disposed).toBe(ending === "completed" || ending === "child only");
       if (ending === "completed") {
-        rt.replies.set("thread/turns/list", { data: [{ id: "turn-0", status: "completed" }] });
+        rt.replies.set("initialTurnsPage", { data: [{ id: "turn-0", status: "completed" }] });
         await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
         expect(rt.boots[1].turns).toEqual([]);
       }
@@ -568,7 +614,7 @@ describe("finished Local Codex threads", () => {
     expect(child.disposed).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(child.disposed).toBe(true);
-    rt.replies.set("thread/turns/list", { data: [{ ...turn, status: "failed" }] });
+    rt.replies.set("initialTurnsPage", { data: [{ ...turn, status: "failed" }] });
     await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
     expect(rt.boots[1].turns).toEqual([]);
   });

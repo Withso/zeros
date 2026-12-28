@@ -82,7 +82,7 @@ describe("trusted per-request native write observation", () => {
 });
 
 describe("JSON-RPC frame handling", () => {
-  it.each(['{"id":1,', '{"jsonrpc":"2.0","id":1,'])("rejects only the oversized resume response with prefix %s", async prefix => {
+  it.each(['{"id":1,', '{"id": 1, ', '{"jsonrpc":"2.0","id":1,', '{ "jsonrpc" : "2.0", "id" : 1 , '])("rejects only the oversized resume response with prefix %s", async prefix => {
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
     const client = new JsonRpcStdioClient(child as unknown as ChildProcess);
     clients.push(client);

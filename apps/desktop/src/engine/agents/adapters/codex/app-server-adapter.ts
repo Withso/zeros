@@ -1,6 +1,8 @@
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+import type { ThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
+import type { Turn } from "./generated/v2/Turn";
 import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
 import type { ThreadUnarchiveResponse } from "./generated/v2/ThreadUnarchiveResponse";
 import { JsonRpcRequestError } from "../shared/jsonrpc";
@@ -1490,11 +1492,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     finally { session.restoringIdleTurn = false; }
   }
 
-  private async savedTurn(runtime: CodexAppServerHandle, threadId: string, expected: CodexSession["idleTurn"]): Promise<boolean> {
+  private matchesSavedTurn(turn: ThreadTurnsListResponse["data"][number] | Turn | undefined, expected: CodexSession["idleTurn"]): boolean {
     if (!expected?.id) return false;
-    const { data } = await runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
-      "thread/turns/list", { threadId, limit: 1, itemsView: expected.status === "interrupted" ? "summary" : "notLoaded" });
-    const turn = data[0];
     if (turn?.id !== expected.id || turn.status !== expected.status) return false;
     return turn.status === "completed" || (turn.completedAt != null &&
       turn.items.some(item => item.type === "userMessage" && item.content.length > 0));
@@ -1533,7 +1532,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           "thread/backgroundTerminals/list", { threadId, limit: 1 });
         if (terminals.data.length || terminals.nextCursor !== null) return false;
       }
-      if (!await this.savedTurn(s.runtime, s.threadId, s.idleTurn)) return false;
+      const { data } = await s.runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
+        "thread/turns/list", { threadId: s.threadId, ...lastTurnPage(s.idleTurn) });
+      if (!this.matchesSavedTurn(data[0], s.idleTurn)) return false;
       // Keep metadata reads independent of the sleeping transport.
       s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
       return true;
@@ -3096,6 +3097,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           const params: ThreadResumeParams = {
             threadId: opts.resumeThreadId,
             excludeTurns: true,
+            // A rested execution must prove the exact saved turn before sending.
+            // Include its receipt in resume so waking needs no second round trip.
+            ...(opts.idleOwner ? { initialTurnsPage: lastTurnPage(opts.idleOwner.idleTurn) } : {}),
             cwd: opts.cwd,
             ...(this.ctx.hostSandboxDenied ? { permissions: codexHostProfile(startMode) } : {}),
             ...(requireExplicitModel(opts.env, "OPENAI_MODEL") !== null
@@ -3112,6 +3116,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ),
           };
           const result = await resumeCodexThread(runtime, params);
+          if (opts.idleOwner && !this.matchesSavedTurn(
+            (result.raw as ThreadResumeResponse | null)?.initialTurnsPage?.data[0], opts.idleOwner.idleTurn,
+          )) throw codexDisconnectedFailure();
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
@@ -3169,7 +3176,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
         modelProvider = nativeModelProvider(result.raw);
       }
       if (opts.idleOwner && (threadId !== opts.idleOwner.threadId || startMode !== opts.idleOwner.modeId ||
-          !await this.savedTurn(runtime, threadId, opts.idleOwner.idleTurn) ||
           this.sessions.get(zerosSessionId) !== opts.idleOwner)) throw codexDisconnectedFailure();
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
@@ -4126,6 +4132,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           if (session.idleTurn) {
             if (session.activeTurns.get(p.threadId) === id)
               session.idleTurn = status === "completed" ? { id, status } : undefined;
+          } else if (!session.turnActive && status === "completed" && session.activeTurns.get(p.threadId) === id) {
+            // A manual compact can supersede the load lookup without a prompt.
+            session.idleTurn = { id, status };
+            this.armIdle(session);
           } else if (session.turnActive && settings && (!settings.turnId || settings.turnId === id)) {
             settings.terminal = status === "interrupted" || status === "completed" ? { id, status } : undefined;
           }
@@ -5189,6 +5199,10 @@ export function codexDisconnectedFailure(runtimeCause?: "process-exited", exit?:
     ...(runtimeCause ? { runtimeCause } : {}),
     ...(exit ? { exit: { code: exit.code, signal: exit.signal, stderrTail: "" } } : {}),
   });
+}
+
+function lastTurnPage(expected: CodexSession["idleTurn"]) {
+  return { limit: 1, sortDirection: "desc", itemsView: expected?.status === "interrupted" ? "summary" : "notLoaded" } as const;
 }
 
 async function resumeCodexThread(runtime: CodexAppServerHandle, params: ThreadResumeParams) {
