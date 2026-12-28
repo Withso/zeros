@@ -352,6 +352,8 @@ export interface CreateWorkspaceOptions {
 }
 
 export interface CreatedWorkspace {
+  /** Optional Local engine receipt, valid only for this create. */
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;

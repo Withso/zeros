@@ -1,3 +1,4 @@
+import { shellIdle, terminalMark } from "./terminal-activity";
 import { withoutInheritedRights } from "./inherited-rights";
 import { createPrivateDirectory } from "../env/private-directory";
 import { execFileSync, spawn as spawnCommand } from "node:child_process";
@@ -32,7 +33,7 @@ if helper == 0:
             os.kill(parent, signal.SIGWINCH)
             size = changed
 os.waitpid(helper, 0)
-os.execl("/usr/bin/script", "script", "-qefc", "printf 'ZEROS_READY%s\\\\n' '${LIMITED_TERMINAL}'; exec /bin/bash --noprofile --norc -i", "/dev/null")
+os.execl("/usr/bin/script", "script", "-qefc", "printf 'ZEROS_READY%s\\\\n' '${LIMITED_TERMINAL}'; export ZEROS_TERMINAL=" + sys.argv[2] + "; exec /bin/bash --noprofile --norc -i", "/dev/null")
 `;
 
 function isolation(filtered = false, sized = true) {
@@ -101,11 +102,12 @@ export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShe
     const identity = checkout(root);
     if (!authorized()) throw new Error("terminal-access-changed");
     const [program, args] = sandboxed(executable);
+    const mark = terminalMark();
     const pty = spawnPty(program, [
       ...args,
-      "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity,
+      "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity, mark.ZEROS_TERMINAL,
     ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
-    return readyShell(pty);
+    return { ...readyShell(pty), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL, true) };
   };
 }
 

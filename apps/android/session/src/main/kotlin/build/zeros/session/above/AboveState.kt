@@ -114,7 +114,11 @@ internal const val MOST_CARDS = 2
 internal fun DeskState.cards(isNotSaved: Boolean): Set<AboveCard> {
     val urgency =
         buildMap {
-            if (isNotSaved) put(AboveCard.NotSaved, 0)
+            if (isNotSaved ||
+                (send.isPhoneFull && (trouble as? Trouble.UsageLimit)?.planned == true)
+            ) {
+                put(AboveCard.NotSaved, 0)
+            }
             if (asks.cards.isNotEmpty()) put(AboveCard.Asks, 1)
             if (send.stop == StopState.Unsure) put(AboveCard.NotSureIfStopped, 2)
             val trouble = trouble

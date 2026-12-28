@@ -244,6 +244,67 @@ describe("a terminal on a paired computer", () => {
     stop();
   });
 
+  it("keeps the shell alive if a program prints the closing line", async () => {
+    await open();
+    const line = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
+    computer.shells.set(shellId(1), line);
+    watchRemoteTerminalView(tab, true);
+    await soon();
+    expect(shown).toBe(line);
+    expect(ends).toEqual([]);
+  });
+
+  it.each([false, true])("reports an idle closure after hiding, including on replay (%s)", async reattach => {
+    await open();
+    const line = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
+    computer.shells.clear();
+    const read = computer.read.getMockImplementation()!;
+    computer.read.mockImplementation(async (host, op, destination, params) =>
+      params.terminalId && !params.after ? { ok: true, result: { terminalId: params.terminalId, output: line, next: line.length, gap: false } } :
+        read(host, op, destination, params));
+    const exit = vi.fn();
+    onTestFinished(subscribeBridgePtyExit(runtime, exit));
+    if (reattach) expect(await open()).toMatchObject({ reattached: true });
+    watchRemoteTerminalView(tab, true);
+    await soon();
+    expect(exit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: tab, idle: true }));
+    expect(ends).toEqual([tab]);
+    expect(computer.shells.size).toBe(0);
+    expect(shown).toBe("");
+  });
+
+  it.each([false, true])("retries a lost ending even if the live list is empty (reattach %s)", async reattach => {
+    await open();
+    computer.shells.clear();
+    const read = computer.read.getMockImplementation()!;
+    const line = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
+    let attempts = 0;
+    computer.read.mockImplementation(async (host, op, destination, params) => {
+      if (!params.terminalId) return read(host, op, destination, params);
+      if (++attempts === 1) return { ok: false, reason: "failed" };
+      if (attempts < 4) throw new Error("disconnected");
+      return { ok: true, result: { terminalId: params.terminalId, output: line, next: line.length, gap: false } };
+    });
+    const exit = vi.fn();
+    onTestFinished(subscribeBridgePtyExit(runtime, exit));
+    if (reattach) expect(await open()).toMatchObject({ reattached: true });
+    watchRemoteTerminalView(tab, true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(ends).toEqual([tab]);
+    expect(exit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: tab, idle: true }));
+    expect(computer.changes.filter(([op]) => op === "PTY_CREATE")).toHaveLength(1);
+  });
+
+  it("reattaches to a shell that exited normally without replacing it", async () => {
+    await open();
+    computer.shells.clear();
+    expect(await open()).toMatchObject({ reattached: true });
+    watchRemoteTerminalView(tab, true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(ends).toEqual([tab]);
+    expect(computer.shells.size).toBe(0);
+  });
+
   it("says when the shell ended, keeps its tab, and opens another only when asked", async () => {
     watchRemoteTerminalView(tab, true);
     await open();

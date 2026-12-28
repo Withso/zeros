@@ -21,6 +21,13 @@ const notice: AgentMessage = {
 };
 
 describe("persistent turn failure card", () => {
+  it.each(["opencode", "antigravity"] as const)("keeps the %s API key rejection in the agent's words", provider => {
+    const message = "Invalid API key provided.";
+    const failure = turnFailureForCard({ events: [{ ...notice, message }], turnId: "u1", provider });
+    expect(failure?.message).toBe(message);
+    expect(failure?.title).toBeUndefined();
+  });
+
   it.each([
     ["ExpiredTokenException: The security token included in the request is expired", "Refresh your AWS credentials"],
     ["UnrecognizedClientException: The security token included in the request is invalid", "Refresh your AWS credentials"],

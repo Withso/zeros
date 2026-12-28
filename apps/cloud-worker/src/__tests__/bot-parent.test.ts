@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BotReplySchema } from "../../../control-plane/src/cloud/bot-conversations";
 import { BotSourceSchema } from "../../../control-plane/src/cloud/bot-source";
 import { BotParentTools, prepareBotHome, type BotReply, type BotSource } from "../bot-parent";
+import { botParentRole } from "../drivers/bot-parent";
 import { ClaudeDriver } from "../drivers/claude/driver";
 import { harness, input, result, text, tick } from "../drivers/claude/__tests__/fake-query";
 import { WorkspaceToolsMcp } from "../mcp/workspace-tools";
@@ -18,6 +19,19 @@ async function setup() {
   const call = (name: string, args: unknown) => tools.callTool(name, args, new AbortController().signal);
   return { ...f, tools, send, check, call, reply: (args: unknown) => call("ReplyToOwner", args) };
 }
+
+it.each([true, "projectless"] as const)("puts the delivery rule first and only once for Bot mode %s", mode => {
+  const role = botParentRole(mode);
+  const [before, investigation] = role.split("Investigation v1");
+  expect(investigation).toBeTruthy();
+  expect(before.split("\n")[1]).toMatch(/owner sees only .*ReplyToOwner.*stays hidden/i);
+  expect(before).toContain("each message from the owner with exactly one call");
+  expect(before).toMatch(/cannot complete.*explain/i);
+  expect(before).toMatch(/reply with only .*exactly .* in the text field/i);
+  expect(before).toMatch(/Markdown.*attachment.*same call.*file\.name.*file\.markdown/);
+  expect(role.match(/ReplyToOwner/g)).toHaveLength(1);
+  expect(role.match(/file\.markdown/g)).toHaveLength(1);
+});
 
 describe("parent execution grant", () => {
   it("rejects malformed or misaddressed replies without reserving a delivery", async () => {

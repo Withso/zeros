@@ -276,7 +276,8 @@ class FastFlowTest : AboveFlow() {
         app.cloud.routes[route] = take
         press("Try again")
         app.waitUntil { prompts.size == 1 }
-        assertEquals(first.body, prompts.single().body)
+        assertEquals(listOf(first.body, first.body), attempts.map { it.body })
+        assertEquals(first.body - "expectedStopCount", prompts.single().body)
         assertEquals("fast", prompts.single().body.text("speed"))
         assertEquals("Keep these words", prompts.single().text)
     }

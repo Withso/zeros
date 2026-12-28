@@ -220,6 +220,7 @@ internal data class PromptBody(
     /** In milliseconds. */
     val startedAt: Long,
     val bubble: PromptBubble?,
+    val expectedStopCount: String? = null,
     val speed: PromptSpeed? = null,
 )
 

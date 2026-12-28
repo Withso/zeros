@@ -73,8 +73,10 @@ public data class TurnRecord(
     val worked: Boolean = false,
     val roomFailed: Boolean = false,
     val contextFull: Boolean = false,
-    val hasFollowUp: Boolean = false,
+    val joined: Set<String> = emptySet(),
 ) {
+    internal val hasFollowUp: Boolean get() = joined.isNotEmpty()
+
     internal val needsReply: Boolean
         get() =
             contextFull || status?.known == TurnStatus.Failed || stopReason?.known == StopReason.PromptTooLong ||
@@ -130,6 +132,11 @@ public data class TurnRecord(
             val rows = after.map(::Row)
             return TurnRecord(
                 id = opening.id,
+                joined =
+                    rows
+                        .filter {
+                            it.isPersons && it.fields?.text("steeredTurnId") == opening.id
+                        }.mapTo(mutableSetOf()) { it.message.id },
                 sentAt = first.at,
                 status = summary?.value("status"),
                 stopReason = summary?.value("stopReason"),
@@ -146,7 +153,6 @@ public data class TurnRecord(
                                 it.fields?.part("turnFailure")?.text("turnId") == opening.id && !it.isAside
                         },
                 worked = rows.any { it.isOf(opening.id) && it.isWork },
-                hasFollowUp = rows.any { it.isPersons && it.fields?.text("steeredTurnId") == opening.id },
                 roomFailed =
                     rows
                         .lastOrNull { it.isOf(opening.id) && (it.isWork || it.compaction != null) }

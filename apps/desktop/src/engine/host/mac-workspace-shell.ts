@@ -1,3 +1,4 @@
+import { shellIdle, terminalMark } from "./terminal-activity";
 import { spawn } from "node:child_process";
 import { spawnPty } from "./host-pty";
 import type { IsolatedShell } from "./terminals";
@@ -51,7 +52,9 @@ export function macWorkspaceShell(): IsolatedShell {
   return (root, { cols, rows }, authorized) => {
     const args = command(root, checkout(root), true);
     if (!authorized()) throw new Error("terminal-access-changed");
-    return readyShell(spawnPty(executable, args, { ...options(root), cols, rows }));
+    const base = options(root), mark = terminalMark();
+    const pty = spawnPty(executable, args, { ...base, env: { ...base.env, ...mark }, cols, rows });
+    return { ...readyShell(pty), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL) };
   };
 }
 
