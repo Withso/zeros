@@ -15,7 +15,13 @@ nonisolated struct TranscriptReader: Sendable {
         while let snapshot = current.snapshot, current.nextRangeRequest != nil,
               !snapshot.turnOpenings.values.contains(where: { $0.msgId == id }),
               !snapshot.rows.values.contains(where: { $0.msgId == id }) {
-            let next = try await page(current, count: snapshot.messageCount, older: true)
+            let next: ChatCacheRead
+            do {
+                next = try await page(current, count: snapshot.messageCount, older: true)
+            } catch where showsSavedCopy(error) {
+                try Task.checkCancellation()
+                return current
+            }
             guard let loaded = next.snapshot, loaded.rows.count > snapshot.rows.count else { return next }
             current = next
         }
