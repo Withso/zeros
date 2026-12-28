@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.pressBack
@@ -18,6 +19,24 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class OtherChatFlowTest : AboveFlow() {
+    @Test
+    fun theSearchResultFitsAboveAddWithTheKeyboardOpen() {
+        open()
+        press("Add photos or files")
+        compose.onAllNodesWithText("Another chat", useUnmergedTree = true)[0].performClick()
+        waitFor(hasText("This workspace"))
+        val search = compose.onNode(hasSetTextAction())
+        search.performClick()
+        app.keyboard = 344.dp
+        search.performTextInput("docs")
+        waitUntilGone(hasText("This workspace"))
+        waitFor(hasText("Docs cleanup"))
+        val result = compose.onNodeWithText("Docs cleanup").fetchSemanticsNode().boundsInRoot
+        val button = compose.onNodeWithText("Add 1 chat").fetchSemanticsNode().boundsInRoot
+        assertTrue("Search result $result overlaps Add $button", result.bottom <= button.top)
+        selectFilteredChat("Docs cleanup")
+    }
+
     @Test
     fun readAnotherWorkspaceAndComeBackWithTheDraft() {
         open()
@@ -32,9 +51,7 @@ class OtherChatFlowTest : AboveFlow() {
         Screenshots.save(compose.pictureWithDialogs(), "composer-021-chats")
         easing.performClick()
         compose.onAllNodes(hasSetTextAction()).let { it[it.fetchSemanticsNodes().lastIndex] }.performTextInput("docs")
-        compose.onNodeWithText("Docs cleanup").performClick()
-        press("Add 1 chat")
-        waitFor(hasText("Docs cleanup"))
+        selectFilteredChat("Docs cleanup")
         compose.onNodeWithText("Docs cleanup").performClick()
         waitFor(hasText("remove the pages that nothing links to"))
         compose.pressBack()
