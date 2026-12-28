@@ -393,13 +393,15 @@ Object.assign(window, {
       return () => { if (showClone === handler) showClone = () => {}; };
     },
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
+      if (op === "workspace_clone_list") return [];
+      if (op === "workspace_clone_forget") return;
       if (clonePreview && op === "workspace_clone_cancel") return stopClone();
       if (clonePreview && op === "workspace_clone") return new Promise((resolve, reject) => {
         stopClone = () => reject(new Error("NativeCommandError(CLONE_CANCELLED): Cancelled"));
         Object.assign(window, {
           cloneProgress: (progress: unknown) => showClone({ id: invokeParams?.id, progress }),
           cloneDone: () => resolve({ repoRoot: "/Users/you/code/city-maps", defaultBranch: "main" }),
-          cloneTimeout: () => reject(new Error("NativeCommandError(CLONE_TIMEOUT): No data")),
+          cloneTimeout: (code = "CLONE_TIMEOUT") => reject(new Error(`NativeCommandError(${code}): Failed`)),
         });
       });
       requests.push({ op, params: invokeParams });

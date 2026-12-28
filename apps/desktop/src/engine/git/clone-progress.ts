@@ -18,7 +18,6 @@ function bytes(amount: string, unit: string) {
  * activity, but no text from the server is forwarded to the window. */
 export class CloneProgress {
   readonly controller = new AbortController();
-  timedOut = false;
   current: CloneSnapshot = { stage: "connecting" };
   private last = Date.now();
   private sleeping = false;
@@ -30,15 +29,9 @@ export class CloneProgress {
   private timer = setInterval(() => {
     if (this.sleeping || this.local || this.controller.signal.aborted) return;
     const quiet = Math.floor((Date.now() - this.last) / 1000);
-    if (this.checkout && quiet >= 5 && quiet % 5 === 0 && !this.checking) {
-      void this.checkPack(this.checkout);
-    }
-    if (quiet >= 60) {
-      this.timedOut = true;
-      this.controller.abort();
-    } else if (quiet >= 20) {
-      this.publish({ ...this.current, quiet });
-    }
+    if (this.checking || quiet < 5) return;
+    if (this.checkout && (quiet >= 20 || quiet % 5 === 0)) void this.checkPack(this.checkout);
+    else if (quiet >= 20) this.publish({ ...this.current, quiet });
   }, 1000).unref();
 
   constructor(private readonly send: (state: CloneSnapshot) => void) {}
@@ -57,12 +50,18 @@ export class CloneProgress {
       const file = (await readdir(packs)).find(name => name.startsWith("tmp_pack_"));
       if (!file) return;
       const stat = await lstat(path.join(packs, file));
-      if (!stat.isFile() || this.local || !this.checkout || stat.size <= this.received) return;
+      if (!stat.isFile() || this.sleeping || this.local || !this.checkout || stat.size <= this.received) return;
       this.received = stat.size;
       this.last = Date.now();
       this.publish({ stage: "receiving", percent: this.current.percent, bytes: stat.size });
     } catch { /* The pack may not exist yet or Git may have renamed it. */ }
-    finally { this.checking = false; }
+    finally {
+      this.checking = false;
+      const quiet = Math.floor((Date.now() - this.last) / 1000);
+      if (quiet >= 20 && this.checkout && !this.sleeping && !this.local && !this.controller.signal.aborted) {
+        this.publish({ ...this.current, quiet });
+      }
+    }
   }
 
   feed(chunk: string) {

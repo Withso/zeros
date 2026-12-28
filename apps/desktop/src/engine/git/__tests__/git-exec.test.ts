@@ -602,7 +602,8 @@ describe("runGit — transient lock retry", () => {
     const slow = process.env.ZEROS_TEST_LONG_CLONE === "1";
     // A command wrapper may buffer or discard Git's progress on success.
     const gitCore = (await execFileAsync("git", ["--exec-path"])).stdout.trim();
-    for (let i = 0; i < 150; i++) await writeFile(path.join(repo, String(i)), randomBytes(8192));
+    if (slow) await writeFile(path.join(repo, "large-file"), randomBytes(2 * 1024 * 1024));
+    else for (let i = 0; i < 150; i++) await writeFile(path.join(repo, String(i)), randomBytes(8192));
     await execFileAsync("git", ["add", "."], { cwd: repo });
     await execFileAsync("git", ["commit", "-qm", "pack"], { cwd: repo });
     await execFileAsync("git", ["clone", "--bare", repo, path.join(dir, "remote.git")]);
@@ -624,7 +625,8 @@ describe("runGit — transient lock retry", () => {
       expect(send).toHaveBeenCalledWith(expect.objectContaining({ stage: "receiving", percent: 100 }));
       if (slow) {
         expect(Date.now() - start).toBeGreaterThan(120_000);
-        expect(send).toHaveBeenCalledWith(expect.objectContaining({ speed: expect.any(Number) }));
+        expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ quiet: expect.any(Number) }));
+        expect(await readFile(path.join(result.repoRoot, "large-file"))).toEqual(await readFile(path.join(repo, "large-file")));
       }
     } finally {
       process.env.PATH = previousPath;
@@ -1905,6 +1907,22 @@ describe("runGit — transient lock retry", () => {
     process.env.ZEROS_TEST_GIT_SSH_COMMAND = binary;
     return { log: () => readFile(log, "utf8") };
   }
+
+  it("uses SSH keep-alives on clones with the built-in command", async () => {
+    const ssh = await fakeGithubSsh("keepalive", "hostname github.com\n", "Timeout, server github.com not responding.");
+    await expect(cloneRepo({ parentFolder: dir, url: "git@github.com:owner/remote.git" })).rejects.toMatchObject({ code: "CLONE_TIMEOUT" });
+    expect(await ssh.log()).toContain("-o ServerAliveInterval=15 -o ServerAliveCountMax=4");
+  });
+
+  it("does not add keep-alives for an account with its own SSH command", async () => {
+    const ssh = await fakeGithubSsh("custom", "hostname github.com\n", "Connection refused");
+    vi.stubEnv("HOME", dir);
+    try {
+      await writeFile(path.join(dir, ".gitconfig"), "[core]\n  sshCommand = ssh -F user-config\n");
+      await expect(cloneRepo({ parentFolder: dir, url: "git@github.com:owner/remote.git" })).rejects.toThrow();
+      expect(await ssh.log()).not.toContain("ServerAlive");
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   const offerOf = (error: unknown) =>
     (error as { context?: Record<string, unknown> }).context?.githubHttpsOffer;

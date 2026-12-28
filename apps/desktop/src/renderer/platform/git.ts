@@ -1400,9 +1400,17 @@ export interface CloneRepoResult {
   defaultBranch: string;
 }
 
+export async function listWorkspaceClones() {
+  return isNativeRuntime() ? nativeInvoke<(CloneRepoArgs & { resumeId: string })[]>("workspace_clone_list") : [];
+}
+
+export function forgetWorkspaceClone(id: string) {
+  if (isNativeRuntime()) void nativeInvoke("workspace_clone_forget", { id }).catch(() => {});
+}
+
 export async function workspaceClone(
-  args: CloneRepoArgs,
-  watch?: { signal: AbortSignal; onProgress: (state: CloneSnapshot) => void },
+  args: CloneRepoArgs & { resumeId?: string },
+  watch?: { id?: string; signal: AbortSignal; onProgress: (state: CloneSnapshot) => void },
 ): Promise<CloneRepoResult> {
   if (!isNativeRuntime()) {
     throw new Error(
@@ -1411,7 +1419,7 @@ export async function workspaceClone(
   }
   refuseRemoteValues(args.parentFolder);
   if (!watch) return nativeInvoke<CloneRepoResult>("workspace_clone", args);
-  const id = crypto.randomUUID();
+  const id = watch.id ?? crypto.randomUUID();
   const unlisten = await nativeListen<{ id: string; progress: CloneSnapshot }>("workspace-clone-progress", event => {
     if (event.id === id) watch.onProgress(event.progress);
   });

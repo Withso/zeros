@@ -24,6 +24,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 
 import {
   dialogPickFolder,
+  listWorkspaceClones,
   isGitErrorShape,
   workspaceInspectFolder,
 } from "../../platform/git";
@@ -103,17 +104,47 @@ export function OpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
   const paused = useOrganizationCloudPaused();
+  const scope = JSON.stringify([me?.user.id, organization?.id]);
+  const clone = useLocalClone(props.open && !paused && (props.local || !cloudOrganizationFor(organization)));
+  const previous = useRef(scope);
+  useEffect(() => {
+    if (scope !== previous.current) clone.hide();
+    previous.current = scope;
+  }, [scope]);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (checked.current) return;
+    checked.current = true;
+    void listWorkspaceClones().then(items => {
+      for (const { parentFolder, url, resumeId } of items) {
+        void clone.start({
+          parentFolder, url, name: previewDirName(url),
+          open: (repoRoot, _foreground, originUrl) => registerClone(repoRoot, parentFolder, originUrl, props.onCloned),
+          fail: async () => {},
+        }, true, resumeId);
+      }
+    }).catch(() => {});
+  }, []);
   if (paused) return null;
-  return <ScopedOpenGithubProjectDialog key={JSON.stringify([me?.user.id, organization?.id])} {...props} />;
+  return <ScopedOpenGithubProjectDialog key={scope} {...props} clone={clone} />;
+}
+
+function registerClone(repoRoot: string, parentFolder: string, originUrl: string, onCloned: OpenGithubProjectDialogProps["onCloned"]) {
+  rememberParentFolder(parentFolder);
+  upsertProject({ repoRoot, originUrl });
+  notifyProjectsChanged();
+  notifyWorkspacesChanged();
+  onCloned?.({ repoRoot });
 }
 
 function ScopedOpenGithubProjectDialog({
+  clone,
   open,
   onOpenChange,
   onCloned,
   local = false,
   initialUrl = "",
-}: OpenGithubProjectDialogProps) {
+}: OpenGithubProjectDialogProps & { clone: ReturnType<typeof useLocalClone> }) {
   const [url, setUrl] = useState("");
   const [repositories, setRepositories] = useState<CloudRepositorySelection[]>([]);
   const [fixtureOnly, setFixtureOnly] = useState(false);
@@ -124,7 +155,6 @@ function ScopedOpenGithubProjectDialog({
   const organization = useActiveOrganization();
   // An organization, or the Personal entry with its account's Personal cloud.
   const cloud = Boolean(cloudOrganizationFor(organization)) && !local;
-  const clone = useLocalClone(open && !cloud);
   const busy = cloud ? cloudBusy : !!clone.progress;
   const [parentFolder, setParentFolder] = useParentFolder(open && !cloud);
   const source = useMemo(() => parseRemote(url.trim()), [url]);
@@ -177,12 +207,8 @@ function ScopedOpenGithubProjectDialog({
     if (!cloud) {
       return clone.start({
         url: url.trim(), parentFolder: parentFolder.trim(), name: dirName,
-        open: (repoRoot, foreground) => {
-          rememberParentFolder(parentFolder.trim());
-          upsertProject({ repoRoot, originUrl: url.trim() });
-          notifyProjectsChanged();
-          notifyWorkspacesChanged();
-          onCloned?.({ repoRoot });
+        open: (repoRoot, foreground, originUrl) => {
+          registerClone(repoRoot, parentFolder.trim(), originUrl, onCloned);
           if (foreground) onOpenChange(false);
         },
         fail: async err => {
@@ -361,7 +387,7 @@ function ScopedOpenGithubProjectDialog({
               </Button>
             </div>
             {fullPath && (
-              <p className="text-fg2 text-xs">
+              <p className="truncate text-fg2 text-xs" title={fullPath}>
                 Will create{" "}
                 <span className="bg-bg2-hover text-fg1 rounded-sm px-1 text-xs">
                   {fullPath}

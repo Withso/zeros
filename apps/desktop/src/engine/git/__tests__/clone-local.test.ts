@@ -5,6 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as git from "../git-exec";
 import { cloneRepo } from "../init-clone";
 
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
+
 let parentFolder: string;
 const url = "https://example.test/maps.git";
 beforeEach(async () => { parentFolder = await mkdtemp(join(tmpdir(), "clone-")); });
@@ -120,6 +125,42 @@ it("keeps going when one large object is still arriving between Git progress rec
   });
   try {
     await cloneRepo({ parentFolder, url }, progress);
-    expect(progress.timedOut).toBe(false);
+    expect(progress.controller.signal.aborted).toBe(false);
   } finally { vi.useRealTimers(); }
+});
+
+it("keeps the mark until the interrupted checkout is gone", async () => {
+  const { stageClone, recoverClones } = await import("../clone-staging");
+  const records = join(parentFolder, "records");
+  const stage = await stageClone(parentFolder, records);
+  const checkout = join(stage.root, "checkout");
+  await mkdir(checkout);
+  await writeFile(join(checkout, "file"), "unfinished");
+  const remove = vi.mocked(rm).mockClear().mockRejectedValueOnce(new Error("interrupted"));
+  await stage.clean();
+  expect(remove.mock.calls[0]?.[0]).toBe(checkout);
+  expect(await readdir(stage.root)).toContain(".owner");
+  await recoverClones(records);
+  expect(await readdir(parentFolder)).toEqual(["records"]);
+});
+
+it("recognizes Git's own low-speed failure even after the pack reached 100%", async () => {
+  vi.spyOn(git, "runGit").mockImplementation(async (_cwd, _args, options) => {
+    options?.onProgress?.("Receiving objects: 100% (1/1), done.\r");
+    const code = options?.mapErrorCode?.("error: RPC failed; curl 28 Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds");
+    throw { code };
+  });
+  await expect(cloneRepo({ parentFolder, url })).rejects.toMatchObject({ code: "CLONE_TIMEOUT" });
+});
+
+it.each([
+  ["fatal: write error: No space left on device", "CLONE_DISK_FULL"],
+  ["error: unable to create file foo: Permission denied", "CLONE_PERMISSION"],
+  ["fatal: could not create work tree dir: Operation not permitted", "CLONE_PERMISSION"],
+  ["git@github.com: Permission denied (publickey).", "NOT_AUTHENTICATED"],
+])("classifies clone errors from Git: %s", async (line, expected) => {
+  vi.spyOn(git, "runGit").mockImplementation(async (_cwd, _args, options) => {
+    throw { code: options?.mapErrorCode?.(line) };
+  });
+  await expect(cloneRepo({ parentFolder, url })).rejects.toMatchObject({ code: expected });
 });

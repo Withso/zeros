@@ -21,7 +21,7 @@ it("reports only the current stage and its own figures across split records", ()
   progress.dispose();
 });
 
-it("runs beyond two minutes, warns after 20 seconds and stops after 60 awake seconds", () => {
+it("warns after 20 awake seconds but never aborts a transfer for quiet progress output", () => {
   vi.useFakeTimers();
   const send = vi.fn();
   const progress = new CloneProgress(send);
@@ -41,8 +41,7 @@ it("runs beyond two minutes, warns after 20 seconds and stops after 60 awake sec
   vi.advanceTimersByTime(59_999);
   expect(progress.controller.signal.aborted).toBe(false);
   vi.advanceTimersByTime(1);
-  expect(progress.timedOut).toBe(true);
-  expect(progress.controller.signal.aborted).toBe(true);
+  expect(progress.controller.signal.aborted).toBe(false);
   progress.dispose();
 });
 

@@ -218,8 +218,14 @@ export async function cloneRepo(opts: CloneRepoOptions, progress = new CloneProg
     await runGit(opts.parentFolder, ["clone", "--progress", "--", opts.url, relative], {
       signal,
       onProgress: chunk => progress.feed(chunk),
-      mapErrorCode: stderr => classifyGitTransportError(stderr) ??
-        (/repository .* not found|not a valid repository/i.test(stderr) ? "VALIDATION_FAILED" : "GIT_COMMAND_FAILED"),
+      mapErrorCode: stderr => {
+        if (/Operation too slow|Timeout, server .+ not responding/i.test(stderr)) return "CLONE_TIMEOUT";
+        if (/No space left on device|Disk quota exceeded/i.test(stderr)) return "CLONE_DISK_FULL";
+        const transport = classifyGitTransportError(stderr);
+        if (transport) return transport;
+        if (/Permission denied|Operation not permitted|Read-only file system/i.test(stderr)) return "CLONE_PERMISSION";
+        return /repository .* not found|not a valid repository/i.test(stderr) ? "VALIDATION_FAILED" : "GIT_COMMAND_FAILED";
+      },
     });
     progress.dispose();
     signal.throwIfAborted();

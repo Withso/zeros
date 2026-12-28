@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { CloneProgress } from "../clone-progress";
+import * as transfer from "../git-transfer";
 import { cloneRepo } from "../init-clone";
 
 async function withServer(respond: (res: ServerResponse) => void, run: (url: string, parentFolder: string) => Promise<void>) {
@@ -22,19 +22,21 @@ async function withServer(respond: (res: ServerResponse) => void, run: (url: str
   }
 }
 
-it("stops a real process group when the server falls silent and clears staging", async () => {
-  const progress = new CloneProgress(() => {});
-  const clock = vi.spyOn(Date, "now");
+it("asks HTTP to detect a dead connection even when no progress is printed", async () => {
+  const run = vi.spyOn(transfer, "runGitTransfer").mockRejectedValue(new Error("stop"));
   try {
-    await withServer(() => { clock.mockReturnValue(Date.now() + 61_000); }, async (url, parentFolder) => {
-      await expect(cloneRepo({ url, parentFolder }, progress)).rejects.toThrow();
-      expect(progress.timedOut).toBe(true);
+    await withServer(res => res.destroy(), async (url, parentFolder) => {
+      await expect(cloneRepo({ url, parentFolder })).rejects.toThrow();
+      expect(run.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(["http.lowSpeedLimit=1", "http.lowSpeedTime=60"]));
     });
-  } finally {
-    clock.mockRestore();
-    progress.dispose();
-  }
-}, 15_000);
+  } finally { run.mockRestore(); }
+});
+
+it.skipIf(process.env.ZEROS_TEST_LONG_CLONE !== "1")("lets Git stop a silent server and clears staging", async () => {
+  await withServer(() => {}, async (url, parentFolder) => {
+    await expect(cloneRepo({ url, parentFolder })).rejects.toMatchObject({ code: "CLONE_TIMEOUT" });
+  });
+}, 90_000);
 
 it("reports a server dropping the connection as a network error", async () => {
   await withServer(res => res.destroy(), async (url, parentFolder) => {

@@ -1567,9 +1567,14 @@ async function engineGitPolicyArgs(
   command: string,
   allowSsh: boolean,
   boundSshConnect = false,
+  clone = false,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
   const ssh = allowSsh ? engineSshBinary() : "";
+  const keepAlive = allowSsh && clone && !process.env.GIT_SSH_COMMAND && !process.env.GIT_SSH &&
+    !(await accountGitConnections(cwd)).some(([key]) => key.toLowerCase() === "core.sshcommand");
+  const sshOptions = (boundSshConnect ? ` -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}` : "") +
+    (keepAlive ? " -o ServerAliveInterval=15 -o ServerAliveCountMax=4" : "");
   return configArgs([
     ...dynamic,
     ["commit.gpgSign", "false"],
@@ -1586,8 +1591,8 @@ async function engineGitPolicyArgs(
       "core.sshCommand",
       !allowSsh
         ? "false"
-        : boundSshConnect
-          ? `'${ssh.replaceAll("'", `'\\''`)}' -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}`
+        : sshOptions
+          ? `'${ssh.replaceAll("'", `'\\''`)}'${sshOptions}`
           : ssh,
     ],
     ["core.useReplaceRefs", "false"],
@@ -2100,12 +2105,15 @@ export async function runGit(
       parsedCommand.command,
       allowSsh,
       Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
+      Boolean(opts.onProgress),
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
-      ...(opts.backgroundFetch ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
+      ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
+      // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.
+      ...(opts.onProgress ? ["-c", "fetch.unpackLimit=1"] : []),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,

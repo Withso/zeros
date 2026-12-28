@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { CloneSnapshot } from "../../../../shared/clone-progress";
-import { isGitErrorShape, workspaceClone } from "../../platform/git";
+import { forgetWorkspaceClone, isGitErrorShape, workspaceClone } from "../../platform/git";
+import { openGithubSettings } from "../../features/settings/use-open-github-settings";
+import { cloneErrorGuidance } from "./clone-error-guidance";
 import { Button } from "../../shared/ui/primitives/button";
 import { toast } from "../../shared/ui/primitives/elements";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
@@ -32,7 +34,7 @@ export function CloneLine({ progress }: { progress: CloneSnapshot }) {
   return <div className="flex flex-col gap-2 pt-1">
     <div className="flex items-center justify-between gap-2 text-xs">
       <span className="text-fg1">{label}</span>
-      <span className={progress.quiet ? "text-yellow-text" : "text-fg3 tabular-nums"}>{figures(progress)}</span>
+      <span className="text-fg3 tabular-nums">{figures(progress)}</span>
     </div>
     <ProgressBar aria-label={label} value={progress.percent} tone={progress.quiet ? "warning" : "default"} />
   </div>;
@@ -42,7 +44,7 @@ interface Request {
   name: string;
   url: string;
   parentFolder: string;
-  open(repoRoot: string, foreground: boolean): void;
+  open(repoRoot: string, foreground: boolean, originUrl: string): void;
   fail(error: unknown): Promise<void>;
 }
 
@@ -66,20 +68,24 @@ function showProgress(job: Job) {
   });
 }
 
-type Outcome = { open(): void } | { error: unknown; retry(): void };
+type Outcome = { open(): void } | { error: unknown; retry(url?: string): void };
 
-function showOutcome(name: string, outcome: Outcome) {
+function showOutcome(name: string, outcome: Outcome, url: string, onDismiss: () => void) {
+  const action = (label: string, run: () => void) => ({ label, onClick: () => { onDismiss(); run(); } });
   if ("open" in outcome) {
-    return toast.success(`${name} is ready`, { duration: Infinity, action: { label: "Open", onClick: outcome.open } });
+    return toast.success(`${name} is ready`, { duration: Infinity, onDismiss, action: action("Open", outcome.open) });
   }
-  const timeout = isGitErrorShape(outcome.error) && outcome.error.code === "CLONE_TIMEOUT";
+  const guidance = cloneErrorGuidance(outcome.error, "local", url);
+  const fix = guidance?.fix;
   return toast.error(`Couldn’t clone ${name}`, {
-    duration: Infinity, description: timeout ? "No data for 60 seconds." : undefined,
-    action: { label: "Try again", onClick: outcome.retry },
+    duration: Infinity, onDismiss, description: guidance?.description,
+    action: fix?.kind === "open-github-settings" ? action("Open GitHub settings", openGithubSettings)
+      : fix?.kind === "use-https" ? action("Use HTTPS instead", () => outcome.retry(fix.url))
+      : action("Try again", () => outcome.retry()),
   });
 }
 
-export function useLocalClone(visible: boolean, finished = showOutcome) {
+export function useLocalClone(visible: boolean, finished?: (name: string, outcome: Outcome) => string | number) {
   const jobs = useRef(new Map<string, Job>());
   const foreground = useRef<Job | null>(null);
   const outcomes = useRef(new Set<string | number>());
@@ -95,9 +101,9 @@ export function useLocalClone(visible: boolean, finished = showOutcome) {
     };
   }, []);
 
-  function complete(name: string, outcome: Outcome) {
+  function complete({ id: jobId, request: { name, url } }: Job, outcome: Outcome) {
     for (const id of outcomes.current) if (!toast.isShown(id)) outcomes.current.delete(id);
-    outcomes.current.add(finished(name, outcome));
+    outcomes.current.add(finished ? finished(name, outcome) : showOutcome(name, outcome, url, () => forgetWorkspaceClone(jobId)));
   }
 
   function hide() {
@@ -114,7 +120,7 @@ export function useLocalClone(visible: boolean, finished = showOutcome) {
     setProgress(job.state);
   }
 
-  async function start(request: Request, background = false) {
+  async function start(request: Request, background = false, resumeId?: string) {
     if (!mounted.current || (!background && foreground.current)) return;
     const { url, parentFolder, name } = request;
     const key = JSON.stringify([normalizeProjectRoot(parentFolder), name, url]);
@@ -136,7 +142,8 @@ export function useLocalClone(visible: boolean, finished = showOutcome) {
     if (background) showProgress(job);
     else attach(job);
     try {
-      const result = await workspaceClone({ url, parentFolder }, {
+      const result = await workspaceClone({ url, parentFolder, ...(resumeId && { resumeId }) }, {
+        id: job.id,
         signal: job.controller.signal,
         onProgress: state => {
           if (!mounted.current || jobs.current.get(key) !== job) return;
@@ -146,21 +153,22 @@ export function useLocalClone(visible: boolean, finished = showOutcome) {
         },
       });
       if (!mounted.current) return;
-      if (foreground.current === job) job.request.open(result.repoRoot, true);
-      else complete(name, { open: () => { if (mounted.current) job.request.open(result.repoRoot, false); } });
+      if (foreground.current === job) job.request.open(result.repoRoot, true, job.request.url);
+      else complete(job, { open: () => { if (mounted.current) job.request.open(result.repoRoot, false, job.request.url); } });
     } catch (error) {
       if (!mounted.current || job.controller.signal.aborted ||
           (isGitErrorShape(error) && error.code === "CLONE_CANCELLED")) return;
       if (foreground.current !== job) {
-        complete(name, { error, retry: () => void start(job.request, true) });
-      } else if (isGitErrorShape(error) && error.code === "CLONE_TIMEOUT") {
-        toast.error("Couldn't clone repository", { description: "No data came for 60 seconds." });
+        complete(job, { error, retry: (url = job.request.url) => void start({ ...job.request, url }, true) });
       } else await job.request.fail(error);
     } finally {
       jobs.current.delete(key);
       if (foreground.current === job) {
         foreground.current = null;
-        if (mounted.current) setProgress(null);
+        if (mounted.current) {
+          forgetWorkspaceClone(job.id);
+          setProgress(null);
+        }
       } else if (mounted.current) toast.dismiss(job.id);
     }
   }

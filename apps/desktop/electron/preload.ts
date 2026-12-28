@@ -237,6 +237,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "window_zoom_toggle",
   "window_close",
   "workspace_clone",
+  "workspace_clone_list",
+  "workspace_clone_forget",
   "workspace_clone_cancel",
   "workspace_init_repo",
   "workspace_inspect_folder",

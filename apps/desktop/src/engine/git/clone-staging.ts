@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 async function identity(root: string) {
@@ -20,7 +20,10 @@ function stage(root: string, id: string, receipt?: string) {
   async function clean() {
     try {
       await verify();
-      await rm(root, { recursive: true, force: true });
+      await rm(path.join(root, "checkout"), { recursive: true, force: true });
+      await verify();
+      await rm(marker);
+      await rmdir(root);
       if (receipt) await rm(receipt, { force: true });
     } catch { /* Leave uncertain folders alone. Retry failed removals next launch. */ }
   }

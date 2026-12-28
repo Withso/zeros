@@ -105,6 +105,8 @@ import {
 import {
   gitListFiles,
   workspaceClone,
+  workspaceCloneList,
+  workspaceCloneForget,
   workspaceCloneCancel,
   workspaceInitRepo,
   workspaceInspectFolder,
@@ -387,6 +389,8 @@ export function registerAllCommands(): void {
   // worktree.
   setCommand("workspace_init_repo", workspaceInitRepo);
   setCommand("workspace_clone", workspaceClone);
+  setCommand("workspace_clone_list", workspaceCloneList);
+  setCommand("workspace_clone_forget", workspaceCloneForget);
   setCommand("workspace_clone_cancel", workspaceCloneCancel);
   setCommand("workspace_inspect_folder", workspaceInspectFolder);
   setCommand("dialog_pick_folder", dialogPickFolder);

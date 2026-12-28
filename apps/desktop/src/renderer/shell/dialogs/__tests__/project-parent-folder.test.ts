@@ -167,6 +167,8 @@ it("shows the stage and its own numbers, keeps progress on close and rejoins the
   expect(document.body.textContent).toContain("62% · 1.2 GB · 4.1 MB/s");
   act(() => onProgress({ stage: "receiving", percent: 62, quiet: 25 }));
   expect(document.body.textContent).toContain("No data for 25 seconds. Still trying.");
+  expect([...document.querySelectorAll("span")].find(node => node.textContent?.startsWith("No data"))?.classList.contains("text-fg3")).toBe(true);
+  expect(document.querySelector('[role="progressbar"] > div')?.classList.contains("bg-yellow-text")).toBe(true);
   expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("62");
   await github(false);
   act(() => onProgress({ stage: "unpacking", percent: 2 }));
@@ -206,5 +208,30 @@ it("does not navigate after closing, including when a background retry succeeds"
   expect(open).not.toHaveBeenCalled();
   expect(finished).toHaveBeenLastCalledWith("zeros", { open: expect.any(Function) });
   act(() => finished.mock.calls[1][1].open());
-  expect(open).toHaveBeenCalledWith("/code/zeros", false);
+  expect(open).toHaveBeenCalledWith("/code/zeros", false, "https://github.com/acme/zeros");
+});
+
+it("truncates the preview of a long destination and keeps the full path available", async () => {
+  await github();
+  await click("Browse");
+  const name = "long-name-".repeat(15);
+  type("og-url", "https://github.com/acme/" + name);
+  const preview = [...document.querySelectorAll("p")].find(node => node.textContent?.startsWith("Will create"));
+  expect(preview?.title).toBe("/code/" + name);
+  expect(preview?.classList.contains("truncate")).toBe(true);
+});
+
+it("registers the HTTPS origin when a background retry switched from SSH", async () => {
+  const { useLocalClone } = await import("../local-clone");
+  const finished = vi.fn();
+  const open = vi.fn();
+  let clone!: ReturnType<typeof useLocalClone>;
+  function Host() { clone = useLocalClone(false, finished); return null; }
+  s.clone.mockRejectedValueOnce({ code: "NOT_AUTHENTICATED" });
+  await show(createElement(Host));
+  await act(async () => clone.start({ name: "zeros", url: "git@github.com:acme/zeros", parentFolder: "/code", open, fail: vi.fn() }, true));
+  const https = "https://github.com/acme/zeros.git";
+  await act(async () => finished.mock.calls[0][1].retry(https));
+  act(() => finished.mock.calls[1][1].open());
+  expect(open).toHaveBeenCalledWith("/code/zeros", false, https);
 });

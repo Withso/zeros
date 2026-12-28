@@ -26,7 +26,7 @@ import {
   listWorkspaceFiles,
   type DetectedTool,
 } from "../../../src/engine/git";
-import { cancelLocalClone, localClone } from "./local-clones";
+import { cancelLocalClone, forgetLocalClone, listLocalClones, localClone } from "./local-clones";
 import type { CommandHandler } from "../router";
 import { listWorkspaceFilesWithDesign } from "../../../src/engine/design/file-listing";
 import { runFile } from "../../../src/engine/git/git-exec";
@@ -121,6 +121,10 @@ export const workspaceInitRepo: CommandHandler = async (args) => {
 // Open GitHub project dialog. Clones a remote repo to
 // <parentFolder>/<derived-name>.
 
+export const workspaceCloneList: CommandHandler = (_, event) => listLocalClones(event.sender);
+export const workspaceCloneForget: CommandHandler = (args, event) =>
+  forgetLocalClone(requireString(args, "id", "workspace_clone_forget"), event.sender);
+
 export const workspaceCloneCancel: CommandHandler = async (args, event) => {
   cancelLocalClone(requireString(args, "id", "workspace_clone_cancel"), event.sender);
 };
@@ -132,7 +136,7 @@ export const workspaceClone: CommandHandler = async (args, event) => {
   const directoryName = optionalString(args, "directoryName");
   const id = optionalString(args, "id");
   try {
-    if (id) return await localClone(id, event.sender, { url, parentFolder, directoryName });
+    if (id) return await localClone(id, event.sender, { url, parentFolder, directoryName }, optionalString(args, "resumeId"));
     return await cloneRepo({ url, parentFolder, directoryName });
   } catch (err) {
     if (isGitError(err)) {
@@ -150,6 +154,11 @@ export const workspaceClone: CommandHandler = async (args, event) => {
       }
     }
     if (id && !(err instanceof NativeCommandError)) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === "CLONE_TIMEOUT" || code === "CLONE_DISK_FULL" || code === "CLONE_PERMISSION")
+        throw new NativeCommandError("Could not clone repository.", code);
+      if (code === "ENOSPC" || code === "EDQUOT") throw new NativeCommandError("Could not clone repository.", "CLONE_DISK_FULL");
+      if (code === "EACCES" || code === "EPERM" || code === "EROFS") throw new NativeCommandError("Could not clone repository.", "CLONE_PERMISSION");
       if (isGitError(err) && (err.code === "WORKSPACE_ALREADY_EXISTS" || err.code === "VALIDATION_FAILED")) {
         throw new NativeCommandError(err.code === "WORKSPACE_ALREADY_EXISTS" ? "A folder already exists here." : "Could not clone repository.", err.code);
       }
