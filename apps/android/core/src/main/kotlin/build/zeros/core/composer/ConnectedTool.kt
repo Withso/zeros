@@ -16,6 +16,8 @@ public data class ConnectedTool(
     val isOn: Boolean = true,
     /** Only with a [ToolSwitch], and never for one that is off for the whole repository. */
     val canSwitch: Boolean = false,
+    val canSignIn: Boolean = true,
+    internal val signInId: String = id,
 ) {
     public enum class State {
         Connected,
@@ -80,6 +82,7 @@ private class ToolsInventory(
         val label: String?,
         val status: String?,
         val toolCount: Int?,
+        val source: String? = null,
     ) {
         val tool: ConnectedTool?
             get() {
@@ -87,6 +90,8 @@ private class ToolsInventory(
                 val state = stateOf(status)
                 return ConnectedTool(
                     id = id ?: known,
+                    signInId = extensionId(id ?: known),
+                    canSignIn = source != "local" && id?.startsWith("@env/") != true,
                     name = label ?: known.replace(KEY_END, ""),
                     state = state,
                     count = toolCount?.takeIf { it >= 0 },
@@ -114,3 +119,9 @@ private const val OWN_TOOLS = "zeros_workspace"
 
 /** Codex says the key of a server, which is its name and its ID. */
 private val KEY_END = Regex("_[0-9a-f]{32}$")
+
+// The worker names a configured server by its key, ending in the extension ID without hyphens.
+private fun extensionId(key: String): String {
+    val id = KEY_END.find(key)?.value?.drop(1) ?: return key
+    return "${id.take(8)}-${id.substring(8, 12)}-${id.substring(12, 16)}-${id.substring(16, 20)}-${id.drop(20)}"
+}

@@ -11,6 +11,8 @@ import build.zeros.core.chat.MessageChanges
 import build.zeros.core.chat.MessagePage
 import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
+import build.zeros.core.composer.ChatToolList
+import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.link.LinkTicket
 import build.zeros.core.pulls.MERGED_PULLS
 import build.zeros.core.pulls.MergedPage
@@ -157,6 +159,13 @@ public class CloudClient internal constructor(
         get(organizationId, "repository-icons", RepositoryIconsResponse.serializer())
             .icons
             .associate { it.repository.lowercase() to it.icon }
+
+    internal suspend fun chatTools(chat: ChatAddress): List<ConnectedTool> {
+        val id = encoded(chat.chatId).replace("+", "%20")
+        val url = "$workspaces/${encoded(chat.workspace.workspaceId)}/chats/$id/tools"
+        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, chat-tools-v1")
+        return ask(HttpRequest("GET", url, headers), ChatToolList.serializer()).tools.map { it.tool }
+    }
 
     public suspend fun chats(workspace: WorkspaceAddress): ChatList =
         history(workspace, HistoryRequest.chats, ChatList.serializer(), feature = "chat-closed-at-v1")
