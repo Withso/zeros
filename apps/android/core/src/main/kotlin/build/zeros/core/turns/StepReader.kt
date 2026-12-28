@@ -12,7 +12,9 @@ internal fun Entry.Call.toStep(isTurnRunning: Boolean): Step? {
     if (isQuiet || isHidden() || (kind in STANDS_IN_CHAT && tasks() == null)) return null
     // Work in the background that a helper does is the helper's own card.
     if (kind == "background_task" && input["taskType"].string == "local_agent") return null
-    return CallReader(this, isTurnRunning).step()
+    val step = CallReader(this, isTurnRunning).step()
+    val choice = permission ?: return step
+    return step.copy(result = Step.Result.Reply(choice))
 }
 
 /** The same as [toStep], with one step for each file when an agent changed several at once. */
@@ -26,7 +28,7 @@ internal fun Entry.Call.toSteps(isTurnRunning: Boolean): List<Step> {
             kind = change.kind,
             subject = change.path?.fileName(),
             title = null,
-            result = change.size.takeIf { step.state == State.Done },
+            result = if (permission != null) step.result else change.size.takeIf { step.state == State.Done },
             boxes = listOfNotNull(change.box),
         )
     }

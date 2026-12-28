@@ -77,7 +77,10 @@ internal class CallReader(
         val command = input.command() ?: named("Running ")
         val subject = command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.oneLine()
         val boxes = listOfNotNull(command?.let(Box::Command))
-        if (wasDenied()) {
+        if (call.permission == Step.Result.How.Allowed) {
+            return step(Kind.Approval, subject, boxes = boxes + answer())
+        }
+        if (call.permission == Step.Result.How.Denied || wasDenied()) {
             return step(Kind.Approval, subject, null, State.Done, Step.Result.Reply(Step.Result.How.Denied), boxes)
         }
         val told = input.words("description")

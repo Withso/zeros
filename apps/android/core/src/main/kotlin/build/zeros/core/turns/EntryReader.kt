@@ -16,7 +16,17 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal fun entryOf(message: Message): Entry = entryOf(message.id, message.kind, message.payload, message.createdAt)
+internal fun entryOf(message: Message): Entry {
+    val entry = entryOf(message.id, message.kind, message.payload, message.createdAt)
+    if (entry !is Entry.Call) return entry
+    val choice =
+        when (message.permission?.get("state").string) {
+            "allowed" -> Step.Result.How.Allowed
+            "denied" -> Step.Result.How.Denied
+            else -> return entry
+        }
+    return entry.copy(permission = choice)
+}
 
 internal fun entryOf(opening: TurnOpening): Entry =
     entryOf(opening.id, opening.kind, opening.payload, opening.createdAt)

@@ -31,7 +31,7 @@ internal fun decisionOf(
 private val Entry.asksPerson: Boolean
     get() =
         when (this) {
-            is Entry.Call -> kind == PLAN || rawOutput.fields?.contains("zerosQuestion") == true
+            is Entry.Call -> kind == PLAN || kind == "question" || rawOutput.fields?.contains("zerosQuestion") == true
             is Entry.Words -> isPlan
             else -> false
         }
