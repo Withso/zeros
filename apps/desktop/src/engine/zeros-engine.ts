@@ -3427,7 +3427,7 @@ export class ZerosEngine {
         // A computer that is used from others keeps the chats of removed workspaces.
         if (this.independent) return;
         const { deleteChatLeftovers } = await import("./workspace/chat-leftovers");
-        await deleteChatLeftovers({ signal, idle: () => this.activeAgentExecutionCount() === 0 });
+        await deleteChatLeftovers({ signal, finishErasures: () => this.workspace.chatErasures.start(), idle: () => this.activeAgentExecutionCount() === 0 });
       } },
     ]);
   }
@@ -5129,8 +5129,10 @@ export class ZerosEngine {
       msg.type === "AGENT_FORK_CONVERSATION") ? new AbortController() : undefined;
     const cancelStart = () => pending?.abort();
     if (pending) desktop?.addEventListener("abort", cancelStart, { once: true });
+    const startFolder = "cwd" in msg ? msg.cwd : undefined;
     const bindCurrent = (id: string | undefined, token: number | null) =>
-      !desktop?.aborted && this.conversationBindIsCurrent(id, token) && !(id && isChatErased(id));
+      !desktop?.aborted && this.conversationBindIsCurrent(id, token) && !(id && isChatErased(id)) &&
+      !this.workspace.isBeingRemoved(() => (id && getChatLocation(id)?.folder) || startFolder);
     const admissionForBind = (id: string | undefined, token: number | null) => {
       const bind = this.conversationAdmissionSignal(id, token);
       return pending && bind ? AbortSignal.any([pending.signal, bind]) : pending?.signal ?? bind;

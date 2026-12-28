@@ -7,10 +7,12 @@ import { bulkUpsertChats, deleteChat, listChats, upsertChat, type ChatRow } from
 import { openZerosDb, zerosDbFile } from "../../db/database";
 import { searchMessages, upsertChatMessagesBulk } from "../../db/messages";
 import { removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
-import { deleteTurnsForChat, startTurn } from "../../db/turns";
+import { saveResetUndo } from "../../db/reset-undo";
+import { startTurn } from "../../db/turns";
 import { closeState, setStateRootForTesting } from "../../git";
 import { insertWorkspace, worktreesRoot } from "../../git/state";
 import type { Workspace } from "../../git/types";
+import { ChatErasures } from "../chat-erasure";
 import { deleteChatLeftovers } from "../chat-leftovers";
 
 const chat = (id: string, folder: string): ChatRow => ({
@@ -31,14 +33,18 @@ const copies = () => git("for-each-ref", "--format=%(refname)").split("\n").filt
 const copy = (id: string) => git("update-ref", `refs/zeros/turns/${id}/t__pre`, "HEAD");
 const texts = () => [...new Set(searchMessages("zebrafish", 1000).map(hit => hit.chatId))].sort();
 const pass = (over: Partial<Parameters<typeof deleteChatLeftovers>[0]> = {}) =>
-  deleteChatLeftovers({ signal: new AbortController().signal, idle: () => true, idleCheckMs: 1, ...over });
-/** What deleting a chat did until now. */
-const leave = (id: string, folder: string, ...messages: ReturnType<typeof say>[]) => {
-  upsertChat(chat(id, folder));
-  upsertChatMessagesBulk(id, messages.length ? messages : [say(`${id}-1`, "zebrafish")]);
-  deleteTurnsForChat(id);
+  deleteChatLeftovers({ signal: new AbortController().signal, finishErasures: () => new ChatErasures().start(), idle: () => true, idleCheckMs: 1, ...over });
+type Origin = { workspaceId?: string; folder?: string };
+/** What deleting a chat did until now. `turn` and `undo` are what it can still say about where it belonged. */
+const leave = (id: string, { turn, undo, messages = [say(`${id}-1`, "zebrafish")] }: { turn?: Origin; undo?: string; messages?: ReturnType<typeof say>[] } = {}) => {
+  upsertChat(chat(id, turn?.folder ?? undo ?? "/somewhere"));
+  upsertChatMessagesBulk(id, messages);
+  if (turn) startTurn({ chatId: id, turnId: "t", workspaceId: turn.workspaceId ?? null, folder: turn.folder ?? null, agentId: null, summary: null, startedAt: 1, preSnapshot: null });
+  if (undo) saveResetUndo({ resetId: `${id}-undo`, chatId: id, folder: undo, snapshot: null, postSnapshot: null, resetPaths: [], cutOrd: null, messages: [], turns: [], createdAt: 1 });
   deleteChat(id);
 };
+/** The record of a chat whose workspace was deleted. */
+const removed = (name = "removed"): Origin => ({ workspaceId: `ws-${name}`, folder: path.join(worktreesRoot(), "repo", name) });
 const workspace = (id: string): Workspace => ({
   id, path: path.join(worktreesRoot(), "repo", id), repoRoot: repo, repoSlug: "repo", branch: id, baseBranch: "main", status: "in-progress",
   createdAt: 1, archivedAt: null, stashRef: null, prNumber: null, prState: null, prUrl: null, agentId: null, lastActiveAt: null,
@@ -64,7 +70,7 @@ afterEach(() => {
 });
 
 it("removes what earlier deletions left behind, and only that", async () => {
-  leave("gone", path.join(worktreesRoot(), "repo", "removed"));
+  leave("gone", { turn: removed() });
   upsertChat(chat("kept", repo));
   upsertChatMessagesBulk("kept", [say("kept-1", "zebrafish")]);
   upsertChatMessagesBulk("unsaved", [say("unsaved-1", "zebrafish")]);
@@ -75,34 +81,52 @@ it("removes what earlier deletions left behind, and only that", async () => {
   expect(listChats().map(item => item.id)).toEqual(["kept"]);
 });
 
-it("looks for file copies in a removed repository too", async () => {
-  leave("gone", repo);
-  copy("gone");
+it("removes the chats of a repository that is no longer in Zeros, and their file copies", async () => {
+  leave("turn", { turn: { workspaceId: "local-main", folder: repo } });
+  leave("newer", { turn: { workspaceId: repo, folder: path.join(repo, "docs") } });
+  leave("undo", { undo: repo });
+  for (const id of ["turn", "newer", "undo"]) copy(id);
   removeRepoByRoot(repo);
   await pass();
+  expect(texts()).toEqual([]);
   expect(copies()).toEqual([]);
 });
 
-it("leaves the text of a chat whose workspace is still in Zeros, and counts it", async () => {
+it("keeps every chat whose own record does not prove that its workspace is gone, and counts it", async () => {
+  const live = workspace("live"), elsewhere = path.join(worktreesRoot(), "repo", "earlier-folder");
+  insertWorkspace(live);
+  // An older app can have marked these after a list that was not complete.
+  leave("only-text");
+  leave("tools", { messages: [say("a", "zebrafish"), tool("b", path.join(worktreesRoot(), "repo", "removed", "a.ts"))] });
+  leave("live", { turn: { workspaceId: "live", folder: live.path } });
+  leave("live-moved", { turn: { workspaceId: "live", folder: elsewhere } });
+  leave("live-folder", { turn: { folder: path.join(live.path, "src") } });
+  leave("unknown-folder", { turn: { folder: elsewhere } });
+  leave("no-folder", { turn: {} });
+  leave("repository", { turn: { workspaceId: "local-main", folder: repo } });
+  leave("new-id", { turn: { workspaceId: "ws-old", folder: live.path } });
+  leave("two-records", { turn: removed(), undo: live.path });
+  leave("gone", { turn: removed() });
+  copy("only-text");
+  copy("gone");
+  await pass();
+  expect(texts()).toEqual(["live", "live-folder", "live-moved", "new-id", "no-folder", "only-text", "repository", "tools", "two-records", "unknown-folder"]);
+  expect(copies()).toEqual(["only-text"]);
+  expect(console.log).toHaveBeenCalledWith("[Zeros] leftovers of deleted chats: removed=1 kept=10");
+});
+
+it("keeps the chat of a workspace that is still in a removed repository", async () => {
   const live = workspace("live");
   insertWorkspace(live);
-  const removed = path.join(worktreesRoot(), "repo", "removed");
-  leave("turn", live.path);
-  startTurn({ chatId: "turn", turnId: "t", workspaceId: "live", folder: live.path, agentId: null, summary: null, startedAt: 1, preSnapshot: null });
-  leave("tools", live.path, say("a", "zebrafish"), tool("b", path.join(live.path, "src", "a.ts")));
-  leave("repository", repo, say("c", "zebrafish"), tool("d", path.join(repo, "a")));
-  leave("removed", removed, say("e", "zebrafish"), tool("f", path.join(repo, "a")), tool("g", path.join(removed, "a.ts")));
-  leave("unknown", live.path, say("h", "zebrafish"));
-  copy("tools");
-  copy("removed");
+  leave("live", { turn: { workspaceId: "live", folder: live.path } });
+  leave("own-folder", { turn: { workspaceId: "local-main", folder: repo } });
+  removeRepoByRoot(repo);
   await pass();
-  expect(texts()).toEqual(["repository", "tools", "turn"]);
-  expect(copies()).toEqual(["tools"]);
-  expect(console.log).toHaveBeenCalledWith("[Zeros] leftovers of deleted chats: removed=2 kept-with-their-workspace=3");
+  expect(texts()).toEqual(["live"]);
 });
 
 it("goes on where it was interrupted, and runs only once", async () => {
-  for (const id of ["a", "b", "c"]) leave(id, "/removed", ...Array.from({ length: 250 }, (_, i) => say(`${id}-${i}`, "zebrafish")));
+  for (const id of ["a", "b", "c"]) leave(id, { turn: removed(), messages: Array.from({ length: 250 }, (_, i) => say(`${id}-${i}`, "zebrafish")) });
   const controller = new AbortController();
   const running = pass({ signal: controller.signal });
   await vi.waitFor(() => expect(texts().length).toBeLessThan(3), { interval: 1 });
@@ -112,13 +136,26 @@ it("goes on where it was interrupted, and runs only once", async () => {
   await pass();
   expect(texts()).toEqual([]);
   // A paired device deletes a chat later: that text stays, as before.
-  leave("later", "/removed");
+  leave("later", { turn: removed() });
   await pass();
   expect(texts()).toEqual(["later"]);
 });
 
+it("never leaves a chat in the list without its messages when it comes back in the middle", async () => {
+  for (const id of ["a", "b"]) leave(id, { turn: removed(), messages: Array.from({ length: 250 }, (_, i) => say(`${id}-${i}`, "zebrafish")) });
+  const count = (id: string) => (openZerosDb().prepare("SELECT count(*) n FROM chat_messages WHERE chat_id = ?").get(id) as { n: number }).n;
+  const running = pass();
+  await vi.waitFor(() => expect(count("a")).toBeLessThan(250), { interval: 1 });
+  bulkUpsertChats([chat("a", repo), chat("b", repo)]);
+  const back = listChats().map(item => item.id);
+  expect(back).toContain("b");
+  await running;
+  expect(listChats().map(item => item.id)).toEqual(back);
+  for (const id of back) expect([id, count(id)]).toEqual([id, 250]);
+});
+
 it("does not take a chat that came back", async () => {
-  leave("back", repo);
+  leave("back", { turn: removed() });
   bulkUpsertChats([chat("back", repo)]);
   await pass();
   expect(texts()).toEqual(["back"]);
@@ -126,7 +163,7 @@ it("does not take a chat that came back", async () => {
 
 it("makes the file smaller once, when that frees a lot and no agent works", async () => {
   const filler = "lorem ipsum ".repeat(20_000);
-  for (let i = 0; i < 2; i++) leave(`big-${i}`, "/removed", ...Array.from({ length: 250 }, (_, n) => say(`${i}-${n}`, filler)));
+  for (let i = 0; i < 2; i++) leave(`big-${i}`, { turn: removed(), messages: Array.from({ length: 250 }, (_, n) => say(`${i}-${n}`, filler)) });
   upsertChat(chat("kept", repo));
   upsertChatMessagesBulk("kept", [say("kept-1", "zebrafish")]);
   const size = () => { openZerosDb().pragma("wal_checkpoint(TRUNCATE)"); return statSync(zerosDbFile()).size; };
@@ -144,7 +181,7 @@ it("makes the file smaller once, when that frees a lot and no agent works", asyn
 }, 40_000);
 
 it("leaves the file as it is when little would be won", async () => {
-  leave("small", "/removed");
+  leave("small", { turn: removed() });
   const exec = vi.spyOn(openZerosDb(), "exec");
   await pass();
   expect(exec).not.toHaveBeenCalledWith("VACUUM");

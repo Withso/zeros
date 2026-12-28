@@ -1,7 +1,10 @@
 import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
 import { ChatErasures } from "./chat-erasure";
-import { deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, repositoryChats, workspaceChats } from "../db/chat-deletion";
+import {
+  deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, isRepositoryFolder, repositoryChats, repositoryFolders,
+  workspaceChats, type ChatErasure,
+} from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
@@ -2196,6 +2199,33 @@ export class WorkspaceService {
     }
   }
 
+  /** The same for the chats that `select` finds. One that comes while others are stopped is stopped too: `run` gets the
+   *  chats of the same moment, none of them with an agent. */
+  private async withSelectedChatsStopped<T>(
+    select: () => ChatErasure[],
+    barrier: ConversationBarrier | undefined,
+    run: (chats: ChatErasure[]) => T,
+  ): Promise<T> {
+    const stopped = new Set<string>();
+    const next = (): T | Promise<T> => {
+      const chats = select(), others = chats.map((chat) => chat.chatId).filter((id) => !stopped.has(id));
+      if (others.length === 0) return run(chats);
+      for (const id of others) stopped.add(id);
+      return this.withChatsStopped(others, barrier, next);
+    };
+    return next();
+  }
+
+  /** The folders of the repositories that are being removed with their chats. */
+  private readonly removedFolders = new Set<readonly string[]>();
+
+  /** No agent may start there. A workspace that is being deleted is refused by its lifecycle. */
+  isBeingRemoved(folderOf: () => string | undefined): boolean {
+    if (this.removedFolders.size === 0) return false;
+    const folder = folderOf();
+    return !!folder && [...this.removedFolders].some((folders) => isRepositoryFolder(folder, folders));
+  }
+
   /** Clamp a settings op's repo target: a REMOTE client may only address a
    *  repository the owner already opened (mirrors workspace.create's clamp;
    *  never an arbitrary host path); the local desktop is the trusted operator
@@ -3537,15 +3567,20 @@ export class WorkspaceService {
           return { ok: true };
         }
         const chatFolder = optStr(params, "chatFolder"), keep = optStrArr(params, "keepChats");
-        const select = () => repositoryChats(repoRoot, chatFolder, keep);
-        const chats = await this.withChatsStopped(select().map((chat) => chat.chatId), opts.withConversationMutation, () =>
-          openZerosDb().transaction(() => {
-            const current = select();
-            deleteReviewComments([repoRoot, registeredRemovalRoot(repoRoot)]);
-            hideChatsForErasure(current);
-            removeRepoByRoot(repoRoot);
-            return current.length;
-          })());
+        const folders = repositoryFolders(repoRoot, chatFolder);
+        this.removedFolders.add(folders);
+        let chats: number;
+        try {
+          chats = await this.withSelectedChatsStopped(() => repositoryChats(repoRoot, chatFolder, keep), opts.withConversationMutation, (current) =>
+            openZerosDb().transaction(() => {
+              deleteReviewComments([repoRoot, registeredRemovalRoot(repoRoot)]);
+              hideChatsForErasure(current);
+              removeRepoByRoot(repoRoot);
+              return current.length;
+            })());
+        } finally {
+          this.removedFolders.delete(folders);
+        }
         void this.chatErasures.start();
         return { ok: true, chats };
       }
@@ -5993,8 +6028,7 @@ export class WorkspaceService {
             }
             if (!target || !eraseChats) return;
             // The reaper leaves out adopted and missing folders. New agents are held back by the lifecycle itself.
-            const ids = workspaceChats(target, eraseChats.keep).map((chat) => chat.chatId);
-            await this.withChatsStopped(ids, opts.withConversationMutation, () => { chats = ids.length; });
+            chats = await this.withSelectedChatsStopped(() => workspaceChats(target, eraseChats.keep), opts.withConversationMutation, (current) => current.length);
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
         );

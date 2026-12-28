@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -62,6 +62,7 @@ describe("chats of a removed repository or workspace", () => {
   const copies = async (root: string) => (await git(root, "for-each-ref", "--format=%(refname)", "refs/zeros/turns/"))
     .split("\n").filter(Boolean).map(ref => ref.split("/")[3]).sort();
   const found = () => searchMessages("zebrafish").map(hit => hit.chatId).sort();
+  const notes = () => (openZerosDb().prepare("SELECT count(*) n FROM janitor_state WHERE key LIKE 'chat-erasure:%'").get() as { n: number }).n;
   const settled = () => service.chatErasures.start();
   const reviews = () => (openZerosDb().prepare("SELECT workspace_id w FROM code_review_threads ORDER BY w").all() as { w: string }[]).map(item => item.w);
   const review = (workspaceId: string) => {
@@ -105,7 +106,7 @@ describe("chats of a removed repository or workspace", () => {
     expect(listTurnsForChat("kept")).toHaveLength(1);
     expect(reviews()).toEqual([kept.workspaceId]);
     expect(openZerosDb().prepare("SELECT count(*) n FROM code_review_comments").get()).toEqual({ n: 1 });
-    expect(openZerosDb().prepare("SELECT count(*) n FROM janitor_state WHERE key LIKE 'chat-erasure:%'").get()).toEqual({ n: 0 });
+    expect(notes()).toBe(0);
   });
 
   it("stops an agent that still works there, and refuses what it still sends", async () => {
@@ -219,7 +220,7 @@ describe("chats of a removed repository or workspace", () => {
     await service.handle("workspace.deleteMissing", { workspaceId: ws.workspaceId }).catch(() => remove(ws.workspaceId, { expectedUncommitted: null }));
     await settled();
     expect(found()).toEqual([]);
-    expect(openZerosDb().prepare("SELECT count(*) n FROM janitor_state WHERE key LIKE 'chat-erasure:%'").get()).toEqual({ n: 0 });
+    expect(notes()).toBe(0);
   });
 
   it("keeps the chats when the owner removes a workspace on another computer", async () => {
@@ -286,6 +287,36 @@ describe("chats of a removed repository or workspace", () => {
       expect(steps).toEqual(["stopped gone: true", "released: false"]);
     });
 
+    it("stops the agent of a chat that came while the others were being stopped", async () => {
+      const ws = await createWorkspace({ repoRoot });
+      for (const [folder, removal] of [[ws.path, (opts: object) => remove(ws.workspaceId, {}, opts)], [repoRoot, (opts: object) => removeRepository(repoRoot, {}, opts)]] as const) {
+        await used("first", folder);
+        const steps: string[] = [];
+        await removal({ withConversationMutation: async <T>(id: string, apply: (retire: () => Promise<void>) => Promise<T>) => apply(async () => {
+          if (id === "first") upsertChat(row("late", folder));
+          steps.push(`stopped ${id}: ${!!getChat(id)}`);
+        }) });
+        expect(steps).toEqual(["stopped first: true", "stopped late: true"]);
+        expect(listChats()).toEqual([]);
+        await settled();
+        openZerosDb().exec("DELETE FROM sync_tombstones");
+      }
+    });
+
+    it("refuses new agents in the folder while it is removed, and only there and then", async () => {
+      const nested = await repository("repo/vendor/lib"), ws = await createWorkspace({ repoRoot });
+      await used("first", repoRoot);
+      const folders = [repoRoot, path.join(repoRoot, "docs"), "/opened/as/link", nested, ws.path, base];
+      const refused = () => folders.map(folder => service.isBeingRemoved(() => folder));
+      expect(refused()).toEqual([false, false, false, false, false, false]);
+      const during: boolean[][] = [];
+      const withConversationMutation = async () => { during.push(refused()); throw new Error("still running"); };
+      await expect(removeRepository(repoRoot, { chatFolder: "/opened/as/link" }, { withConversationMutation })).rejects.toThrow("still running");
+      expect(during).toEqual([[true, true, true, false, false, false]]);
+      expect(refused()).toEqual([false, false, false, false, false, false]);
+      expect(getChat("first")).not.toBeNull();
+    });
+
     it("answers before the texts of many chats are gone, and goes on after a restart", async () => {
       for (let i = 0; i < 40; i++) {
         upsertChat(row(`c${i}`, repoRoot));
@@ -313,6 +344,53 @@ describe("chats of a removed repository or workspace", () => {
     await rm(lock);
     await new WorkspaceService(repoRoot).chatErasures.start();
     expect(await copies(repoRoot)).toEqual([]);
+  });
+
+  it.each([
+    ["its settings", "config", "[broken"],
+    ["the repository", "HEAD", ""],
+  ])("tries again when Git cannot read %s for a moment", async (_name, name, damage) => {
+    const file = path.join(repoRoot, ".git", name), healthy = await readFile(file, "utf8");
+    await used("gone", repoRoot);
+    await writeFile(file, damage);
+    await service.handle("project.remove", { repoRoot, deleteChats: true });
+    await settled();
+    expect(found()).toEqual([]);
+    expect(notes()).toBe(1);
+    await writeFile(file, healthy);
+    expect(await copies(repoRoot)).toEqual(["gone"]);
+    await new WorkspaceService(repoRoot).chatErasures.start();
+    expect(await copies(repoRoot)).toEqual([]);
+    expect(notes()).toBe(0);
+  });
+
+  it("is done when the folder is no repository any more", async () => {
+    await used("gone", repoRoot);
+    const ws = await createWorkspace({ repoRoot });
+    await used("worktree", ws.path);
+    openZerosDb().prepare("UPDATE chats SET folder = ?, workspace_id = NULL WHERE id = 'worktree'").run(repoRoot);
+    // Its other folder still points to the repository that is gone.
+    await rm(path.join(repoRoot, ".git"), { recursive: true });
+    await service.handle("project.remove", { repoRoot, deleteChats: true });
+    await settled();
+    expect(found()).toEqual([]);
+    expect(notes()).toBe(0);
+  });
+
+  it("deletes nothing of a chat that an older version saved again while the others are deleted", async () => {
+    for (const id of ["first", "back"]) await used(id, repoRoot);
+    const chats = openZerosDb().prepare("SELECT * FROM chats WHERE id = 'back'").get() as Record<string, unknown>;
+    await service.handle("project.remove", { repoRoot, deleteChats: true });
+    expect(found()).toEqual(["back", "first"]);
+    // After the list of what is to be done was read, before it is this chat's turn.
+    await vi.waitFor(() => expect(found()).toEqual(["back"]), { interval: 1 });
+    openZerosDb().prepare(`INSERT INTO chats (${Object.keys(chats).join(", ")}) VALUES (${Object.keys(chats).map(() => "?").join(", ")})`).run(...Object.values(chats) as string[]);
+    openZerosDb().prepare("DELETE FROM sync_tombstones WHERE kind = 'chat' AND id = 'back'").run();
+    await settled();
+    expect(found()).toEqual(["back"]);
+    expect(listTurnsForChat("back")).toHaveLength(1);
+    expect(await copies(repoRoot)).toEqual(["back"]);
+    expect(notes()).toBe(0);
   });
 
   it("closes a tab that was never used, and archives one that was", async () => {

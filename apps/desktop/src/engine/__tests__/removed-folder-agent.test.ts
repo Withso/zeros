@@ -25,6 +25,8 @@ interface Internals {
     cancel(agentId: string, executionId: string): Promise<void>;
     prompt(...args: unknown[]): Promise<unknown>;
     loadSession(...args: unknown[]): Promise<unknown>;
+    newSession(...args: unknown[]): Promise<unknown>;
+    ensureAgent(...args: unknown[]): Promise<unknown>;
     events: { onSessionUpdate(agentId: string, notification: SessionNotification): void };
   };
   handleMessage(message: unknown, client: TransportClient): Promise<void>;
@@ -113,6 +115,35 @@ it("stops an agent that writes in the removed folder, and nothing of its chat co
   const load = vi.spyOn(state.agents, "loadSession");
   await state.handleMessage({ type: "AGENT_LOAD_SESSION", id: "again", timestamp: 1, source: "browser", agentId: "claude", chatId: "gone", cwd: root }, client);
   expect(load).not.toHaveBeenCalled();
+});
+
+it("starts no agent in the folder while the others are stopped", async () => {
+  upsertChat(chat("working", root));
+  route("working");
+  let release!: () => void, stopping!: () => void;
+  const reached = new Promise<void>(resolve => { stopping = resolve; }), stopped = new Promise<void>(resolve => { release = resolve; });
+  vi.mocked(state.agents.endSession).mockImplementation(async () => { stopping(); await stopped; });
+  let started!: () => void, ready!: () => void;
+  const starting = new Promise<void>(resolve => { started = resolve; }), initialized = new Promise<void>(resolve => { ready = resolve; });
+  vi.spyOn(state.agents, "ensureAgent").mockImplementation(async () => { started(); await initialized; return {}; });
+  const newSession = vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "x", sessionId: "x" });
+  const start = (id: string) => state.handleMessage({ type: "AGENT_NEW_SESSION", id: `start-${id}`, timestamp: 1, source: "browser",
+    agentId: "claude", chatId: id, cwd: root }, client);
+  // This one began before the removal, and its chat is saved only later.
+  const early = start("early");
+  await starting;
+  const removal = removeFolder();
+  await reached;
+  for (const id of ["early", "late"]) upsertChat(chat(id, root));
+  await start("late");
+  ready();
+  await early;
+  release();
+  expect(await removal).toMatchObject({ result: { ok: true, chats: 3 } });
+  expect(newSession).not.toHaveBeenCalled();
+  for (const id of ["early", "late"]) expect(replies.find(item => "requestId" in item && item.requestId === `start-${id}`))
+    .toMatchObject({ type: "AGENT_ERROR", failure: { kind: "lifecycle-superseded" } });
+  expect(listChats()).toEqual([]);
 });
 
 it("removes a file copy that Git finishes only after the chat was deleted", async () => {

@@ -1,16 +1,35 @@
-import { existsSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import {
-  emptyWriteAheadLog, eraseChat, finishChatErasure, pendingChatErasures, type ChatErasure,
+  emptyWriteAheadLog, eraseNotedChat, finishChatErasure, pendingChatErasures, type ChatErasure,
 } from "../db/chat-deletion";
-import { deleteChatsSnapshotRefs, isGitWorkTree } from "../git/turns-git";
+import { deleteChatsSnapshotRefs, isNoRepository } from "../git/turns-git";
+
+const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/** Git also says "not a repository" about one that it cannot read, so the disk is asked too. */
+function hasRepository(folder: string): boolean {
+  try {
+    const entry = path.join(folder, ".git");
+    if (statSync(entry).isDirectory()) return true;
+    const linked = /^gitdir: (.+)$/m.exec(readFileSync(entry, "utf8"))?.[1];
+    return !linked || !!statSync(path.resolve(folder, linked));
+  } catch (error) {
+    return !isMissing(error);
+  }
+}
 
 /** A repository that is gone took its file copies with it. False: Git refused, so a later start tries again. */
 async function deleteFileCopies({ chatId, roots }: ChatErasure): Promise<boolean> {
   let done = true;
   for (const root of new Set(roots)) {
-    if (!existsSync(root) || !(await isGitWorkTree(root))) continue;
-    try { await deleteChatsSnapshotRefs(root, [chatId]); } catch { done = false; }
+    try {
+      statSync(root);
+      await deleteChatsSnapshotRefs(root, [chatId]);
+    } catch (error) {
+      if (!isMissing(error) && !(isNoRepository(error) && !hasRepository(root))) done = false;
+    }
   }
   return done;
 }
@@ -38,11 +57,11 @@ export class ChatErasures {
     if (signal.aborted) return;
     const pending = pendingChatErasures();
     if (!pending.length) return;
-    for (const erasure of pending) {
+    for (const chatId of pending) {
       await nextTurn();
       if (signal.aborted) return;
-      eraseChat(erasure.chatId, erasure.roots);
-      if (await deleteFileCopies(erasure)) finishChatErasure(erasure.chatId);
+      const erasure = eraseNotedChat(chatId);
+      if (erasure && await deleteFileCopies(erasure)) finishChatErasure(chatId);
     }
     for (let attempt = 0; attempt < 5 && !emptyWriteAheadLog(); attempt++) {
       try { await delay(1_000, undefined, { signal }); } catch { return; }

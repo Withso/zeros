@@ -6,7 +6,7 @@ import {
   bulkUpsertChats, deleteChat, getChat, listChats, upsertChat, upsertChatIfOwnedOrAbsent, wasChatDeleted, type ChatRow,
 } from "../chats";
 import {
-  deleteChatIfUnused, emptyWriteAheadLog, eraseChat, finishChatErasure, hideChatsForErasure, pendingChatErasures,
+  deleteChatIfUnused, emptyWriteAheadLog, eraseLeftover, eraseNotedChat, finishChatErasure, hideChatsForErasure, pendingChatErasures,
 } from "../chat-deletion";
 import { openZerosDb, setZerosDbPathForTesting } from "../index";
 import { getLocalLink, insertLocalLink, insertLocalNotification, recordHumanStop, recordLocalCardAnswer, upsertLocalFollow } from "../local-orchestration";
@@ -90,12 +90,17 @@ afterEach(() => {
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
+const erase = (chatId: string, roots: string[]) => {
+  hideChatsForErasure([{ chatId, roots }]);
+  eraseNotedChat(chatId);
+};
+
 describe("deleting a chat for good", () => {
   it("removes the chat and everything that belongs to it, and nothing of another chat", () => {
     fill("gone", "zebrafish");
     fill("kept", "zebrafish");
     const kept = leftovers("kept");
-    eraseChat("gone", ["/repo"]);
+    erase("gone", ["/repo"]);
     expect(leftovers("gone")).toEqual({});
     expect(leftovers("kept")).toEqual(kept);
     expect(Object.keys(kept).length).toBeGreaterThan(11);
@@ -120,7 +125,7 @@ describe("deleting a chat for good", () => {
       return !db.prepare(`SELECT 1 FROM "${table}" WHERE "${column}" = 'gone'`).get();
     });
     expect(empty()).toEqual([]);
-    eraseChat("gone", []);
+    erase("gone", []);
     expect(empty()).toEqual(columns);
     expect(db.prepare("SELECT count(*) n FROM local_orchestration_shares").get()).toEqual({ n: 0 });
   });
@@ -129,25 +134,39 @@ describe("deleting a chat for good", () => {
     fill("parent", "zebrafish");
     upsertChat(chat("child"));
     insertLocalLink({ chatId: "child", parentChatId: "parent" });
-    eraseChat("parent", []);
+    erase("parent", []);
     expect(getLocalLink("child")).toMatchObject({ parentChatId: "parent", rootChatId: "root" });
   });
 
-  it("removes everything or nothing when a step fails", () => {
+  it("removes everything or nothing when a step fails, and can go on later", () => {
     fill("gone", "zebrafish");
+    hideChatsForErasure([{ chatId: "gone", roots: ["/repo"] }]);
     const before = leftovers("gone");
     openZerosDb().exec("CREATE TEMP TRIGGER full BEFORE DELETE ON main.reset_undo BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-    expect(() => eraseChat("gone", ["/repo"])).toThrow("disk full");
+    expect(() => eraseNotedChat("gone")).toThrow("disk full");
     expect(leftovers("gone")).toEqual(before);
-    expect(pendingChatErasures()).toEqual([]);
-    expect(wasChatDeleted("gone")).toBe(false);
+    expect(pendingChatErasures()).toEqual(["gone"]);
+    openZerosDb().exec("DROP TRIGGER full");
+    expect(eraseNotedChat("gone")).toEqual({ chatId: "gone", roots: ["/repo"] });
+    expect(leftovers("gone")).toEqual({});
+  });
+
+  it("deletes an old leftover only while it is marked and in no list", () => {
+    fill("back", "zebrafish");
+    expect(eraseLeftover("back")).toBe("nothing");
+    deleteChat("back");
+    upsertChat(chat("back"));
+    expect(eraseLeftover("back")).toBe("nothing");
+    openZerosDb().exec("DELETE FROM chats WHERE id = 'back'");
+    expect(eraseLeftover("back")).toBe("nothing");
+    expect(leftovers("back").messages).toBe(2);
   });
 
   it("refuses everything that still arrives for the chat", () => {
     fill("gone", "zebrafish");
     const row = getChat("gone")!, turns = getRawTurnsFrom("gone", "gone-1");
     queueStreamingChatMessages("gone", [message("buffered", "zebrafish buffered")]);
-    eraseChat("gone", []);
+    erase("gone", []);
     queueStreamingChatMessages("gone", [message("streamed", "zebrafish streamed")]);
     upsertChatMessage("gone", message("late", "zebrafish late"));
     upsertChatMessagesBulk("gone", [message("late-2", "zebrafish late")]);
@@ -182,7 +201,7 @@ describe("deleting a chat for good", () => {
     emptyWriteAheadLog();
     expect(fs.readFileSync(file).includes("zebrafish first")).toBe(true);
     const db = openZerosDb(), overwrite = db.pragma("secure_delete", { simple: true });
-    eraseChat("gone", []);
+    erase("gone", []);
     expect(emptyWriteAheadLog()).toBe(true);
     expect(fs.readFileSync(file).includes("zebrafish first")).toBe(false);
     expect(fs.readFileSync(file).includes("zebrafish title")).toBe(false);
@@ -202,8 +221,8 @@ describe("deleting many chats", () => {
     upsertChatMessage("a", message("late", "zebrafish late"));
     // A quit here: the next start reads the same notes from the file.
     setZerosDbPathForTesting(file);
-    expect(pendingChatErasures()).toEqual([{ chatId: "a", roots: ["/repo"] }, { chatId: "b", roots: ["/repo", "/repo/work"] }]);
-    for (const { chatId, roots } of pendingChatErasures()) eraseChat(chatId, roots);
+    expect(pendingChatErasures()).toEqual(["a", "b"]);
+    for (const [index, chatId] of pendingChatErasures().entries()) expect(eraseNotedChat(chatId)).toEqual({ chatId, roots: index ? ["/repo", "/repo/work"] : ["/repo"] });
     expect(leftovers("a")).toEqual({});
     expect(leftovers("b")).toEqual({});
     expect(pendingChatErasures()).toHaveLength(2);
@@ -219,8 +238,11 @@ describe("deleting many chats", () => {
     // What a version without this feature does for a chat its window still holds.
     openZerosDb().exec("INSERT INTO chats (id, folder, title) VALUES ('back', '/repo/work', 'Back')");
     openZerosDb().exec("DELETE FROM sync_tombstones WHERE kind = 'chat' AND id = 'back'");
+    expect(eraseNotedChat("back")).toBeNull();
     expect(pendingChatErasures()).toEqual([]);
     upsertChatMessage("back", message("new", "zebrafish new"));
+    expect(leftovers("back").messages).toBe(3);
+    expect(eraseNotedChat("back")).toBeNull();
     expect(leftovers("back").messages).toBe(3);
   });
 });

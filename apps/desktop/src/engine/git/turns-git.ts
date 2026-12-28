@@ -41,6 +41,7 @@ import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-tempor
 import * as nodePath from "node:path";
 
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
+import { GitError } from "./errors";
 import { runFile, runGit, assertSafeGitRef } from "./git-exec";
 import { prepareSnapshotIndex } from "./snapshot-index";
 
@@ -446,24 +447,14 @@ export async function deleteChatsSnapshotRefs(cwd: string, chatIds: readonly str
     "for-each-ref",
     "--format=%(refname)",
     ...chatIds.flatMap((id) => [`refs/zeros/turns/${sanitize(id)}/`, `refs/zeros/resets/${sanitize(id)}/`]),
-  ]);
-  await deleteRefs(cwd, stdout.split("\n").filter(Boolean));
-}
-
-async function deleteRefs(cwd: string, refs: readonly string[]): Promise<void> {
+  ], { env: { LC_ALL: "C" } });
+  const refs = stdout.split("\n").filter(Boolean);
   if (refs.length > 0) await runGit(cwd, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}\n`).join("") });
 }
 
-/** The same for very many chats: one look at the repository, then small groups. */
-export async function deleteSnapshotRefsOf(cwd: string, chatIds: readonly string[], signal: AbortSignal): Promise<void> {
-  const owners = new Set(chatIds.map(sanitize));
-  const { stdout } = await runGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/zeros/turns/", "refs/zeros/resets/"], { signal });
-  const refs = stdout.split("\n").filter((ref) => owners.has(ref.split("/")[3]));
-  for (let at = 0; at < refs.length; at += 200) {
-    signal.throwIfAborted();
-    await deleteRefs(cwd, refs.slice(at, at + 200));
-  }
-}
+/** Whether `deleteChatsSnapshotRefs` failed because Git found no repository at all, not because it refused. */
+export const isNoRepository = (error: unknown): boolean =>
+  error instanceof GitError && (error.context?.reason === "not_a_repository" || /not a git repository/i.test(String(error.context?.stderr ?? "")));
 
 /** Best-effort form for a chat that only leaves the list. */
 export async function deleteAllChatSnapshotRefs(

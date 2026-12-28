@@ -73,6 +73,12 @@ function deleteChatRows(chatId: string): void {
   if (!wasChatDeleted(chatId) || db.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)) deleteChat(chatId);
 }
 
+function notedRoots(value: string): string[] {
+  let roots: unknown;
+  try { roots = (JSON.parse(value) as { roots?: unknown }).roots; } catch { /* the rows still go */ }
+  return Array.isArray(roots) ? roots.filter((root): root is string => typeof root === "string" && root.length > 0) : [];
+}
+
 function note({ chatId, roots }: ChatErasure): void {
   openZerosDb().prepare(
     "INSERT INTO janitor_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -80,17 +86,25 @@ function note({ chatId, roots }: ChatErasure): void {
   recordTombstone("erased", chatId);
 }
 
-/** Delete one chat for good, with a note that its file copies are still there. */
-export function eraseChat(chatId: string, roots: readonly string[]): void {
-  overwriting(() => openZerosDb().transaction(() => {
+/** Finish one chat that `hideChatsForErasure` has noted. Null when the note is gone, or when an older version saved the
+ *  chat again in the meantime: somebody uses it, so it stays and only the note goes. Read where it is deleted. */
+export function eraseNotedChat(chatId: string): ChatErasure | null {
+  const db = openZerosDb();
+  const erasure = overwriting(() => db.transaction(() => {
+    const noted = db.prepare("SELECT value FROM janitor_state WHERE key = ?").get(NOTE + chatId) as { value: string } | undefined;
+    if (!noted) return null;
+    if (db.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)) {
+      finishChatErasure(chatId);
+      return null;
+    }
     deleteChatRows(chatId);
-    note({ chatId, roots });
-  })());
-  forgetChatMessages(chatId);
+    return { chatId, roots: notedRoots(noted.value) };
+  }).immediate());
+  if (erasure) forgetChatMessages(chatId);
+  return erasure;
 }
 
-/** The same without a note and without refusing the id later: for a chat that has no file copies, or whose copies are
- *  removed together with those of others. */
+/** Without a note and without refusing the id later: for a chat that has no file copies. */
 export function deleteChatRowsFor(chatId: string): void {
   overwriting(() => openZerosDb().transaction(() => deleteChatRows(chatId))());
   forgetChatMessages(chatId);
@@ -99,13 +113,6 @@ export function deleteChatRowsFor(chatId: string): void {
 export function hasChatRows(chatId: string): boolean {
   return !!openZerosDb().prepare(`SELECT 1 WHERE EXISTS (SELECT 1 FROM chat_messages WHERE chat_id = @chatId)
     OR EXISTS (SELECT 1 FROM turns WHERE chat_id = @chatId) OR EXISTS (SELECT 1 FROM reset_undo WHERE chat_id = @chatId)`).get({ chatId });
-}
-
-/** Returns how many went. Only for a chat that is in no list any more. */
-export function deleteMessagesInPart(chatId: string, limit: number): number {
-  return overwriting(() => openZerosDb().prepare(
-    "DELETE FROM chat_messages WHERE rowid IN (SELECT rowid FROM chat_messages WHERE chat_id = ? LIMIT ?)",
-  ).run(chatId, limit).changes);
 }
 
 /** Take many chats out of every list at once, before each is deleted in its own transaction. Joins a transaction
@@ -124,29 +131,38 @@ const REPOSITORY = "repository";
 /** macOS writes the same folder with and without /private. */
 const spelling = (folder: string) => path.resolve(folder).replace(/^\/private(\/(?:var|tmp|etc)\/)/, "$1");
 
-/** The chats of `owner`: a workspace id, or the repository's own folders. A chat stored under another workspace, or in
- *  a folder that has a closer owner or two of them, is not its chat. */
-function chatsOf(owner: { workspaceId: string } | { folders: readonly string[] }, extraRoots: readonly string[], keep: readonly string[]): ChatErasure[] {
+/** Finds the closest owners of a folder: workspace ids, `REPOSITORY` for these own folders of a repository, or the path
+ *  of another repository. */
+function folderOwners(ownFolders: readonly string[]): (folder: string) => ReadonlySet<string> | undefined {
   const db = openZerosDb();
-  const target = "workspaceId" in owner ? owner.workspaceId : REPOSITORY;
   const owners = new Map<string, Set<string>>();
   const own = (folder: string | null, id: string) => {
     if (!folder || !path.isAbsolute(folder)) return;
     const key = spelling(folder);
     owners.set(key, (owners.get(key) ?? new Set()).add(id));
   };
-  const folders = "folders" in owner ? new Set(owner.folders.map(spelling)) : new Set<string>();
+  const folders = new Set(ownFolders.map(spelling));
   for (const folder of folders) own(folder, REPOSITORY);
   for (const row of db.prepare("SELECT id, path FROM workspaces").all() as { id: string; path: string }[]) own(row.path, row.id);
   for (const row of db.prepare("SELECT root_path AS path FROM repos WHERE hidden = 0").all() as { path: string | null }[])
     if (row.path && !folders.has(spelling(row.path))) own(row.path, row.path);
-  const closest = (folder: string) => {
+  return (folder) => {
     if (!path.isAbsolute(folder)) return undefined;
     for (let at = spelling(folder); ; at = path.dirname(at)) {
       const found = owners.get(at);
       if (found || at === path.dirname(at)) return found;
     }
   };
+}
+
+const onlyOwner = (owners: ReadonlySet<string> | undefined, target: string) => owners?.size === 1 && owners.has(target);
+
+/** The chats of `owner`: a workspace id, or the repository's own folders. A chat stored under another workspace, or in
+ *  a folder that has a closer owner or two of them, is not its chat. */
+function chatsOf(owner: { workspaceId: string } | { folders: readonly string[] }, extraRoots: readonly string[], keep: readonly string[]): ChatErasure[] {
+  const db = openZerosDb();
+  const target = "workspaceId" in owner ? owner.workspaceId : REPOSITORY;
+  const closest = folderOwners("folders" in owner ? owner.folders : []);
   const kept = new Set(keep), turnFolders = db.prepare("SELECT DISTINCT folder FROM turns WHERE chat_id = ? AND folder IS NOT NULL");
   const chats = db.prepare(
     "SELECT c.id, c.folder, w.id AS stored FROM chats c LEFT JOIN workspaces w ON w.id = c.workspace_id",
@@ -154,7 +170,7 @@ function chatsOf(owner: { workspaceId: string } | { folders: readonly string[] }
   return chats.filter(chat => {
     if (kept.has(chat.id)) return false;
     const at = closest(chat.folder ?? "");
-    return chat.stored ? chat.stored === target && (!at || at.has(target)) : at?.size === 1 && at.has(target);
+    return chat.stored ? chat.stored === target && (!at || at.has(target)) : onlyOwner(at, target);
   }).map(chat => ({
     chatId: chat.id,
     roots: [...new Set([...extraRoots, chat.folder ?? "", ...(turnFolders.all(chat.id) as { folder: string }[]).map(row => row.folder)])]
@@ -168,9 +184,15 @@ export function workspaceChats(workspace: { id: string; repoRoot: string }, keep
 
 /** `chatFolder` is the folder as the window knows it, which can be a link to the registered one. */
 export function repositoryChats(repoRoot: string, chatFolder?: string, keep: readonly string[] = []): ChatErasure[] {
-  const root = registeredRemovalRoot(repoRoot);
-  return chatsOf({ folders: [root, repoRoot, ...(chatFolder && path.isAbsolute(chatFolder) ? [chatFolder] : [])] }, [root], keep);
+  return chatsOf({ folders: repositoryFolders(repoRoot, chatFolder) }, [registeredRemovalRoot(repoRoot)], keep);
 }
+
+export const repositoryFolders = (repoRoot: string, chatFolder?: string): string[] =>
+  [registeredRemovalRoot(repoRoot), repoRoot, ...(chatFolder && path.isAbsolute(chatFolder) ? [chatFolder] : [])];
+
+/** Whether a chat in `folder` belongs to the repository with these own folders. */
+export const isRepositoryFolder = (folder: string, ownFolders: readonly string[]): boolean =>
+  onlyOwner(folderOwners(ownFolders)(folder), REPOSITORY);
 
 /** Review comments of a workspace, or of a repository's own folder. */
 export function deleteReviewComments(owners: readonly string[]): void {
@@ -180,21 +202,49 @@ export function deleteReviewComments(owners: readonly string[]): void {
   });
 }
 
-/** Deletions that are not finished. An older version may have saved such a chat again in the meantime: somebody
- *  uses it, so it stays and only the note goes. */
-export function pendingChatErasures(): ChatErasure[] {
+/** The chats whose deletion is not finished. */
+export function pendingChatErasures(): string[] {
+  return (openZerosDb().prepare("SELECT key FROM janitor_state WHERE key >= 'chat-erasure:' AND key < 'chat-erasure;' ORDER BY rowid")
+    .all() as { key: string }[]).map(({ key }) => key.slice(NOTE.length));
+}
+
+/** Where a deleted chat belonged, by its own records. Null unless every one of them names a workspace or a repository
+ *  that is no longer in Zeros; else the folders of the repositories that can hold its file copies. */
+function goneOwner(chatId: string): string[] | null {
   const db = openZerosDb();
-  const range = "key >= 'chat-erasure:' AND key < 'chat-erasure;'";
-  db.prepare(`DELETE FROM janitor_state WHERE ${range} AND substr(key, ${NOTE.length + 1}) IN (SELECT id FROM chats)`).run();
-  const rows = db.prepare(`SELECT key, value FROM janitor_state WHERE ${range} ORDER BY rowid`).all() as { key: string; value: string }[];
-  return rows.map(({ key, value }) => {
-    let roots: unknown;
-    try { roots = (JSON.parse(value) as { roots?: unknown }).roots; } catch { /* the rows still go */ }
-    return {
-      chatId: key.slice(NOTE.length),
-      roots: Array.isArray(roots) ? roots.filter((root): root is string => typeof root === "string" && root.length > 0) : [],
-    };
+  const records = db.prepare(`SELECT workspace_id AS id, folder FROM turns WHERE chat_id = @chatId
+    UNION SELECT NULL, folder FROM reset_undo WHERE chat_id = @chatId`).all({ chatId }) as { id: string | null; folder: string | null }[];
+  if (!records.length) return null;
+  const inside = (folder: string, roots: readonly string[]) => roots.some((root) => `${folder}/`.startsWith(root === "/" ? root : `${root}/`));
+  const workspaces = db.prepare("SELECT id, path, repo_root AS root FROM workspaces").all() as { id: string; path: string; root: string }[];
+  const repositories = db.prepare("SELECT root_path AS root, hidden FROM repos WHERE root_path IS NOT NULL").all() as { root: string; hidden: number }[];
+  const removed = repositories.filter((row) => row.hidden).map((row) => spelling(row.root));
+  const live = [...workspaces.map((row) => row.path), ...repositories.filter((row) => !row.hidden).map((row) => row.root)].map(spelling);
+  const gone = records.every(({ id, folder }) => {
+    // A repository's own folder has its path for an id, or one that every repository shared.
+    const workspace = id && id !== "local-main" && !path.isAbsolute(id) ? id : null;
+    const places = [folder, workspace ? null : id].filter((place): place is string => !!place && path.isAbsolute(place)).map(spelling);
+    if (places.some((place) => inside(place, live))) return false;
+    // A folder alone can be one that the workspace had before, so it only counts in a repository that was removed.
+    return workspace ? !workspaces.some((row) => row.id === workspace) : places.length > 0 && places.every((place) => inside(place, removed));
   });
+  return gone ? [...new Set([...repositories, ...workspaces].map((row) => row.root))].filter((root) => path.isAbsolute(root)) : null;
+}
+
+/** What an earlier version left of a chat that it marked as deleted. The mark alone does not prove that anybody asked
+ *  for it. The mark and the proof are read where the chat is deleted. */
+export function eraseLeftover(chatId: string): "erased" | "kept" | "nothing" {
+  const db = openZerosDb();
+  const result = overwriting(() => db.transaction(() => {
+    if (!wasChatDeleted(chatId) || db.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId) || !hasChatRows(chatId)) return "nothing";
+    const roots = goneOwner(chatId);
+    if (!roots) return "kept";
+    deleteChatRows(chatId);
+    note({ chatId, roots });
+    return "erased";
+  }).immediate());
+  if (result === "erased") forgetChatMessages(chatId);
+  return result;
 }
 
 /** Rows and file copies are gone. */
