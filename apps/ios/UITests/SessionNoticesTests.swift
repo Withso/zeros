@@ -80,6 +80,7 @@ final class SessionNoticesTests: SessionCase {
         app.navigationBars["Setup"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Setup"].waitForNonExistence(timeout: 5))
         again.tap()
-        XCTAssertTrue(again.waitForNonExistence(timeout: 8), "The card stayed after the agent got the task")
+        XCTAssertTrue(again.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["The setup failed"].exists)
     }
 }

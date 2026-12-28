@@ -1,11 +1,50 @@
 import XCTest
 
+class SessionUploadCase: SessionAsksCase {
+    /// The workspace you may write in.
+    static let own = "33333333-aaaa-4333-8333-333333333333"
+
+    @MainActor func title(_ app: XCUIApplication) -> XCUIElement { app.buttons["session-title"].firstMatch }
+
+    @MainActor func message(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Chooses a chat in the title's menu.
+    @MainActor func choose(_ chat: String, _ app: XCUIApplication) {
+        press(title(app))
+        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch)
+        XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
+    }
+
+    @MainActor func sendWithHeldFile(_ arguments: String...) -> XCUIApplication {
+        // Another chat looks up the selected workspace in Home's list.
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
+        app.launch()
+        let workspace = app.buttons["workspace-" + Self.own]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
+        press(workspace)
+        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
+        choose("Planning session", app)
+        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check this", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Another chat"])
+        press(app.buttons["chat-chat-6"].firstMatch)
+        press(app.buttons["chats-done"])
+        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
+        press(send)
+        return app
+    }
+}
+
 /// Whole ways through a session of the example app, whose server takes messages, holds them and stops as the real one
 /// does. How each card and row looks is tested on samples, in the other classes of the session.
-final class SessionFlowTests: SessionAsksCase {
+final class SessionFlowTests: SessionUploadCase {
     private static let organization = "22222222-2222-4222-8222-222222222222"
-    /// The workspace you may write in.
-    private static let own = "33333333-aaaa-4333-8333-333333333333"
     /// The one you may only read.
     private static let readOnly = "44444444-4444-4444-8444-444444444444"
     private static let archived = "22222222-aaaa-4222-8222-222222222222"
@@ -13,13 +52,6 @@ final class SessionFlowTests: SessionAsksCase {
     override func setUp() { continueAfterFailure = false }
 
     // MARK: Finding things
-
-    @MainActor private func title(_ app: XCUIApplication) -> XCUIElement { app.buttons["session-title"].firstMatch }
-
-    @MainActor private func message(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == 'message-text' AND label CONTAINS %@", text)).firstMatch
-    }
 
     private func link(_ workspace: String) throws -> URL {
         try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/\(Self.organization)/\(workspace)"))
@@ -34,13 +66,6 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(title(app).waitForExistence(timeout: 20), "The workspace’s chat didn’t open")
         if let chat { choose(chat, app) }
         return app
-    }
-
-    /// Chooses a chat in the title's menu.
-    @MainActor private func choose(_ chat: String, _ app: XCUIApplication) {
-        press(title(app))
-        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch)
-        XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
     }
 
     @MainActor private func say(_ text: String, _ app: XCUIApplication) {
@@ -127,34 +152,149 @@ final class SessionFlowTests: SessionAsksCase {
     }
 
     @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
-        // Another chat looks up the selected workspace in Home's list.
-        let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"]
-        app.launch()
-        let workspace = app.buttons["workspace-" + Self.own]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
-        press(workspace)
-        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
-        choose("Planning session", app)
-        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
-        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
-        type("Check this", into: field)
-        press(app.buttons["composer-add"])
-        press(app.buttons["Another chat"])
-        press(app.buttons["chat-chat-6"].firstMatch)
-        press(app.buttons["chats-done"])
-        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
-        press(send)
-        XCTAssertTrue(send.label.hasPrefix("Waiting for your files"))
-        type(" next", into: field)
+        let app = sendWithHeldFile(), field = app.textViews["composer-text"]
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
+        goes(app, "composer-tile")
+        XCTAssertTrue(eventually { (field.value as? String ?? "").isEmpty })
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("next", into: field)
         let first = message(app, "Check this")
         XCTAssertTrue(first.waitForExistence(timeout: 20))
         XCTAssertFalse(first.label.contains("next"))
         XCTAssertTrue(eventually { (field.value as? String)?.contains("next") == true })
-        press(send)
+        press(app.buttons["composer-send"])
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
         press(app.buttons["queue-card"])
         XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testAStopElsewhereDuringUploadNeedsResume() {
+        let app = sendWithHeldFile("-fixture-stop-during-upload")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("next", into: app.textViews["composer-text"])
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Check this").exists)
+        press(resume)
+        goes(app, "queue-card")
+        XCTAssertTrue(message(app, "Check this").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textViews["composer-text"].value as? String, "next")
+    }
+
+    @MainActor func testEditingAWaitingUploadBringsBackTheFileAndWords() {
+        let app = sendWithHeldFile()
+        press(app.buttons["queue-card"])
+        hold(row(app, "Check this"))
+        press(app.buttons["Edit"])
+        XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 5))
+        XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
+        XCTAssertFalse(message(app, "Check this").exists)
+    }
+
+    @MainActor func testAnotherAgentReopensTheEditedMessageWithoutTheRemovedFile() {
+        let app = sendWithHeldFile("-fixture-move-edit")
+        press(app.buttons["queue-card"])
+        hold(row(app, "Check this"))
+        press(app.buttons["Edit"])
+        press(app.buttons["composer-tile-remove"].firstMatch)
+        let field = app.textViews["composer-text"]
+        type("again", into: field)
+        let edited = field.value as? String ?? ""
+        XCTAssertTrue(edited.contains("again"))
+        press(app.buttons["model-menu"])
+        press(app.buttons["Other agents"])
+        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Codex'")).firstMatch)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually(10) { (self.title(app).value as? String)?.contains("Planning session") == false })
+        press(app.buttons["queue-card"])
+        hold(row(app, edited))
+        press(app.buttons["Edit"])
+        XCTAssertTrue(eventually { field.value as? String == edited })
+        XCTAssertFalse(element(app, "composer-tile").exists)
+    }
+
+    @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
+        let app = sendWithHeldFile()
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.keyboards.firstMatch.exists { app.swipeDown() }
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Close chat"])
+        press(app.alerts["Close this chat?"].buttons["Close"])
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.contains("Planning session") == false })
+        press(title(app))
+        press(app.buttons["All chats"])
+        press(words(app, "Closed chats"))
+        press(words(app, "Planning session"))
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
+        press(app.buttons["session-notice-action"])
+        XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        XCTAssertFalse(message(app, "Check this").exists)
+    }
+
+    @MainActor func testRetryAfterAFullDiskSendsTheEditedWordsOnce() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-full-disk")
+        say("Check payment", app)
+        let retry = app.buttons["trouble-act"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
+        XCTAssertEqual(retry.label, "Try again")
+        XCTAssertFalse(message(app, "Check payment").exists)
+        let field = app.textViews["composer-text"]
+        XCTAssertEqual(field.value as? String, "Check payment")
+        type(" totals", into: field)
+        press(retry)
+        goes(app, "trouble-card")
+        XCTAssertTrue(message(app, "Check payment totals").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
+    @MainActor func testAFullDiskKeepsThePhotoForTryAgain() throws {
+        try retryPhoto("-fixture-full-photo")
+    }
+
+    @MainActor func testAFullDiskKeepsAPickedPhotoAfterPhotosLetsGo() throws {
+        try retryPhoto("-fixture-full-picked")
+    }
+
+    @MainActor private func retryPhoto(_ argument: String) throws {
+        let app = try open("Planning session", in: Self.own, argument)
+        // Open the menu from the closed field so dismissing the keyboard cannot replace its button.
+        press(app.buttons["composer-add"])
+        press(app.buttons["Photos"])
+        let retry = app.buttons["trouble-act"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
+        XCTAssertTrue(element(app, "composer-tile").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Look here", into: app.textViews["composer-text"])
+        press(retry)
+        XCTAssertTrue(message(app, "Look here").waitForExistence(timeout: 15))
+        goes(app, "trouble-card")
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
+    @MainActor func testAPhotoStillInCloudCannotBeLeftOutBySend() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-missing-photo")
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        let field = app.textViews["composer-text"]
+        type("Look at the photo", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Photos"])
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertTrue((tile.value as? String ?? "").contains("Being made ready"))
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually { (tile.value as? String ?? "").contains("Not found") })
+        XCTAssertEqual(field.value as? String, "Look at the photo")
+        XCTAssertFalse(message(app, "Look at the photo").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 
     @MainActor func testMissingModelKeepsTheMessageUntilAPick() throws {
@@ -162,6 +302,7 @@ final class SessionFlowTests: SessionAsksCase {
         say("Format the notebook", app)
         let choose = app.buttons["choose-agent"]
         XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        XCTAssertEqual(choose.label, "Choose a model")
         XCTAssertFalse(message(app, "Format the notebook").exists)
         press(choose)
         XCTAssertTrue(app.buttons["Sonnet 5.5"].waitForExistence(timeout: 5))
@@ -174,6 +315,9 @@ final class SessionFlowTests: SessionAsksCase {
     @MainActor func testMissingAgentTakesTheMessageToANewChat() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-missing-agent")
         say("Check the examples", app)
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Cursor isn’t set up") })
+        XCTAssertEqual(app.buttons["choose-agent"].label, "Choose an agent")
         press(app.buttons["choose-agent"])
         press(app.buttons["Codex"])
         press(app.buttons["GPT-5.5"])
@@ -206,7 +350,7 @@ final class SessionFlowTests: SessionAsksCase {
     }
 
     @MainActor func testSendNowJoinsTheRunningTurn() throws {
-        let app = try open("Planning session")
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-finished")
         say("Run the parity tests", app)
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         say("Also check the iOS build", app)
@@ -215,6 +359,8 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["Send now"])
         goes(app, "queue-card")
         XCTAssertTrue(message(app, "Also check the iOS build").waitForExistence(timeout: 5))
+        press(app.buttons["stop"])
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
     }
 
     /// The server makes a chat with its first message.
@@ -236,6 +382,70 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(message(app, "Check the notebook").waitForExistence(timeout: 10))
         press(app.buttons["stop"])
         return app
+    }
+
+    @MainActor private func editWhileWorking(_ scenario: String) throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+        say("Check the notebook", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        let original = message(app, "What changed in the notebook?")
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.press(forDuration: 1)
+        press(app.buttons["Edit and send again"])
+        XCTAssertTrue(words(app, "Editing your message").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText(" again")
+        press(app.buttons["composer-send"])
+        return app
+    }
+
+    @MainActor func testAnEditGoesThroughWhileTheAnswerGrows() throws {
+        let app = try editWhileWorking("writing")
+        XCTAssertTrue(message(app, "again").waitForExistence(timeout: 10))
+        XCTAssertFalse(words(app, "Editing your message").exists)
+    }
+
+    @MainActor func testANewerTurnLeavesTheEditInTheField() throws {
+        let app = try editWhileWorking("newer")
+        let original = message(app, "What changed in the notebook?")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Editing your message").exists)
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue((app.textViews["composer-text"].value as? String)?.contains("again") == true)
+    }
+
+    @MainActor func testStopDoesNotReachANewerTurn() throws {
+        let app = try stopRun("newer")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testAlreadyFinishedAtTheServer() throws {
+        let app = try stopRun("finished")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testWhoStoppedTheSharedTurn() throws {
+        for (scenario, line) in [("teammate", "Stopped by Maya"), ("mine", "Stopped on another device"),
+                                 ("unnamed", "Stopped on another device")] {
+            let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+            XCTAssertTrue(words(app, line).waitForExistence(timeout: 10))
+            XCTAssertFalse(words(app, "Stopped by you").exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
+        press(title(app))
+        press(app.buttons["All chats"].firstMatch)
+        press(words(app, "Closed chats"))
+        let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
+        XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
+        XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
+        XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
+        XCTAssertLessThan(known.frame.minY, old.frame.minY)
     }
 
     @MainActor func testStopWaitsForTheWorker() throws {
@@ -386,6 +596,35 @@ final class SessionFlowTests: SessionAsksCase {
         say("Continue with the rows", app)
         XCTAssertTrue(message(app, "Continue with the rows").waitForExistence(timeout: 10))
         goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testAnApprovalAnsweredElsewhereShowsTheNotice() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-permission-elsewhere")
+        press(app.buttons["ask-allow"])
+        XCTAssertTrue(words(app, "Answered on another device").waitForExistence(timeout: 5))
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testMissingQuestionReturnsWordsInsteadOfSendingANewMessage() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-lost-question")
+        XCTAssertTrue(words(app, "Which route?").waitForExistence(timeout: 10))
+        say("the coast", app)
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(10) { app.textViews["composer-text"].value as? String == "the coast" })
+        XCTAssertFalse(message(app, "Answering your question").exists)
+    }
+
+    @MainActor func testAnExpiredQuestionReturnsBothAnswersToTheField() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-question-expired")
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        say("Vitest", app)
+        XCTAssertTrue(words(app, "Which suite?").waitForExistence(timeout: 5))
+        say("Parity", app)
+        XCTAssertTrue(words(app, "Too late, it has ended").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(5) { app.textViews["composer-text"].value as? String == "Vitest\nParity" })
     }
 
     @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {

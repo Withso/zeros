@@ -79,10 +79,14 @@ struct GRDBChatCacheTests {
                 try #require(try await cache.commit(snapshot, replacing: base) == .committed)
             }
             old = try await cache.read(chat)
+            try await cache.rememberSenders(["m": "me", "not-saved": "other"], for: old)
+            #expect(try await cache.read(chat).senders == ["m": "me"])
             try await cache.eraseTranscripts([chat.chatID], in: chat.workspace)
         }
         let reopened = GRDBChatCache(directory: root)
         #expect(try await reopened.read(chat).snapshot == nil)
+        try await reopened.rememberSenders(["m": "me"], for: old)
+        #expect(try await reopened.read(chat).senders.isEmpty)
         #expect(try await reopened.commit(snapshot, replacing: old) == .invalidated)
         #expect(try await reopened.read(sibling).snapshot == snapshot)
         #expect(try await reopened.read(other).snapshot == snapshot)

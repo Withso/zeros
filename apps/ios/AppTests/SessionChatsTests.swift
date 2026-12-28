@@ -20,7 +20,7 @@ import ZerosCore
         func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
             if offline { throw URLError(.notConnectedToInternet) }
             let words = switch edit {
-            case .rename(let name): "rename \(key.chatID) \(name)"
+            case .rename(let name), .suggestTitle(let name): "rename \(key.chatID) \(name)"
             case .closed(let closed): "\(closed ? "close" : "open") \(key.chatID)"
             }
             if !refusals.isEmpty {
@@ -133,6 +133,20 @@ import ZerosCore
         #expect(listed == ["c0", "c1", "c2", "c3", "c4", "c5", "c6", "c10"])
         let first = try await Place("chats-idle", chat: "c2") { $0.otherChats = many }
         #expect(SessionTitleMenu.listed(first.model).map(\.id) == (0..<8).map { "c\($0)" })
+    }
+
+    @Test func aMissedRefreshSendsTheSpeedShownInTheSavedMenu() async throws {
+        let model = try await Place("chats-idle", chat: "brand-new").model
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let list = try #require(model.workspaces.agentOptions(model.workspace))
+        let options = try FixtureTransport.fieldOptions(model.workspace.workspaceID, scenario: "fast")
+        list.retain(.options(options))
+        model.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        await list.reload { throw URLError(.timedOut) }
+        #expect(list.missed && model.agentMenu?.fast == false)
+        #expect(model.sendOptions?.speed == .off)
+        model.choose(.fast(true))
+        #expect(model.agentMenu?.fast == true && model.sendOptions?.speed == .fast)
     }
 
     @Test func aNewChatStandsOnTopUntilTheServerListsIt() async throws {
@@ -304,6 +318,16 @@ import ZerosCore
         }
         #expect(await place.model.workspaces.memberName("u2") == "Grace")
         #expect(await place.model.workspaces.memberName("u3") == nil)
+    }
+
+    @Test func theSavedMessageListLeavesOutHiddenHistory() async throws {
+        let place = try await Place("chats-idle") {
+            $0.messages = [.user("Keep this", id: "real"), .user("Boundary", ["resumeBoundary": true]),
+                           .user("Private note", ["localNote": ["id": "note"]]), .user("Quiet", ["display": "quiet"]),
+                           .user("Withdrawn", ["retracted": true])]
+        }
+        await place.model.store.open()
+        #expect(SessionOwnMessage.held(in: place.model.page).map(\.id) == ["real"])
     }
 
     @Test func yourMessagesComeFromTheServerElseFromWhatIsHeld() async throws {

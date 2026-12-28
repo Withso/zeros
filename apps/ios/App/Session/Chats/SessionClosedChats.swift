@@ -55,8 +55,10 @@ private struct SessionClosedChatRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                    if let date = chat.date {
+                    if let date = chat.closedAt {
                         Text("Closed \(SessionDay.words(date, inside: true))").font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    } else if let date = chat.date {
+                        Text(verbatim: SessionDay.words(date)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
                     }
                 }
                 Spacer(minLength: 8)

@@ -36,6 +36,7 @@ struct WorkspaceHome: View {
     @State private var safeBottom: CGFloat = 0
     /// Since when the list is read again because you tapped the notice.
     @State private var retrying: Date?
+    @State private var stopNotice: SessionNotice?
     /// The notice VoiceOver last spoke.
     @State private var told: HomeNotice?
 
@@ -68,6 +69,14 @@ struct WorkspaceHome: View {
                             list.scrollTo(HomeNoticePill.row, anchor: .top)
                         }
                     }
+                }
+            }
+        }
+        .overlay(alignment: .top) {
+            if let stopNotice {
+                SessionNoticePill(notice: stopNotice).task(id: stopNotice.id) {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    self.stopNotice = nil
                 }
             }
         }
@@ -291,7 +300,13 @@ struct WorkspaceHome: View {
                 let running = (store.live[row.id.lowercased()] ?? [:]).filter { $0.value.isRunning }.map(\.key)
                 for chat in running {
                     guard let chatStore = scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: chat)) else { continue }
-                    Task { await chatStore.sender.stopTurn() }
+                    Task {
+                        if await chatStore.sender.stopTurn() == .newerTurn {
+                            let words = SessionStopNotice.newerTurn.text
+                            stopNotice = SessionNotice(id: UUID().uuidString, words: words)
+                            AccessibilityNotification.Announcement(words).post()
+                        }
+                    }
                 }
             } label: {
                 Label("Stop", systemImage: "stop.fill")

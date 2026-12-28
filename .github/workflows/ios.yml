@@ -1,6 +1,6 @@
 name: iOS Simulator
 
-# Not a pull request check: over an hour on three runners at once. The author runs these steps on a Mac, or this
+# Not a pull request check: five runners for the whole suite. The author runs these steps on a Mac, or this
 # workflow by hand on the branch, before merging. `main` and every TestFlight build still run it.
 on:
   workflow_call:
@@ -28,15 +28,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On one runner everything takes over two hours. "rest" runs what the other two don't name, so a new test is
+        # On one runner everything takes over two hours. "rest" runs what the other four don't name, so a new test is
         # never left out, and builds the releases.
-        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "chat", "questions"]') }}
+        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "composer", "chat", "questions", "flows"]') }}
     env:
+      COMPOSER: >-
+        ComposerAddTests ComposerFieldTests ComposerLabTests ComposerListTests ComposerMenuTests ComposerShareTests
+        ComposerTilesTests ComposerVoiceTests ComposerWordsTests SessionComposerTests
       CHAT: >-
         SessionTimelineTests SessionStepsTests SessionHelpersTests SessionMediaTests SessionTextTests SessionFrameTests
-        SessionChatsTests SessionChangesTests SessionNoticesTests ComposerAddTests ComposerLabTests ComposerListTests
-        ComposerMenuTests ComposerShareTests ComposerTilesTests ComposerVoiceTests ComposerWordsTests
-      QUESTIONS: SessionAsksTests SessionAsksLabTests SessionComposerTests
+        SessionChatsTests SessionChangesTests SessionNoticesTests
+      QUESTIONS: SessionAsksTests SessionAsksLabTests
+      FLOWS: >-
+        SessionFlowTests SessionPullStateTests SessionReviewCommentsTests ScreenTourTests
+        ContextKeptTests FieldChoicesTests OpeningListTests PillOpenTests SessionTroubleCardTests
     timeout-minutes: 110
     defaults:
       run:
@@ -64,9 +69,11 @@ jobs:
           tests=()
           case "$PART" in
             chosen) for test in $TESTS; do tests+=("-only-testing:$test"); done ;;
+            composer) for test in $COMPOSER; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             chat) for test in $CHAT; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             questions) for test in $QUESTIONS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            rest) for test in $CHAT $QUESTIONS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
+            flows) for test in $FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
+            rest) for test in $COMPOSER $CHAT $QUESTIONS $FLOWS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
           esac
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]

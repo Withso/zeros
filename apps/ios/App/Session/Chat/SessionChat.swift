@@ -52,17 +52,22 @@ final class SessionChat {
             return SessionPageSource(model, self)
         }
         model.store.shownRows = { source()?.snapshot }
-        await follow(source)
+        await follow(source, desk: model.desk)
     }
 
     /// Makes a page for each version of the source. One is made at a time, and what changed meanwhile is made as one, so an
     /// older page never comes after a newer one.
-    func follow(_ source: @escaping @MainActor () -> SessionPageSource?) async {
+    func follow(_ source: @escaping @MainActor () -> SessionPageSource?, desk: SessionDesk? = nil) async {
         await Self.each(source) { [maker] source in
             var next = await maker.make(source.snapshot, source.inputs)
             guard !Task.isCancelled else { return }
             if source.inputs.stopping {
                 next.live = SessionLive(text: String(localized: "Stopping…"), since: nil, waits: true)
+            }
+            // Readers have no live connection. Announce only the result of the card they were looking at.
+            if let desk, !desk.canAct, let id = self.page?.pendingID, next.pendingID != id,
+               let result = source.snapshot.rows.values.first(where: { $0.msgId == id })?.result {
+                desk.announce(desk.asks.historyEnding(result))
             }
             if self.page != next { self.page = next }
             if let cut = self.change.cut, source.cut != cut { self.change.cut = nil }
@@ -70,7 +75,7 @@ final class SessionChat {
     }
 
     private func name(_ messages: [String], _ model: SessionModel) async {
-        let book = senderBook ?? SessionSenderBook(key: model.key, reads: model.store.transport)
+        let book = senderBook ?? SessionSenderBook(key: model.key, reads: model.store.transport, cache: model.scope.cache, page: model.page?.read)
         senderBook = book
         if let names = await book.look(up: messages), !Task.isCancelled, names != senders { senders = names }
         if !Task.isCancelled { mine = book.mine }

@@ -161,6 +161,9 @@ actor SessionSampleTransport: ShellTransport {
     let sample: SessionSample
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
+    private(set) var promptReads: [String] = []
+    private(set) var stopCount = 0
+    private(set) var lastSentText: String?
     private var sends = 0
     private var epoch = 0
     private lazy var rows = sample.rows
@@ -234,7 +237,7 @@ actor SessionSampleTransport: ShellTransport {
             guard case .string(let id)? = chat["id"] else { return chat }
             return edits[id, default: []].reduce(into: chat) { chat, edit in
                 switch edit {
-                case .rename(let title): chat["title"] = .string(title)
+                case .rename(let title), .suggestTitle(let title): chat["title"] = .string(title)
                 case .closed(let closed):
                     chat["archived"] = .bool(closed)
                     chat["updatedAt"] = .integer(Int64(SessionSample.time()))
@@ -278,10 +281,12 @@ actor SessionSampleTransport: ShellTransport {
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         guard isSample(key) else { return try await base.prompts(key, query: query) }
+        promptReads.append(query.after)
+        if case .object(let page) = sample.answers["prompts.list"], query.after == "0" { return try answer(page) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
-            return ["receipt": receipt, "state": "queued", "payload": nil, "cancelRequested": false]
+            return ["receipt": receipt, "state": sample.answers["prompts.state"] ?? "queued", "payload": nil, "cancelRequested": false]
         }
         return try answer(["epoch": .string(String(epoch)), "items": .array(items), "nextAfter": nil,
                            "queueRevision": .integer(Int64(sent.count))])
@@ -296,15 +301,22 @@ actor SessionSampleTransport: ShellTransport {
         guard let receipt: CloudPromptReceipt = try? answer([
             "workspaceId": .string(key.workspace.workspaceID), "chatId": .string(key.chatID),
             "userMessageId": .string(prompt.userMessageId), "sequence": .string(String(sent.count + 1)),
-            "epoch": .string(String(epoch)), "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running",
+            "epoch": .string(String(epoch)), "acceptedAt": sample.answers["acceptedAt"] ?? "2026-01-01T00:00:00.000Z",
+            "workspaceState": "running",
         ]) else { return .lost }
+        lastSentText = PromptAttachment.recover(prompt).text
         sent.append(receipt)
         return .accepted(receipt)
     }
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         guard isSample(key) else { return try await base.stop(key, stop) }
+        stopCount += 1
         try await hold(.stop)
+        if let reply = sample.answers["prompts.stop"] {
+            let decoded = try JSONDecoder().decode(CloudPromptStopReply.self, from: JSONEncoder().encode(reply))
+            return stop.outcome(for: decoded)
+        }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         if key.chatID == SessionSample.chatID, sample.live == .working, sample.later.isEmpty, sent.isEmpty, cancelled == nil,
            let index = sample.messages.lastIndex(where: \.isYours) {
@@ -401,10 +413,27 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
+            if op == "messages.windowOlder", case .object(let params) = frame["params"],
+               case .string(let before) = params["beforeMsgId"] { path = " " + before }
+            if op == "messages.window", sample.answers[op] == nil {
+                push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": ["messages": []]])
+                return
+            }
+            if op == "turns.reset", let expected = sample.answers["expectedHistory"] {
+                guard case .object(let params) = frame["params"], params["expectedHistory"] == expected else {
+                    push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "turns.reset", "code": "VALIDATION_FAILED"])
+                    return
+                }
+                if sample.answers["changed"] == true {
+                    push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "turns.reset", "code": "CHAT_HISTORY_CHANGED"])
+                    return
+                }
+            }
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {
-                push(["type": "WORKSPACE_ERROR", "requestId": id, "op": .string(op), "code": "NOT_FOUND",
+                let code = op == "workspace.rerunSetup" ? "CLOUD_V2_UNSUPPORTED" : "NOT_FOUND"
+                push(["type": "WORKSPACE_ERROR", "requestId": id, "op": .string(op), "code": .string(code),
                       "message": "The sample has no answer"])
             }
         default: break

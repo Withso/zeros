@@ -19,6 +19,7 @@ actor WorkspaceBridge: WorkspaceRequests {
     private let idle: Duration
     private var waiting: [String: Waiter] = [:]
     private var listeners: [UUID: AsyncStream<WorkspaceNews>.Continuation] = [:]
+    private var cutRevision = false
     /// The connection that is open and has said hello.
     private var socket: (any BridgeSocket)?
     private var running: Task<Void, Never>?
@@ -205,11 +206,16 @@ actor WorkspaceBridge: WorkspaceRequests {
                     guard self.socket == nil else { continue }
                     try await socket.send(try WorkspaceCall.connected.encoded(id: UUID().uuidString.lowercased(), at: now()))
                     opened()
+                    cutRevision = false
                     self.socket = socket
                     tell(.connected)
                     await sendWaiting()
                 case .rejected: throw BridgeRefused()
-                case let .answer(id, result): settle(id, .success(result))
+                case let .answer(id, result):
+                    if waiting[id]?.call.fields["op"] == "messages.window" {
+                        cutRevision = result.objectValue?["cutRevision"] == .bool(true)
+                    }
+                    settle(id, .success(result))
                 case let .refusal(id, code, message):
                     settle(id, .failure(WorkspaceRequestFailure.refused(code: code, message: message)))
                 case .news(let news): tell(news)
@@ -225,6 +231,10 @@ actor WorkspaceBridge: WorkspaceRequests {
         guard let socket else { return }
         for id in waiting.filter({ !$0.value.sent }).keys {
             guard let call = waiting[id]?.call, waiting[id]?.sent == false else { continue }
+            if call.fields["op"] == "turns.reset", call.fields["params"]?.objectValue?["expectedHistory"] != nil, !cutRevision {
+                settle(id, .failure(WorkspaceRequestFailure.unavailable))
+                continue
+            }
             guard let text = try? call.encoded(id: id, at: now()) else {
                 settle(id, .failure(WorkspaceRequestFailure.noAnswer(mayHaveRun: false)))
                 continue

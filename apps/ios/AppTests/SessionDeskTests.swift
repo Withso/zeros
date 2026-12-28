@@ -20,6 +20,16 @@ import ZerosCore
         return screen
     }
 
+    @Test func theRequestCanIdentifyTheActingUserBeforeTheTurnUpdate() async throws {
+        let ask = SessionTestAsk.question("q", .item("route"))
+        let named = ask.frame.replacingOccurrences(of: #""request":"#, with: #""actingUserId":"\#(me)","request":"#)
+        let screen = try await replay(SessionTestAsk(id: ask.id, frame: named))
+        #expect(screen.desk.takesWords)
+        worker.turn(other)
+        try await sessionWait { screen.desk.readOnlyAsk != nil }
+        #expect(!screen.desk.take("too late") && worker.answers.isEmpty)
+    }
+
     @Test func onlyTheActingUserCanAnswerAReplayedQuestion() async throws {
         let screen = try await replay(.question("q", .item("route")))
         let desk = screen.desk
@@ -407,6 +417,22 @@ import ZerosCore
         #expect(await server.accepted[0].mode == .steer && screen.restored.isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func onlyTheWinningWordsGoToTheChatAfterAChangedRetry(firstWins: Bool) async throws {
+        let screen = try await asking(.question("q", blocking: false, .item("route")))
+        #expect(screen.desk.take("the coast"))
+        try await sessionWait { worker.answers.count == 1 }
+        worker.drop()
+        try await sessionWait { worker.sockets == 2 && screen.desk.state == .unconfirmed }
+        #expect(screen.desk.take("the hills"))
+        try await sessionWait { worker.answers.count == 2 }
+        let reply = try #require(worker.answers.dropFirst(firstWins ? 0 : 1).first)
+        worker.settle("q", "answered", reason: "answered", reply: reply.request)
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.map(\.said) == [firstWins ? followUp : "Answering your question(s):\n- route? → the hills"])
+        #expect(screen.restored == [firstWins ? "the hills" : "the coast"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func itStillGoesWhenTheScreenIsGone() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
@@ -417,7 +443,7 @@ import ZerosCore
         #expect(await server.accepted.map(\.said) == [followUp])
     }
 
-    @Test(.timeLimit(.minutes(1))) func itGoesOnceTheChatIsOpenedAgainWhenYouLeftItBeforeTheWord() async throws {
+    @Test(.timeLimit(.minutes(1))) func anUnconfirmedAnswerReturnsWhenTheChatIsOpenedAgain() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
         try await sessionWait { worker.answers.count == 1 }
@@ -426,9 +452,9 @@ import ZerosCore
         worker.forget("q")
         screen.openDesk(server, settings)
         try await screen.listen()
-        try await sessionWait(4) { await server.accepted.count == 1 }
-        await sessionSettle()
-        #expect(await server.accepted.map(\.said) == [followUp])
+        try await sessionWait(4) { !screen.restored.isEmpty }
+        #expect(await server.accepted.isEmpty)
+        #expect(screen.restored == ["the coast"])
     }
 
     @Test(.timeLimit(.minutes(1))) func itComesBackToTheFieldWhenItCanNotBeSaved() async throws {
@@ -442,7 +468,7 @@ import ZerosCore
         #expect(await server.accepted.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func twoAnswersThatWereOutAsTheSocketClosedBothGoAsMessages() async throws {
+    @Test(.timeLimit(.minutes(1))) func twoMissingAnswersBothComeBackWithoutSendingMessages() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
         try await sessionWait { worker.answers.count == 1 }
@@ -455,7 +481,8 @@ import ZerosCore
         worker.forget("r")
         worker.drop()
         try await sessionWait(5) { let sent = await server.accepted.count; return sent + screen.restored.count == 2 }
-        #expect(await server.accepted.count == 2, "In the field instead: \(screen.restored)")
+        #expect(await server.accepted.isEmpty)
+        #expect(Set(screen.restored) == ["Sunday", "the coast"])
     }
 
     // MARK: A plan that Claude waits with
@@ -900,6 +927,37 @@ import ZerosCore
 
     // MARK: What went wrong
 
+    @Test func anotherPhoneRetriesAtTheSpeedOfTheOriginalMessage() async throws {
+        let screen = try await screen([.failed("Fix login")])
+        let original = CloudPromptRequest(chatId: "chat", userMessageId: "yours", agentId: .claude, model: "opus",
+                                          speed: .fast, prompt: [.text(text: "Fix login", annotations: nil)], startedAt: 1)
+        _ = await server.send(SessionTestServer.key, body: try JSONEncoder().encode(original))
+        await server.end("yours", "failed", ["begun": true])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.speed == .fast)
+    }
+
+    @Test func aRetryWithNoRecordedSpeedNeverTakesFastFromTheField() async throws {
+        await server.offer(try FixtureTransport.fieldOptions(SessionTestServer.key.workspace.workspaceID, scenario: "fast"))
+        let screen = try await screen([.failed("Fix login")])
+        screen.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", speed: .fast, permissionMode: "bypass")
+        let read = screen.workspaces.agentOptions(screen.desk.key)?.value
+        #expect(screen.store.sendOptions(read)?.speed == .fast)
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.speed == .off)
+    }
+
+    @Test func aNormalSpeedRefusalKeepsTheOrdinaryReason() async throws {
+        let screen = try await screen()
+        await server.refuseNext(503, "prompt_speed_unavailable")
+        try await screen.sender.send("Next", options: SendOptions(model: "opus", speed: .off))
+        await screen.sender.posting?.value
+        #expect(screen.desk.why == "Couldn’t be sent")
+    }
+
     @Test(.timeLimit(.minutes(1))) func tryAgainSendsTheMessageOnceHoweverOftenItIsTapped() async throws {
         let screen = try await screen([.failed("Fix the login page")])
         let card = try trouble(screen)
@@ -1121,6 +1179,7 @@ import ZerosCore
         #expect(try trouble(screen).kind == .cutOff)
         screen.desk.act(.goOn, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted[0].userMessageId != "21f3188b-3153-5557-ba7b-a275e4629332")
         #expect(await server.accepted[0].said == ChatSender.continuation + "Fix the login page")
     }
 
@@ -1137,6 +1196,87 @@ import ZerosCore
         // Deleted again, nothing is on its way any more: the card says once more what stopped the agent.
         screen.desk.act(.delete(try #require(screen.desk.queue?.first)))
         try await sessionWait { screen.cards == [.error] }
+    }
+
+    @Test func bothPhonesUseTheSameContinuationIDWithoutChangingCase() async throws {
+        for (chat, message, expected) in [
+            ("chat-1", "message-1", "97c68fed-7ba4-5720-97ad-6d45adb92486"),
+            ("0b0f7a52-6f0e-4c1c-8a50-0f3f5b8d9a11", "B3E6D7C2-1111-4222-8333-444455556666", "04eb687b-2ecd-58db-9b20-118fe7c13d8d")
+        ] {
+            let key = ChatCacheKey(workspace: SessionTestServer.key.workspace, chatID: chat)
+            let store = ChatStore(key: key, cache: SessionTestJournal(), transport: server, metadata: { _ in nil })
+            try await store.sender.tryAgain(continuing: false, original: "Check", turn: message, options: SendOptions(),
+                                            at: Date().addingTimeInterval(3600))
+            #expect(store.sender.queue.head?.id == expected)
+            store.invalidate()
+        }
+    }
+
+    private func scheduled() async throws -> SessionTestScreen {
+        let screen = try await screen([.failed("Check the notebook", reason: "blocking_limit")])
+        screen.desk.act(.continueThen(Date().addingTimeInterval(3600)), on: try trouble(screen))
+        try await sessionWait { screen.sender.queue.head != nil && !screen.desk.acting }
+        return screen
+    }
+
+    @Test func twoPhonesScheduleOneContinuationButAnEditIsItsOwnMessage() async throws {
+        let first = try await scheduled(), second = try await scheduled()
+        let id = try #require(first.sender.queue.head?.id)
+        #expect(second.sender.queue.head?.id == id)
+        #expect(id == "21f3188b-3153-5557-ba7b-a275e4629332")
+        try #require(first.sender.edit(id) != nil)
+        try await first.sender.change(id, to: SendContent(text: "Use my correction"))
+        let edited = try #require(first.sender.queue.head)
+        #expect(edited.id != id && edited.scheduledTurn == nil)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: edited.body).userMessageId == edited.id)
+        await first.sender.stopTurn()
+        try await first.sender.send("Do this first", options: SendOptions())
+        #expect(first.sender.queue.entries.contains { $0.text == "Use my correction" })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["upload", "other phone", "success"])
+    func onlyOneContinuationAfterManualCompact(change: String) async throws {
+        let other = try await scheduled()
+        let id = try #require(other.sender.queue.head?.id)
+        let screen = try await screen([.failed("Check the notebook", reason: "prompt_too_long")])
+        worker.offerCompact()
+        try await screen.listen()
+        screen.desk.act(.compact, on: try trouble(screen))
+        try await sessionWait { worker.compacts.count == 1 }
+        if change == "upload" {
+            let upload = WaitingUpload(target: .message, text: ComposerText("A correction"), items: [], agent: .claude,
+                                       model: "opus", effort: nil, permissionMode: nil, preamble: nil)
+            try await screen.sender.keepUpload(upload)
+            #expect(screen.desk.trouble == nil)
+        } else if change == "other phone" {
+            await server.alreadySent(id)
+        }
+        await server.append(.tool("shorter", #""toolKind":"compaction","rawInput":{"trigger":"manual"},"status":"completed""#))
+        try await sessionWait(9) { !screen.desk.acting }
+        await screen.sender.posting?.value
+        #expect(await server.accepted.map(\.userMessageId) == (change == "success" ? [id] : []))
+        #expect(screen.sender.queue.entries.isEmpty && screen.said.isEmpty)
+        if change == "other phone" { #expect(screen.desk.trouble == nil) }
+    }
+
+    @Test(arguments: ["stop", "here", "elsewhere"]) func aScheduledRetryDoesNotOutliveItsTurn(change: String) async throws {
+        let screen = try await screen([.failed("Check the notebook", reason: "blocking_limit")])
+        screen.desk.act(.continueThen(Date().addingTimeInterval(3600)), on: try trouble(screen))
+        try await sessionWait { screen.cards == [.queue] && !screen.desk.acting }
+        switch change {
+        case "stop":
+            await screen.sender.stopTurn()
+            await screen.sender.resume()
+        case "here":
+            try await screen.sender.send("Never mind", options: SendOptions())
+        default:
+            await server.append(.said("Never mind", id: "newer"))
+            await screen.store.open()
+            await screen.sender.chatRead()
+        }
+        await screen.sender.drain()
+        #expect(!screen.sender.queue.entries.contains { $0.notBefore != nil })
+        #expect(await server.accepted.allSatisfy { $0.said == "Never mind" })
     }
 
     @Test(.timeLimit(.minutes(1))) func theCardIsAwayWhileTheAgentWorksAndAfterYourNextMessage() async throws {
@@ -1301,6 +1441,123 @@ import ZerosCore
         #expect(await server.accepted.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: ["creator", "rights", "stop", "refused", "later"])
+    func aCreatorLoginRetryCannotOutliveItsPermissionOrStartAnotherRetry(change: String) async throws {
+        let screen = try await screen([.said("Hello")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
+        let model = SessionModel(store: screen.store, scope: scope)
+        defer { withExtendedLifetime(model) {} }
+        await scope.workspaces.openWorkspace(model.workspace)
+        try #require(model.desk.canAct)
+        await server.requireCreator()
+        try await screen.sender.send("Read the notes", options: SendOptions())
+        try await sessionWait { screen.sender.loginWatch != nil }
+        let watch = try #require(screen.sender.loginWatch)
+        switch change {
+        case "later":
+            // The second message needs a Stop count that the first one already went without.
+            await server.failPromptReads()
+            try await screen.sender.send("Afterwards", options: SendOptions())
+            await screen.sender.posting?.value
+            await watch.value
+            #expect(await server.accepted.map(\.said) == ["Read the notes"])
+            #expect(screen.sender.queue.entries.map(\.text) == ["Afterwards"])
+            return
+        case "creator": await server.replaceCreator()
+        case "rights": await server.begin([], writes: false)
+        case "stop": await screen.sender.stopTurn()
+        default: await server.requireCreator()
+        }
+        await watch.value
+        #expect(screen.sender.loginWatch == nil || screen.sender.loginWatch == watch)
+        #expect(await server.log.filter { $0.hasPrefix("post ") }.count == (change == "refused" ? 2 : 1))
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func leavingManyChatsKeepsTheScheduledSendOrLoginWatcher(login: Bool) async throws {
+        let screen = try await screen([.said("Hello")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
+        let key = SessionTestServer.key
+        await scope.workspaces.openWorkspace(key.workspace)
+        func leave() async throws -> String {
+            let store = try #require(scope.chats.store(for: key))
+            await store.sender.load()
+            if login {
+                let model = SessionModel(store: store, scope: scope)
+                try #require(model.desk.canAct)
+                await server.disconnectClaude(true)
+                try await store.sender.send("Read the notes", options: SendOptions(model: "opus"))
+                await store.sender.posting?.value
+                #expect(store.sender.queue.head?.reason == CloudSendOutcome.creatorLoginRequired)
+                #expect(await server.log.allSatisfy { !$0.hasPrefix("post ") })
+                await server.disconnectClaude(false)
+            } else {
+                try await store.sender.tryAgain(continuing: false, original: "Read the notes", turn: "yours",
+                                                options: SendOptions(), at: Date().addingTimeInterval(3600))
+                await store.sender.posting?.value
+            }
+            return try #require(store.sender.queue.head?.id)
+        }
+        let id = try await leave()
+        for index in 0..<15 { _ = scope.chats.store(for: ChatCacheKey(workspace: key.workspace, chatID: "other-\(index)")) }
+        let kept = try #require(scope.chats.existing(key))
+        #expect(kept.sender.queue.head?.id == id)
+        if login {
+            await kept.sender.loginWatch?.value
+            #expect(await server.accepted.map(\.userMessageId) == [id])
+        }
+        scope.invalidate()
+    }
+
+    @Test func aFullWindowRetiresOnlyThatCycleEvenAfterRelaunch() throws {
+        let key = SessionTestServer.key
+        let now = Date(timeIntervalSince1970: 100)
+        func reading(_ percent: Int, _ cycle: String?) throws -> CloudAgentOptions.Usage {
+            let id = cycle.map { "\"\($0)\"" } ?? "null"
+            let json = """
+            {"provider":"claude","windows":[{"id":"weekly","observedAt":100000,"resetsAt":300000,
+            "cycleId":\(id),"usedPercent":\(percent)}]}
+            """
+            return try JSONDecoder().decode(CloudAgentOptions.Usage.self, from: Data(json.utf8))
+        }
+        let first = SessionCardHints(key, settings: settings)
+        first.update(try reading(89, "first"), now: now)
+        #expect(first.warning == nil)
+        first.update(try reading(95, nil), now: now)
+        #expect(first.warning == nil)
+        first.update(try reading(90, "first"), now: now)
+        #expect(first.warning?.title == "90% of the weekly limit used")
+        first.update(try reading(100, "first"), now: now)
+        #expect(first.warning == nil)
+        let again = SessionCardHints(key, settings: settings)
+        again.update(try reading(97, "first"), now: now)
+        #expect(again.warning == nil)
+        again.update(try reading(97, "second"), now: now)
+        #expect(again.warning?.title == "97% of the weekly limit used")
+    }
+
+    @Test func closingAToolHintSurvivesReopeningButNotANewBlockingWait() async throws {
+        let first = try await screen([.said("Read the issue"), .signIn("linear")])
+        first.desk.close(try trouble(first))
+        let again = try await screen([.said("Read the issue"), .signIn("linear")])
+        #expect(again.desk.trouble == nil)
+        let wait = SessionTestRow.signIn("linear")
+        await server.append(SessionTestRow(id: "waiting", kind: wait.kind,
+                                          payload: wait.payload.replacingOccurrences(of: "mcp-tool-call", with: "mcp-sign-in-wait")))
+        again.sender.live = .working
+        await again.store.open()
+        #expect(again.desk.trouble?.id == "tool-linear-wait")
+        let another = try await screen([.said("Read the issue"), .signIn("another")])
+        #expect(another.desk.trouble?.id == "tool-another")
+    }
+
     @Test(.timeLimit(.minutes(1))) func aToolsSignInOpensItsPageOnce() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         let card = try trouble(screen)
@@ -1389,6 +1646,26 @@ import ZerosCore
         #expect(await server.stopAttempts == 1)
         #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
         if !historyFails { #expect(screen.sender.queue.stopTarget?.id == "next") }
+    }
+
+    @Test func aStopWithoutHistoryOrReceiptsHoldsTheQueueEvenAfterCheck() async throws {
+        let screen = try await screen()
+        screen.sender.live = .working
+        try await screen.sender.send("later", options: SendOptions())
+        await screen.sender.posting?.value
+        await server.failReads(true)
+        await screen.sender.stopTurn()
+        #expect(screen.sender.stopNote == .notSent && screen.desk.asksAboutStop)
+        #expect(screen.desk.queue?.action == .resume)
+        #expect(try await screen.journal.sendQueue(SessionTestServer.key).pausedAfterStop)
+        await server.failReads(false)
+        screen.desk.checkStop()
+        try await sessionWait { !screen.desk.asksAboutStop }
+        screen.sender.live = nil
+        await screen.sender.drain()
+        #expect(await server.stopAttempts == 0)
+        #expect(await server.accepted.isEmpty)
+        #expect(screen.desk.queue?.action == .resume)
     }
 
     @Test func stoppingInTheChatUsesTheOpeningAlreadyOnScreen() async throws {
@@ -1711,8 +1988,8 @@ import ZerosCore
         screen.sender.live = nil
         await sessionSettle()
         #expect(await server.accepted.isEmpty)
-        await server.loseNextAnswer()
-        await server.failReads(true)
+        // Resume reads the Stop count before posting. The connection drops after the server saves the message.
+        await server.disconnectAfterNextPost()
         screen.desk.act(.resume)
         // The phone looks for it by itself first, a few seconds later.
         try await sessionWait(6) { screen.desk.queue?.action == .check }
@@ -1870,6 +2147,10 @@ actor SessionTestServer {
     private var document = "{}"
     private var turns: [Turn] = []
     private var refusals: [CloudSendOutcome] = []
+    private var disconnected = false
+    func disconnectClaude(_ value: Bool) { disconnected = value }
+    private var duplicate: String?
+    func alreadySent(_ id: String) { duplicate = id }
     private var gone = false
     private var refusal: CloudRefusal?
     private var losesAnswer = false, losesStop = false, readsFail = false
@@ -1891,15 +2172,19 @@ actor SessionTestServer {
     }
 
     func append(_ row: SessionTestRow) { rows.append(row) }
+    func requireCreator() { refusals.append(CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)) }
+    func replaceCreator() { document = document.replacingOccurrences(of: "someone", with: "another") }
     func refuseNext(_ status: Int, _ code: String) { refusals.append(CloudSendOutcome(status: status, code: code)) }
     func refuseRequests(_ with: CloudRefusal?) { refusal = with }
     /// Nothing reaches the server.
     func goAway(_ on: Bool) { gone = on }
     /// The server saves the message, and its answer doesn't arrive.
-    func loseNextAnswer() { losesAnswer = true }
+    func disconnectAfterNextPost() { losesAnswer = true }
     /// The Stop doesn't reach the server.
     func loseNextStop() { losesStop = true }
     func failReads(_ on: Bool) { readsFail = on }
+    private var promptReadsFail = false
+    func failPromptReads() { promptReadsFail = true }
     func end(_ id: String, _ state: String, _ extra: [String: Bool] = [:]) {
         guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }) else { return }
         (turns[index].state, turns[index].extra) = (state, extra)
@@ -1920,20 +2205,28 @@ actor SessionTestServer {
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid_request") }
         log.append("post " + (request.prompt.lazy.compactMap { if case .text(let text, _) = $0 { text } else { nil } }.first ?? ""))
         if !refusals.isEmpty { return refusals.removeFirst() }
+        if request.userMessageId == duplicate { return .refused("prompt_conflict") }
         let known = turns.first { $0.request.userMessageId == request.userMessageId }
         let receipt = known?.receipt ?? [
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": request.userMessageId,
             "sequence": String(turns.count + 1), "epoch": "0", "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running",
         ]
         if known == nil { turns.append(Turn(request: request, receipt: receipt)) }
-        if losesAnswer { losesAnswer = false; return .lost }
+        if losesAnswer {
+            losesAnswer = false
+            readsFail = true
+            return .lost
+        }
         return (try? .accepted(decode(receipt))) ?? .refused("invalid_receipt")
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
-        if readsFail { throw URLError(.notConnectedToInternet) }
-        let items = turns.dropFirst(Int(query.after) ?? 0).prefix(query.limit).map { turn -> [String: Any] in
-            let item: [String: Any] = ["receipt": turn.receipt, "state": turn.state, "payload": NSNull(), "cancelRequested": false]
+        if readsFail || promptReadsFail { throw URLError(.notConnectedToInternet) }
+        let items = try turns.dropFirst(Int(query.after) ?? 0).prefix(query.limit).map { turn -> [String: Any] in
+            var item: [String: Any] = ["receipt": turn.receipt, "state": turn.state, "payload": NSNull(), "cancelRequested": false]
+            if query.includePayload == .included {
+                item["payload"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(turn.request))
+            }
             return item.merging(turn.extra) { $1 }
         }
         return try decode(["epoch": "0", "items": Array(items), "nextAfter": NSNull(), "queueRevision": 1])
@@ -1957,8 +2250,17 @@ actor SessionTestServer {
         return try decode(["result": ["chats": [["id": Self.key.chatID]], "chatDeletions": []]])
     }
 
+    private var offered: CloudAgentOptions?
+    func offer(_ options: CloudAgentOptions) { offered = options }
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         if readsFail { throw URLError(.notConnectedToInternet) }
+        if disconnected {
+            return try decode(["workspaceId": key.workspaceID, "agents": [
+                ["id": "claude", "name": "Claude", "available": false, "defaultModel": NSNull(), "models": []] as [String: Any]
+            ], "permissionModes": [], "defaultPermissionMode": "bypass"] as [String: Any])
+        }
+        if let offered { return offered }
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[

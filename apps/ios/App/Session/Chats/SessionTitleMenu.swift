@@ -54,12 +54,16 @@ private struct SessionTitleChats: View {
     var body: some View {
         Section {
             ForEach(SessionTitleMenu.listed(model)) { chat in
+                let draft = model.workspaces.hasDraft(model.chatKey(chat))
+                let words = SessionChatWords.state(model.status(of: chat.id), of: chat)
                 // A tick is a toggle's in Apple's menus; choosing the chat you are in changes nothing.
                 Toggle(isOn: Binding { chat.id == model.key.chatID } set: { _ in model.show(chat) }) {
                     Text(verbatim: chat.name)
-                    let words = SessionChatWords.state(model.status(of: chat.id), of: chat)
                     if !words.isEmpty { Text(verbatim: words) }
+                    if draft { Image("lucide-pencil") }
                 }
+                .accessibilityLabel(SessionChatWords.draftLabel(chat, state: words), isEnabled: draft)
+                .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
             }
         }
     }
@@ -141,6 +145,10 @@ enum SessionChatWords {
 
     static func state(_ status: WorkspaceChatStatus, of chat: WorkspaceChat, now: Date = Date()) -> String {
         word(status) ?? chat.date.map { SessionDay.words($0, now: now) } ?? ""
+    }
+
+    static func draftLabel(_ chat: WorkspaceChat, state: String) -> Text {
+        Text(verbatim: [chat.name, String(localized: "Draft"), state].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
     static func tone(_ status: WorkspaceChatStatus) -> Color {

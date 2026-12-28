@@ -864,6 +864,34 @@ struct StoreTests {
         #expect(!scope.authorizes(.chat(unsent)) && scope.workspaces.startSession(in: writable) == nil)
     }
 
+    @Test func theUsualWorkspaceChoiceKeepsTwoMessagesSeparate() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let source = try #require(scope.workspaces.agentSource)
+        await scope.workspaces.loadAgentOptions(source)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let list) = scope.workspaces.repositories.value,
+              let project = list.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.text = "One"
+        #expect(draft.send(in: scope))
+        #expect(draft.pending?.agent?.model == "claude-opus-5-5")
+        draft.text = "Two"
+        draft.queue(in: scope)
+        let key = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: key))
+        await store.sender.posting?.value
+        let messages = (store.sender.queue.delivered.map { [$0.text] } ?? []) + store.sender.queue.entries.map(\.text)
+        #expect(messages == ["One", "Two"])
+        #expect(store.draft.isEmpty && store.picked?.model == "claude-opus-5-5")
+    }
+
     @Test func aNewWorkspaceIsCreatedOnceAndItsFirstMessageStartsItsFirstSession() async throws {
         let app = AppDependencies.fixture()
         await app.session.open()
@@ -1277,7 +1305,7 @@ struct StoreTests {
         store.composer.text = ComposerText("Run the tests")
         // It wasn't saved: it leaves the queue, the words are still in the composer, and so is the way back to them.
         await cache.release(failing: true)
-        await #expect(throws: SendError.notSaved) { try await sending.value }
+        await #expect(throws: SendError.diskFull) { try await sending.value }
         draft.settleUnsent()
         #expect(store.sender.queue.entries.isEmpty && store.draft == "Run the tests")
         #expect(draft.unsentWaits && draft.openUnsent(in: scope) == chat)

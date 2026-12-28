@@ -110,6 +110,20 @@ struct ComposerListLoaderTests {
         if case .rows(let rows) = state { rows.map(\.pill.copied) } else { nil }
     }
 
+    @Test func folderUsesOnlyItsRepositoryAndWholePath() async throws {
+        let loader = try loader(["root": "/home/user/shop", "repositories": [
+            ["repository": "acme/web", "checkoutPath": "/home/user/shop/web", "branch": "b", "baseBranch": "main"],
+            ["repository": "acme/api", "checkoutPath": "/home/user/shop/api", "branch": "b", "baseBranch": "main"],
+        ]])
+        async let files = loader.contents(of: "api/App/Design")
+        let request = try await desk.next()
+        #expect(request.op == "file.tree" && request.params["repository"] == .string("acme/api"))
+        #expect(request.params["query"] == nil)
+        try await desk.answer(#"{"files":["Other/Design/a","App/DesignOld/b","App/Design/c","App/Design/sub/d"]}"#)
+        let paths = try await files
+        #expect(paths.map(\.entry.path) == ["api/App/Design/c", "api/App/Design/sub/d"])
+    }
+
     @Test func aListIsLoadedOnceAndThenFreshForTwoSeconds() async throws {
         let loader = try loader()
         let first = Reader(await loader.files(" ./Main "))

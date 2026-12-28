@@ -80,6 +80,24 @@ extension SessionModel {
 }
 
 extension SessionChat {
+    /// Usage does not name a model. Match the turn to its opening message, never to
+    /// the draft or to the workspace's possibly older chat summary.
+    func takeContext(_ news: WorkspaceNews, store: ChatStore) {
+        guard case .session(_, _, let source, _) = news, let source, source == store.savedAgent else { return }
+        store.context.take(news, for: contextChoice(store))
+    }
+
+    private func contextChoice(_ store: ChatStore) -> AgentChoice? {
+        let sender = store.sender, sent = sender.deliveredChoice
+        let active = store.context.turnID ?? sent?.userMessageId
+        guard let id = active ?? (sender.atWork ? nil : sender.stopOpening()?.id) else { return nil }
+        if let turn = page?.turns[id], let agent = turn.agent, let model = turn.model {
+            return AgentChoice(agent: agent, model: model, permissionMode: "")
+        }
+        guard let sent, sent.userMessageId == id, let model = sent.model else { return nil }
+        return AgentChoice(agent: sent.agentId, model: model, permissionMode: "")
+    }
+
     /// Keeps `tasks` as the workspace says, while there is something to hear and until the caller lets go of it.
     func followTasks(_ model: SessionModel) async {
         switch model.taskWatch {
@@ -87,7 +105,7 @@ extension SessionChat {
         case .asleep: loseTasks(.asleep)
         case .listen(let agent):
             let bridge = model.bridge, chatID = model.key.chatID
-            await follow(await bridge.news(), chatID: chatID, agent: agent, calls: bridge) { [weak model] in
+            await follow(await bridge.news(), chatID: chatID, agent: agent, calls: bridge, store: model.store) { [weak model] in
                 model?.storedTasks ?? []
             }
         }
@@ -95,7 +113,7 @@ extension SessionChat {
 
     /// `patience`: how long the last list stays while the connection is away.
     func follow(_ news: AsyncStream<WorkspaceNews>, chatID: String, agent: String, calls: any SessionTaskCalls,
-                patience: Duration = .seconds(30), stored: () -> Set<String>) async {
+                patience: Duration = .seconds(30), store: ChatStore? = nil, stored: () -> Set<String>) async {
         var fading: Task<Void, Never>?
         defer { fading?.cancel() }
         for await item in news {
@@ -103,8 +121,10 @@ extension SessionChat {
             case .connected:
                 fading?.cancel()
                 await load(chatID: chatID, agent: agent, calls: calls, stored: stored)
-            case .session(let chat, let update):
+                if let executionID { store?.context.opened(executionID) }
+            case .session(let chat, let update, _, _):
                 guard chat == chatID else { continue }
+                if let store { takeContext(item, store: store) }
                 guard let list = SessionTaskList(update: update) else {
                     // Whatever it says, a run of this chat says it.
                     if background.run == .over { background.run = .live }

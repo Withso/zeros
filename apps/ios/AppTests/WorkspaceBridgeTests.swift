@@ -21,6 +21,24 @@ struct WorkspaceBridgeTests {
         await bridge.close()
     }
 
+    @Test func aGuardedResetNeedsTheWindowOnThisConnection() async throws {
+        let line = TestLine(), bridge = WorkspaceBridge { try await line.open() }
+        let window = Task { try await bridge.request("messages.window", ["chatId": "a"], timeout: .seconds(5)) }
+        line.answer(try await line.asked(), ["cutRevision": true])
+        _ = try await window.value
+        line.breakOff()
+        await line.closed(0)
+        let read = Task { try await bridge.request("messages.window", ["chatId": "a"], timeout: .seconds(5)) }
+        line.answer(try await line.asked(), ["messages": []])
+        _ = try await read.value
+        await #expect(throws: WorkspaceRequestFailure.unavailable) {
+            try await bridge.request("turns.reset", ["chatId": "a", "expectedHistory": ["revision": 7, "lastMsgId": "tail"]],
+                                     timeout: .seconds(2))
+        }
+        #expect(!line.sent.contains { $0["op"] == "turns.reset" })
+        await bridge.close()
+    }
+
     @Test func aSleepingWorkspaceIsItsOwnError() async {
         let line = TestLine()
         line.refuses = CloudRefusal(status: 409, code: "cloud_workspace_not_running")

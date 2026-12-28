@@ -8,12 +8,34 @@ nonisolated struct ComposerPlanUsage: Equatable, Sendable {
         let name: String
         let percent: Int
         /// "Starts again at 4:00 PM".
-        let note: String
+        let note: String?
     }
 
     /// "Claude".
     let agent: String
     let limits: [Limit]
+
+    static func reading(_ agent: CloudAgentOptions.Agent?, now: Date = .now) -> Self? {
+        guard let agent, agent.available, let usage = agent.usage, usage.provider == agent.id,
+              let windows = usage.windows else { return nil }
+        let limits = ["five-hour", "weekly"].compactMap { id -> Limit? in
+            guard let window = windows.first(where: { $0.id == id }),
+                  let used = window.usedPercent, (0...100).contains(used),
+                  now.timeIntervalSince1970 - Double(window.observedAt) / 1000 < 300 else { return nil }
+            let weekly = id == "weekly"
+            var note: String?
+            if let reset = window.resetsAt {
+                let date = Date(timeIntervalSince1970: Double(reset) / 1000)
+                guard date > now else { return nil }
+                let time = date.formatted(date: .omitted, time: .shortened)
+                note = weekly ? String(localized: "Starts again on \(date.formatted(.dateTime.weekday(.wide))), \(time)")
+                              : String(localized: "Starts again at \(time)")
+            }
+            return Limit(name: weekly ? String(localized: "This week") : String(localized: "5 hours"),
+                         percent: Int(used.rounded()), note: note)
+        }
+        return limits.isEmpty ? nil : Self(agent: agent.name, limits: limits)
+    }
 }
 
 /// How full the agent's memory of this chat is, and what is left of your plan.

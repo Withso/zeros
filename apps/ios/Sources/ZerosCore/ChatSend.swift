@@ -1,6 +1,6 @@
 import Foundation
 
-/// A message of yours that is not in the chat yet. `body` is the exact validated request: every retry posts these bytes
+/// Until the files arrive the body is empty. After that every retry posts the same validated bytes
 /// under this id, and the server answers a repeat with the first receipt, so one tap makes at most one turn.
 public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public enum State: String, Codable, Sendable {
@@ -16,6 +16,38 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
 
     public fileprivate(set) var id: String
     public fileprivate(set) var body: Data
+    /// The local sources stay with the row until acceptance, including while another turn runs.
+    public var upload: WaitingUpload?
+    /// A delayed message needs a read, even when the phone was offline at the tap.
+    public var needsStopCount: Bool?
+    public var expectedStopCount: String?
+    public var startedWorkspace: Bool?
+    public var needsFiles: Bool { upload != nil && body.isEmpty }
+    public var fileFailure: String? {
+        guard needsFiles, let upload else { return nil }
+        for item in upload.items {
+            switch item.state {
+            case .tooLarge: return "attachment_too_large"
+            case .notAllowed: return "attachment_not_allowed"
+            case .notFound: return "attachment_missing"
+            case .failed: return "attachment_failed"
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    public init(upload: WaitingUpload, createdAt: Date) {
+        self.upload = upload
+        needsStopCount = true
+        id = upload.id
+        text = upload.text.sent.trimmingCharacters(in: .whitespacesAndNewlines)
+        attachments = upload.items.map(\.name)
+        body = Data()
+        self.createdAt = createdAt
+        state = .waiting
+    }
+
     /// UTF-8 boundaries of the hidden transcript in a side chat. Kept locally for edits and new turns only.
     public fileprivate(set) var sideChatBreaks: [Int]?
     public fileprivate(set) var text: String
@@ -33,6 +65,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var spent = false
     /// It goes at this time and not before, and what stands behind it waits too.
     public fileprivate(set) var notBefore: Date?
+    /// A timed or post-Compact continuation belongs to one turn until someone edits it.
+    public fileprivate(set) var scheduledTurn: String?
     /// The words the server may already have under this id, for a message changed after a post without an answer.
     fileprivate var posted: Posted?
 
@@ -60,10 +94,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
-                notBefore: Date? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
+                notBefore: Date? = nil, scheduledTurn: String? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
         self.id = id
         self.replaced = replaced
         self.notBefore = notBefore
+        self.scheduledTurn = scheduledTurn
         body = pending.body
         self.sideChatBreaks = sideChatBreaks
         self.text = text
@@ -87,6 +122,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case scheduledTurn
+        case upload, needsStopCount, expectedStopCount, startedWorkspace
         case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced, sideChatBreaks
     }
 
@@ -95,6 +132,10 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         body = try container.decode(Data.self, forKey: .body)
+        upload = try container.decodeIfPresent(WaitingUpload.self, forKey: .upload)
+        needsStopCount = try container.decodeIfPresent(Bool.self, forKey: .needsStopCount)
+        expectedStopCount = try container.decodeIfPresent(String.self, forKey: .expectedStopCount)
+        startedWorkspace = try container.decodeIfPresent(Bool.self, forKey: .startedWorkspace)
         sideChatBreaks = try container.decodeIfPresent([Int].self, forKey: .sideChatBreaks)
         text = try container.decode(String.self, forKey: .text)
         attachments = try container.decodeIfPresent([String].self, forKey: .attachments) ?? []
@@ -105,6 +146,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         queuedBody = try container.decodeIfPresent(Data.self, forKey: .queuedBody)
         spent = try container.decodeIfPresent(Bool.self, forKey: .spent) ?? false
         notBefore = try container.decodeIfPresent(Date.self, forKey: .notBefore)
+        scheduledTurn = try container.decodeIfPresent(String.self, forKey: .scheduledTurn)
         posted = try container.decodeIfPresent(Posted.self, forKey: .posted)
         replaced = try container.decodeIfPresent(Replaced.self, forKey: .replaced)
     }
@@ -168,7 +210,7 @@ public enum CloudSendOutcome: Sendable, Equatable {
         // Maintenance and a stale session answer before the message is saved.
         case 401, 426: self = .neverLeft
         case 503 where code == "maintenance": self = .maintenance
-        case 503 where code == "agent_credentials_unavailable": self = .refused(code!)
+        case 503 where code == "agent_credentials_unavailable" || code == "prompt_speed_unavailable": self = .refused(code!)
         default: self = .lost
         }
     }
@@ -210,15 +252,19 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
     /// An interrupted queued edit still holds the original, but needs another tap on Save.
     /// Absent on older records, which are all sends in progress.
     public var needsSave: Bool?
+    /// The last count known before Send, even if Photos still owns the only copy.
+    public var stopCountAtTap: String?
     public let agent: CloudAgentID
     public let model: String?
     public let effort: String?
+    public let speed: CloudPromptSpeed?
     public let permissionMode: CloudPromptPermissionMode?
     public let preamble: String?
     public let sideChatBreaks: [Int]?
 
     public init(target: Target, text: ComposerText, items: [ComposerItem], agent: CloudAgentID, model: String?,
-                effort: String?, permissionMode: CloudPromptPermissionMode?, preamble: String?, sideChatBreaks: [Int]? = nil) {
+                effort: String?, speed: CloudPromptSpeed? = nil, permissionMode: CloudPromptPermissionMode?,
+                preamble: String?, sideChatBreaks: [Int]? = nil) {
         id = UUID().uuidString.lowercased()
         self.target = target
         self.text = text
@@ -226,6 +272,7 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
         self.agent = agent
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.permissionMode = permissionMode
         self.preamble = preamble
         self.sideChatBreaks = sideChatBreaks
@@ -247,6 +294,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public var body: Data?
         public var sideChatBreaks: [Int]?
         public var attachments: [String]?
+        /// A steer can finish before the opening. Keep its receipt for Stop until that turn ends.
+        public var latestJoin: CloudPromptReceipt?
         /// The account stream showed the agent at work on it.
         public var began: Bool?
         /// It is a changed message whose turn may still never start.
@@ -281,6 +330,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public var upload: WaitingUpload?
     public private(set) var entries: [QueuedSend] = []
     public private(set) var pausedAfterStop = false
+    /// A rejected wake needs an explicit Resume even if a new message joins the queue.
+    public private(set) var needsResume: Bool?
     public private(set) var delivered: Delivered?
     /// The epoch of a Stop this phone sent and has no answer for. It is saved before the Stop leaves, so a Stop the
     /// server took just before the app closed still holds the queue after a relaunch, until a read settles it.
@@ -360,24 +411,35 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public func next(busy: Bool, at now: Date = Date()) -> QueuedSend? {
         guard pendingStop == nil else { return nil }
         if let steer = entries.first(where: { $0.steer && $0.state == .waiting }) { return steer }
-        guard !busy, pause == nil, delivered == nil, let head, head.state == .waiting, !head.waits(at: now) else { return nil }
+        guard !busy, pause == nil, delivered == nil, let head, !head.needsFiles, head.state == .waiting, !head.waits(at: now) else { return nil }
         return head
     }
 
     /// The first in line. One you stopped before it began isn't in the line.
-    public var head: QueuedSend? { entries.first { !$0.wasStopped } }
+    public var head: QueuedSend? { entries.first { !$0.wasStopped && $0.fileFailure == nil } }
 
     /// When the first message may go, while it waits for a time of its own.
     public func wakes(after now: Date) -> Date? { head.flatMap { $0.waits(at: now) ? $0.notBefore : nil } }
 
+    @discardableResult public mutating func cancelScheduled(unless turn: String? = nil) -> Bool {
+        let count = entries.count
+        entries.removeAll {
+            guard $0.scheduledTurn != nil, $0.scheduledTurn != turn else { return false }
+            return $0.state == .waiting || ($0.state == .notSent && $0.reason == CloudSendOutcome.creatorLoginRequired)
+        }
+        return entries.count != count
+    }
+
     /// Send now while a turn runs. The message never reached the server (it is still waiting), so its saved request
     /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
     @discardableResult public mutating func sendNow(_ id: String, body: Data) -> Bool {
-        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .waiting else { return false }
+        guard let index = entries.firstIndex(where: { $0.id == id }), !entries[index].needsFiles,
+              entries[index].state == .waiting else { return false }
         if !entries[index].steer { entries[index].queuedBody = entries[index].body }
         entries[index].body = body
         entries[index].steer = true
         entries[index].notBefore = nil
+        entries[index].scheduledTurn = nil
         return true
     }
 
@@ -400,6 +462,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// goes before what waited behind it.
     public mutating func enqueue(_ send: QueuedSend, first: Bool = false) {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
+        cancelScheduled()
         // The chat was cut once more, so an earlier cut can't be undone any longer.
         if send.replaced != nil { dropReplaced() }
         if first || send.notBefore != nil {
@@ -412,7 +475,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         } else {
             entries.append(send)
         }
-        pausedAfterStop = stoppedUpload == send.id
+        pausedAfterStop = needsResume == true || stoppedUpload == send.id
         stoppedUpload = nil
         if upload?.id == send.id { upload = nil }
         pausedAfterError = nil
@@ -422,7 +485,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// Mark the head, or a Send now message, as posted. Persist the result before the request leaves.
     @discardableResult public mutating func begin(_ id: String) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), id == head?.id || entries[index].steer,
-              entries[index].state == .waiting else { return false }
+              !entries[index].needsFiles, entries[index].state == .waiting else { return false }
         entries[index].state = .sending
         return true
     }
@@ -469,9 +532,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
     }
 
-    private struct Prompt: Decodable, Equatable { let prompt: CloudJSONValue }
+    private struct Prompt: Decodable, Equatable {
+        let prompt: CloudJSONValue
+        let speed: String?
+    }
 
-    /// Whether the server has these words and files. The agent, the model and Send now may differ.
+    /// Whether the server has these words, files and speed. The agent, the model and Send now may differ.
     private static func isSame(_ held: CloudStoredPrompt?, _ body: Data) -> Bool {
         guard let held = held.flatMap({ try? JSONEncoder().encode($0) }) else { return false }
         let prompts = [held, body].map { try? JSONDecoder().decode(Prompt.self, from: $0) }
@@ -500,10 +566,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         return true
     }
 
-    /// Changes a message in its place. Only one the server can't hold: `body` keeps the id, so that if an earlier version
-    /// did arrive after all, the server sees one message and not two.
+    /// An edit keeps the ID for a possible late receipt. Editing a waiting automatic continuation gives it a personal ID.
     @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String],
-                                                    sideChatBreaks: [Int]? = nil) -> Bool {
+                                                    sideChatBreaks: [Int]? = nil, upload: WaitingUpload? = nil, newID: String? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return false }
         // `body` is the plain request: a Send now that was refused is an ordinary message again.
         entries[index].unsteer()
@@ -513,7 +578,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
             entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments,
                                          sideChatBreaks: entry.sideChatBreaks)
         }
+        if let newID { entries[index].id = newID }
+        entries[index].scheduledTurn = nil
         entries[index].body = body
+        entries[index].upload = upload
         entries[index].sideChatBreaks = sideChatBreaks
         entries[index].text = text
         entries[index].attachments = attachments
@@ -542,6 +610,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     public mutating func remove(_ id: String) -> QueuedSend? {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return nil }
+        if entries.count == 1, needsResume == true { resume() }
         return entries.remove(at: index)
     }
 
@@ -567,6 +636,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public mutating func forgetTime(_ id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return }
         entries[index].notBefore = nil
+        entries[index].scheduledTurn = nil
     }
 
     public mutating func moveToTop(_ id: String) {
@@ -610,6 +680,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
     public mutating func stopped(through epoch: String) {
+        cancelScheduled()
         if let delivered, let ended = Int64(epoch), let started = Int64(delivered.epoch), started <= ended {
             self.delivered = nil
             stopping = (stopping ?? []) + [delivered]
@@ -634,6 +705,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume. `fence`: what was
     /// queued when this phone's Stop was tapped, so one sent since goes on.
     public mutating func stopSeen(fence: [String]? = nil) {
+        cancelScheduled()
         unsteer()
         if pendingStop != nil || fence != nil {
             pauseWaiting(fence: fence)
@@ -643,7 +715,13 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
     }
 
+    public mutating func workspaceStopped() {
+        stopSeen()
+        needsResume = true
+    }
+
     public mutating func resume() {
+        needsResume = nil
         stoppedUpload = nil
         pausedAfterStop = false
         pausedAfterError = nil
@@ -831,7 +909,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         let taken = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.plainBody,
                               sideChatBreaks: entry.sideChatBreaks, attachments: entry.attachments, replaced: entry.replaced)
-        if entry.steer, delivered != nil { joined = (joined ?? []) + [taken] } else { started(taken) }
+        if entry.steer, delivered != nil {
+            delivered?.latestJoin = receipt
+            joined = (joined ?? []) + [taken]
+        } else { started(taken) }
     }
 
     private mutating func started(_ turn: Delivered) {
