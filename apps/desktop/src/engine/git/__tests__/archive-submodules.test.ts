@@ -226,11 +226,25 @@ local("does not inspect package copies in ignored dependency folders", async () 
   expect(existsSync(folder)).toBe(false);
 });
 
+local("protects an ignored pages checkout at the root of dist without searching its children", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  writeFileSync(path.join(repoRoot, ".git/info/exclude"), "dist/\nnode_modules/\n");
+  git(folder, "clone", "-q", path.join(root, "library"), "dist");
+  writeFileSync(path.join(folder, "dist/file"), "unpublished pages");
+  for (const name of ["dist/generated", "node_modules"]) {
+    git(folder, "init", "-q", name);
+    writeFileSync(path.join(folder, name, "file"), "package");
+  }
+  await expect(checkWorkspaceArchive({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({
+    context: { unsavedSubmodules: ["dist"], archiveLoss: { files: 1 } },
+  });
+});
+
 local("walks ordinary folders once, skips ignored build trees and catches a new top-level folder at removal", async () => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
-  const excluded = ["node_modules", ".venv", "target", "build", "dist"];
+  const checked = [".venv", "target", "build", "dist", "src"];
   writeFileSync(path.join(repoRoot, ".git/info/exclude"), "cache/\nlate/\n");
-  for (const name of [...excluded, "src"]) mkdirSync(path.join(folder, "cache", name), { recursive: true });
+  for (const name of [...checked, "node_modules"]) mkdirSync(path.join(folder, "cache", name, "deep"), { recursive: true });
   const scan = vi.spyOn(listings, "archiveDirectory");
   const includes = vi.spyOn(files, "resolveFilesToCopy");
   try {
@@ -241,7 +255,8 @@ local("walks ordinary folders once, skips ignored build trees and catches a new 
       writeFileSync(path.join(folder, "late/backend/new"), "work");
       return { resume: vi.fn(), retire: vi.fn() };
     })).rejects.toMatchObject({ context: { unsavedSubmodules: ["late/backend"] } });
-    expect(scan.mock.calls.map(([, name]) => name).filter(name => name.startsWith("cache/"))).toEqual(["cache/src"]);
+    expect(scan.mock.calls.map(([, name]) => name).filter(name => name.startsWith("cache/")).sort())
+      .toEqual([...checked.map(name => "cache/" + name), "cache/src/deep"].sort());
     expect(includes).toHaveBeenCalledOnce();
   } finally { scan.mockRestore(); includes.mockRestore(); }
 });
