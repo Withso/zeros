@@ -30,6 +30,16 @@ struct AgentOptionsTests {
                   transport: OptionsScript(), metadata: { _ in summary })
     }
 
+    @Test func aNewChatNeedsAChoiceEvenWithOnlyOneAvailableAgent() throws {
+        let fresh = store(nil)
+        #expect(fresh.sendOptions(nil) == nil)
+        #expect(fresh.sendOptions(.notServed) == nil)
+        let options = try Self.options()
+        #expect(fresh.sendOptions(.options(options)) == nil)
+        fresh.picked = AgentChoice(agent: "claude", model: "", permissionMode: "bypass")
+        #expect(fresh.sendOptions(.options(options))?.model == "opus")
+    }
+
     @Test func aChatContinuesWithItsOwnAgentWhileTheWorkspaceOffersIt() throws {
         let store = store(try chat(#","agentId":"claude","model":"sonnet","effort":"high""#))
         let options = try #require(store.sendOptions(.options(try Self.options())))
