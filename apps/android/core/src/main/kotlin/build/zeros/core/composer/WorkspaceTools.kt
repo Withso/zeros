@@ -76,6 +76,7 @@ public class WorkspaceTools internal constructor(
 
             launch { refused.collect { publish() } }
             launch {
+                val previous = refused.value
                 server = read()
                 currentCoroutineContext().ensureActive()
                 if (!opening.isActive) return@launch
@@ -83,6 +84,11 @@ public class WorkspaceTools internal constructor(
                     forget()
                     show(ChatTools.State(hasFailed = true))
                 } else {
+                    // A fresh list replaces old restrictions, but a refusal during this read still stands.
+                    server.tools?.let { rows ->
+                        val denied = rows.filterNot { it.canSignIn }.map { it.signInId }
+                        refused.value = (refused.value - previous) + denied
+                    }
                     publish()
                 }
             }
@@ -101,6 +107,8 @@ public class WorkspaceTools internal constructor(
                     }
                 } else {
                     agent.stayCurrent { result, asleep ->
+                        // An unsuccessful refresh says nothing about the last live connections.
+                        if (result.hasFailed && live?.tools != null) return@stayCurrent
                         sleeping = asleep
                         live = result
                         publish()

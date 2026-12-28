@@ -229,6 +229,54 @@ class WorkspaceToolsTest {
         }
 
     @Test
+    fun `a failed live refresh keeps the live rows even offline`() =
+        runTest {
+            running()
+            val sheet = watch()
+            worker.failure = CloudFailure(CloudFailure.Reason.Unreachable)
+            advanceTimeBy(6.seconds)
+            runCurrent()
+            assertEquals(listOf("Figma", "Linear"), names)
+            sheet.cancel()
+            answer = { throw IOException() }
+            watch()
+            assertEquals(listOf("Figma", "Linear"), names)
+        }
+
+    @Test
+    fun `the live list respects a sign in restriction in either order`() =
+        runTest {
+            running()
+            val gate = CompletableDeferred<String>()
+            answer = { gate.await() }
+            val sheet = watch()
+            val restricted = """{"tools":[{"id":"figma","name":"Design","state":"needs-auth","canSignIn":false}]}"""
+            gate.complete(restricted)
+            runCurrent()
+            assertEquals("Figma", names?.first())
+            assertFalse(shown.tools!!.first().canSignIn)
+            sheet.cancel()
+            watch()
+            assertEquals("Figma", names?.first())
+            assertFalse(shown.tools!!.first().canSignIn)
+        }
+
+    @Test
+    fun `a new read can restore permission after a refusal`() =
+        runTest {
+            running()
+            val sheet = watch()
+            answer = { throw CloudFailure(CloudFailure.Reason.Refused, 403) }
+            kotlin.test.assertFailsWith<CloudFailure> { tools.signIn(shown.tools!!.first()) }
+            runCurrent()
+            assertFalse(shown.tools!!.first().canSignIn)
+            sheet.cancel()
+            answer = { """{"tools":[{"id":"figma","name":"Figma","state":"needs-auth","canSignIn":true}]}""" }
+            watch()
+            assertTrue(shown.tools!!.first().canSignIn)
+        }
+
+    @Test
     fun `a refused sign in leaves a hint without an action`() =
         runTest {
             running()

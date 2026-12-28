@@ -76,6 +76,7 @@ class WorkspaceRoomsTest {
         }) { phone ->
             phone.start()
             assertEquals(listOf("side"), phone.open)
+            assertEquals(setOf("side", "empty"), phone.rooms.toolChats().toSet())
         }
 
     @Test

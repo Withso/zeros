@@ -157,7 +157,7 @@ public class WorkspaceRooms internal constructor(
             chats
                 .orEmpty()
                 .values
-                .filter { it.isConversation }
+                .filter { it.kind != "terminal" }
                 .mapTo(linkedSetOf()) { it.id }
         saved += sent.keys
         saved -= deleted.value
