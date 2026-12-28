@@ -1,5 +1,6 @@
 package build.zeros.session
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -8,11 +9,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -98,6 +101,54 @@ public fun SessionScreen(
     /** Where the web pages of this build are. */
     host: String,
     onBack: () -> Unit,
+) {
+    var visits by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(listOf<Pair<String, String>>()) }
+    var current by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(workspaceId) }
+    val scope = rememberCoroutineScope()
+    var navigating by remember { mutableStateOf(false) }
+    val back: () -> Unit = {
+        val previous = visits.lastOrNull()
+        if (previous == null) {
+            onBack()
+        } else if (!navigating) {
+            navigating = true
+            scope.launch {
+                home.rooms.open(previous.first).visit(previous.second)
+                current = previous.first
+                visits = visits.dropLast(1)
+                navigating = false
+            }
+        }
+    }
+    BackHandler(visits.isNotEmpty(), back)
+    val kept = rememberSaveableStateHolder()
+    key(current) {
+        kept.SaveableStateProvider(current) {
+            WorkspaceSession(home, current, connection, fields, host, back) { from, tile ->
+                if (!navigating) {
+                    navigating = true
+                    scope.launch {
+                        if (home.rooms.open(tile.workspaceId).visit(tile.chatId)) {
+                            visits = visits + (current to from)
+                            current = tile.workspaceId
+                        }
+                        navigating = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSession(
+    home: OrganizationHome,
+    workspaceId: String,
+    connection: Connection,
+    fields: SessionFields,
+    host: String,
+    onBack: () -> Unit,
+    onChat: (String, TileContent.Chat) -> Unit,
 ) {
     val rooms = remember(home, workspaceId) { home.rooms.open(workspaceId) }
     val sessions by rooms.state.collectAsState()
@@ -236,7 +287,7 @@ public fun SessionScreen(
             requests.opened = live
             requests.review = around::openReview
         }
-        if (field != null) ShowOpened(field, live, around)
+        if (field != null) ShowOpened(field, live, around) { onChat(room.id, it) }
         front.Follow(live, field?.composer)
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
@@ -459,7 +510,9 @@ private fun ShowOpened(
     field: SessionField,
     chat: OpenedChat,
     around: WorkspaceDesk,
+    onChat: (TileContent.Chat) -> Unit,
 ) {
+    val visit by rememberUpdatedState(onChat)
     var returnsToField by rememberSaveable { mutableStateOf(false) }
     if (returnsToField && chat.stack.all.isEmpty() && !around.isCovered) {
         LaunchedEffect(field.composer) {
@@ -476,7 +529,7 @@ private fun ShowOpened(
 
                 is Shown.Tile -> {
                     when (val content = shown.content) {
-                        is TileContent.Chat -> around.rooms.show(content.chatId)
+                        is TileContent.Chat -> visit(content)
                         is TileContent.Comment -> around.openComment(content)
                         is TileContent.Quote -> chat.goTo(content.messageId)
                         is TileContent.File, is TileContent.PastedText -> Unit

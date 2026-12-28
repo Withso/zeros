@@ -29,6 +29,8 @@ public class ComposerState(
     /** What lies over the screen. */
     internal var over: Over? by mutableStateOf(null)
 
+    public val isAddingChats: Boolean get() = over is Over.Chats
+
     /** A menu, a sheet or an opened picture is there, so nothing below it can be reached. */
     public val isCovered: Boolean
         get() = over != null && over !is Over.Photos

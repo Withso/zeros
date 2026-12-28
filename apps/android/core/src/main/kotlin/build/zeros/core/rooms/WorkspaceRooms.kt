@@ -228,6 +228,16 @@ public class WorkspaceRooms internal constructor(
         }
     }
 
+    /** Select before switching workspaces, so the previous chat never receives input meant for this one. */
+    public suspend fun visit(id: String): Boolean =
+        awaited {
+            if (state.value.room(id) == null) reading.fromNow()
+            if (isOver || state.value.isGone || state.value.room(id) == null) return@awaited false
+            isPicked = !isShown
+            present(id)
+            true
+        }
+
     private fun askForMissing() {
         val id = currentId?.takeIf { isMissing(it) } ?: return
         unheard += id

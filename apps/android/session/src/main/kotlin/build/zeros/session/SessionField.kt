@@ -28,8 +28,10 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.ChatPicker
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.WritableChats
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
@@ -196,7 +198,7 @@ internal fun rememberField(
         session,
         composer,
         look,
-        addable(chat, sessions),
+        if (composer.state.isAddingChats) addable(home, chat, sessions) else AddableChats(),
         cards,
         shown,
         opened,
@@ -276,36 +278,45 @@ private fun OrganizationHome.place(
     )
 }
 
-/** The other sessions of this workspace that have a name, for "Add chat". */
 @Composable
 private fun addable(
+    home: OrganizationHome,
     chat: ChatAddress,
     sessions: RoomsState,
 ): AddableChats {
+    val here = chat.workspace.workspaceId
+    val picker = remember(home, here) { ChatPicker(home, readingFrom = here) }
+    val others by picker.chats.collectAsState(initial = WritableChats())
     var words by remember(chat) { mutableStateOf("") }
     val name = stringResource(R.string.session_this_workspace)
-    val group =
-        remember(chat, sessions, words, name) {
-            val rooms = if (words.isBlank()) sessions.open.orEmpty() + sessions.closed else sessions.named(words)
-            val now = System.currentTimeMillis()
+    return remember(chat, sessions, words, name, others, picker) {
+        val now = System.currentTimeMillis()
+
+        fun matches(list: RoomsState) = if (words.isBlank()) list.open.orEmpty() + list.closed else list.named(words)
+
+        fun row(
+            workspace: String,
+            room: Room,
+        ) = AddableChats.Chat(
+            TileContent.Chat(workspace, room.id, room.title.orEmpty()),
+            room.at?.let { DateUtils.getRelativeTimeSpanString(it.toEpochMilli(), now, MINUTE).toString() }.orEmpty(),
+        )
+        val groups = mutableListOf<AddableChats.Group>()
+        val own = matches(sessions).filter { it.id != chat.chatId && !it.isNew && !it.title.isNullOrBlank() }
+        if (own.isNotEmpty()) groups += AddableChats.Group(name, own.map { row(here, it) })
+        for ((_, workspaces) in others.groups.orEmpty().groupBy { it.workspace.repository }) {
             val chats =
-                rooms.filter { it.id != chat.chatId && !it.isNew && it.title != null }.map { room ->
-                    AddableChats.Chat(
-                        TileContent.Chat(chat.workspace.workspaceId, room.id, room.title.orEmpty()),
-                        room.at
-                            ?.let {
-                                DateUtils.getRelativeTimeSpanString(
-                                    it.toEpochMilli(),
-                                    now,
-                                    MINUTE,
-                                )
-                            }?.toString()
-                            .orEmpty(),
-                    )
+                workspaces.flatMap { (workspace, rooms) ->
+                    val all = workspace.displayName.contains(words, true) || workspace.repository.contains(words, true)
+                    (if (all) rooms else matches(RoomsState(open = rooms))).map { row(workspace.id, it) }
                 }
-            AddableChats.Group(name, chats)
+            if (chats.isNotEmpty()) groups += AddableChats.Group(workspaces.first().workspace.repositoryName, chats)
         }
-    return AddableChats(listOf(group).filter { it.chats.isNotEmpty() }, onSearch = { words = it })
+        AddableChats(groups) {
+            words = it
+            picker.search(it)
+        }
+    }
 }
 
 private val CHECK_AGENTS = 1.minutes
