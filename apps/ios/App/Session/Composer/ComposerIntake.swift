@@ -91,7 +91,14 @@ nonisolated enum ComposerIntake {
                                  into files: AttachmentFiles, of chat: ChatCacheKey) async -> ComposerItem {
         var item = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail ?? size(data.count),
                                 mimeType: mimeType, size: data.count, file: id, group: group, state: .waiting)
-        do { try await files.write(data, as: id, in: chat) } catch {
+        do {
+            #if DEBUG
+            if FixtureTransport.photoWriteFails.withLock({ full in defer { full = false }; return full }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
+            try await files.write(data, as: id, in: chat)
+        } catch {
             item.file = nil
             item.state = .notFound
         }

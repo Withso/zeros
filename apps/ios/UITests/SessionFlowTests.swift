@@ -228,6 +228,24 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 
+    @MainActor func testAFullDiskKeepsThePhotoForTryAgain() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-full-photo")
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Look", into: app.textViews["composer-text"])
+        press(app.buttons["composer-add"])
+        press(app.buttons["Photos"])
+        let retry = app.buttons["trouble-act"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
+        XCTAssertTrue(element(app, "composer-tile").exists)
+        XCTAssertFalse(message(app, "Look").exists)
+        type(" here", into: app.textViews["composer-text"])
+        press(retry)
+        XCTAssertTrue(message(app, "Look here").waitForExistence(timeout: 15))
+        goes(app, "trouble-card")
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
     @MainActor func testAPhotoStillInCloudCannotBeLeftOutBySend() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-missing-photo")
         if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }

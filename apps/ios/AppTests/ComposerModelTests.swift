@@ -267,6 +267,80 @@ import ZerosCore
         #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: firstRequest.body).agentId == .claude)
     }
 
+    @Test func aStopWhilePhotosIsFetchingCannotBeMissed() async throws {
+        let session = try await writing(), sender = session.store.sender, field = session.composer
+        let server = try #require(session.store.transport as? FixtureTransport)
+        await server.stopsAt("0.1.0")
+        await field.load()
+        await session.store.loadQueue()
+        try #require(field.hold(ComposerIntake.waiting("one", name: "Photo.jpg", type: .jpeg)))
+        field.text = ComposerText("look")
+        session.send()
+        await server.stopsAt("0.2.0")
+        await session.store.loadQueue()
+        field.place(item("one", .waiting))
+        await field.settled()
+        await sender.posting?.value
+        #expect(sender.queue.pausedAfterStop)
+        #expect(sender.queue.head?.expectedStopCount == "0.1.0")
+        #expect(await server.sentAttachments.isEmpty)
+    }
+
+    @Test func anOlderServerCanWakeOnceForAFile() async throws {
+        let session = try await writing(), field = session.composer
+        await field.load()
+        var starts = 0
+        field.isAsleep = { true }
+        field.wake = { starts += 1 }
+        field.show(ComposerText("look"), [item("one", .waiting)], waits: ["one": .workspace])
+        session.send()
+        await field.settled()
+        await session.store.sender.posting?.value
+        #expect(starts == 1)
+        #expect(!session.store.sender.queue.pausedAfterStop)
+    }
+
+    @Test func closingAnUnlistedChatHoldsTheFollowUpToo() async throws {
+        let cache = GRDBChatCache.inMemory(), session = try await writing(cache: cache)
+        let sender = session.store.sender, field = session.composer
+        sender.pathOnline = false
+        await field.load()
+        try await field.files.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        field.show(ComposerText("first"), [item("one", .waiting)])
+        session.send()
+        await field.settled()
+        try await sender.send("second", options: SendOptions())
+        try await sender.keepFilesOnClose()
+        await sender.savesSettled()
+        let saved = try await cache.sendQueue(session.key)
+        #expect(saved.entries.isEmpty || saved.pausedAfterStop)
+        let next = try await writing(cache: cache)
+        await next.composer.load()
+        next.store.sender.live = nil
+        await next.store.sender.connectivityReturned()
+        #expect(next.store.sender.queue.delivered == nil)
+        #expect(next.composer.text.copied == "first")
+        #expect(next.composer.items.map(\.id) == ["one"])
+        #expect(next.store.sender.queue.head?.text == "second")
+        #expect(next.store.sender.queue.pausedAfterStop)
+    }
+
+    @Test func anotherDevicesAgentChangeLeavesACompleteReplacementRequest() async throws {
+        let session = try await writing(), field = session.composer, sender = session.store.sender
+        await field.load()
+        field.show(ComposerText("look"), [item("one", .waiting)])
+        session.send()
+        await field.settled()
+        sender.chatAgent = { "codex" }
+        field.place(item("one"))
+        await until("the agent changed") { sender.queue.head?.reason == ChatSendQueue.missingAgent }
+        let row = try #require(sender.queue.head)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: row.body)
+        #expect(request.bubble?.attachments?.map(\.name) == ["one.png"])
+        #expect(request.bubble?.retryText == "look")
+        #expect(session.desk.replacement(for: row.id) != nil)
+    }
+
     @Test func anUploadDoesNotWakeTheWorkspaceTwiceAfterRelaunch() async throws {
         let cache = GRDBChatCache.inMemory(), first = try await writing(cache: cache)
         let server = try #require(first.store.transport as? FixtureTransport)

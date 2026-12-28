@@ -19,6 +19,44 @@ struct SendTests {
                           }, settleDelay: settleDelay)
     }
 
+    @Test func theFirstCountAfterAnOfflineTapCannotAuthorizeTheMessage() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let first = sender(server, journal: journal)
+        first.pathOnline = false
+        try await first.send("wait", options: SendOptions())
+        await first.posting?.value
+        await server.stopsAt("0.25.0")
+        let next = sender(server, journal: journal)
+        await next.load()
+        #expect(await server.posts.isEmpty)
+        #expect(next.queue.pausedAfterStop)
+        #expect(try await journal.sendQueue(Self.key).pausedAfterStop)
+        await next.resume()
+        #expect(await server.posts.count == 1)
+        #expect(next.queue.delivered?.text == "wait")
+    }
+
+    @Test func aReplacementModelKeepsTheLocalSourcesUntilAcceptance() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let phone = sender(server, journal: journal)
+        let file = ComposerItem(id: "one", kind: .photo, name: "one.png", detail: "", mimeType: "image/png",
+                                size: 4, file: "one", state: .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png"))
+        let upload = WaitingUpload(target: .message, text: ComposerText("look"), items: [file], agent: .claude,
+                                   model: "old", effort: nil, permissionMode: nil, preamble: nil)
+        await server.answer(.refused(ChatSendQueue.missingModel))
+        try await phone.enqueue(upload)
+        await phone.drain()
+        try #require(phone.queue.head?.reason == ChatSendQueue.missingModel)
+        phone.pathOnline = false
+        await phone.retry(upload.id, with: SendOptions(agent: .claude, model: "new"))
+        await phone.savesSettled()
+        let row = try #require(try await journal.sendQueue(Self.key).entries.first)
+        #expect(row.upload?.items == [file])
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: row.body).model == "new")
+    }
+
     @Test func aDelayedTextKeepsTheOriginalStopCountUntilResume() async throws {
         let journal = GRDBChatCache.inMemory()
         let server = SendScript(journal: journal, key: Self.key)
