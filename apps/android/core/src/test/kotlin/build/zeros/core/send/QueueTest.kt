@@ -61,6 +61,18 @@ class QueueTest {
         }
 
     @Test
+    fun aLostAnswerToStartCannotWakeTwice() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            phone.server.onWake = {}
+            phone.server.faults += Fault.After
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            phone.wait(30.seconds)
+            assertEquals(1, phone.server.asked.count { it == "start" })
+            assertTrue(phone.state.isPaused)
+        }
+
+    @Test
     fun aNewStopBetweenResumeAndReconnectionStillWins() =
         phone { phone ->
             phone.server.stopCount = "1.0.0"

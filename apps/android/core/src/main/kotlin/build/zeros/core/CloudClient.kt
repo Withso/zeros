@@ -45,6 +45,7 @@ public class CloudFailure internal constructor(
     public val code: String? = null,
     /** The same in words for the person, from a workspace. It can name what is theirs, so it is no part of [message]. */
     public val explanation: String? = null,
+    internal val mayHaveArrived: Boolean = false,
 ) : Exception(listOfNotNull(reason.name, status, code).joinToString(" ")) {
     public enum class Reason {
         /** No answer, or one that only says "not now". It proves nothing, so what was read before stays. */
@@ -129,7 +130,13 @@ public class CloudClient internal constructor(
         }
         val started = change(workspaceId, if (isRecovery) "recover" else "start")
         // A start does nothing to a machine that is just being stopped. Only a restart waits for that and goes on.
-        return if (started.state.known == WorkspaceState.Stopping) change(workspaceId, "restart") else started
+        return if (chatId == null &&
+            started.state.known == WorkspaceState.Stopping
+        ) {
+            change(workspaceId, "restart")
+        } else {
+            started
+        }
     }
 
     /** Stops its machine, and with it an agent at work, and puts it into the archive. */
@@ -400,8 +407,8 @@ public class CloudClient internal constructor(
             throw CloudFailure(reason, answer.status, answer.code)
         } catch (_: ReplyTooLong) {
             throw CloudFailure(CloudFailure.Reason.Unreadable, code = CloudFailure.TOO_LONG)
-        } catch (_: IOException) {
-            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        } catch (failure: IOException) {
+            throw CloudFailure(CloudFailure.Reason.Unreachable, mayHaveArrived = Posted.of(failure) == Posted.Lost)
         } catch (_: IllegalArgumentException) {
             throw CloudFailure(CloudFailure.Reason.Unreadable)
         }

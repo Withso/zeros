@@ -1495,7 +1495,7 @@ public class ChatSender internal constructor(
 
             failure.passes -> {
                 hold(failure.hold)
-                change(mustSave = false) { it.withWake(false) }
+                if (!failure.mayHaveArrived) change(mustSave = false) { it.withWake(false) }
             }
 
             else -> {
