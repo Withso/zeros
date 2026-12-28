@@ -530,7 +530,7 @@ d("cloud v2 retention", () => {
       await client.query("BEGIN");
       await client.query("UPDATE cloud_v2_workspaces SET lost_work_machine='bx_legacy' WHERE id=$1", [id]);
       await client.query("DROP TABLE cloud_v2_kept_machines");
-      await client.query(readFileSync(new URL("../../migrations/0382_cloud_v2_kept_machines.sql", import.meta.url), "utf8"));
+      await client.query(readFileSync(new URL("../../migrations/0383_cloud_v2_kept_machines.sql", import.meta.url), "utf8"));
       expect((await client.query("SELECT sandbox_id, reason FROM cloud_v2_kept_machines WHERE workspace_id=$1", [id])).rows)
         .toEqual([{ sandbox_id: "bx_legacy", reason: "legacy" }]);
     } finally {
