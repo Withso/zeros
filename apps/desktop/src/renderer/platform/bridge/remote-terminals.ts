@@ -1,5 +1,5 @@
 import { parseRemoteScopedId, parseRemoteWorkspaceKey, remoteScopedId, remoteWorkspaceKey, type RemoteDestination, type RemoteWorkspaceTarget } from "@zeros/protocol/remote-host";
-import { TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
+import { IDLE_TERMINAL_LINE, TerminalLimitError, terminalResults, type TerminalChange, type TerminalQuery } from "../../../../shared/remote-terminal-contract";
 import { notifyRemoteRouter, type RemoteTerminalPort, type RemoteWireRecord } from "./remote-router";
 import type { RemoteHostAgents, TerminalAgent } from "./remote-host-agents";
 import { RemoteRefusedError, remoteUnavailableError, remoteUnsupportedError } from "./remote-unavailable";
@@ -108,10 +108,10 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const created = { type: "PTY_CREATED", sessionId: session.id, pid: 0, cwd: remoteWorkspaceKey(session.target), ...size };
     if (session.terminalId) {
       const replay = await this.replay(session);
-      if (replay !== null) {
-        session.waiting.push({ size });
-        return { ...created, reattached: true, replay };
-      }
+      if (replay !== null) session.waiting.push({ size });
+      // A missing shell can still have a final page. Let the reader report its
+      // exit after attachment. Only an explicit restart may create a new shell.
+      return { ...created, reattached: true, replay: replay ?? "" };
     }
     session.terminalId = undefined;
     session.waiting = [];
@@ -129,6 +129,8 @@ export class RemoteTerminals implements RemoteTerminalPort {
       let replay = "", after = 0;
       for (;;) {
         const page = await this.page(session, terminalId, after);
+        // Leave the last page for the normal reader to report the exit after attachment.
+        if (page.output === IDLE_TERMINAL_LINE) break;
         replay = page.gap && after > 0 ? page.output : replay + page.output;
         after = page.next;
         if (!page.output) break;
@@ -330,6 +332,15 @@ export class RemoteTerminals implements RemoteTerminalPort {
     try {
       const page = await this.page(session, terminalId, session.next);
       if (session.terminalId !== terminalId || session.closed || session.opening) return;
+      // Programs can print the same words. Only the host's live list confirms an exit.
+      if (!session.signsIn && page.output === IDLE_TERMINAL_LINE) {
+        const live = await this.host.terminal(remoteWorkspaceKey(session.target), {});
+        if (session.terminalId !== terminalId || session.closed || session.opening) return;
+        if ("terminals" in live && !live.terminals.some(t => t.terminalId === terminalId)) {
+          this.exited(session, true);
+          return;
+        }
+      }
       session.next = page.next;
       if (page.output) {
         session.delay = FAST_MS;
@@ -339,15 +350,28 @@ export class RemoteTerminals implements RemoteTerminalPort {
       } else this.look(session);
     } catch {
       session.delay = IDLE_MS;
-      if (await this.gone(session, terminalId) && session.terminalId === terminalId && !session.closed && !session.opening) {
-        Object.assign(session, { ended: true, terminalId: undefined, waiting: [] });
-        notifyRemoteRouter({ type: "PTY_EXIT", sessionId: session.id, exitCode: null, signal: null });
+      if (!await this.gone(session, terminalId)) return;
+      let idle = false;
+      if (!session.signsIn) {
+        // A list that arrived after a failed read says nothing about the
+        // ending. Retry that page until the host answers or denies access.
+        try {
+          idle = (await this.page(session, terminalId, session.next)).output === IDLE_TERMINAL_LINE;
+        } catch (error) {
+          if (!(error instanceof RemoteRefusedError && (error.reason === "failed" || ACCESS_ENDED.has(error.reason)))) return;
+        }
       }
+      if (session.terminalId === terminalId && !session.closed && !session.opening) this.exited(session, idle);
     } finally {
       session.reading = false;
       this.schedule(session, session.delay);
       session.delay = Math.min(session.delay * 2, IDLE_MS);
     }
+  }
+
+  private exited(session: Session, idle = false) {
+    Object.assign(session, { ended: true, terminalId: undefined, waiting: [] });
+    notifyRemoteRouter({ type: "PTY_EXIT", sessionId: session.id, exitCode: null, signal: null, idle });
   }
 
   /** A host doesn't say when files change, so the panels read them again after a command. */

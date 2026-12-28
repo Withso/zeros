@@ -67,6 +67,35 @@ internal class SamplePrompts(
     private val epochs = mutableMapOf<SampleChat, Int>()
     private val SampleChat.epoch get() = epochs[this] ?: 0
 
+    private val stops = mutableMapOf<String, Int>()
+    var supportsWake = true
+
+    fun slept(workspace: SampleWorkspace) {
+        stops[workspace.id] = (stops[workspace.id] ?: 0) + 1
+    }
+
+    private fun count(
+        workspace: SampleWorkspace,
+        id: String?,
+    ): String {
+        val chat = workspace.chats.find { it.id == id }
+        return "${chat?.epoch ?: 0}.${stops[workspace.id] ?: 0}.0"
+    }
+
+    fun checkWake(
+        workspace: SampleWorkspace,
+        request: SampleRequest,
+    ): JsonObject {
+        val body = request.body
+        if (!request.hasFeature("prompt-wake-v1")) return body
+        if (!supportsWake || body.text("expectedStopCount") == null) throw SampleRefusal(400, "invalid_request")
+        val replay = sent.any { it.id == body.text("userMessageId") }
+        if (!replay && body.text("expectedStopCount") != count(workspace, body.text("chatId"))) {
+            throw SampleRefusal(CONFLICT, "workspace_stopped")
+        }
+        return JsonObject(body - "expectedStopCount")
+    }
+
     /** `POST …/prompts` */
     fun take(
         workspace: SampleWorkspace,
@@ -98,11 +127,13 @@ internal class SamplePrompts(
     ): JsonObject {
         val query = request.query
         val identify = request.hasFeature("prompt-stopper-v1")
-        val chat = workspace.chat(query["chatId"])
+        val wake = request.hasFeature("prompt-wake-v1")
+        val chat = workspace.chats.find { it.id == query["chatId"] }
         val rest = sent.filter { it.chat === chat && it.sequence > query.getValue("after").toInt() }
         val page = rest.take(query.getValue("limit").toInt())
         return buildJsonObject {
-            put("epoch", "${chat.epoch}")
+            put("epoch", "${chat?.epoch ?: 0}")
+            if (supportsWake && wake) put("stopCount", count(workspace, query["chatId"]))
             put("queueRevision", 1)
             if (page.size < rest.size) put("nextAfter", "${page.last().sequence}")
             put(
@@ -148,8 +179,10 @@ internal class SamplePrompts(
         }
         val active = sent.filter { it.chat === chat && it.epoch == chat.epoch && !it.cancelRequested }
         val running = active.lastOrNull { it.state == "queued" || it.state == "dispatching" || it.state == "accepted" }
+        // A live execution context keeps its completed opening stoppable until the agent retires.
+        val opening = active.find { it.id == activeOpening && it.state == "completed" }
         val current =
-            running?.let { first ->
+            (running ?: opening)?.let { first ->
                 active.last { it === first || (it.sequence > first.sequence && it.state == "completed") }
             }
         val expected = body.text("expectedUserMessageId")
@@ -170,6 +203,8 @@ internal class SamplePrompts(
             if (result != null) put("result", result)
         }
     }
+
+    var activeOpening: String? = null
 
     fun deliverSteer(chat: SampleChat) {
         sent.last { it.chat === chat && it.isSteer }.state = "completed"

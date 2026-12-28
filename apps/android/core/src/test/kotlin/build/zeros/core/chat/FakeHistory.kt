@@ -93,6 +93,13 @@ internal class FakeHistory {
         request: HistoryRequest,
         owner: HistoryReply.Owner,
     ): String {
+        if (request.op ==
+            "chats.list"
+        ) {
+            return WireJson.encodeToString(
+                HistoryReply(ChatList(listOf(ChatSummary(CHAT.chatId, null, null)), emptyList()), owner),
+            )
+        }
         val params = request.params
         val since = params.revision
         if (request.op == "messages.since" && since != null) {

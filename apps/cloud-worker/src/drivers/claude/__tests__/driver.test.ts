@@ -712,7 +712,7 @@ it.each([true, "projectless"] as const)("confines Bot parent %s to its private M
     mcpServers: { zeros_workspace: { type: "http", url: "http://127.0.0.1:1", headers: {} } } });
   const turn = driver.prompt(text("inspect the tests")), query = queries[0]!, sent = await query.read();
   const options = query.args.options;
-  expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "plan",
+  expect(options).toMatchObject({ tools: [], strictMcpConfig: true, settingSources: [], permissionMode: "dontAsk",
     systemPrompt: expect.stringContaining("ReplyToOwner") });
   const names = ["ListProjectFiles", "ReadProjectFile", "ReplyToOwner"];
   if (botParent === "projectless") names.unshift("ListProjects");
@@ -721,6 +721,12 @@ it.each([true, "projectless"] as const)("confines Bot parent %s to its private M
   expect(options.systemPrompt).toMatch(/attachment.*file\.name.*file\.markdown/s);
   expect(await options.canUseTool!("Bash", {}, {} as never)).toMatchObject({ behavior: "deny" });
   expect(options.env).not.toHaveProperty("GIT_ASKPASS");
+  expect(options.env).not.toHaveProperty("CLAUDE_CODE_SIMPLE");
+  expect(options.env).toMatchObject({ HOME: input.cwd, TMPDIR: input.cwd, CLAUDE_CODE_TMPDIR: input.cwd,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+  await expect(driver.setMode("bypass")).rejects.toThrow("Invalid parent mode");
+  await driver.setMode("plan");
+  expect(query.modes).toEqual(["dontAsk"]);
   query.push(result(sent.uuid)); await turn;
 });
 

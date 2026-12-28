@@ -18,6 +18,7 @@ internal enum class StopAction {
 internal class StopSnapshot(
     val epoch: Long,
     val items: List<PromptStatus>,
+    val stopCount: String?,
 ) {
     private val active = items.filter { it.receipt.epoch == epoch && !it.cancelRequested }
     private val pending = active.filter { it.state.known?.isOver != true }
@@ -38,15 +39,22 @@ internal class StopSnapshot(
             items.find { it.receipt.userMessageId == id }
                 ?: items.find { it.receipt.userMessageId == mine?.userMessageId }
                 ?: return null
-        val next = current ?: return opener.receipt
+        // The server can still have an active context after it completed the opening prompt.
+        val next =
+            current ?: active.lastOrNull {
+                opener in active && opener.state.known == PromptState.Completed &&
+                    it.state.known == PromptState.Completed && it.receipt.sequence > opener.receipt.sequence &&
+                    it.receipt.userMessageId in joined
+            } ?: return opener.receipt
         val follows = next.state.known == PromptState.Completed || next.receipt.userMessageId in joined
         val sameTurn = pending.all { it == opener || it.receipt.userMessageId in joined }
-        return if (opener in pending && sameTurn && follows) next.receipt else opener.receipt
+        return if (opener in active && sameTurn && follows) next.receipt else opener.receipt
     }
 
     fun action(
         stop: PendingStop,
         repeat: Boolean,
+        targeted: Boolean,
     ): StopAction {
         val target = items.find { it.receipt.sequence == stop.sequence }
         if (stop.messageId != null && target != null && target.receipt.userMessageId != stop.messageId) {
@@ -67,6 +75,16 @@ internal class StopSnapshot(
 
             newer -> {
                 StopAction.Newer
+            }
+
+            targeted && stop.accepted && ended && target != opener -> {
+                StopAction.Stopped
+            }
+
+            // Only an exact Stop may ask whether a completed opening still owns the live turn.
+            targeted && repeat && epoch == stop.epoch && opener?.state?.known == PromptState.Completed &&
+                target != null && target != opener && target in active && (current == null || target == current) -> {
+                StopAction.Send
             }
 
             opener?.state?.known == PromptState.Completed || opener?.state?.known == PromptState.Failed -> {
@@ -95,13 +113,14 @@ internal class StopSnapshot(
 internal suspend fun CloudClient.stopSnapshot(
     chat: ChatAddress,
     after: Long,
+    readWake: Boolean = false,
 ): StopSnapshot {
     val items = mutableListOf<PromptStatus>()
     var cursor = after
     while (true) {
-        val page = prompts(chat, cursor)
+        val page = prompts(chat, cursor, readWake = readWake)
         items += page.items
-        val next = page.nextAfter ?: return StopSnapshot(page.epoch, items)
+        val next = page.nextAfter ?: return StopSnapshot(page.epoch, items, page.stopCount)
         if (next <= cursor) throw CloudFailure(CloudFailure.Reason.Unreadable)
         cursor = next
     }

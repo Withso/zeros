@@ -44,6 +44,37 @@ class FieldMessagesTest {
     }
 
     @Test
+    fun aSavedQueueBeforeSpeedAndGuardsStillOpens() {
+        val head = """{"order":["one"],"isPaused":false,"stop":null,"stoppedTurns":[],"readFrom":0}"""
+        val row = """{"id":"one","content":{"text":"Keep this"},"options":{"agent":"claude"},"createdAt":1}"""
+        val queue = SavedSendQueue(head, mapOf("one" to row)).queue()
+        assertFalse(queue.isPaused)
+        assertEquals(
+            QueuedMessage("one", MessageContent("Keep this"), SendOptions(AgentId.Claude), 1),
+            queue.messages.single(),
+        )
+    }
+
+    @Test
+    fun `a file waiting on the phone survives the saved queue with its quote`() =
+        runTest {
+            val pending = draft(picture.copy(state = TileState.Waiting), quote)
+            val content = pending.message(null)
+            assertTrue(content.waitsForFiles)
+            assertEquals(null, content.answer)
+            val queue = SendQueue().with(QueuedMessage("id", content, SendPhone.OPTIONS, 1), SendPlace.Last)
+            val saved = queue.changeFrom(SendQueue())
+            assertEquals(
+                pending,
+                SavedSendQueue(saved.head!!, saved.messages)
+                    .queue()
+                    .messages
+                    .single()
+                    .content.asDraft,
+            )
+        }
+
+    @Test
     fun `a message that waits comes back into the field with all of its tiles`() =
         runTest {
             val draft = draft(picture, quote)

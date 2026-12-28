@@ -48,6 +48,8 @@ internal sealed interface Posted {
     /** The server has another message under this ID. */
     data object Taken : Posted
 
+    data object Stopped : Posted
+
     /** The server has it or not. */
     data object Lost : Posted
 
@@ -93,6 +95,7 @@ internal sealed interface Posted {
         private fun conflict(answer: HttpException): Posted =
             when (answer.code) {
                 "prompt_conflict" -> Taken
+                "workspace_stopped" -> Stopped
                 "actor_busy", "actor_changed" -> NotNow(Hold.Busy, answer.retryAfter)
                 "workspace_unavailable" -> Refused(SendProblem.WorkspaceDidNotStart)
                 "agent_login_required" -> Refused(answer.missingLogin, agent(answer.agent))

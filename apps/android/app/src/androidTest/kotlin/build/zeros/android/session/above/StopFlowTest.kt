@@ -2,18 +2,26 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.SavedSends
+import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -346,6 +354,164 @@ class TargetStopFlowTest : StopFlowTest() {
         compose.runOnIdle { app.cloud.prompts.finishStop(chat) }
         compose.mainClock.advanceTimeBy(3_000)
         compose.onNodeWithContentDescription("Stopping").assertDoesNotExist()
+    }
+
+    @Test
+    fun aConfirmedSendNowFromTheOtherPhoneBelongsToThisTurn() {
+        begin()
+        val other =
+            buildJsonObject {
+                put("chatId", chat.id)
+                put("userMessageId", UUID.randomUUID().toString())
+                put("mode", "steer")
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", "One more from another phone")
+                    }
+                }
+            }
+        compose.runOnIdle { app.cloud.prompts.take(workspace, other) }
+        waitFor(hasText("One more from another phone"))
+        stopAgent()
+        assertEquals("2", stops.single().body.text("expectedSequence"))
+        assertEquals(prompts.last().id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("cancelled", prompts.first().state)
+    }
+
+    @Test
+    fun sendNowStillTargetsTheLastFollowUpWhileTheContextIsActive() {
+        begin()
+        steer()
+        compose.runOnIdle {
+            app.cloud.prompts.deliverSteer(chat)
+            prompts.first().state = "completed"
+            app.cloud.prompts.activeOpening = prompts.first().id
+        }
+        stopAgent()
+        assertEquals("2", stops.single().body.text("expectedSequence"))
+        assertEquals(prompts.last().id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals(LiveState.Idle, chat.state)
+    }
+
+    @Test
+    fun anExactStopBeforeTheCutLetsTheCorrectionThrough() {
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Run just the first test")
+        press("Send")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(initial.id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("Run just the first test", prompts.last().text)
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+    }
+
+    @Test
+    fun typingWhileTheQueueReturnsAnEditKeepsTheNewDraftInFront() {
+        val saving = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = app.sends
+        app.queue =
+            object : SavedSends by store {
+                override suspend fun save(
+                    account: AccountKey,
+                    chat: ChatAddress,
+                    change: SendQueueChange,
+                ): Boolean {
+                    if (change.head?.contains("\"editing\"") == true) {
+                        saving.complete(Unit)
+                        release.await()
+                    }
+                    return store.save(account, chat, change)
+                }
+            }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        refuseGuard()
+        app.waitUntil { saving.isCompleted }
+        write("Another thought")
+        release.complete(Unit)
+        compose.mainClock.advanceTimeBy(1000)
+        field.assertTextContains("Another thought")
+        press("Edit")
+        field.assertTextContains("Keep my correction")
+    }
+
+    private fun refuseGuard() {
+        workspace.supportsCutRevision = true
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Keep my correction")
+        app.cloud.operations["messages.truncateFrom"] = { _, params ->
+            assertEquals(true, "expectedHistory" in params)
+            throw SampleRefusal(409, "CHAT_HISTORY_CHANGED")
+        }
+        press("Send")
+        waitFor(hasText("Chat changed since editing began"))
+    }
+
+    @Test
+    fun aGuardRefusalLeavesTheAgentRunningAndReturnsOneEdit() {
+        refuseGuard()
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+        assertEquals(0, stops.size)
+        assertEquals("accepted", prompts.single().state)
+        field.assertTextContains("Keep my correction")
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Chat changed since editing began"))
+        field.assertTextContains("Keep my correction")
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+        assertEquals(0, stops.size)
+    }
+
+    @Test
+    fun aNewerTurnRefusesTheEditBeforeAnyCut() {
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Keep my correction")
+        val route = app.cloud.routes.getValue(stopRoute)
+        val release = CompletableDeferred<Unit>()
+        app.cloud.routes[stopRoute] = {
+            release.await()
+            replaceTurn()
+            route(it)
+        }
+        press("Send")
+        app.waitUntil { stops.isNotEmpty() }
+        write("And my next thought")
+        release.complete(Unit)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        assertEquals(initial.id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("accepted", prompts.last().state)
+        assertEquals(2, prompts.size)
+        assertEquals(false, app.cloud.frames.any { it.text("op") == "messages.truncateFrom" })
+        val draft = "And my next thought"
+        waitFor(hasText("Chat changed since editing began"))
+        field.assertTextContains(draft)
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Chat changed since editing began"))
+        field.assertTextContains(draft)
+        press("Edit")
+        field.assertTextContains("Keep my correction")
+        assertEquals(1, stops.size)
+        assertEquals(2, prompts.size)
     }
 
     @Test

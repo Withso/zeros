@@ -136,18 +136,18 @@ final class OpeningListTests: SessionAsksCase {
         press(title)
         let planning = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
         XCTAssertTrue(planning.waitForExistence(timeout: 5))
-        XCTAssertTrue(planning.label.contains("Draft"))
+        XCTAssertTrue(planning.label.contains("Draft"), "\(planning.label)\n\(planning.debugDescription)")
         press(app.buttons["All chats"].firstMatch)
         XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 5))
         XCTAssertTrue(planning.waitForExistence(timeout: 5))
         XCTAssertTrue(planning.isSelected)
-        XCTAssertTrue(planning.label.contains("Draft"))
+        XCTAssertTrue(planning.label.contains("Draft"), "\(planning.label)\n\(planning.debugDescription)")
         press(app.navigationBars["Chats"].buttons.firstMatch)
         press(app.buttons["composer-send"].firstMatch)
         XCTAssertTrue(words(app, "You said: Check tomorrow").waitForExistence(timeout: 10))
         press(title)
         XCTAssertTrue(planning.waitForExistence(timeout: 5))
-        XCTAssertFalse(planning.label.contains("Draft"))
+        XCTAssertFalse(planning.label.contains("Draft"), "\(planning.label)\n\(planning.debugDescription)")
     }
 
     @MainActor func testAnotherFailedSetupStaysAndShowReadsTheLatestAttempt() {

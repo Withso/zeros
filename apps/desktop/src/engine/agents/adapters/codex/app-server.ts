@@ -104,6 +104,7 @@ import type { AskForApproval as GenAskForApproval } from "./generated/v2/AskForA
 import type { UserInput as GenUserInput } from "./generated/v2/UserInput";
 import type { ThreadStartParams as GenThreadStartParams } from "./generated/v2/ThreadStartParams";
 import type { ThreadStartResponse as GenThreadStartResponse } from "./generated/v2/ThreadStartResponse";
+import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
 import type { ThreadResumeResponse as GenThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
 import type { TurnStartParams as GenTurnStartParams } from "./generated/v2/TurnStartParams";
 import type { ReviewStartParams as GenReviewStartParams } from "./generated/v2/ReviewStartParams";
@@ -431,7 +432,7 @@ export interface CodexAppServerHandle {
    *  same conversation. `model` is the thread's resolved model when the
    *  server reports it (used as the collaboration-mode fallback). */
   resumeThread(
-    params: { threadId: string } & Partial<CodexThreadStartParams>,
+    params: ThreadResumeParams,
   ): Promise<{
     threadId: string;
     providerSessionId: string;
@@ -1156,7 +1157,7 @@ export async function bootCodexAppServerRuntime(
   const requestWithRetry = async <T>(
     method: string,
     params: unknown,
-    rpcOpts?: { timeoutMs?: number; onWritten?: () => void },
+    rpcOpts?: { timeoutMs?: number; onWritten?: () => void; oversizedResponseMessage?: string },
   ): Promise<T> => {
     let attempt = 0;
     let lastErr: unknown = null;
@@ -1165,11 +1166,10 @@ export async function bootCodexAppServerRuntime(
         return await client.request<T>(method, params, rpcOpts);
       } catch (err) {
         lastErr = err;
-        if (err instanceof JsonRpcRequestError && err.code === -32001 && method !== "turn/settings/update") {
-          // Settings are owned by one active turn; a transport-level retry
-          // cannot recheck its lifetime after this backoff. Let the adapter
-          // retain those selections for the next turn on any refusal.
-          // Server overloaded. Back off with jitter.
+        // A retry cannot recheck the active turn's lifetime or whether a
+        // conversation is still archived after backing off.
+        if (err instanceof JsonRpcRequestError && err.code === -32001 &&
+            method !== "turn/settings/update" && method !== "thread/unarchive") {
           const wait =
             OVERLOAD_RETRY_BASE_MS * 2 ** attempt +
             Math.floor(Math.random() * 250);
@@ -1328,6 +1328,7 @@ export async function bootCodexAppServerRuntime(
       const result = await requestWithRetry<GenThreadResumeResponse>(
         "thread/resume",
         params,
+        { oversizedResponseMessage: "Codex could not resume this conversation." },
       );
       return {
         threadId: result.thread.id,

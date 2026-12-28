@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -130,10 +130,14 @@ import { isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db
 import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
 import {
   detectRemoteDefaultBranch,
-  fetchRemote,
+  downloadDefaultBase,
+  waitForBase,
+  type BaseDownload,
   refExists,
-  repoHasRemote,
+  repoHasRemote, remoteAddress,
 } from "./default-branch";
+import { withGitActivity, cleanTemporaryPacks } from "./temporary-packs";
+import { rememberBaseRefresh } from "./workspace-base-refresh";
 import { withStashLock } from "./stash-lock";
 import {
   prepareWorktreeDirectoryEviction,
@@ -445,6 +449,7 @@ async function currentBranchName(repoRoot: string): Promise<string> {
 }
 
 interface WorktreeBase {
+  download?: BaseDownload & { address: string };
   baseRef: string | null;
   baseBranch: string;
   /** The source branch the new branch publishes to. */
@@ -520,24 +525,8 @@ async function resolvePullRequestBase(
   }
 }
 
-/** Resolve the start point for a new worktree.
- *
- *  - An explicit caller `baseBranch` (the relay create path, or a future base
- *    picker) is used verbatim — no fetch, preserving that contract.
- *  - Otherwise, when the repo has a remote, fetch it (best-effort, non-fatal)
- *    and fork from `<remote>/<default>` so a new workspace always starts from
- *    the latest PUSHED tip — even if the local checkout is behind (safe because
- *    the trunk is read-only here, so local main == origin/main).
- *    An explicit `git.base_branch` setting overrides `origin/HEAD` detection.
- *  - With no remote / offline / a missing remote ref, fall back to the local
- *    default branch (the `git.base_branch` setting if it exists locally, else
- *    the current HEAD — preserving the pre-existing behavior, including the
- *    detached-HEAD error).
- *
- *  Returns `baseRef` (what `git worktree add` forks from, e.g. "origin/main")
- *  and `baseBranch` (the local-branch-shaped name persisted to the workspace row
- *  + exported as ZEROS_BASE_BRANCH — downstream diff/PR/topbar all expect a
- *  plain branch name, NEVER "origin/main"). */
+/** Only an implicit Local base follows the remote. Keep the plain branch
+ * name for comparisons and the exact ref for checkout. */
 async function resolveWorktreeBase(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
@@ -562,11 +551,12 @@ async function resolveWorktreeBase(
       input.targetBranch ? { ...input.basePullRequest, targetBranch: input.targetBranch } : input.basePullRequest,
     );
   }
+  const until = Date.now() + 4_000;
   const unborn = !(await refExists(input.repoRoot, "HEAD"));
   const remote = resolveRepoGit(input.repoRoot).remote;
   if (input.automation === "off") return resolveOfflineWorktreeBase(input, unborn, remote);
   if (unborn && !input.baseBranch) {
-    const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
+    const empty = await waitForBase(emptyPushDestination(input.repoRoot, remote, { direction: "fetch" }), Math.max(0, until - Date.now()));
     if (empty) return { baseRef: null, baseBranch: empty.branch };
   }
   // The picker uses full refs to distinguish local and remote branches. Store the plain branch name.
@@ -581,7 +571,7 @@ async function resolveWorktreeBase(
       // target, as before.
       const target = input.targetBranch
         ? assertSafeGitRef(input.targetBranch, "target branch")
-        : (await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null))?.baseBranch;
+        : (await resolveDefaultWorktreeBase(input, unborn, remote, until).catch(() => null))?.baseBranch;
       if (target && selected.branch !== target) {
         return {
           baseRef: input.baseBranch,
@@ -592,7 +582,7 @@ async function resolveWorktreeBase(
     }
     return { baseRef: input.baseBranch, baseBranch: selected.branch };
   }
-  return resolveDefaultWorktreeBase(input, unborn, remote);
+  return resolveDefaultWorktreeBase(input, unborn, remote, until);
 }
 
 /** The branch a host-mode workspace begins from when nobody named one. */
@@ -666,6 +656,7 @@ async function resolveDefaultWorktreeBase(
   input: CreateWorkspaceInput,
   unborn: boolean,
   remote: string,
+  until: number,
 ): Promise<WorktreeBase> {
   // Host mode never fetches; resolveOfflineWorktreeBase is its only base path.
   if (input.automation === "off") {
@@ -679,30 +670,14 @@ async function resolveDefaultWorktreeBase(
     baseBranchExplicit,
   } = resolveRepoGit(input.repoRoot);
 
-  if (await repoHasRemote(input.repoRoot, remote)) {
-    // Best-effort; non-fatal (offline ok). Wait-capped: after 4s we proceed
-    // with the local refs (base freshness is best-effort by contract — an
-    // offline create already falls back) while the fetch keeps running in the
-    // background, landing in the ref store + freshness memo so the NEXT create
-    // is both fresh and instant. Worst case the branch starts ≤ one fetch
-    // stale, which a rebase fixes; a slow network no longer stalls create.
-    await fetchRemote(input.repoRoot, remote, { maxWaitMs: 4_000 });
-    // Explicit user/repo `git.base_branch` overrides origin/HEAD detection;
-    // otherwise auto-detect the remote's default; otherwise the setting default.
-    const def =
-      (baseBranchExplicit ? settingBase : null) ??
-      (await detectRemoteDefaultBranch(input.repoRoot, remote)) ??
-      settingBase;
-    if (
-      def &&
-      (await refExists(input.repoRoot, `refs/remotes/${remote}/${def}`))
-    ) {
-      return { baseRef: `${remote}/${def}`, baseBranch: def };
-    }
-    // Remote exists but its <def> ref isn't present locally (never fetched /
-    // never pushed) — try the matching local branch before HEAD.
-    if (def && (await refExists(input.repoRoot, `refs/heads/${def}`))) {
-      return { baseRef: def, baseBranch: def };
+  const address = await waitForBase(remoteAddress(input.repoRoot, remote), Math.max(0, until - Date.now()));
+  if (address) {
+    const download = input.baseBranch ? undefined
+      : { ...await downloadDefaultBase(input.repoRoot, remote, settingBase, baseBranchExplicit, until), address };
+    const def = download?.branch ?? (baseBranchExplicit ? settingBase
+      : await waitForBase(detectRemoteDefaultBranch(input.repoRoot, remote), Math.max(0, until - Date.now())) ?? settingBase);
+    for (const baseRef of [`refs/remotes/${remote}/${def}`, `refs/heads/${def}`]) {
+      if (def && await refExists(input.repoRoot, baseRef)) return { baseRef, baseBranch: def, download };
     }
   }
 
@@ -1493,7 +1468,7 @@ async function createOwnedBranch(args: {
   branch: string;
   startPoint: string;
   operation: WorkspaceBranchOwnershipOperation;
-}): Promise<void> {
+}): Promise<string> {
   assertSafeGitRef(args.branch, "workspace branch");
   assertSafeGitRef(args.startPoint, "workspace branch start");
   await runGit(args.repoRoot, ["check-ref-format", "--branch", args.branch]);
@@ -1536,6 +1511,7 @@ async function createOwnedBranch(args: {
         `prepare\ncommit\n`,
     },
   );
+  return commit;
 }
 
 export async function createOwnedWorkspaceBranch(args: {
@@ -1543,9 +1519,10 @@ export async function createOwnedWorkspaceBranch(args: {
   workspaceId: string;
   branch: string;
   startPoint: string;
-}): Promise<void> {
-  await createOwnedBranch({ ...args, operation: "create" });
+}): Promise<string> {
+  const commit = await createOwnedBranch({ ...args, operation: "create" });
   setWorkspaceMeta(args.workspaceId, "owned_branch", args.branch);
+  return commit;
 }
 
 /** Move a branch this create owns, and its ownership proof with it, so rollback still recognizes the branch. */
@@ -1567,7 +1544,7 @@ function createOwnedRestoreBranch(args: {
   workspaceId: string;
   branch: string;
   startPoint: string;
-}): Promise<void> {
+}): Promise<string> {
   return createOwnedBranch({ ...args, operation: "restore" });
 }
 
@@ -1753,11 +1730,10 @@ export function createWorkspace(
   // before the first async repo/fetch read so timeout recovery can prove that a
   // rowless create is still running, and duplicate submissions join the exact
   // same operation instead of racing on the announced branch/path.
+  const create = () => withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
   return input.preparedId
-    ? withWorkspaceLifecycleFlight(input.preparedId, "create", () =>
-        createWorkspaceInner(input, internal),
-      )
-    : createWorkspaceInner(input, internal);
+    ? withWorkspaceLifecycleFlight(input.preparedId, "create", create)
+    : create();
 }
 
 async function createWorkspaceInner(
@@ -1863,7 +1839,7 @@ async function createWorkspaceInner(
   // Resolve where the new worktree forks from. `baseRef` is the start point
   // (e.g. "origin/main" when a remote exists); `baseBranch` is the plain branch
   // name we persist + export. See resolveWorktreeBase.
-  const { baseRef, baseBranch, push: pushTarget, pullRequest } =
+  const { baseRef, baseBranch, push: pushTarget, pullRequest, download } =
     await resolveWorktreeBase(input, internal);
   const tBase = Date.now();
   // baseRef is a bare positional to `git worktree add`. A value starting
@@ -2074,6 +2050,7 @@ async function createWorkspaceInner(
   // another process created the same branch, and blindly deleting after that
   // failure would destroy the other process's branch. `--no-track` keeps a
   // remote start point from becoming the workspace branch's upstream.
+  let startCommit: string | undefined;
   let branchCreated = false;
   const provisionContext: InternalWorkspaceProvisionContext | null = internal
     ? {
@@ -2088,7 +2065,7 @@ async function createWorkspaceInner(
     await internal?.capture?.(provisionContext!);
     if (baseRef !== null) {
       const origin = internal?.branchOrigin;
-      await createOwnedWorkspaceBranch({
+      startCommit = await createOwnedWorkspaceBranch({
         repoRoot: input.repoRoot,
         workspaceId,
         branch,
@@ -2278,6 +2255,7 @@ async function createWorkspaceInner(
   if (!internal?.beforePublish) finishWorkspaceLifecycle(workspaceId, {});
   await clearWorkspaceBranchOwnershipMarker(input.repoRoot, workspaceId);
 
+  if (download) void download.result.then(() => setTimeout(() => void cleanTemporaryPacks(input.repoRoot), 5_000).unref());
   const tEnd = Date.now();
   console.log(
     `[worktree] created ${workspaceId} in ${tEnd - tStart}ms ` +
@@ -2290,6 +2268,8 @@ async function createWorkspaceInner(
     branch,
     path: workspacePath,
     status: workspace.status,
+    ...(download && !download.refreshed && baseRef && startCommit
+      ? { baseRefresh: rememberBaseRefresh(getWorkspaceById(workspaceId) ?? workspace, download, baseRef, startCommit) } : {}),
     number,
     setupCommand,
     ...(automationOff ? { automation: "off" as const } : {}),

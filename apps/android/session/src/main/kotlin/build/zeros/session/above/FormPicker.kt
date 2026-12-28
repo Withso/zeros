@@ -1,5 +1,6 @@
 package build.zeros.session.above
 
+import android.text.format.DateFormat
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.input.TextFieldState
@@ -21,6 +22,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -34,6 +37,8 @@ import build.zeros.session.R
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
 
@@ -49,7 +54,7 @@ internal fun FormPicker(
     var open by rememberSaveable(text) { mutableStateOf(false) }
     val value = text.text.toString()
     val placeholder = if (date) R.string.above_form_date else R.string.above_form_choose
-    val shown = value.ifEmpty { stringResource(placeholder) }
+    val shown = if (value.isEmpty()) stringResource(placeholder) else pickerLabel(value, date)
     FieldGround(
         isFocused = open,
         modifier =
@@ -81,6 +86,40 @@ internal fun FormPicker(
         TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) }
     }
     if (date) Calendar(value, choose, close, dismiss) else Clock(value, choose, close, dismiss)
+}
+
+@Composable
+private fun pickerLabel(
+    value: String,
+    date: Boolean,
+): String {
+    val locale = LocalConfiguration.current.locales[0]
+    val pattern =
+        when {
+            date -> "yMMMd"
+            DateFormat.is24HourFormat(LocalContext.current) -> "Hm"
+            else -> "hm"
+        }
+    val offset = if (date) null else OffsetTime.now().offset
+    return remember(value, locale, pattern, offset) {
+        val format = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, pattern), locale)
+        try {
+            if (date) {
+                LocalDate.parse(value).format(format)
+            } else {
+                val time = OffsetTime.parse(value)
+                val suffix =
+                    when (time.offset) {
+                        offset -> ""
+                        ZoneOffset.UTC -> " +00:00"
+                        else -> " ${time.offset.id}"
+                    }
+                time.format(format) + suffix
+            }
+        } catch (_: DateTimeParseException) {
+            value
+        }
+    }
 }
 
 /** Material counts milliseconds from midnight UTC. A calendar day never goes through the phone's zone. */

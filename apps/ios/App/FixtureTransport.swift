@@ -8,6 +8,8 @@ actor FixtureTransport: ShellTransport {
     static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
     static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
     static let uploadStopped = Mutex(false)
+    static let resumeFile = ProcessInfo.processInfo.arguments.contains("-fixture-resume-file")
+    static let away = Mutex(false)
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
@@ -400,6 +402,9 @@ actor FixtureTransport: ShellTransport {
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
+        if Self.resumeFile, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
+            chats[index]["historyCache"] = ["messageCount": 56, "revision": 1]
+        }
         if Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
             chats[index]["agentId"] = "codex"
             chats[index]["model"] = "gpt-5.5"
@@ -589,6 +594,13 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if Self.resumeFile, key.chatID == "chat-6" {
+                // A concise transcript keeps at most 20,000 characters of each message.
+                let payload = try JSONEncoder().encode(["role": index.isMultiple(of: 2) ? "user" : "agent",
+                                                        "text": String(repeating: "Notes ", count: 3_300)])
+                return ["index": index, "msgId": "notes-\(index)", "kind": "text", "createdAt": index,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? index - 1 : index
@@ -713,11 +725,13 @@ actor FixtureTransport: ShellTransport {
             ]))
         }
         guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
-        return FixtureBridge(answered: answeredAsks, upgrade: WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake]))
+        let upgrade = WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake])
+        return FixtureBridge(answered: answeredAsks, uploads: uploads, upgrade: upgrade)
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
     private let answeredAsks = FixtureBridge.Answered()
+    private let uploads = FixtureAttachments()
     private var lostReceiptPage = false
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
@@ -803,6 +817,10 @@ actor FixtureTransport: ShellTransport {
     private var fieldOptionsFailed = false
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        try agentOptions(key, disconnected: nil)
+    }
+
+    func agentOptions(_ key: ChatCacheKey.Workspace, disconnected: CloudAgentID?) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
               key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
         if key.workspaceID == Self.writableID, let scenario = Self.fieldCase {
@@ -816,7 +834,8 @@ actor FixtureTransport: ShellTransport {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }
         func agent(_ id: String, _ name: String, _ models: [[String: Any]]) -> [String: Any] {
-            ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
+            let models = id == disconnected?.rawValue ? [] : models
+            return ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
              "models": models] as [String: Any]
         }
         let levels = ["low", "medium", "high", "xhigh", "max"]
@@ -881,8 +900,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private let answered: Answered
 
     private let features: Set<String>
+    private let uploads: FixtureAttachments
 
-    init(answered: Answered, upgrade: URLRequest? = nil) {
+    init(answered: Answered, uploads: FixtureAttachments, upgrade: URLRequest? = nil) {
+        self.uploads = uploads
         let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
         features = Set(names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let (stream, feed) = AsyncStream<Data>.makeStream()
@@ -890,6 +911,40 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         frames = stream.makeAsyncIterator()
         self.answered = answered
         push(["type": "ENGINE_READY", "capabilities": []])
+    }
+
+    // The worker keeps the first piece across a lost reply. The next socket must ask how far it got.
+    private static let partial = Mutex((bytes: 0, probed: false))
+
+    private func writePart(_ frame: [String: Any]) throws {
+        guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
+              let name = params["filename"] as? String, let total = params["totalBytes"] as? Int,
+              total > AttachmentPolicy.pieceBytes, params["base64"] == nil, let resume = params["resume"] as? [String: Any],
+              (resume["sha256"] as? String)?.count == 64 else { throw ShellError.missingFixture }
+        let count = try Self.partial.withLock { partial -> Int? in
+            if resume["probe"] as? Bool == true {
+                partial.probed = true
+                return partial.bytes
+            }
+            // The first piece has to arrive while the phone is away. Returning may finish the rest.
+            guard (partial.bytes > 0 || FixtureTransport.away.withLock({ $0 })),
+                  partial.probed, params["offset"] as? Int == partial.bytes,
+                  let encoded = resume["chunk"] as? String, let data = Data(base64Encoded: encoded),
+                  data.count == min(total - partial.bytes, AttachmentPolicy.pieceBytes) else {
+                throw ShellError.missingFixture
+            }
+            partial.bytes += data.count
+            partial.probed = false
+            return partial.bytes == total ? total : nil
+        }
+        guard let count else { return close() }
+        let path = AttachmentPolicy.path(id: id, name: name)
+        var reply: [String: Any] = ["bytes": count, "mimeType": "text/plain", "relativePath": "", "absolutePath": ""]
+        if count == total {
+            reply["relativePath"] = path
+            reply["absolutePath"] = "/workspace/" + path
+        } else { reply["pending"] = true }
+        push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": reply])
     }
 
     private func push(_ frame: [String: Any]) {
@@ -915,17 +970,6 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
-        case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
-            guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
-            let answer = try FixtureTransport.reviewUpload(params)
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": answer])
-        case "WORKSPACE_REQUEST" where FixtureTransport.quoteBack && frame["op"] as? String == "attachment.write":
-            guard let params = frame["params"] as? [String: Any], let name = params["filename"] as? String,
-                  let id = params["attachmentId"] as? String else { throw ShellError.missingFixture }
-            let path = AttachmentPolicy.path(id: id, name: name)
-            let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
-                : ["relativePath": path, "absolutePath": "/workspace/" + path]
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
         case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": []]])
@@ -1023,18 +1067,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto):
-            guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
-                  let name = params["filename"] as? String, let encoded = params["base64"] as? String,
-                  let data = Data(base64Encoded: encoded) else { return }
-            if FixtureTransport.stopDuringUpload, !data.isEmpty { FixtureTransport.uploadStopped.withLock { $0 = true } }
-            // A small transcript in one piece, after the empty first write.
-            let path = ".context/attachments/\(id)/\(name)"
-            let result: [String: Any] = data.isEmpty
-                ? ["pending": true, "bytes": 0, "absolutePath": "", "relativePath": "", "mimeType": "text/plain"]
-                : ["relativePath": path, "absolutePath": "/workspace/" + path, "bytes": data.count, "mimeType": "text/plain"]
-            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write",
-                  "result": result])
+            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto || FixtureTransport.reviews || FixtureTransport.quoteBack):
+            if FixtureTransport.resumeFile { return try writePart(frame) }
+            let request = try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(text.utf8))
+            feed.yield(try await uploads.reply(request))
         default: break
         }
     }
