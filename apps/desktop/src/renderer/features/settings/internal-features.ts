@@ -37,6 +37,7 @@ export type InternalFeature =
   | "newDesignTab"
   | "releaseCandidates"
   | "remoteWorkspaces"
+  | "remoteUpdateDetails"
   | "bots"
   | AgentControlFeature;
 
@@ -51,10 +52,12 @@ const KNOWN: ReadonlySet<string> = new Set<InternalFeature>([
   "newDesignTab",
   "releaseCandidates",
   "remoteWorkspaces",
+  "remoteUpdateDetails",
   "bots",
   ...AGENT_CONTROL_FEATURES,
 ]);
 const ON_BY_DEFAULT: ReadonlySet<string> = new Set<InternalFeature>([
+  "remoteUpdateDetails",
   "copyLogs",
   "resourceSummary",
   "bots",

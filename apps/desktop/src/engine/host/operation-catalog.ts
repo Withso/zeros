@@ -28,7 +28,7 @@ export const HOST_OPERATION_REVISIONS: Readonly<Record<string, number>> = Object
   "handout.open": 5,
   "agent.handoverState": 2,
   "workspace.create": 2,
-  "hostUpdate.start": 2,
+  "hostUpdate.start": 2, "hostUpdate.show": 2,
   "agents.list": 3,
   "hostAgents.list": 3,
 });

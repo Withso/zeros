@@ -78,7 +78,7 @@ import {
 import type { LocalWorkspaceStatus } from "@zeros/protocol/local-orchestration";
 import { HOST_APPROVAL_CHANGES, HOST_APPROVAL_READS, type HostApproval } from "@zeros/protocol/remote-host-approvals";
 import { HostSpacesSchema } from "@zeros/protocol/remote-host-spaces";
-import { HostUpdateSchema } from "@zeros/protocol/remote-host-update";
+import { HostUpdateSchema, type HostUpdateBlockers } from "@zeros/protocol/remote-host-update";
 import type { HostUpdate } from "./host-update";
 import { HOST_AGENT_CHANGES, HOST_AGENT_READS, type HostAgentChange, type HostAgentRead } from "@zeros/protocol/remote-host-agents";
 import { REPOSITORY_PREPARE_FAILURES, RepositoryPrepareResultSchema, type RepositoryPrepareResult } from "@zeros/protocol/remote-repositories";
@@ -303,6 +303,7 @@ export interface HostEnginePort {
   /** The devices whose terminals are open in this workspace. */
   terminalControllers?(nativeWorkspaceId: string): string[];
   busyForUpdate?(): boolean;
+  updateBlockers?(): HostUpdateBlockers;
   /** Whether agents left something running that an update by itself waits for. */
   leftRunning?(): Promise<boolean>;
   /** The same now, without the days after which an update at night goes ahead. */
@@ -2327,7 +2328,11 @@ export class HostAdapter {
       }
       if (operation === "hostUpdate.show") {
         if (!this.managesAgents(session)) return refuse("capability-not-granted");
-        return this.deps.update ? { ok: true, result: HostUpdateSchema.parse(this.deps.update.show()) } : refuse("not-available");
+        if (!this.deps.update) return refuse("not-available");
+        const update = this.deps.update.show();
+        const blockers = update.state === "waiting" && (params as { includeBlockers?: true }).includeBlockers
+          ? this.deps.port.updateBlockers?.() : undefined;
+        return { ok: true, result: HostUpdateSchema.parse(blockers ? { ...update, blockers } : update) };
       }
       return this.readAgents(session, operation as HostAgentRead, params);
     }

@@ -812,8 +812,13 @@ export class HostAgentSessions {
       [...this.sessions.values()].some(session => session.provider === provider && session.commands.compacting);
   }
 
-  get activeForUpdate(): boolean {
-    return this.turns.size > 0 || [...this.sessions.values()].some(session => session.commands.compacting);
+  get activeForUpdate(): boolean { return this.updateCount > 0; }
+
+  get updateCount(): number {
+    let count = this.turns.size;
+    for (const [chatId, session] of this.sessions)
+      if (session.commands.compacting && !this.turns.has(chatId)) count++;
+    return count;
   }
 
   /** Since when an update by itself waits, each time anew once nothing is left. */

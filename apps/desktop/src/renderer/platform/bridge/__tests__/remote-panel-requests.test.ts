@@ -1050,3 +1050,11 @@ describe("changes through a paired workspace", () => {
     expect(commands.operate).toHaveBeenCalledExactlyOnceWith(HOST, "workspace.stopRun", { kind: "workspace", ...target }, { actionId, operationId });
   });
 });
+
+it.each([[1, true, {}], [2, false, {}], [2, true, { includeBlockers: true }]] as const)(
+  "reads update counts only from a supporting computer (revision %i, details %s)", async (revision, details, params) => {
+    const shown = { version: "1", state: "waiting", available: "2" };
+    const { bridge, reads } = setup(() => ok(shown), undefined, { "hostUpdate.show": revision });
+    expect(await bridge.hostUpdate.show(HOST, details)).toEqual(shown);
+    expect(reads).toHaveBeenCalledWith(HOST, "hostUpdate.show", { kind: "host", hostId: HOST }, params);
+  });
