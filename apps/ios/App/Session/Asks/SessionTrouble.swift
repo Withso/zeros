@@ -72,8 +72,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
             let read = store.transcript.value?.read
             let history = read?.snapshot ?? TranscriptSnapshot(revision: 0, messageCount: 0, rows: [:], historyState: nil)
             let turn = SessionTroubleTurn(history)
-            let live = chat?.newest.window.flatMap { window in
-                SessionTroubleTurn(history.showing(window))
+            let live = chat.flatMap { chat in
+                chat.newest.window == nil ? nil : SessionTroubleTurn(chat.newest.over(history))
             }
             let matching = [turn, live].compactMap { $0 }.filter { $0.contains(anchor) }
             let continuing = always || matching.contains(where: \.worked)

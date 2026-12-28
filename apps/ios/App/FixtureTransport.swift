@@ -502,6 +502,9 @@ actor FixtureTransport: ShellTransport {
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
+                if FixtureBridge.liveRows, key.chatID == "chat-7" {
+                    return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
+                }
                 let item = sample[offset]
                 if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
                     return ["index": index, "msgId": item.msgId, "kind": item.kind, "createdAt": item.createdAt,
@@ -674,6 +677,19 @@ actor FixtureTransport: ShellTransport {
 }
 /// A scripted bridge: ready at once, the asks after the load, and each answer taken and settled.
 nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
+    static let liveRows = ProcessInfo.processInfo.arguments.contains("-fixture-live-rows")
+
+    /// History still has the running task when the workspace gives its last answer and disconnects.
+    static func checks(finished: Bool) -> [[String: Any]] {
+        let status = finished ? "completed" : "in_progress", answer = finished ? "Both checks passed." : "Both checks"
+        return [
+            ["msgId": "ask-1", "kind": "text", "createdAt": 1, "payload": #"{"role":"user","text":"Run both checks."}"#],
+            ["msgId": "ask-2", "kind": "tool", "createdAt": 2,
+             "payload": #"{"toolCallId":"t","toolKind":"background_task","title":"Background Task","status":"\#(status)","rawInput":{"taskId":"t","taskType":"local_bash","name":"Run checks"}}"#],
+            ["msgId": "ask-3", "kind": "text", "createdAt": 3, "payload": #"{"role":"agent","text":"\#(answer)"}"#],
+        ]
+    }
+
     nonisolated final class Answered: @unchecked Sendable {
         private let lock = NSLock()
         private var ids: Set<String> = []
@@ -723,7 +739,14 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
                 : ["relativePath": path, "absolutePath": "/workspace/" + path]
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
+        case "WORKSPACE_REQUEST" where Self.liveRows && frame["op"] as? String == "messages.window":
+            guard (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-7", !answered.contains("checks") else { return }
+            answered.insert("checks")
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
+                  "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
+            feed.finish()
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            guard !Self.liveRows else { return }
             if repeatApproval {
                 var approval = Self.approval
                 if answered.contains("p:delete-runner") { approval["permissionId"] = "next-run" }
