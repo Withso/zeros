@@ -111,6 +111,48 @@ class SendFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aMessageWakesTheWorkspaceThatSleptWithItsChatOpen() {
+        open()
+        play("sleep")
+        waitFor(hasText("Asleep", substring = true))
+        app.waitUntil { !app.cloud.isConnected(workspace) }
+        send("Good morning")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for the workspace"))
+        assertEquals(WorkspaceState.Starting, workspace.state)
+        compose.mainClock.advanceTimeBy(60_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Waiting for the workspace").assertIsDisplayed()
+        // The prompt starts the sample machine. Its wake scene supplies the new connection.
+        compose.runOnIdle { app.cloud.wake(workspace) }
+        app.waitUntil { app.cloud.isConnected(workspace) && chat.state == LiveState.Working }
+        waitUntilGone(hasText("Waiting for the workspace"))
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val sender = home.desk(workspace.id, chat.id).sender
+        val history = home.chats.open(workspace.id, chat.id)
+        val sent = prompts.single()
+        app.waitUntil {
+            sender.state.value.rows
+                .isEmpty() &&
+                history.state.value.transcript
+                    ?.messages
+                    ?.count { it.id == sent.id } == 1
+        }
+        compose.mainClock.advanceTimeBy(60_000)
+        compose.waitForIdle()
+        compose.onNodeWithText("Good morning").assertIsDisplayed()
+        assertEquals(sent.id, chat.lastQuestion.id)
+        assertTrue(app.drafts[history.address].isEmpty)
+        assertTrue(
+            sender.state.value.rows
+                .isEmpty(),
+        )
+        assertEquals(listOf("Good morning"), prompts.map { it.text })
+        assertEquals(1, app.cloud.requests.count { it.method == "POST" && it.path.endsWith("/prompts") })
+        assertEquals(0, app.cloud.requests.count { it.path.endsWith("/start") })
+    }
+
+    @Test
     fun theWordsSceneWritesBeforeItSavesTheAnswer() {
         open()
         val before = chat.revision

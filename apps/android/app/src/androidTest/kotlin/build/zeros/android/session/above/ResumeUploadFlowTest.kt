@@ -5,12 +5,15 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
 import android.os.Build
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import build.zeros.android.DeliveryWork
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleRefusal
@@ -19,10 +22,19 @@ import build.zeros.android.session.composer.OtherApp
 import build.zeros.android.session.composer.grantUploadNotifications
 import build.zeros.android.session.composer.runUploadJob
 import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.core.auth.AccountKey
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
+import build.zeros.core.home.AccountPlace
+import build.zeros.core.send.needsDelivery
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -51,10 +63,13 @@ class ResumeUploadFlowTest : AboveFlow() {
     @Before
     fun allowUploadNotifications() = grantUploadNotifications()
 
-    private fun share(big: Boolean) {
+    private fun share(
+        big: Boolean,
+        size: Long = 100_000_000L,
+    ) {
         val film =
             if (big) {
-                other.largeFile(NAME, "video/mp4", 100_000_000L)
+                other.largeFile(NAME, "video/mp4", size)
             } else {
                 other.offer(
                     ByteArray(3 * chunk.toInt()),
@@ -69,7 +84,7 @@ class ResumeUploadFlowTest : AboveFlow() {
                 .putExtra(Intent.EXTRA_SHORTCUT_ID, "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}")
         compose.runOnUiThread { app.share.take(share) }
         waitFor(hasText(NAME))
-        write("Match this layout, and keep our colours")
+        write(WORDS)
         app.keyboard = 281.dp
     }
 
@@ -79,6 +94,153 @@ class ResumeUploadFlowTest : AboveFlow() {
                 it.text("op") == "attachment.write"
             }.map { it.getValue("params").jsonObject }
     private val JsonObject.offset get() = get("offset")?.jsonPrimitive?.long
+
+    private fun sendLargeFile(): () -> Unit {
+        val request = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        var finish: (() -> Unit)? = null
+        app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
+            if (frame.text("op") == "attachment.write" && frame.getValue("params").jsonObject.offset == chunk) {
+                finish = { request(frame) }
+            } else {
+                request(frame)
+            }
+        }
+        open()
+        share(big = true, size = SIZE)
+        app.waitUntil { finish != null }
+        press("Send")
+        app.waitUntil {
+            app.drafts.waitingUploads.current
+                .singleOrNull()
+                ?.chat
+                ?.chatId == chat.id
+        }
+        compose.mainClock.advanceTimeBy(500)
+        assertTrue(prompts.isEmpty())
+        return {
+            app.cloud.answers["WORKSPACE_REQUEST"] = request
+            finish!!()
+        }
+    }
+
+    private fun checkDelivery() {
+        app.waitUntil { prompts.isNotEmpty() }
+        val sent = prompts.single()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val history = home.chats.open(workspace.id, chat.id)
+        val sender = home.desk(workspace.id, chat.id).sender
+        app.waitUntil {
+            history.state.value.transcript
+                ?.messages
+                ?.count { it.id == sent.id } == 1 &&
+                sender.state.value.rows
+                    .isEmpty()
+        }
+        compose.mainClock.advanceTimeBy(30_000)
+        compose.waitForIdle()
+        assertEquals(chat.id, sent.chat.id)
+        assertEquals(WORDS, sent.shown)
+        val attachment = checkNotNull(sent.attachments).jsonArray.single().jsonObject
+        assertEquals(NAME, attachment.text("name"))
+        assertEquals(SIZE, attachment.getValue("size").jsonPrimitive.long)
+        assertEquals(1, prompts.size)
+        assertEquals(1, app.cloud.requests.count { it.method == "POST" && it.path.endsWith("/prompts") })
+        assertTrue(app.drafts[history.address].isEmpty)
+        assertTrue(
+            sender.state.value.rows
+                .isEmpty(),
+        )
+        assertTrue(
+            app.drafts.waitingUploads.current
+                .isEmpty(),
+        )
+        compose.onNodeWithText(sent.shown).assertIsDisplayed()
+        compose.onNodeWithText(NAME).assertIsDisplayed()
+    }
+
+    @Test
+    fun theSentFileStillWaitsWhenTheActivityReturns() {
+        val finish = sendLargeFile()
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.mainClock.advanceTimeBy(30_000)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor(hasText(NAME))
+        waitFor(hasText(WORDS))
+        assertEquals(
+            chat.id,
+            app.drafts.waitingUploads.current
+                .single()
+                .chat.chatId,
+        )
+        compose.runOnIdle { finish() }
+        checkDelivery()
+    }
+
+    @Test
+    fun theSentFileSurvivesRecreatingTheActivityDuringUpload() {
+        val finish = sendLargeFile()
+        compose.activityRule.scenario.recreate()
+        // The test activity starts at Home, with the same account.
+        app.start()
+        open()
+        waitFor(hasText(NAME))
+        assertEquals(
+            chat.id,
+            app.drafts.waitingUploads.current
+                .single()
+                .chat.chatId,
+        )
+        compose.runOnIdle { finish() }
+        checkDelivery()
+    }
+
+    @Test
+    fun theUploadAndMessageFinishWhileTheActivityIsStopped() {
+        val finish = sendLargeFile()
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.runOnUiThread { finish() }
+        app.waitUntil { prompts.isNotEmpty() }
+        compose.mainClock.advanceTimeBy(30_000)
+        assertEquals(Lifecycle.State.CREATED, scenario.state)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        checkDelivery()
+    }
+
+    @Test
+    fun theWorkerFinishesTheSentFileAfterConnectionReturnsOffScreen() {
+        var scheduled = 0
+        val work = DeliveryWork(app.sends) { scheduled++ }
+        app.queue = work
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        val finish = sendLargeFile()
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        compose.runOnUiThread { app.cloud.isOnline = false }
+        app.waitUntil { scheduled > 0 }
+        compose.runOnUiThread { finish() }
+        val account = AccountKey("alpha", SampleAccount.ID)
+        assertTrue(runBlocking { work.needsDelivery(account, SampleAccount.ORGANIZATION) })
+        val delivery =
+            CoroutineScope(Dispatchers.IO).async {
+                val updates = launch { app.home.stayLive() }
+                try {
+                    work.drainAll(account, app.home, app.fields)
+                } finally {
+                    updates.cancel()
+                }
+            }
+        compose.runOnUiThread { app.cloud.isOnline = true }
+        app.waitUntil { delivery.isCompleted }
+        assertTrue(runBlocking { delivery.await() })
+        assertTrue(!runBlocking { work.needsDelivery(account, SampleAccount.ORGANIZATION) })
+        assertEquals(1, prompts.size)
+        assertEquals(Lifecycle.State.CREATED, scenario.state)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        checkDelivery()
+    }
 
     @Test
     fun aLargeFileResumesAfterTheProcessIsGone() {
@@ -152,7 +314,7 @@ class ResumeUploadFlowTest : AboveFlow() {
         assertTrue(prompts.isEmpty())
         press("Send")
         app.waitUntil { prompts.size == 1 }
-        assertEquals("Match this layout, and keep our colours", prompts.single().shown)
+        assertEquals(WORDS, prompts.single().shown)
     }
 
     private fun copyOnPhone(): File {
@@ -322,6 +484,8 @@ class ResumeUploadFlowTest : AboveFlow() {
     }
 
     private companion object {
+        const val WORDS = "Match this layout, and keep our colours"
+        const val SIZE = 60_000_000L
         const val NAME = "film-of-home.mp4"
     }
 }
