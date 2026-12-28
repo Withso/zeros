@@ -147,6 +147,8 @@ export function sidebarRowStatus(args: {
   working: boolean;
   /** A chat's context compaction is running: Working says Compacting. */
   compacting?: boolean;
+  /** A queued message is being changed, and waits to be saved. */
+  editing?: boolean;
   unread: boolean;
 }): SidebarRowStatus | null {
   if (args.archiving) return { label: "Archiving", tone: "muted" };
@@ -162,6 +164,7 @@ export function sidebarRowStatus(args: {
   if (args.working) return { label: args.compacting ? "Compacting" : "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;
   if (cloud === "starting") return { label: "Waking", tone: "muted" };
+  if (args.editing) return { label: "Editing", tone: "attention" };
   if (args.unread) return { label: "Done", tone: "done" };
   if (cloud === "stopped") return { label: "Asleep", tone: "muted" };
   return null;

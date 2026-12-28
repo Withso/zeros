@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ArchiveLineText } from "../../dashboard/archive-line";
-import { CLOUD_RETENTION_BACKUP_DAYS, CLOUD_RETENTION_INACTIVE_DAYS, CLOUD_RETENTION_MACHINE_DAYS, CLOUD_RETENTION_RULE, CLOUD_RETENTION_RULE_LABELS, cloudArchiveLine } from "../cloud-retention-copy";
+import { CLOUD_RETENTION_BACKUP_DAYS, CLOUD_RETENTION_INACTIVE_DAYS, CLOUD_RETENTION_RULE, CLOUD_RETENTION_RULE_LABELS, cloudArchiveLine } from "../cloud-retention-copy";
 
 const server = (file: string) => readFileSync(fileURLToPath(new URL(`../../../../../../control-plane/src/cloud/${file}`, import.meta.url)), "utf8");
 const NOW = Date.parse("2026-11-22T12:00:00.000Z");
@@ -14,12 +14,15 @@ describe("retention's rule on General", () => {
   it("uses the server's own numbers", () => {
     expect(server("lifecycle.ts")).toContain(`CLOUD_V2_INACTIVE_ARCHIVE_MS = ${CLOUD_RETENTION_INACTIVE_DAYS} * 24 * 60 * 60_000`);
     expect(server("store.ts")).toContain(`CLOUD_V2_BACKUP_REMOVAL_DAYS = ${CLOUD_RETENTION_BACKUP_DAYS};`);
-    // 24 = the archived workspace's one wake 10 days after its stop, then Boat's 14 (store.ts archiveFields).
-    expect(server("store.ts")).toContain(`(woken ? 14 : ${CLOUD_RETENTION_MACHINE_DAYS})`);
-    expect(server("store.ts")).toContain("greatest(machine_stopped_at, stopped_at) + interval '10 days'");
-    expect(CLOUD_RETENTION_MACHINE_DAYS).toBe(10 + 14);
     const rule = [...CLOUD_RETENTION_RULE_LABELS, ...CLOUD_RETENTION_RULE].join(" ");
-    for (const days of [CLOUD_RETENTION_INACTIVE_DAYS, CLOUD_RETENTION_MACHINE_DAYS, CLOUD_RETENTION_BACKUP_DAYS]) expect(rule).toContain(` ${days} days`);
+    for (const days of [CLOUD_RETENTION_INACTIVE_DAYS, CLOUD_RETENTION_BACKUP_DAYS]) expect(rule).toContain(` ${days} days`);
+  });
+
+  it("names no day on which an archived workspace's machine goes: only its own line has that date", () => {
+    const rule = CLOUD_RETENTION_RULE.join(" ");
+    expect(rule).not.toMatch(/machine/i);
+    expect(rule.match(/\d+(?= days)/g)).toEqual([String(CLOUD_RETENTION_BACKUP_DAYS)]);
+    expect(CLOUD_RETENTION_RULE[1]).toBe("For 60 days, unarchiving restores everything. Afterward, rebuild from GitHub; unpushed work is lost.");
   });
 
   it("never says a machine or backup goes from a workspace that is not archived", () => {

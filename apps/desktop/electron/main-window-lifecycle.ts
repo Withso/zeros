@@ -50,6 +50,17 @@ export function logMainWindowLifecycle(win: LifecycleWindow, origin: MainWindowO
   return id;
 }
 
+/** A page in a Browser tab may ask the person to stay. Once this window closes (quit, close or an update's restart, which
+ * all send `close` before any page is asked) that question can't hold it: by then the engine may already be stopped. */
+export function closePastPageQuestions(win: LifecycleWindow): void {
+  let closing = false;
+  win.on("close", () => { closing = true; });
+  win.webContents.on("will-prevent-unload", ((event: { preventDefault(): void }) => {
+    // Preventing this event lets the page go.
+    if (closing) event.preventDefault();
+  }) as Listener);
+}
+
 /** A window whose renderer is gone still exists, so a Dock click or link would return it blank. Reload it instead. */
 export function reviveMainWindow<W extends LifecycleWindow>(win: W, log: Log = console): W {
   if (!win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.isCrashed()) {

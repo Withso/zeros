@@ -5,7 +5,7 @@ final class ComposerMenuTests: XCTestCase {
     @MainActor private func launch(_ name: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-composer-lab", name]
-        app.launch()
+        app.launchForTest()
         return app
     }
 

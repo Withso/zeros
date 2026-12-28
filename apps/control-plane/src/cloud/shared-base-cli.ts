@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import type { CloudV2SharedBaseOverride } from "../config.js";
 import { localDevelopmentOwner } from "../development-environment.js";
 import type { CloudV2Compute } from "./boat.js";
+import { cloudV2SandboxUnclaimed } from "./store.js";
 import { buildSharedBase, sharedBaseState, type CloudV2SharedBases, type SharedBaseBuildResult, type SharedBaseRuntime, type SharedBaseScope } from "./shared-base.js";
 
 export const SHARED_BASE_CLI_USAGE = "cloud-v2:shared-base --plan | --execute";
@@ -59,7 +60,8 @@ async function main(): Promise<void> {
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
-    const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }));
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }), undefined, undefined,
+      { channel: config.deploymentChannel, cleanMachines: v2.cleanMachines === true, unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
       bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
       runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,

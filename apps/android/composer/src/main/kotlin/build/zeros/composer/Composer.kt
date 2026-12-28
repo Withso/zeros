@@ -1,6 +1,9 @@
 package build.zeros.composer
 
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import build.zeros.composer.intake.IntakeRules
 import build.zeros.composer.intake.Received
@@ -47,7 +50,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,7 +98,13 @@ public class Composer internal constructor(
     private var isEarly = !draft.isRestored
 
     private var agentOfChat: AgentOfChat? = null
-    private val tools = MutableStateFlow(ChatTools.State(waitsForAgent = true))
+    private val tools = MutableStateFlow(ChatTools.State(isLoading = true))
+    private val agents =
+        session.news.map { it.agent }.distinctUntilChanged().map { id ->
+            id?.let { desk.agentOf(draft.chat, it) }
+        }
+    internal var toolsAttempt by mutableIntStateOf(0)
+        private set
     private val use = MutableStateFlow<ContextUse?>(null)
 
     private val currentHint = MutableStateFlow<String?>(null)
@@ -135,10 +143,10 @@ public class Composer internal constructor(
             }
         }
         screen.launch {
-            session.news
-                .map { it.agent }
-                .distinctUntilChanged()
-                .collectLatest { agent -> agent?.let { follow(desk.agentOf(draft.chat, it)) } }
+            agents.collectLatest { agent ->
+                agentOfChat = agent
+                agent?.context?.use?.collect { use.value = it }
+            }
         }
         screen.launch {
             news().collect {
@@ -165,14 +173,6 @@ public class Composer internal constructor(
             }
         }
     }
-
-    private suspend fun follow(agent: AgentOfChat): Unit =
-        coroutineScope {
-            agentOfChat = agent
-            launch { agent.tools.state.collect { tools.value = it } }
-            launch { agent.context.use.collect { use.value = it } }
-            snapshotFlow { state.over == Over.Tools }.collectLatest { if (it) agent.tools.stayCurrent() }
-        }
 
     /** The change was saved, and goes once its files are in the workspace. */
     internal val isSaving: Boolean get() = message.changed != null && message in desk.waiting.current
@@ -645,7 +645,22 @@ public class Composer internal constructor(
     override fun loadAgents(): Unit = desk.agents.load()
 
     override fun loadTools() {
-        agentOfChat?.tools?.load()
+        toolsAttempt++
+    }
+
+    internal suspend fun followTools() {
+        val workspace = session.workspaceTools
+        if (workspace != null) {
+            workspace.follow(agents.map { it?.tools }, desk.link.link.state) { tools.value = it }
+        } else {
+            agents.collectLatest { agent ->
+                if (agent == null) {
+                    tools.value = ChatTools.State(waitsForAgent = true)
+                } else {
+                    agent.tools.stayCurrent { rows, _ -> tools.value = rows }
+                }
+            }
+        }
     }
 
     override fun switch(

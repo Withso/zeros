@@ -11,6 +11,7 @@ import {
   manageHostService, runHostService, SERVICE_CONFIG_FILE, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, SERVICE_USAGE, serviceSupervisor,
   type ServiceCliDeps,
 } from "../service-cli";
+import { hostServiceSpec, systemdUnit } from "../service-definition";
 import { SERVICE_EXIT } from "../service-exit";
 import { installService, type ServiceInstallDeps } from "../service-install";
 import { installedServices } from "../service-inventory";
@@ -108,6 +109,71 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(s.files.size).toBe(0);
   expect(await run("status", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
+});
+
+it.runIf(process.platform === "linux")("installs, repairs and removes only the host memory drop-in, keeping the original unit", async () => {
+  const p = await profile(), s = systemd(), home = join(p.root, "home");
+  let stale = false, refuse = false;
+  const install: ServiceInstallDeps = {
+    ...s.install, home, writeFile: undefined, removeFile: undefined,
+    run(command, args) {
+      const result = s.install.run!(command, args);
+      if (args.includes("--property=NeedDaemonReload")) return { status: 0, stdout: stale ? "yes\n" : "no\n" };
+      if (args.includes("daemon-reload") && refuse) return { status: 1, stdout: "" };
+      return result;
+    },
+  };
+  const run = async (verb: string) => {
+    s.calls.length = 0;
+    expect(await manageHostService([verb, "--profile", p.root], {
+      io: p.io, install, store, node: process.execPath, launcher: __filename, tempRoots: [], stopHost: async () => false,
+      inventory: { platform: "linux", home },
+    })).toBe(0);
+  };
+  expect(await p.storeKey()).toBe(0);
+  await run("enable");
+  const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
+  const spec = hostServiceSpec(p.root, config), unit = spec.label + ".service";
+  const file = join(home, ".config/systemd/user", unit), drop = file + ".d/50-zeros-memory.conf";
+  const policy = "[Service]\nOOMPolicy=continue\n", reload = "systemctl --user daemon-reload";
+  expect(readFileSync(file, "utf8")).toBe(systemdUnit(spec));
+  expect(readFileSync(file, "utf8")).not.toContain("OOMPolicy");
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  expect(s.calls).toContain(reload);
+
+  // Updating a previous installation and repairing a failed reload on the next start.
+  rmSync(drop);
+  refuse = true;
+  await run("start");
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  expect(s.calls).toContain(reload);
+  refuse = false;
+  stale = true;
+  await run("start");
+  expect(s.calls).toContain(reload);
+  expect(s.calls.indexOf(reload)).toBeLessThan(s.calls.indexOf("systemctl --user restart " + unit));
+  stale = false;
+  await run("start");
+  expect(s.calls).not.toContain(reload);
+  const edited = systemdUnit(spec).replace("RestartSec=30", "RestartSec=45");
+  writeFileSync(file, edited);
+  rmSync(drop);
+  await run("start");
+  expect(readFileSync(file, "utf8")).toBe(edited);
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  const other = file + ".d/60-local.conf";
+  writeFileSync(other, "# Mine");
+  await run("disable");
+  expect(existsSync(drop)).toBe(false);
+  expect(readFileSync(other, "utf8")).toBe("# Mine");
+
+  const custom = "[Service]\nOOMPolicy=stop\n";
+  writeFileSync(drop, custom);
+  expect(await p.storeKey()).toBe(0);
+  for (const verb of ["enable", "start", "disable"]) {
+    await run(verb);
+    expect(readFileSync(drop, "utf8")).toBe(custom);
+  }
 });
 
 it.skipIf(process.platform === "win32")("runs by itself on a Linux without systemd, with nothing of the person's shell, and is found again to stop and to update", async () => {

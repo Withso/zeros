@@ -10,7 +10,7 @@
     <string name="composer_tools_connected">Connected</string>
     <string name="composer_tools_connecting">Connecting</string>
     <string name="composer_tools_later">Starts on first use</string>
-    <string name="composer_tools_sign_in_again">Sign in again</string>
+    <string name="composer_tools_needs_sign_in">Needs you to sign in</string>
     <string name="composer_tools_sign_in">Sign in</string>
     <string name="composer_tools_unreachable">Couldn’t connect</string>
     <string name="composer_tools_not_verified">Not verified</string>

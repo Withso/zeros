@@ -1,8 +1,9 @@
 // A preview tab's cards for what its page asked of the Mac: camera and
 // microphone (Deny / Allow; main holds the page's request until then),
 // location and notifications (blocked, said once), a popup (Open in a new
-// tab) and a crashed page (Reload). Main names the Browser frames each event
-// is for (ipc/iframe-frame-asks.ts); a tab shows it only for its own frame.
+// tab), a crashed page (Reload) and unsaved changes (Leave / Stay). Main
+// names the Browser frames each event is for (ipc/iframe-frame-asks.ts,
+// ipc/iframe-leave-asks.ts); a tab shows it only for its own frame.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppWindow, Bell, Camera, MapPin, Mic } from "lucide-react";
@@ -14,6 +15,7 @@ import { planServerPreviewOpen } from "../../shell/workbench/tabs/browser-start-
 import { useWorkspaceStore } from "../../state/store";
 import {
   BROWSER_FRAME_CRASH_COPY,
+  BROWSER_FRAME_LEAVE_COPY,
   describeBrowserPopup,
   describeFramePermissionAsk,
   describeFramePermissionBlocked,
@@ -335,6 +337,26 @@ export function useIframeFrameAsks(input: {
           title: BROWSER_FRAME_CRASH_COPY.title,
           description: BROWSER_FRAME_CRASH_COPY.description,
           actions: [{ label: BROWSER_FRAME_CRASH_COPY.action, onClick: reloadCrashed }],
+        }
+      : null,
+  );
+}
+
+/** Preview tab: its page may have unsaved changes and held back an action. The
+ * question stays until it is answered or the page goes. */
+export function useBrowserLeaveAsk(asking: boolean, leave: () => void, stay: () => void): void {
+  useBrowserNotice(
+    useBrowserTabNoticeHost(),
+    asking
+      ? {
+          id: "frame-leave",
+          tone: BROWSER_FRAME_LEAVE_COPY.tone,
+          title: BROWSER_FRAME_LEAVE_COPY.title,
+          closable: false,
+          actions: [
+            { label: BROWSER_FRAME_LEAVE_COPY.leave, onClick: leave },
+            { label: BROWSER_FRAME_LEAVE_COPY.stay, variant: "primary", onClick: stay },
+          ],
         }
       : null,
   );

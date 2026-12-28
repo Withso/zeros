@@ -1,3 +1,4 @@
+import { linuxWorkload } from "./linux-workload";
 import { createPrivateDirectory } from "../env/private-directory";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,8 +54,13 @@ export function antigravityText(executable: () => string, access: Access): Gener
     const cancel = () => rpc?.close();
     const refuse = () => { refused = true; cancel(); };
     try {
+      const file = executable(), flags = ["acp", "--gemini-dir", dirs.gemini, "--disable-telemetry"];
+      // Keep the private environment exact, including on shells that add their own variables.
+      const [command, args] = process.platform === "linux"
+        ? linuxWorkload("/usr/bin/env", ["-u", "PWD", "-u", "OLDPWD", "-u", "SHLVL", "-u", "_", file, ...flags])
+        : [file, flags] as const;
       proc = spawnStdioAgent({
-        cwd: dirs.work, command: executable(), args: ["acp", "--gemini-dir", dirs.gemini, "--disable-telemetry"],
+        cwd: dirs.work, command, args,
         env: { HOME: dirs.home, TMPDIR: dirs.tmp, PATH: "/usr/bin:/bin", LANG: "C", AGY_CLI_DISABLE_AUTO_UPDATE: "true",
           GEMINI_API_KEY: key, ...(base ? { GOOGLE_GEMINI_BASE_URL: base } : {}) },
       });

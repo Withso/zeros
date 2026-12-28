@@ -134,6 +134,7 @@ import {
   designActionEntries,
   filePaletteEntries,
   messagePaletteEntries,
+  openableLocalChatIds,
   openInPaletteEntries,
   sectionPaletteEntries,
   paletteCapabilities,
@@ -473,11 +474,13 @@ function CommandPaletteSession({
     () => chatPaletteEntries([...chats, ...elsewhere.chats], [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows], openedAt),
     [chats, elsewhere, visible, allWorkspaces, openedAt],
   );
+  const localChatIds = useMemo(() => openableLocalChatIds(chatEntries), [chatEntries]);
   const messages = useCommandPaletteMessages(
     query,
     category === "all" || category === "chats",
     visible,
     answering,
+    localChatIds,
   );
   const messageEntries = useMemo(
     () => messagePaletteEntries(messages.hits, chats, [...visible, ...elsewhere.rows], [...allWorkspaces, ...elsewhere.rows]),

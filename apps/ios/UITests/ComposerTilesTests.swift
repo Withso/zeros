@@ -7,7 +7,7 @@ final class ComposerTilesTests: XCTestCase {
     @MainActor private func launch(_ sample: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-composer-lab", "tiles-" + sample]
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.descendants(matching: .any)["tiles-events"].waitForExistence(timeout: 30))
         return app
     }

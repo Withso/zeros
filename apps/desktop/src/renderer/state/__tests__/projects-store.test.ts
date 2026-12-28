@@ -144,3 +144,19 @@ describe("removeProject — backup recovery", () => {
     expect(b.repoRoot).toBe("/repo/fresh");
   });
 });
+
+it.each(["zeros-projects-v1", BACKUP_KEY])("keeps a failed removal retryable when %s cannot be saved", key => {
+  const target = upsertProject({ repoRoot: "/work/api" });
+  const other = upsertProject({ repoRoot: "/private/api" });
+  const write = localStorage.setItem.bind(localStorage);
+  const fail = vi.spyOn(localStorage, "setItem").mockImplementation((name, value) => {
+    if (name === key) throw new Error("full");
+    write(name, value);
+  });
+  expect(() => removeProject(target.id)).toThrow();
+  expect(JSON.parse(localStorage.getItem(BACKUP_KEY)!)).toEqual([other, target]);
+  expect(loadProjects()).toEqual([other, target]);
+  fail.mockRestore();
+  removeProject(target.id);
+  expect(loadProjects()).toEqual([other]);
+});

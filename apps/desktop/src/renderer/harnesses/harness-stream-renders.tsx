@@ -59,7 +59,18 @@ const chats = ["A", "B"].map((name) => ({
   createdAt: 1,
   updatedAt: 1,
 }));
-window.__ZEROS_NATIVE__ = { on: () => noop, invoke: async <T,>() => null as T };
+/** `?files=1`: the folder holds these files, so a link in an answer can open one. */
+const files: Record<string, string> | null = new URLSearchParams(location.search).get("files") !== "1" ? null : {
+  "src/auth/callback.ts": "import { saveSession } from \"./session\";\n\nexport async function callback(request: Request) {\n  // Save first, redirect second.\n  return saveSession(new Headers(), request.url);\n}\n",
+  "src/auth/session.ts": "/** The cookie people stay signed in with. */\nexport const COOKIE = \"session\";\n",
+};
+const native = async (command: string, args?: { path?: string }) => {
+  const path = args?.path ?? "";
+  if (files && command === "git_list_files") return { files: Object.keys(files) };
+  if (files?.[path] && command === "read_file") return { kind: "text", path, bytes: files[path].length, content: files[path] };
+  return null;
+};
+window.__ZEROS_NATIVE__ = { on: () => noop, invoke: async <T,>(command: string, args?: unknown) => await native(command, args as { path?: string }) as T };
 setActiveBridge({
   executionIdentity: { kind: "local", sidecar: "active" },
   status: "connected",
@@ -232,6 +243,16 @@ const fixture = {
       sessionId: chats[0].id,
       update: { sessionUpdate: "agent_message_chunk", messageId: `${chats[0].id}-answer`, content: { type: "text", text } },
     }]));
+  },
+  /** The turn ends. Chat B then shows the same answer as one that was never seen written. */
+  finish() {
+    flushSync(() => {
+      const { sessions, setSession } = useSessionsStore.getState();
+      const [written, other] = [sessions[chats[0].id], sessions[chats[1].id]];
+      const answer = written.messages.at(-1)!;
+      setSession(chats[0].id, { ...written, status: "ready" });
+      setSession(chats[1].id, { ...other, messages: [other.messages[0], { ...answer, id: other.messages.at(-1)!.id }] });
+    });
   },
   verifyMarkdown() {
     const render = createStreamingMarkdownRenderer();

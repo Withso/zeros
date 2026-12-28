@@ -28,6 +28,19 @@ import kotlin.time.Duration.Companion.seconds
 /** The list of a workspace's sessions: what is in it, in which order, when it is read, and what is on screen. */
 class WorkspaceRoomsTest {
     @Test
+    fun `a new chat asks about tools through the last saved chat even when closed`() =
+        phone { phone ->
+            phone.start()
+            phone.does { show("film") }
+            phone.does { start("draft") }
+            assertEquals("film", phone.rooms.toolChats().first())
+            assertFalse("draft" in phone.rooms.toolChats())
+            phone.server.delete("film")
+            phone.rooms.refresh()
+            assertFalse("film" in phone.rooms.toolChats())
+        }
+
+    @Test
     fun `lists the sessions newest first and the closed ones apart`() =
         phone { phone ->
             phone.start()
@@ -63,6 +76,7 @@ class WorkspaceRoomsTest {
         }) { phone ->
             phone.start()
             assertEquals(listOf("side"), phone.open)
+            assertEquals(setOf("side", "empty"), phone.rooms.toolChats().toSet())
         }
 
     @Test

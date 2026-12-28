@@ -13,6 +13,7 @@ import { hostGateways } from "./session-gateways";
 import { sessionShellFiles } from "./session-marks";
 import { hostCursorFiles, installedCursorFiles, missingHostCursorFile } from "./host-cursor-files";
 
+import { WORKLOAD_OOM_SCORE } from "./linux-workload";
 import { hostSupervisorScript } from "./supervisor-path";
 export { hostSupervisorScript, HOST_SUPERVISOR_FILE } from "./supervisor-path";
 
@@ -64,7 +65,7 @@ export function hostAgentGateway({ profileRoot, privateRoots, pathFront, events 
     sessionToolFactory: publishTools(native => events.publishing(native), (id, ask, signal) => events.onPublishRequest(id, ask, signal),
       { offered: () => events.handing(), call: (id, name, raw, signal) => events.onHandingTool(id, name, raw, signal) }),
     // Named here, not found beside whatever file the gateway was bundled into.
-    executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript }) }),
+    executionBoundary: new RoutingExecutionBoundary({ host: new HostExecutionBoundary({ projectRoot: profileRoot, supervisorScript, linuxOomScoreAdj: WORKLOAD_OOM_SCORE }) }),
     // Cursor's session host, its SDK and helpers, named the same way.
     cursorHost: entry => entry && entry !== cursorHost?.sdkEntry ? installedCursorFiles(entry) : cursorHost,
   });

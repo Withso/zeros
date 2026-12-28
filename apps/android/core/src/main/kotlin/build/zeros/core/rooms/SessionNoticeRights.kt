@@ -12,6 +12,7 @@ public data class SessionRights(
     val isViewOnly: Boolean,
     /** Sends messages and answers questions. Without it there is no field for a message. */
     val mayWrite: Boolean,
+    val mayReadTools: Boolean,
     val mayStop: Boolean,
     /** Names, closes and reopens sessions, as on the Mac: only where they can write too. */
     val mayEditChats: Boolean,
@@ -39,6 +40,7 @@ public data class SessionRights(
                 isViewOnly = !canExecute,
                 // The server takes no message for a workspace that failed. One that can start again is started first.
                 mayWrite = canExecute && isOpen && (!hasFailed || workspace.comesBack),
+                mayReadTools = isOpen && access != null,
                 mayStop = canExecute && isOpen,
                 mayEditChats = workspace.chatEdits == 1 && canExecute && isOpen,
                 mayStart =

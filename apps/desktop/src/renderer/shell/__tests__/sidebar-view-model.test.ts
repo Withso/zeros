@@ -214,6 +214,19 @@ describe("sidebar row status", () => {
     // An asleep cloud machine runs nothing: the caller passes working false.
     expect(sidebarRowStatus({ ...base, working: false, compacting: true, cloudStatus: "stopped" })).toEqual({ label: "Asleep", tone: "muted" });
   });
+  it("says Editing while a queued message waits to be saved, when nothing else has to be said", () => {
+    const editing = { ...base, editing: true };
+    expect(sidebarRowStatus(editing)).toEqual({ label: "Editing", tone: "attention" });
+    expect(sidebarRowStatus({ ...editing, unread: true })).toEqual({ label: "Editing", tone: "attention" });
+    expect(sidebarRowStatus({ ...editing, cloudStatus: "stopped" })).toEqual({ label: "Editing", tone: "attention" });
+    expect(sidebarRowStatus({ ...editing, working: true })?.label).toBe("Working");
+    expect(sidebarRowStatus({ ...editing, awaiting: "input" })?.label).toBe("Needs input");
+    expect(sidebarRowStatus({ ...editing, awaiting: "plan" })?.label).toBe("Plan ready");
+    expect(sidebarRowStatus({ ...editing, runFailed: true })?.label).toBe("Run failed");
+    expect(sidebarRowStatus({ ...editing, setupFailed: true })?.label).toBe("Setup failed");
+    expect(sidebarRowStatus({ ...editing, cloudStatus: "error" })?.label).toBe("Cloud error");
+    expect(sidebarRowStatus({ ...editing, cloudStatus: "starting" })?.label).toBe("Waking");
+  });
   // The cloud catalog reports a machine error as a failed setup; the row says
   // what actually broke. A cloud setup_failed is a real setup failure.
   it("names a cloud machine error, not a setup failure", () => {

@@ -30,6 +30,14 @@ describe("cloud readiness in the existing queued card", () => {
     expect(html).toContain("Title for the PR");
     expect(html).toContain("Include the benchmarks");
   });
+  it("says on the row which message is being changed, where the chat asks for it", () => {
+    const messages = [props.messages[0]!, { ...props.messages[0]!, id: "next", text: "Then the tests" }];
+    const html = render({ messages, editingId: "queued", editingLabel: "Editing" });
+    expect(html.match(/>Editing</g)).toHaveLength(1);
+    expect(html).toMatch(/Inspect the checkout[\s\S]*>Editing<[\s\S]*aria-label="Save"[\s\S]*Then the tests/);
+    expect(render({ messages, editingId: "queued" })).not.toContain(">Editing<");
+    expect(render({ messages, editingLabel: "Editing" })).not.toContain(">Editing<");
+  });
   it("names the files of a message without words", () => {
     const attachments = ["plan.png", "notes.md"].map(name => ({ name, mimeType: "text/plain", size: 3, kind: "file" as const }));
     expect(render({ messages: [{ ...props.messages[0], text: "", attachments }] })).toContain(">plan.png, notes.md<");

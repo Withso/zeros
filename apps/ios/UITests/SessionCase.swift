@@ -6,9 +6,17 @@ class SessionCase: XCTestCase {
     @MainActor func launch(_ sample: String = "finished", _ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-session-sample", sample] + arguments
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 15), "The sample’s chat didn’t open")
         return app
+    }
+
+    @MainActor func openDetailsMenu(_ app: XCUIApplication) {
+        let details = app.buttons["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !details.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        details.tap()
+        XCTAssertTrue(app.buttons["Tools"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// Keeps a picture of the screen once `element` stands still, or after a short pause.
@@ -42,7 +50,7 @@ final class SessionFrameTests: SessionCase {
     @MainActor func testHomeOpensTheChatAndSwipesBack() {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"]
-        app.launch()
+        app.launchForTest()
         let row = app.buttons["workspace-44444444-4444-4444-8444-444444444444"]
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         for _ in 1...2 {

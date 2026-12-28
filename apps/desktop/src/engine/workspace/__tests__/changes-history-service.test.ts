@@ -49,11 +49,13 @@ describe("Changes history through the application boundary", () => {
     const preSnapshot = await snapshotWorkingTree(
       root,
       snapshotRef("chat", turnId, "pre"),
+      { largeFiles: [] },
     );
     await write(name, body);
     const postSnapshot = await snapshotWorkingTree(
       root,
       snapshotRef("chat", turnId, "post"),
+      { largeFiles: [] },
     );
     startTurn({
       chatId: "chat",
