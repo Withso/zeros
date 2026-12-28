@@ -31,7 +31,7 @@ public enum CloudBridge {
     /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
     /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
-    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1"
+    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, interaction-result-v1"
 
     /// `POST …/workspaces/:id/connect?wakePolicy=explicit` for one workspace, asking for a ticket without waking it.
     public static func connectRequest(workspace: URL, idempotencyKey: String) throws -> URLRequest {
@@ -159,6 +159,7 @@ public struct LiveQuestion: Sendable, Equatable, Identifiable {
     public let id: String
     public let chatId: String
     public let executionId: String
+    public let actingUserId: String?
     public let nativeRequestId: String
     /// False: the agent goes on without waiting, and the answer also goes out as the next message.
     public let blocking: Bool
@@ -170,10 +171,11 @@ public struct LiveQuestion: Sendable, Equatable, Identifiable {
     public let form: Form?
 
     public init(id: String, chatId: String, executionId: String, nativeRequestId: String, blocking: Bool, items: [Item],
-                allowsDecline: Bool = false, expiresAt: Date? = nil, form: Form? = nil) {
+                allowsDecline: Bool = false, expiresAt: Date? = nil, form: Form? = nil, actingUserId: String? = nil) {
         self.id = id
         self.chatId = chatId
         self.executionId = executionId
+        self.actingUserId = actingUserId
         self.nativeRequestId = nativeRequestId
         self.blocking = blocking
         self.items = items
@@ -250,6 +252,7 @@ public struct LiveApproval: Sendable, Equatable, Identifiable {
     public let id: String
     public let chatId: String
     public let executionId: String
+    public let actingUserId: String?
     public let title: String
     /// What exactly would run: the command, or the file or target the tool names.
     public let detail: String?
@@ -276,10 +279,12 @@ public struct LiveApproval: Sendable, Equatable, Identifiable {
 
     public init(id: String, chatId: String, executionId: String, title: String, detail: String? = nil, isCommand: Bool = false,
                 summary: String? = nil, options: [Option], call: Call? = nil, heading: String? = nil, text: String? = nil,
-                facts: [String] = [], tool: Tool? = nil, everyTime: Bool = false, offersAlways: Bool = false, remembers: Bool = true) {
+                facts: [String] = [], tool: Tool? = nil, everyTime: Bool = false, offersAlways: Bool = false, remembers: Bool = true,
+                actingUserId: String? = nil) {
         self.id = id
         self.chatId = chatId
         self.executionId = executionId
+        self.actingUserId = actingUserId
         self.title = title
         self.detail = detail
         self.isCommand = isCommand
@@ -374,6 +379,20 @@ public struct LiveAnswer: Sendable, Equatable {
     }
 }
 
+/// A result belongs to one request. A retry can return the first reply's ID.
+public struct InteractionResult: Codable, Sendable, Equatable {
+    public let reason: String
+    public let replyId: String?
+
+    public func ending(replies: Set<String> = []) -> LiveAskSession.Ending.How {
+        switch reason {
+        case "answered": replyId.map(replies.contains) == true ? .answeredHere : .answeredElsewhere
+        case "expired": .tooLate
+        default: .ended
+        }
+    }
+}
+
 /// What the workspace sends that the phone acts on. Every other frame is ignored.
 public enum BridgeServerFrame: Sendable, Equatable {
     case ready(capabilities: [String])
@@ -382,7 +401,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
     case loaded(executionId: String? = nil, actingUserId: String? = nil)
     case turn(chatId: String, executionId: String, actingUserId: String?)
     case ask(LiveAsk)
-    case settled(chatId: String?, askID: String, outcome: LiveAskOutcome? = nil)
+    case settled(chatId: String?, askID: String, outcome: LiveAskOutcome? = nil, result: InteractionResult? = nil)
     case accepted(requestId: String)
     case failed(requestId: String?, code: String, message: String)
     case ignored
@@ -401,6 +420,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
     private struct QuestionFrame: Decodable {
         let chatId: String
         let questionId: String
+        let actingUserId: String?
         let request: Request
         struct Request: Decodable {
             let sessionId: String
@@ -433,6 +453,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
     private struct PermissionFrame: Decodable {
         let chatId: String
         let permissionId: String
+        let actingUserId: String?
         let request: Request
         struct Request: Decodable {
             let sessionId: String
@@ -464,6 +485,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
         let chatId: String?
         let questionId: String
         let outcome: Outcome?
+        let result: InteractionResult?
         /// The protocol sends an object; a plain word is read too.
         struct Outcome: Decodable {
             let word: String?
@@ -474,7 +496,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
             }
         }
     }
-    private struct PermissionSettled: Decodable { let chatId: String?; let permissionId: String }
+    private struct PermissionSettled: Decodable { let chatId: String?; let permissionId: String; let result: InteractionResult? }
     private struct Accepted: Decodable { let requestId: String }
     private struct Failure: Decodable { let requestId: String?; let code: String; let message: String }
 
@@ -513,7 +535,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
                                                nativeRequestId: request.nativeRequestId, blocking: request.blocking,
                                                items: items, allowsDecline: request.allowDecline ?? false,
                                                expiresAt: request.expiresAt.map { Date(timeIntervalSince1970: $0 / 1000) },
-                                               form: request.mcpForm)))
+                                               form: request.mcpForm, actingUserId: frame.actingUserId)))
         case "AGENT_PERMISSION_REQUEST":
             let frame = try decoder.decode(PermissionFrame.self, from: data)
             let request = frame.request
@@ -536,14 +558,14 @@ public enum BridgeServerFrame: Sendable, Equatable {
                                                facts: (request.contextItems ?? []).compactMap(Self.filled), tool: request.mcpTool,
                                                everyTime: request.requiresExplicitApproval ?? false,
                                                offersAlways: request.offersAlways ?? false,
-                                               remembers: request.allowLocalPolicies ?? true)))
+                                               remembers: request.allowLocalPolicies ?? true, actingUserId: frame.actingUserId)))
         case "AGENT_QUESTION_SETTLED":
             let frame = try decoder.decode(QuestionSettled.self, from: data)
             return .settled(chatId: frame.chatId, askID: "q:" + frame.questionId,
-                            outcome: frame.outcome?.word.flatMap(LiveAskOutcome.init(rawValue:)))
+                            outcome: frame.outcome?.word.flatMap(LiveAskOutcome.init(rawValue:)), result: frame.result)
         case "AGENT_PERMISSION_SETTLED":
             let frame = try decoder.decode(PermissionSettled.self, from: data)
-            return .settled(chatId: frame.chatId, askID: "p:" + frame.permissionId)
+            return .settled(chatId: frame.chatId, askID: "p:" + frame.permissionId, result: frame.result)
         case "WORKSPACE_RESPONSE": return .accepted(requestId: try decoder.decode(Accepted.self, from: data).requestId)
         case "AGENT_ERROR":
             let frame = try decoder.decode(Failure.self, from: data)
@@ -708,6 +730,18 @@ public struct LiveAskSession: Sendable, Equatable {
     /// Asks whose answer was out when the last socket closed: back again, they say that it didn't arrive.
     private var interrupted: Set<String>
     private var ended: [Ending] = []
+    public private(set) var replyIDs: [String: Set<String>]
+    private var turnEnded = false
+
+    public func canAnswer(_ ask: LiveAsk, as user: String) -> Bool {
+        let execution: String, actor: String?
+        switch ask {
+        case .question(let q): (execution, actor) = (q.executionId, q.actingUserId)
+        case .approval(let a): (execution, actor) = (a.executionId, a.actingUserId)
+        }
+        guard executionId == execution, !turnEnded, actingUserId == nil || actingUserId == user else { return false }
+        return (actor ?? actingUserId) == user
+    }
 
     private struct Closing: Sendable, Equatable {
         let ask: LiveAsk
@@ -715,10 +749,11 @@ public struct LiveAskSession: Sendable, Equatable {
         let answered: Bool
     }
 
-    public init(chatId: String, agentId: String, interrupted: Set<String> = []) {
+    public init(chatId: String, agentId: String, interrupted: Set<String> = [], replyIDs: [String: Set<String>] = [:]) {
         self.chatId = chatId
         self.agentId = agentId
         self.interrupted = interrupted
+        self.replyIDs = replyIDs
     }
 
     /// Answers that are out with no word yet, for the next socket.
@@ -746,9 +781,11 @@ public struct LiveAskSession: Sendable, Equatable {
         case let .loaded(executionId, user):
             self.executionId = executionId
             actingUserId = user
+            turnEnded = false
         case let .turn(chat, execution, user):
             guard chat == chatId, execution == executionId else { return [] }
             actingUserId = user
+            turnEnded = user == nil
         case .ask(let ask):
             guard Self.chat(of: ask) == chatId else { return [] }
             if let index = asks.firstIndex(where: { $0.id == ask.id }) {
@@ -757,13 +794,16 @@ public struct LiveAskSession: Sendable, Equatable {
                 asks.insert(ask, at: asks.firstIndex { $0.rank > ask.rank } ?? asks.endIndex)
             }
             if interrupted.remove(ask.id) != nil, answers[ask.id] == nil { answers[ask.id] = .unconfirmed }
-        case let .settled(chat, askID, outcome):
+        case let .settled(chat, askID, outcome, result):
             guard chat == nil || chat == chatId else { return [] }
             interrupted.remove(askID)
+            let replies = replyIDs.removeValue(forKey: askID) ?? []
             let open = inFlight.filter { $0.value == askID }.map(\.key)
             if let ask = asks.first(where: { $0.id == askID }) {
                 let answered = outcome == .answered || outcome == .declined
-                if taken.contains(askID) {
+                if let result, result.reason != "answered" || result.replyId != nil || replies.isEmpty {
+                    if answers[askID] != .expired { ended.append(Ending(ask: ask, how: result.ending(replies: replies))) }
+                } else if taken.contains(askID) {
                     ended.append(Ending(ask: ask, how: .answeredHere))
                 } else if let request = open.first {
                     closing[request] = Closing(ask: ask, answered: answered)
@@ -807,6 +847,7 @@ public struct LiveAskSession: Sendable, Equatable {
         else { return nil }
         answers[askID] = .sending
         inFlight[requestId] = askID
+        replyIDs[askID, default: []].insert(requestId)
         return frame
     }
 
@@ -831,6 +872,7 @@ public struct LiveAskSession: Sendable, Equatable {
         taken = []
         executionId = nil
         actingUserId = nil
+        turnEnded = false
     }
 
     private static func chat(of ask: LiveAsk) -> String {

@@ -43,6 +43,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var followUps: [String: String] = [:]
     /// Answers out when the socket closed.
     @ObservationIgnored private var interrupted: Set<String> = []
+    /// A replay can settle with the ID sent on a previous socket.
+    @ObservationIgnored private var previousReplies: [String: Set<String>] = [:]
     /// Asks on screen when the socket closed. One that the workspace doesn't repeat on the next socket has ended.
     @ObservationIgnored private var missing: [String: LiveAsk] = [:]
     /// Requests about the session itself, by frame id: how each ended.
@@ -157,7 +159,7 @@ final class LiveAskConnection {
                 guard !Task.isCancelled, owner == run else { break }
                 self.socket = socket
                 chat = key
-                session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted)
+                session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted, replyIDs: previousReplies)
                 // A socket's receive doesn't end on cancel by itself: closing it does.
                 try await withTaskCancellationHandler {
                     try await pump(socket, run: run) { delay = .seconds(1) }
@@ -200,7 +202,7 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
-            if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
+            if case let .settled(chat, askID, _, _) = frame, chat == nil || chat == session?.chatId {
                 if let key = self.chat, case .approval(let approval) = asks.first(where: { $0.id == askID }) {
                     allowances.keep(nil, for: approval, in: key)
                 }
@@ -213,7 +215,10 @@ final class LiveAskConnection {
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
-            if case .ask(let ask) = frame { forgetDrafts(before: ask) }
+            if case .ask(let ask) = frame, asks.contains(ask) {
+                missing[ask.id] = nil
+                forgetDrafts(before: ask)
+            }
             if case .ask(.approval(let approval)) = frame, let chat, asks.contains(.approval(approval)) {
                 let id = LiveAsk.approval(approval).id
                 if let option = allowances.manual(approval, in: chat) {
@@ -355,6 +360,7 @@ final class LiveAskConnection {
         quiet = []
         followUps = [:]
         interrupted = []
+        previousReplies = [:]
         missing = [:]
         for request in requests.values { request.resume(returning: false) }
         requests = [:]
@@ -367,6 +373,7 @@ final class LiveAskConnection {
         socket = nil
         interrupted.formUnion(session?.outstanding ?? [])
         for ask in session?.asks ?? [] { missing[ask.id] = ask }
+        previousReplies = session?.replyIDs.filter { missing[$0.key] != nil } ?? [:]
         session?.reset()
         for request in requests.values { request.resume(returning: false) }
         requests = [:]

@@ -776,7 +776,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" }
         }
       ],
       "historyState": {
@@ -808,7 +809,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" }
         }
       ],
       "historyState": {

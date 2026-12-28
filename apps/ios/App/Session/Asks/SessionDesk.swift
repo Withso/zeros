@@ -168,11 +168,7 @@ final class SessionDesk {
     private func canAnswer(_ ask: LiveAsk) -> Bool {
         guard canAct else { return false }
         guard sharedTurn else { return true }
-        guard let session = asks.session, session.actingUserId == key.account.accountID else { return false }
-        switch ask {
-        case .question(let question): return session.executionId == question.executionId
-        case .approval(let approval): return session.executionId == approval.executionId
-        }
+        return asks.session?.canAnswer(ask, as: key.account.accountID) == true
     }
 
     private func canReview(_ plan: Plan) -> Bool {
@@ -490,17 +486,28 @@ final class SessionDesk {
     private func ended(_ ending: LiveAskSession.Ending) {
         saving.remove(ending.ask.id)
         if let note = notes.removeValue(forKey: ending.ask.id), sender.canSteer { Task { await sender.sendNow(note) } }
-        switch ending.how {
-        case .answeredHere: return
-        case .answeredElsewhere: hooks.say(String(localized: "Answered on another device"))
-        case .tooLate: hooks.say(String(localized: "Too late, it has ended"))
-        case .ended: break
-        }
+        guard ending.how != .answeredHere else { return }
+        announce(ending.how)
         // What you had written for it is not thrown away.
         guard case .question(let question) = ending.ask else { return }
         let draft = asks.kept(for: question), start = LiveAskDraft(question)
         let written = question.items.compactMap { $0.secret || draft.words[$0.id] == start.words[$0.id] ? nil : draft.words[$0.id] }
-        if !written.isEmpty { hooks.restore(written.joined(separator: "\n"), []) }
+        guard !written.isEmpty else { return }
+        let answer = written.joined(separator: "\n")
+        let composer = store.composer
+        if composer.text.isBlank {
+            hooks.restore(answer, [])
+        } else {
+            composer.text = ComposerText(composer.text.parts + [.words("\n\n" + answer)])
+        }
+    }
+
+    func announce(_ ending: LiveAskSession.Ending.How) {
+        switch ending {
+        case .answeredElsewhere: hooks.say(String(localized: "Answered on another device"))
+        case .tooLate: hooks.say(String(localized: "Too late, it has ended"))
+        case .answeredHere, .ended: break
+        }
     }
 
     // MARK: What went wrong

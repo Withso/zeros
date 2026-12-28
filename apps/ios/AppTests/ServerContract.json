@@ -4028,7 +4028,7 @@
       "headers": {
         "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, interaction-result-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.connect",
@@ -4937,6 +4937,34 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "replyId": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "reason"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -5110,6 +5138,34 @@
                           },
                           "required": [
                             "state"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "result": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "reason": {
+                              "type": "string"
+                            },
+                            "replyId": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "reason"
                           ],
                           "type": "object"
                         },
