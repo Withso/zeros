@@ -1869,15 +1869,15 @@ export class CloudV2Lifecycle {
   }
 
   /** Two inspect reads CLOUD_V2_LOSS_CONFIRM_MS apart both report the machine gone: not found,
-   * deleted, or archived with no snapshot left (Boat's own snapshotAvailable; an expired disk still
-   * reads archived). An archived machine whose snapshot is available is never gone, whatever a
-   * resume said. */
+   * deleted, or archived with no snapshot left. An explicit snapshot verdict wins over the
+   * expiry timestamp. An archived machine with neither field is still unconfirmed. */
   private async confirmedGone(sandboxId: string, seen?: (inspected: Awaited<ReturnType<CloudV2Compute["inspect"]>>) => void): Promise<boolean> {
     const gone = async () => {
       try {
         const inspected = await this.deps.compute.inspect(sandboxId);
         seen?.(inspected);
-        return inspected.state === "deleted" || (inspected.state === "archived" && inspected.snapshotAvailable === false);
+        if (inspected.state !== "archived") return inspected.state === "deleted";
+        return inspected.snapshotAvailable === undefined ? inspected.dataExpiredAt != null : !inspected.snapshotAvailable;
       } catch (error) { if (sandboxLost(error)) return true; throw error; }
     };
     if (!await gone()) return false;

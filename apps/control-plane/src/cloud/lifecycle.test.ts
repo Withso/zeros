@@ -558,6 +558,22 @@ describe("cloud v2 lifecycle", () => {
     expect(retried.compute.stop).toHaveBeenCalledWith("bx_abc1");
   });
 
+  it.each([
+    { disk: { snapshotAvailable: false }, replace: true },
+    { disk: { dataExpiredAt: new Date(NOW - 1) }, replace: true },
+    { disk: { snapshotAvailable: true, dataExpiredAt: new Date(NOW - 1) }, replace: false },
+    { disk: {}, replace: false },
+  ])("checks archived disk evidence before restoring a backup ($disk)", async ({ disk, replace }) => {
+    const f = setup([workspace("starting", { boatSandboxId: "bx_old", checkpoint: SAVED })], { checkpoints: checkpointsFake() });
+    vi.mocked(f.compute.resume).mockRejectedValueOnce(new BoatSnapshotExpiredError());
+    vi.mocked(f.compute.inspect).mockResolvedValue({ name: null, state: "archived", ...disk });
+    await f.lifecycle.tick();
+    expect(f.compute.inspect).toHaveBeenCalledTimes(replace ? 2 : 1);
+    expect(f.store.beginRestore).toHaveBeenCalledTimes(replace ? 1 : 0);
+    expect(f.compute.stop).toHaveBeenCalledTimes(replace ? 1 : 0);
+    expect(f.compute.delete).not.toHaveBeenCalled();
+  });
+
   it.each(["expired", "missing"])("restores on a new VM from the active Cloud Computer when Boat %s the stopped one", async kind => {
     const { CloudProviderError } = await import("./provider-error.js");
     const checkpoints = checkpointsFake(), githubToken = vi.fn(async () => ({ token: `ghs_${"g".repeat(36)}` }));
