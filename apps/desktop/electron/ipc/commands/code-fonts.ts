@@ -45,7 +45,7 @@ export function selectCodeFonts(names: unknown[], selected?: unknown): string[] 
 export async function listCodeFonts(selected?: unknown): Promise<string[]> {
   if (process.platform !== "darwin") throw new Error("Font discovery unavailable");
   const { stdout } = await run("/usr/bin/osascript", ["-l", "JavaScript", "-e", discover], {
-    timeout: 5000, killSignal: "SIGKILL", maxBuffer: 512 * 1024, env: withoutLocalDevelopment(process.env),
+    timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 512 * 1024, env: withoutLocalDevelopment(process.env),
   });
   const names: unknown = JSON.parse(stdout);
   if (!Array.isArray(names) || !names.length) throw new Error("Font discovery unavailable");
