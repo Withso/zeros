@@ -30,11 +30,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -50,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.pressBack
+import build.zeros.android.tellKeyboard
 import build.zeros.composer.Composer
 import build.zeros.composer.ComposerNotice
 import build.zeros.composer.MessageToChange
@@ -106,6 +111,7 @@ class ComposerFlowTest {
     private lateinit var view: View
     private lateinit var windows: FakeWindows
     private var photos: FakePhotoWindow? = null
+    private var keyboardForTest by mutableStateOf<SoftwareKeyboardController?>(null)
     private var chat by mutableStateOf<ChatAddress?>(null)
 
     private lateinit var turning: TurningActivity
@@ -122,6 +128,7 @@ class ComposerFlowTest {
             view = LocalView.current
             CompositionLocalProvider(
                 LocalContext provides onScreen,
+                LocalSoftwareKeyboardController provides (keyboardForTest ?: LocalSoftwareKeyboardController.current),
                 LocalActivity provides turning,
                 LocalActivityResultRegistryOwner provides windows,
             ) {
@@ -501,6 +508,62 @@ class ComposerFlowTest {
         waitFor { tiles == all }
         assertNull(composer.look.value.notice)
         assertTrue(File((all.first().content as TileContent.File).place).exists())
+    }
+
+    @Test
+    fun photosStayWhenTheKeyboardComesBackByItself() {
+        assumeTrue(photos != null)
+        val requests = mutableListOf<String>()
+        keyboardForTest =
+            object : SoftwareKeyboardController {
+                override fun show() {
+                    requests += "show"
+                }
+
+                override fun hide() {
+                    requests += "hide"
+                }
+            }
+        rule.onNodeWithText("Send follow up").performClick()
+        rule.tellKeyboard(true, 600)
+        val window = openPhotos()
+        rule.tellKeyboard(false)
+        val close = rule.onNodeWithContentDescription("Close")
+        val before = close.getUnclippedBoundsInRoot()
+        val first = picture("one.png")
+        onMain { window.tap(first) }
+        waitFor { tiles.singleOrNull()?.state is TileState.Ready }
+        assertEquals(before, close.getUnclippedBoundsInRoot())
+        requests.clear()
+        repeat(3) {
+            rule.tellKeyboard(true, 600)
+            rule.tellKeyboard(false)
+        }
+        assertTrue(window.isOpen)
+        assertEquals(before, close.getUnclippedBoundsInRoot())
+        assertEquals(listOf("hide"), requests)
+        rule.onNode(hasSetTextAction()).performTouchInput { click() }
+        rule.waitForIdle()
+        assertFalse(composer.state.hasPhotos)
+        assertTrue(composer.state.isFocused)
+        assertEquals("show", requests.last())
+        rule.tellKeyboard(true, 600)
+        waitFor { !window.isOpen }
+    }
+
+    @Test
+    fun threeQuickPhotosStayInOrderWithThePanelOpen() {
+        assumeTrue(photos != null)
+        val window = openPhotos()
+        val files = listOf("one.jpg", "two.jpg", "three.jpg")
+        val bytes = photo()
+        val pictures = files.map { desk.other.offer(bytes, it, "image/jpeg").uri }
+        onMain { pictures.forEach(window::tap) }
+        waitFor { names.size == 3 && tiles.all { it.state is TileState.Ready } }
+        assertEquals(files, names)
+        assertEquals(pictures, window.chosen)
+        assertTrue(window.isOpen)
+        assertTrue(composer.state.hasPhotos)
     }
 
     @Test
