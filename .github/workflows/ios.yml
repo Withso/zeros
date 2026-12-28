@@ -1,6 +1,6 @@
 name: iOS Simulator
 
-# Not a pull request check: over an hour on three runners at once. The author runs these steps on a Mac, or this
+# Not a pull request check: four runners for the whole suite. The author runs these steps on a Mac, or this
 # workflow by hand on the branch, before merging. `main` and every TestFlight build still run it.
 on:
   workflow_call:
@@ -28,15 +28,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On one runner everything takes over two hours. "rest" runs what the other two don't name, so a new test is
+        # On one runner everything takes over two hours. "rest" runs what the other three don't name, so a new test is
         # never left out, and builds the releases.
-        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "chat", "questions"]') }}
+        part: ${{ fromJSON(inputs.tests && '["chosen"]' || '["rest", "chat", "questions", "flows"]') }}
     env:
       CHAT: >-
         SessionTimelineTests SessionStepsTests SessionHelpersTests SessionMediaTests SessionTextTests SessionFrameTests
         SessionChatsTests SessionChangesTests SessionNoticesTests ComposerAddTests ComposerLabTests ComposerListTests
         ComposerMenuTests ComposerShareTests ComposerTilesTests ComposerVoiceTests ComposerWordsTests
       QUESTIONS: SessionAsksTests SessionAsksLabTests SessionComposerTests
+      FLOWS: >-
+        SessionFlowTests SessionPullStateTests SessionReviewCommentsTests ContextKeptTests FieldChoicesTests
+        OpeningListTests PillOpenTests SessionTroubleCardTests
     timeout-minutes: 110
     defaults:
       run:
@@ -66,8 +69,13 @@ jobs:
             chosen) for test in $TESTS; do tests+=("-only-testing:$test"); done ;;
             chat) for test in $CHAT; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
             questions) for test in $QUESTIONS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
-            rest) for test in $CHAT $QUESTIONS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
+            flows) for test in $FLOWS; do tests+=("-only-testing:ZerosUITests/$test"); done ;;
+            rest) for test in $CHAT $QUESTIONS $FLOWS; do tests+=("-skip-testing:ZerosUITests/$test"); done ;;
           esac
+          parallel=(-parallel-testing-enabled NO)
+          if [ "$PART" != chosen ]; then
+            parallel=(-parallel-testing-enabled YES -maximum-parallel-testing-workers 2)
+          fi
           device=$(xcrun simctl list devices available -j | jq -er '
             [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
             | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
@@ -75,7 +83,7 @@ jobs:
           # Started before the build, which takes minutes: a simulator that had only just started lost every tap for five of them.
           xcrun simctl boot "$device"
           # A failed test runs once more, as the click tests do. Apple's audit now and then names text that is right, or gives up; a real fault fails twice.
-          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult "${tests[@]}"
+          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" "${parallel[@]}" -retry-tests-on-failure -test-iterations 2 -resultBundlePath TestResults.xcresult "${tests[@]}"
           if [ "$PART" != rest ]; then exit 0; fi
           xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
           ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
