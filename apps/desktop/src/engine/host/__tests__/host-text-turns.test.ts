@@ -66,6 +66,7 @@ it.each(["exception", "empty"])("reports %s without forwarding provider errors",
   const events: HostAgentEvent[] = [];
   const agent = new HostTextTurns("claude", async function* () {
     if (failure === "exception") throw new Error("private provider details");
+    yield "";
   }, event => events.push(event));
   expect(agent.start(turn)).toBe(true);
   await vi.waitFor(() => expect(events.at(-1)?.kind).toBe("done"));
