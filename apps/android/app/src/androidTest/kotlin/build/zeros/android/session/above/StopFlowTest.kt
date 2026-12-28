@@ -30,6 +30,10 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 open class StopFlowTest : AboveFlow() {
+    init {
+        app.cloud.prompts.targetsStop = false
+    }
+
     protected val stopRoute = "POST /v1/cloud-v2/workspaces/{id}/prompts/stop"
     internal val stops get() = app.cloud.requests.filter { it.route == stopRoute }
     private val list = "GET /v1/cloud-v2/workspaces/{id}/prompts"
@@ -270,9 +274,10 @@ open class StopFlowTest : AboveFlow() {
         assertEquals("cancelled", prompts.single().state)
     }
 
-    protected fun replaceTurn() {
+    protected fun replaceTurn(reuseSequence: Boolean = false) {
         app.cloud.status(chat, LiveState.Idle)
         val next = prompts.first().body + ("userMessageId" to JsonPrimitive(UUID.randomUUID().toString()))
+        if (reuseSequence) prompts.clear()
         app.cloud.prompts.take(workspace, JsonObject(next))
     }
 
@@ -299,16 +304,31 @@ class TargetStopFlowTest : StopFlowTest() {
     }
 
     @Test
-    fun rejectedTargetIsCheckedAgain() {
+    fun anUnrecognizedBadRequestNeverDropsTheTarget() {
         begin()
         val route = app.cloud.routes.getValue(stopRoute)
         app.cloud.routes[stopRoute] = {
-            if (it.body["expectedSequence"] != null) throw SampleRefusal(400, "invalid_request")
+            if (it.body["expectedSequence"] != null) throw SampleRefusal(400, "refused")
             route(it)
         }
         stopAgent()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        assertEquals("accepted", prompts.single().state)
+        compose.onNodeWithText("Couldn’t stop").assertIsDisplayed()
+    }
+
+    @Test
+    fun anOlderServerGetsOneStopAfterAnotherRead() {
+        begin()
+        app.cloud.prompts.supportsTarget = false
+        stopAgent()
         assertEquals(2, stops.size)
+        val requests = app.cloud.requests
+        val between = requests.subList(requests.indexOf(stops.first()) + 1, requests.indexOf(stops.last()))
+        assertEquals(true, between.any { it.method == "GET" && it.path.endsWith("/prompts") })
         assertNull(stops.last().body["expectedSequence"])
+        assertNull(stops.last().body["expectedUserMessageId"])
         assertEquals("cancelled", prompts.single().state)
     }
 
@@ -346,12 +366,21 @@ class TargetStopFlowTest : StopFlowTest() {
     @Test
     fun newerBeforeFallback() = race(true)
 
-    private fun race(refused: Boolean) {
+    @Test
+    fun restoredChatReusingTheSequenceAtTheServer() = race(legacy = false, reuseSequence = true)
+
+    @Test
+    fun restoredChatReusingTheSequenceBeforeFallback() = race(legacy = true, reuseSequence = true)
+
+    private fun race(
+        legacy: Boolean,
+        reuseSequence: Boolean = false,
+    ) {
         begin()
+        app.cloud.prompts.supportsTarget = !legacy
         val route = app.cloud.routes.getValue(stopRoute)
         app.cloud.routes[stopRoute] = {
-            replaceTurn()
-            if (refused) throw SampleRefusal(400, "invalid_request")
+            replaceTurn(reuseSequence)
             route(it)
         }
         stopAgent()

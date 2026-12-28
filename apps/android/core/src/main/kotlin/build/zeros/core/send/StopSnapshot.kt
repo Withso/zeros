@@ -107,6 +107,10 @@ internal suspend fun CloudClient.stopSnapshot(
     }
 }
 
+/** A valid target that lost the race gets a result, not an HTTP error. */
+internal val CloudFailure.rejectsStopFields: Boolean
+    get() = reason == CloudFailure.Reason.Refused && status == 400 && code == "invalid_request"
+
 /** A message that arrived after its Stop can only be stopped when it is alone. */
 internal suspend fun CloudClient.stopLate(
     chat: ChatAddress,
@@ -116,9 +120,11 @@ internal suspend fun CloudClient.stopLate(
         try {
             return stop(chat, receipt.epoch, receipt.sequence, receipt.userMessageId).result == "stopped"
         } catch (failure: CloudFailure) {
-            if (failure.status != 400) throw failure
-            val current = stopSnapshot(chat, 0).items.singleOrNull { it.state.known?.isOver != true }
-            if (current == null || current.cancelRequested) return false
+            if (failure.reason != CloudFailure.Reason.Refused) throw failure
+            if (!failure.rejectsStopFields) return false
+            val snapshot = stopSnapshot(chat, 0)
+            val current = snapshot.items.singleOrNull { it.state.known?.isOver != true } ?: return false
+            if (current != snapshot.current || current.state.known == null) return false
             val now = current.receipt
             if (now.sequence != receipt.sequence || now.epoch != receipt.epoch) return false
             if (now.userMessageId != receipt.userMessageId) return false

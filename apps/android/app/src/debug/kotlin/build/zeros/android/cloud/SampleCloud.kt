@@ -113,7 +113,7 @@ internal class SampleCloud(
             POST_PROMPT to { prompts.take(workspace(it), it.body) },
             "GET /v1/cloud-v2/workspaces/{id}/prompts" to
                 { prompts.list(workspace(it), it.query, it.hasFeature("prompt-stopper-v1")) },
-            "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it.body) },
+            "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
             "GET /v1/cloud-v2/workspaces/{id}/agent-options" to

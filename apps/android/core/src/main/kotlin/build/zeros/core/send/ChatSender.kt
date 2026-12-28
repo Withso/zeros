@@ -1290,8 +1290,8 @@ public class ChatSender internal constructor(
                     client.stop(chat, pending.epoch)
                 }
             } catch (failure: CloudFailure) {
-                if (targeted && failure.status == 400) {
-                    // Older servers reject the extra field. Read the very same turn before the one legacy attempt.
+                if (targeted && failure.rejectsStopFields) {
+                    // Older servers reject the extra fields. Read the very same turn before the one legacy attempt.
                     val now = readStop(pending.sequence) ?: return failStop(pending)
                     return resolveStop(pending, now, repeat = true, targeted = false)
                 }

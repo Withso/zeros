@@ -1,8 +1,11 @@
 package build.zeros.core.send
 
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.WorkspaceState
+import build.zeros.core.chat.FakeHistory
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.FakePrompts.Fault
 import build.zeros.core.send.SendPhone.Companion.OPTIONS
@@ -14,6 +17,7 @@ import java.io.IOException
 import java.net.ConnectException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -60,6 +64,48 @@ class StopTest {
         live(LiveState.Stopping)
         end(text, PromptState.Cancelled)
     }
+
+    @Test
+    fun `a late receipt cannot turn an unexplained refusal into a stop of the whole chat`() =
+        working { phone ->
+            val client = CloudClient("https://api.example.com", true, phone.server::send)
+            val chat = FakeHistory.CHAT
+            val receipt =
+                client
+                    .stopSnapshot(chat, 0)
+                    .items
+                    .single()
+                    .receipt
+            phone.server.faults += Fault.Answer(400)
+            assertFalse(client.stopLate(chat, receipt))
+            assertEquals(0, phone.stops)
+        }
+
+    @Test
+    fun `an older server only stops a late receipt while it is still current`() {
+        for (newer in listOf(false, true)) {
+            working { phone ->
+                val client = CloudClient("https://api.example.com", true, phone.server::send)
+                val chat = FakeHistory.CHAT
+                val receipt = checkNotNull(client.stopSnapshot(chat, 0).current).receipt
+                if (newer) phone.server.others("follow-up").state = PromptState.Completed
+                phone.server.faults +=
+                    Fault.Answer(400, """{"error":{"code":"invalid_request","message":"Invalid conversation Stop"}}""")
+                assertEquals(!newer, client.stopLate(chat, receipt))
+                assertEquals(if (newer) 0 else 1, phone.stops)
+            }
+        }
+    }
+
+    @Test
+    fun `an incomplete or invalid target never reaches the legacy fallback`() =
+        working { phone ->
+            val client = CloudClient("https://api.example.com", true, phone.server::send)
+            for ((sequence, id) in listOf(0L to "first", 1L to null, 1L to "", 1L to "cloud:reserved")) {
+                assertFailsWith<CloudFailure> { client.stop(FakeHistory.CHAT, 0, sequence, id) }
+            }
+            assertEquals(0, phone.stops)
+        }
 
     @Test
     fun `only another tap can repeat a lost Stop, and only on its own turn`() {

@@ -240,11 +240,22 @@ public class CloudClient internal constructor(
         sequence: Long? = null,
         messageId: String? = null,
     ): StopReply {
+        // A malformed target gets the same invalid_request as an older server that rejects the extra fields.
+        if (sequence != null || messageId != null) {
+            if (sequence == null || sequence !in 1 until Long.MAX_VALUE || epoch !in 0 until Long.MAX_VALUE ||
+                !chat.chatId.isPromptId || messageId == null || !messageId.isPromptId
+            ) {
+                throw CloudFailure(CloudFailure.Reason.Refused)
+            }
+        }
         val headers = if (sequence == null) JSON else JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-stop-target-v1")
         val target = StopBody(chat.chatId, "$epoch", sequence?.toString(), messageId)
         val body = WireJson.encodeToString(target).encodeToByteArray()
         return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", headers, body), StopReply.serializer())
     }
+
+    private val String.isPromptId: Boolean
+        get() = length in 1..256 && !startsWith("cloud:") && none { it < ' ' }
 
     /** The person has seen that work was lost, which counts on all their devices. */
     internal suspend fun dismissLostWork(workspace: WorkspaceAddress) {

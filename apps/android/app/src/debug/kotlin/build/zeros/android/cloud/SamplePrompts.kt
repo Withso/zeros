@@ -1,5 +1,6 @@
 package build.zeros.android.cloud
 
+import build.zeros.android.BuildConfig
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.JsonArray
@@ -123,10 +124,18 @@ internal class SamplePrompts(
     /** `POST …/prompts/stop`, which ends everything that was sent before the person tapped. */
     fun stop(
         workspace: SampleWorkspace,
-        body: JsonObject,
+        request: SampleRequest,
     ): JsonObject {
+        val body = request.body
         val chat = workspace.chat(body.text("chatId"))
-        val target = body.text("expectedSequence")?.toInt()
+        val target = body.text("expectedSequence")?.toIntOrNull()
+        if ("expectedSequence" in body || "expectedUserMessageId" in body) {
+            if (!supportsTarget || !request.hasFeature("prompt-stop-target-v1") || target == null || target <= 0 ||
+                body.text("expectedUserMessageId").isNullOrEmpty()
+            ) {
+                throw SampleRefusal(400, "invalid_request", "Invalid conversation Stop")
+            }
+        }
         val active = sent.filter { it.chat === chat && it.epoch == chat.epoch && !it.cancelRequested }
         val running = active.lastOrNull { it.state == "queued" || it.state == "dispatching" || it.state == "accepted" }
         val current =
@@ -157,7 +166,8 @@ internal class SamplePrompts(
     }
 
     /** Whether the sample phone asks for a targeted Stop. */
-    var targetsStop = false
+    var targetsStop = BuildConfig.TARGETED_STOP
+    var supportsTarget = true
     var delayStop = false
 
     /** Somebody stops [chat]. */

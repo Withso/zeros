@@ -262,6 +262,9 @@ class WholeScreenTest : AboveFlow() {
         }
         press("Stop the agent")
         compose.mainClock.advanceTimeBy(10_000)
+        val request = app.cloud.requests.single { it.route == route }
+        assertEquals(true, request.hasFeature("prompt-stop-target-v1"))
+        assertEquals(prompts.single().id, request.body.text("expectedUserMessageId"))
         compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
         compose.onNodeWithText("Stopped by you").assertDoesNotExist()
     }
