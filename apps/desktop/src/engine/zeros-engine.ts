@@ -1,3 +1,4 @@
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
@@ -9098,6 +9099,7 @@ export class ZerosEngine {
       const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
       const unsavedSubmodules = archive?.unsavedSubmodules;
+      const archiveLoss = archive ? ArchiveLossSchema.safeParse(archive.archiveLoss).data : undefined;
       const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
@@ -9112,7 +9114,7 @@ export class ZerosEngine {
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
               ? { context: { unpushedHead } }
               : Array.isArray(unsavedSubmodules) && unsavedSubmodules.every(name => typeof name === "string")
-              ? { context: { unsavedSubmodules: unsavedSubmodules as string[] } }
+              ? { context: { unsavedSubmodules: unsavedSubmodules as string[], ...(archiveLoss ? { archiveLoss } : {}) } }
               : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
                 ? { context: { githubHttpsOffer } } : {}),
         }),

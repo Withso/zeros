@@ -13,6 +13,7 @@ export class RemoteArchiveAsks extends Error {
 
 /** An archive that didn't come back as done, of a workspace that may be archived there all the same. */
 export class RemoteArchiveOpen extends Error {}
+export class RemoteArchiveUnchecked extends Error {}
 
 async function there<T>(ask: (bridge: RemoteHostBridge) => Promise<T>, refusal: (reason: string) => Error): Promise<T> {
   const bridge = activeRemoteHostBridge();
@@ -24,9 +25,10 @@ async function there<T>(ask: (bridge: RemoteHostBridge) => Promise<T>, refusal: 
 }
 
 /** As `workspaceArchive`, for a workspace on another computer. `script`: why its archive script didn't do its part. */
-export async function archiveRemoteWorkspace({ path }: Workspace, { keepBranch, confirmed }: { keepBranch?: boolean; confirmed?: string[] } = {}): Promise<ArchiveResult & { script?: "failed" | "not-allowed" }> {
-  const result = await there(bridge => bridge.archiveWorkspace(path, { ...(keepBranch && { keepBranch }), ...(confirmed?.length && { confirmed }) }),
+export async function archiveRemoteWorkspace({ path }: Workspace, { keepBranch, confirmed, allowUnchecked }: { keepBranch?: boolean; confirmed?: string[]; allowUnchecked?: boolean } = {}): Promise<ArchiveResult & { script?: "failed" | "not-allowed" }> {
+  const result = await there(bridge => bridge.archiveWorkspace(path, { ...(keepBranch && { keepBranch }), ...(confirmed?.length && { confirmed }) }, allowUnchecked),
     reason => new (mayBeArchived(reason) ? RemoteArchiveOpen : Error)(archiveRefusal(reason)));
+  if (!result) throw new RemoteArchiveUnchecked();
   if ("ask" in result) throw new RemoteArchiveAsks(result.ask);
   return { archivedAt: result.archivedAt, stashRef: null, ...(result.script && { script: result.script }) };
 }

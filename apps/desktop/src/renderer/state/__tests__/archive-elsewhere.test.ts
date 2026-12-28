@@ -40,7 +40,7 @@ const view = (change: Partial<RemoteHostView> = {}): RemoteHostView => ({
 } as RemoteHostView);
 
 /** A computer with two workspaces. It says that one is gone before it answers. */
-function computer() {
+function computer(revision = 2) {
   const names = new Map([[WS, "Fix the login"], [OTHER, "Other"]]), archived = new Map<string, number>();
   let asks: RemoteArchiveQuestion[] = [], hold: Promise<void> | undefined, fails: Reply | undefined, lost: Reply | undefined, extra: object = {}, restored: object = {}, sharing: object | undefined;
   const row = (workspaceId: string) => ({
@@ -77,7 +77,7 @@ function computer() {
       placement: "remote", accountId: "acct_1", owner: "personal", ownerId: "acct_1", projectId: "web", repositoryId: "web", workspaceId, chatId: workspaceId,
       hostId: HOST, profileId: workspaceId, deviceId: workspaceId, grantEpoch: 1, pairingId: "alias", bindingGeneration: 3, accessRevision: "grant-1",
     } } },
-    operations: async () => ({ ok: true, result: { operations: ["workspace.archive", "workspace.restore", "workspace.rename", "workspace.get", "chats.list"].map(operation => ({ operation, revision: 1, state: "available" })) } }),
+    operations: async () => ({ ok: true, result: { operations: ["workspace.archive", "workspace.restore", "workspace.rename", "workspace.get", "chats.list"].map(operation => ({ operation, revision: operation === "workspace.archive" ? revision : 1, state: "available" })) } }),
   } as unknown as RemoteHostCommands;
   const bridge = new RemoteHostBridge({ commands: gated(commands), active: () => true, now: () => 1_000 });
   bridge.apply({ kind: "hosts", enabled: true, hosts: [view()] });
@@ -134,6 +134,16 @@ function buttons(call: unknown[]): Record<string, () => void> {
   return found;
 }
 
+it("asks before sending an archive to a computer that cannot check repositories", async () => {
+  const c = computer(1);
+  await ready(c);
+  await archiveWorkspaceWithFeedback(workspace, dispatch);
+  expect(c.operate).not.toHaveBeenCalled();
+  expect(toast.info.mock.lastCall![0]).toBe("Archive workspace without checking Fix the login?");
+  buttons(toast.info.mock.lastCall!)["Archive anyway"]!();
+  await vi.waitFor(() => expect(c.asked()).toEqual([["workspace.archive", {}]]));
+});
+
 it("archives a workspace on its computer, shows it as archived from the click on, and \"Undo\" brings it back to where it was", async () => {
   const c = computer();
   await ready(c);
@@ -142,11 +152,12 @@ it("archives a workspace on its computer, shows it as archived from the click on
   c.set({ hold: new Promise(resolve => { go = resolve; }) });
   const done = archiveWorkspaceWithFeedback(workspace, dispatch);
   expect(c.listed()).toEqual({ live: ["Other"], archived: ["Fix the login"] });
-  expect([closed.mock.calls, toast.mock.calls.map(([title]) => title)]).toEqual([[[key]], ['Archived "Fix the login"']]);
+  expect(closed.mock.calls).toEqual([[key]]);
+  expect(toast).not.toHaveBeenCalled();
   expect(useWorkspaceStore.getState().activeChatId).toBeNull();
   go();
   await done;
-  expect(c.asked()).toEqual([["workspace.archive", {}]]);
+  expect(c.asked()).toEqual([["workspace.archive", { details: true }]]);
   await vi.waitFor(() => expect(c.listed()).toEqual({ live: ["Other"], archived: ["Fix the login"] }));
   expect([openRemoteWorkspaceKeys(), usePendingWorkspacesStore.getState().archivingIds]).toEqual([[], {}]);
 
@@ -162,10 +173,11 @@ it("lets an \"Undo\" during the archive wait for it, and brings the workspace ba
   let go!: () => void;
   c.set({ hold: new Promise(resolve => { go = resolve; }) });
   const done = archiveWorkspaceWithFeedback(workspace, dispatch);
-  action(toast.mock.calls[0]!);
+  void restoreWorkspaceWithFeedback(workspace, { onRestored: () => reopened(undefined) });
   void restoreWorkspaceWithFeedback(workspace, { onSettled: settled });
   // The second press has nothing to add.
   expect(settled).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(c.operate).toHaveBeenCalledOnce());
   expect([c.asked().map(([operation]) => operation), c.listed().archived]).toEqual([["workspace.archive"], ["Fix the login"]]);
   go();
   await done;
@@ -189,16 +201,19 @@ it("archives it after all when they press \"Archive\" again while \"Undo\" still
   expect(settled).toHaveBeenCalledOnce();
   go();
   await done;
-  expect([c.asked(), c.listed(), settled.mock.calls.length]).toEqual([[["workspace.archive", {}]], { live: ["Other"], archived: ["Fix the login"] }, 1]);
+  expect([c.asked(), c.listed(), settled.mock.calls.length]).toEqual([[["workspace.archive", { details: true }]], { live: ["Other"], archived: ["Fix the login"] }, 1]);
 });
 
 it("keeps the workspace where it was when an \"Undo\" meets an archive that failed", async () => {
   const c = computer();
   await ready(c);
   await openRemoteWorkspace(key);
-  c.set({ hold: Promise.resolve(), fails: { ok: false, reason: "failed", error: { code: "archive-busy", message: "" } } });
+  let go!: () => void;
+  c.set({ hold: new Promise(resolve => { go = resolve; }), fails: { ok: false, reason: "failed", error: { code: "archive-busy", message: "" } } });
   const done = archiveWorkspaceWithFeedback(workspace, dispatch);
-  action(toast.mock.calls[0]!);
+  await vi.waitFor(() => expect(c.operate).toHaveBeenCalledOnce());
+  void restoreWorkspaceWithFeedback(workspace, { onRestored: result => reopened(result.workspace) });
+  go();
   await done;
   expect(c.asked()).toHaveLength(1);
   expect(c.listed()).toEqual({ live: ["Fix the login", "Other"], archived: [] });
@@ -217,7 +232,8 @@ it.each([
   let go!: () => void;
   c.set({ hold: new Promise(resolve => { go = resolve; }), ...(lost && { lost }) });
   const done = archiveWorkspaceWithFeedback(workspace, dispatch);
-  action(toast.mock.calls[0]!);
+  await vi.waitFor(() => expect(c.operate).toHaveBeenCalledOnce());
+  void restoreWorkspaceWithFeedback(workspace, { onRestored: result => reopened(result.workspace) });
   if (!lost) c.bridge.apply({ kind: "hosts", enabled: true, hosts: [view({ grant: { repositories: { web: ["read", "edit"] } } } as Partial<RemoteHostView>)] });
   go();
   await done;
@@ -248,11 +264,11 @@ it("asks with their name before it stops somebody else's work, and archives afte
   await openRemoteWorkspace(key);
   c.set({ asks: [{ kind: "people", people: [{ person: { accountId: PRIYA, name: "Priya" }, agent: true }], confirm: CONFIRM[0]! }, { kind: "submodules", names: ["library", "docs"], more: 3, confirm: CONFIRM[1]! }, { kind: "unpushed", confirm: CONFIRM[2]! }] });
   await archiveWorkspaceWithFeedback(workspace, dispatch);
-  expect(toast.info.mock.lastCall).toEqual(["Priya’s agent is working here. Archive anyway?", expect.objectContaining({ id: `archived-${key}`, duration: Infinity })]);
+  expect(toast.info.mock.lastCall).toEqual(["Priya’s agent is working here. Archive anyway?", expect.objectContaining({ id: `archive-people-${key}`, duration: Infinity })]);
   // Until then it stays, and is open where it was.
   expect([c.listed(), reopened.mock.calls.length]).toEqual([{ live: ["Fix the login", "Other"], archived: [] }, 1]);
   buttons(toast.info.mock.lastCall!).Cancel!();
-  expect([toast.dismiss.mock.lastCall, c.operate.mock.calls.length]).toEqual([[`archived-${key}`], 1]);
+  expect([toast.dismiss.mock.lastCall, c.operate.mock.calls.length]).toEqual([[`archive-people-${key}`], 1]);
 
   buttons(toast.info.mock.lastCall!).Archive!();
   await vi.waitFor(() => expect(toast.info.mock.lastCall![0]).toBe("Archive workspace with unsaved work in library and 4 more?"));
@@ -261,7 +277,7 @@ it("asks with their name before it stops somebody else's work, and archives afte
   expect(Object.keys(buttons(toast.info.mock.lastCall!))).toEqual(["Archive and keep branch", "Archive and delete branch"]);
   buttons(toast.info.mock.lastCall!)["Archive and delete branch"]!();
   await vi.waitFor(() => expect(c.listed().archived).toEqual(["Fix the login"]));
-  expect(c.asked().at(-1)).toEqual(["workspace.archive", { confirmed: CONFIRM }]);
+  expect(c.asked().at(-1)).toEqual(["workspace.archive", { details: true, confirmed: CONFIRM }]);
 });
 
 it("keeps the branch when they say so", async () => {
@@ -270,7 +286,7 @@ it("keeps the branch when they say so", async () => {
   c.set({ asks: [{ kind: "unpushed", confirm: CONFIRM[2]! }] });
   await archiveWorkspaceWithFeedback(workspace, dispatch);
   buttons(toast.info.mock.lastCall!)["Archive and keep branch"]!();
-  await vi.waitFor(() => expect(c.asked().at(-1)).toEqual(["workspace.archive", { keepBranch: true, confirmed: [CONFIRM[2]] }]));
+  await vi.waitFor(() => expect(c.asked().at(-1)).toEqual(["workspace.archive", { details: true, keepBranch: true, confirmed: [CONFIRM[2]] }]));
 });
 
 it.each([
@@ -279,12 +295,12 @@ it.each([
   [{ ok: false, reason: "failed", error: { code: "archive-checkout", message: "" } }, REMOTE_ARCHIVE_FAILURES["archive-checkout"]],
   [{ ok: false, reason: "uncertain", operationId: OPERATION }, "No answer came back. The workspace may have been archived."],
   [{ ok: false, reason: "outcome-unknown", operationId: OPERATION }, "No answer came back. The workspace may have been archived."],
-] as [Reply, string][])("says why it wasn't archived, in the toast that said it was: %j", async (fails, words) => {
+] as [Reply, string][])("says why it wasn't archived: %j", async (fails, words) => {
   const c = computer();
   await ready(c);
   c.set({ fails });
   await archiveWorkspaceWithFeedback(workspace, dispatch);
-  expect(toast.error.mock.calls).toEqual([["Couldn't archive workspace", expect.objectContaining({ id: `archived-${key}`, description: words })]]);
+  expect(toast.error.mock.calls).toEqual([["Couldn't archive workspace", expect.objectContaining({ description: words })]]);
   expect(c.listed()).toEqual({ live: ["Fix the login", "Other"], archived: [] });
 });
 

@@ -29,7 +29,7 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
@@ -178,6 +178,9 @@ export async function snapshotWorkingTree(
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
+    /** Confirmed unreadable files and unborn repositories, excluded before Git reads them. */
+    omitPaths?: readonly string[];
+    omitForcedPaths?: readonly string[];
     keepContext?: boolean;
     /** The exact files to add to HEAD's, instead of every file Git doesn't ignore. A caller that must leave out a Git
      *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
@@ -202,7 +205,7 @@ export async function snapshotWorkingTree(
   };
   const seedStartedAt = Date.now();
   // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
-  const cached = !opts.newFiles && !opts.unchangedPaths?.length;
+  const cached = !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length;
   try {
     const dir = await gitDir(cwd);
     if (!dir) return null;
@@ -270,11 +273,24 @@ export async function snapshotWorkingTree(
           await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
       };
       await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
-      await runGit(cwd, ["add", opts.newFiles ? "-u" : "-A"], { env, signal: opts.signal });
+      const omit = (opts.omitPaths ?? []).map(name => `:(exclude,literal)${name}`);
+      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length ? ["--", ".", ...omit] : [])];
+      let blocked: string | undefined;
+      try {
+        await runGit(cwd, add, { env, signal: opts.signal, mapErrorCode: stderr => {
+          blocked = snapshotObstacle(stderr);
+          return undefined;
+        } });
+      } catch (error) {
+        // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
+        if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
+        await runGit(cwd, ["add", "-A", "--", ".", `:(exclude,literal)${blocked}`], { env, signal: opts.signal, timeoutMs: 3_000 });
+      }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
+      const skipForced = opts.omitForcedPaths ?? opts.omitPaths ?? [];
       for (const candidate of opts.forceAddPaths ?? []) {
         if (!candidate || nodePath.isAbsolute(candidate)) continue;
         const normalized = nodePath.normalize(candidate);
@@ -290,6 +306,7 @@ export async function snapshotWorkingTree(
           continue;
         }
         const gitPath = normalized.split(nodePath.sep).join("/");
+        if (skipForced.some(name => gitPath === name || gitPath.startsWith(name + "/"))) continue;
         forcedPathspecs.push(`:(literal)${gitPath}`);
       }
       // Keep argv comfortably below platform limits for broad include files.
@@ -302,6 +319,7 @@ export async function snapshotWorkingTree(
             "-A",
             "--",
             ...forcedPathspecs.slice(offset, offset + 100),
+            ...skipForced.map(name => `:(exclude,literal)${name}`),
           ],
           { env, signal: opts.signal },
         );
@@ -346,7 +364,7 @@ export async function snapshotWorkingTree(
       await runGit(cwd, ["update-ref", ref, commit]);
       // A failed publication never becomes the source of another snapshot.
       // Cache allocation is optional; the durable ref already owns the tree.
-      if (cached) await indexCache.publish(tree).catch(() => {});
+      if (cached && !blocked) await indexCache.publish(tree).catch(() => {});
       timings.writeMs = Date.now() - writeStartedAt;
       return commit;
     } finally {

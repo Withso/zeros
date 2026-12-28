@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { z } from "zod";
-import type { REMOTE_ARCHIVE_FAILURES, RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
+import { ArchiveLossSchema, type REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { isGitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
@@ -40,11 +40,14 @@ const noteSchema = z.discriminatedUnion("step", [
 export const questionName = (...what: unknown[]) => createHash("sha256").update(JSON.stringify(what)).digest("hex");
 
 /** What Local's archive refused to lose without a yes. `how`: that yes. */
-export function lossIn(workspaceId: string, error: unknown): { question: RemoteArchiveQuestion; how: ArchiveHow } | null {
+export function lossIn(workspaceId: string, error: unknown, details = false): { question: RemoteArchiveQuestion; how: ArchiveHow } | null {
   const context = isGitError(error) ? error.context : undefined;
   if (Array.isArray(context?.unsavedSubmodules)) {
     const names = context.unsavedSubmodules as string[];
-    return { question: { kind: "submodules", names: names.slice(0, 5).map(name => name.slice(0, 1024)), more: Math.max(0, names.length - 5), confirm: questionName("submodules", workspaceId, names) }, how: { submodules: names } };
+    const loss = details ? ArchiveLossSchema.safeParse(context.archiveLoss).data : undefined;
+    return { question: { kind: "submodules", names: names.slice(0, 5).map(name => name.slice(0, 1024)),
+      more: Math.max(0, names.length - 5), ...(loss && { loss }), confirm: questionName("submodules", workspaceId, names, loss) },
+      how: { submodules: names } };
   }
   return typeof context?.unpushedHead === "string"
     ? { question: { kind: "unpushed", confirm: questionName("unpushed", workspaceId, context.unpushedHead) }, how: { unpushed: context.unpushedHead } } : null;

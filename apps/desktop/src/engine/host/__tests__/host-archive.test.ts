@@ -337,3 +337,17 @@ describe("the owner's commands for an archived workspace", () => {
     expect(getWorkspaceById(w.own)).toBeNull();
   }, 60_000);
 });
+
+it("asks old and new clients about an ignored checkout before anything stops", async () => {
+  const w = await world();
+  git(w.folder, "init", "-q", "backend");
+  writeFileSync(join(w.folder, "backend/own"), "mine");
+  writeFileSync(join(w.folder, ".gitignore"), "backend/\n");
+  const old = asked(await w.archive("arun"));
+  expect(old).toMatchObject({ kind: "submodules", names: ["backend"] });
+  expect(old).not.toHaveProperty("loss");
+  const detailed = asked(await w.archive("arun", { details: true }));
+  expect(detailed).toMatchObject({ kind: "submodules", names: ["backend"], loss: { files: 1, commits: 0 } });
+  expect(existsSync(w.folder)).toBe(true);
+  expect(await w.archive("arun", { details: true, confirmed: [detailed.confirm] })).toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
+});

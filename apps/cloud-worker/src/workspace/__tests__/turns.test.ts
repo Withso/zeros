@@ -256,3 +256,14 @@ describe("cloud recorded turn changes", () => {
     expect([...first, ...second].map(turn => turn.turnId)).toEqual(["c", "b", "a"]);
   });
 });
+
+it("records changes beside a repository with no commit", async () => {
+  const { root, git, begin, tool, finish, store } = await setup();
+  await git("init", "-q", "my app");
+  await writeFile(join(root, "my app/new"), "private");
+  await begin();
+  await writeFile(join(root, "readme.txt"), "changed");
+  await tool("chat", "edit", "edit", { path: "readme.txt" });
+  await finish();
+  expect(store.turnRecord("chat", "opening")!.files.map(file => file.path)).toEqual(["readme.txt"]);
+});

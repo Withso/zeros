@@ -143,7 +143,14 @@ export class TurnService {
         await git(["update-index", "--no-assume-unchanged", "-z", "--stdin"], paths);
         await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], paths);
       }
-      await git(["-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."]);
+      const add = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."];
+      let blocked: string | undefined;
+      try {
+        await run("git", add, { timeout: 15_000, onSnapshotObstacle: path => { blocked = path; } });
+      } catch (error) {
+        if (!blocked || reference?.startsWith("refs/zeros/resets/")) throw error;
+        await run("git", [...add, `:(exclude,literal)${blocked}`], { timeout: 3_000 });
+      }
       // Untracked .context files are agents' working files: leave them out as an ignore rule would.
       const captured = (await git(["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`])).split("\0").filter(Boolean);
       if (captured.length) {

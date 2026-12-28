@@ -91,10 +91,14 @@ describe("⇧⌘A", () => {
     ["an organization's older Local workspace", fresh({ placement: "local", organizationId: ORG })],
     ["a Design workspace", fresh({ kind: "design" })],
     ["a cloud workspace", cloudRow],
-  ])("archives %s and says so with Undo", (_name, workspace) => {
+  ])("archives %s and says so with Undo", async (_name, workspace) => {
     if (workspace === cloudRow) seedCloud();
     open(workspace);
-    expect(press().defaultPrevented).toBe(true);
+    vi.mocked(workspaceArchive).mockResolvedValueOnce({ archivedAt: 1, stashRef: null, archiveSnapshot: null });
+    await act(async () => {
+      expect(press().defaultPrevented).toBe(true);
+      if (workspace !== cloudRow) expect(mocks.toast).not.toHaveBeenCalled();
+    });
     expect(archived()).toEqual([workspace.id]);
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringMatching(/^Archived "/), expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) }));
   });

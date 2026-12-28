@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, rm, writeFile, readFile, rename, symlink, link } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, writeFile, readFile, rename, symlink, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -27,6 +27,7 @@ import {
   pruneResetSnapshots,
   resolveTurnCommits,
 } from "../turns-git";
+import { snapshotObstacle } from "@zeros/protocol/turns";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 
 const exec = promisify(execFile);
@@ -71,6 +72,47 @@ describe("turns-git", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("keeps siblings when a nested repository has no commit, without touching the real index", async () => {
+    await exec("git", ["init", "-q", "my [app]"], { cwd: root });
+    await writeFile(path.join(root, "my [app]/file"), "mine");
+    const pre = await snapshotWorkingTree(root, snapshotRef("nested", "one", "pre"));
+    await writeFile(path.join(root, "my a"), "new");
+    const post = await snapshotWorkingTree(root, snapshotRef("nested", "one", "post"));
+    expect(pre).toBeTruthy();
+    expect(post).toBeTruthy();
+    expect(await turnFileDiffs(root, pre!, post!)).toMatchObject([{ path: "my a" }]);
+    expect((await exec("git", ["ls-files"], { cwd: root })).stdout).toBe("seed.txt\n");
+  });
+
+  it("does not broaden a retry to a second repository or change the real index", async () => {
+    for (const name of ["first", "second"]) await exec("git", ["init", "-q", name], { cwd: root });
+    expect(await snapshotWorkingTree(root, snapshotRef("nested", "two", "pre"))).toBeNull();
+    expect((await exec("git", ["ls-files"], { cwd: root })).stdout).toBe("seed.txt\n");
+  });
+
+  it("retries an unreadable file without losing a readable turn edit", async ({ skip }) => {
+    const report = path.join(root, "report.txt");
+    await writeFile(report, "private");
+    await chmod(report, 0);
+    try {
+      if (await readFile(report).then(() => true, () => false)) skip("This account can read mode 000 files");
+      const pre = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "pre"));
+      await writeFile(path.join(root, "seed.txt"), "edit");
+      const post = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "post"));
+      expect(pre).toBeTruthy();
+      expect(post).toBeTruthy();
+      expect(await turnFileDiffs(root, pre!, post!)).toMatchObject([{ path: "seed.txt" }]);
+    } finally { await chmod(report, 0o600); }
+  });
+
+  it("only accepts a literal relative unreadable path from Git", () => {
+    expect(snapshotObstacle('error: open("report [1].txt"): Permission denied')).toBe("report [1].txt");
+    for (const name of ["/report", "../outside", ".git/config", "a/../file", ""]) {
+      expect(snapshotObstacle(`error: open("${name}"): Permission denied`)).toBeUndefined();
+    }
+    expect(snapshotObstacle('error: open("report"): No space left on device')).toBeUndefined();
   });
 
   it("skips an authored path when its recorded snapshot object no longer exists", async () => {
