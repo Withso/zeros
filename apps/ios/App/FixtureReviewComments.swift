@@ -22,7 +22,8 @@ extension FixtureTransport {
                   file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
             if nested {
                 guard file.contains(">   <!-- list literal -->"), file.contains("> > <!-- quote literal -->"),
-                      file.contains("Keep this"), file.contains("Keep that"), !file.contains("hidden") else {
+                      file.contains("Keep this"), file.contains("Keep that"), file.contains("Keep the next line"),
+                      file.contains("<!-- literal until the fence"), !file.contains("hidden") else {
                     throw ShellError.missingFixture
                 }
             }
@@ -69,6 +70,15 @@ extension FixtureTransport {
             > <!-- quote literal -->
 
             Keep that <!-- quote hidden -->
+
+            <!--
+            ~~~html
+            -->
+            Keep the next line <!-- hidden -->
+
+            ~~~html
+            <!-- literal until the fence
+            ~~~
             """ : ""
             if ProcessInfo.processInfo.arguments.contains("-fixture-threads-unavailable") {
                 throw CloudRefusal(status: 403, code: "github_connection_required")

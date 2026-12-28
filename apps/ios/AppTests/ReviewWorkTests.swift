@@ -115,6 +115,15 @@ import ZerosCore
         #expect(ReviewRow.visibleBody("<!-- internal -->\n   ").isEmpty)
     }
 
+    @Test func notesAndCodeRespectWhicheverOpenedFirst() {
+        let note = "<!--\n~~~html\n-->\nKeep this <!-- hidden -->"
+        #expect(ReviewRow.visibleBody(note) == "Keep this")
+        let code = "~~~html\n<!-- literal\n~~~"
+        #expect(ReviewRow.visibleBody(code + "\nKeep this <!-- hidden -->") == code + "\nKeep this")
+        #expect(ReviewRow.visibleBody(note + "\n\n" + code).hasSuffix(code))
+        #expect(ReviewRow.visibleBody("<!--\n> - ~~~\n>   -->\nAfter <!-- hidden -->") == "After")
+    }
+
     @Test func longReferencesFallBackToPlainWords() {
         let body = String(repeating: "See [link][a] ", count: 300) + "\n\n[a]: https://example.org/" + String(repeating: "x", count: 5000)
         let blocks = ReviewRow.blocks(body)
