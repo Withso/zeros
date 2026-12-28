@@ -55,6 +55,7 @@ import type { AgentTextMessage } from "./use-agent-session";
 import { isPrAutoAction } from "./auto-action";
 import type { QueuePauseReason } from "./send-queue";
 import { useSendKeyNames } from "../settings/send-key";
+import { cloudMemoryInUse, PutToSleepMenu, type CloudMemoryFull } from "../../shell/cloud-wake";
 
 const PAUSED_LABEL: Record<QueuePauseReason, string> = {
   stop: "Paused after Stop",
@@ -103,8 +104,10 @@ export interface QueuedMessagesCardProps {
   pauseReason?: QueuePauseReason;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
-  /** The parked first turn waits for its new workspace to finish setting up. */
+  /** It waits for its workspace to be set up or to wake. */
   waitingForWorkspace?: boolean;
+  /** While it waits for the workspace: no memory is left to wake it. */
+  memoryFull?: CloudMemoryFull;
   /** The queue owns the single persistent reason and explicit Retry action. */
   notSent?: boolean;
   statusMessage?: string;
@@ -148,8 +151,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   pauseReason,
   waiting = false,
   waitingForWorkspace = false,
+  memoryFull,
   notSent = false,
-  statusMessage,
+  statusMessage: givenStatusMessage,
   statusStartedAt,
   active = true,
   onReconnect,
@@ -161,6 +165,8 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   agentName,
 }: QueuedMessagesCardProps) {
   const editing = editingId != null;
+  const full = waitingForWorkspace ? memoryFull : undefined;
+  const statusMessage = full ? cloudMemoryInUse(full) : givenStatusMessage;
   const sendKey = useSendKeyNames();
   const listRef = useRef<HTMLDivElement>(null);
   const drag = useRowDrag(listRef, messages, editing ? undefined : onMove, onSelect);
@@ -199,6 +205,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
             <ChevronDown size={16} aria-hidden="true" />
           )}
         </button>
+          {full && <PutToSleepMenu full={full} variant="ghost" />}
           {onReconnect && <Button variant="ghost" size="compact" onClick={onReconnect}>Reconnect</Button>}
           {onSettings && <Button variant="ghost" size="compact" onClick={onSettings}>Open Settings</Button>}
           {onResume && <Button variant="ghost" size="compact" onClick={onResume}>Resume</Button>}

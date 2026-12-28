@@ -59,6 +59,8 @@ export const CloudV2WorkspaceSchema = z.object({
   archivedAt: z.string().nullable().optional(),
   /** When a person last stopped or archived it, from any device; null for never. Older control planes omit it. */
   personStoppedAt: z.string().datetime().nullable().optional().catch(undefined),
+  /** Sleep rules: see CloudWorkspaceDocumentSchema. Older control planes omit it. */
+  wakesOnUseUntil: z.string().datetime().nullable().optional().catch(undefined),
   createdAt: z.string(),
   updatedAt: z.string(),
   version: z.literal(2),
@@ -193,6 +195,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...topLevel("preparing", z.literal("computer"), (workspace as Record<string, unknown>).preparing),
     ...retentionOf(workspace as Record<string, unknown>),
     ...(workspace.personStoppedAt !== undefined ? { personStoppedAt: workspace.personStoppedAt } : {}),
+    ...(workspace.wakesOnUseUntil !== undefined ? { wakesOnUseUntil: workspace.wakesOnUseUntil } : {}),
     generation: {
       number: 1,
       architecture: "linux/amd64",

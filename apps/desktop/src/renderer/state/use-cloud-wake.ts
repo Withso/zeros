@@ -1,0 +1,72 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { cloudSendInFlight } from "../features/agent/agent-activity";
+import { useSessionsStore } from "../features/agent/sessions-store";
+import { getActiveBridge, onActiveBridgeChange } from "../platform/bridge/active-bridge";
+import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
+import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
+import {
+  cloudWorkspaceDocument, cloudWorkspaceLifecycleTask, subscribeCloudWorkspaceLifecycleRequests, subscribeCloudWorkspaces,
+} from "./cloud-workspace-catalog";
+import { cloudWakesOnUse } from "./cloud-wake-rules";
+import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
+
+/** `asleep`: only its button or a message wakes it. `dozing`: its message box and tabs still do. `waiting`: it wakes. */
+export type CloudWakeState = "asleep" | "dozing" | "waiting";
+
+/** Timers stand still while a Mac sleeps, so a long wait looks at the clock again on the way. */
+const LONGEST_WAIT_MS = 30_000;
+
+/** What a cloud workspace that slept shows; null for one that runs, for Local folders and other computers, for a reader,
+ * and from a server without the sleep rules. */
+export function cloudWakeState(folder: string | null, now = Date.now()): CloudWakeState | null {
+  const target = folder ? parseCloudWorkspaceKey(folder) : null, doc = target ? cloudWorkspaceDocument(target) : undefined;
+  if (!folder || !target || doc?.wakesOnUseUntil === undefined || !canOpenCloudWorkspace(target)) return null;
+  if (doc.status === "waking") return "waiting";
+  if (doc.status !== "stopped") return null;
+  const bridge = getActiveBridge();
+  if (cloudWorkspaceLifecycleTask(target, "wake") || bridge instanceof WorkspaceRuntimeClient && bridge.isWakingWorkspace(folder)) return "waiting";
+  return cloudWakesOnUse(doc, now) ? "dozing" : "asleep";
+}
+
+export function subscribeCloudWake(folder: string, listener: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined, offStatus = () => {};
+  const changed = () => {
+    clearTimeout(timer);
+    listener();
+    const target = parseCloudWorkspaceKey(folder), until = target ? cloudWorkspaceDocument(target)?.wakesOnUseUntil : null;
+    if (until && cloudWakeState(folder) === "dozing") timer = setTimeout(changed, Math.min(Date.parse(until) - Date.now(), LONGEST_WAIT_MS));
+  };
+  const attach = () => {
+    offStatus();
+    const bridge = getActiveBridge();
+    offStatus = bridge instanceof WorkspaceRuntimeClient ? bridge.onWorkspaceStatusChange(folder, changed) : () => {};
+    changed();
+  };
+  const offBridge = onActiveBridgeChange(attach), offCatalog = subscribeCloudWorkspaces(changed),
+    offRequests = subscribeCloudWorkspaceLifecycleRequests(changed);
+  attach();
+  return () => { clearTimeout(timer); offStatus(); offBridge(); offCatalog(); offRequests(); };
+}
+
+export function useCloudWake(folder: string | null | undefined): CloudWakeState | null {
+  const cloud = folder && parseCloudWorkspaceKey(folder) ? folder : null;
+  const read = useCallback(() => cloudWakeState(cloud), [cloud]);
+  const subscribe = useCallback((listener: () => void) => (cloud ? subscribeCloudWake(cloud, listener) : () => {}), [cloud]);
+  const state = useSyncExternalStore(subscribe, read, read), sleeps = state === "asleep" || state === "dozing";
+  // A message wakes it on the server, before the workspace list says so.
+  const sent = useSessionsStore(sessions => {
+    const target = sleeps ? parseCloudWorkspaceKey(cloud) : null, root = target && cloudWorkspaceKey(target);
+    return !!root && Object.entries(sessions.sessions).some(([id, slot]) =>
+      (slot.cwd === root || slot.cwd?.startsWith(`${root}/`)) && cloudSendInFlight(slot, sessions.pendingLocalTurns[id]));
+  });
+  return sent ? "waiting" : state;
+}
+
+/** Its server runs the sleep rules, so a message waits for the workspace in the words of the wake. */
+export function useCloudSleepRules(folder: string | null | undefined): boolean {
+  const read = useCallback(() => {
+    const target = folder ? parseCloudWorkspaceKey(folder) : null;
+    return !!target && cloudWorkspaceDocument(target)?.wakesOnUseUntil !== undefined;
+  }, [folder]);
+  return useSyncExternalStore(subscribeCloudWorkspaces, read, read);
+}
