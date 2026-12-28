@@ -433,6 +433,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         let organization = try await transport.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: organization.id)
         let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(), isPersonal: false, now: { Date() })
+        scope.organization = { organization }
         await scope.workspaces.load()
         let workspace = owner.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.loadSessions(in: workspace)

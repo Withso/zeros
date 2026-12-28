@@ -52,11 +52,12 @@ actor SessionPageMaker {
         var next: [String: Held] = [:], all: [SessionRow] = []
         next.reserveCapacity(ids.count)
         all.reserveCapacity(ids.count)
-        func add(_ id: String, _ kind: String, _ payload: String, _ createdAt: Int) {
+        func add(_ id: String, _ kind: String, _ payload: String, _ createdAt: Int, permission: String? = nil) {
             guard next[id] == nil else { return }
             var held = rows[id]
-            if held?.payload != payload || held?.kind != kind {
-                held = Held(kind: kind, payload: payload, row: SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt))
+            if held?.payload != payload || held?.kind != kind || held?.row.permission != permission {
+                let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt, permission: permission)
+                held = Held(kind: kind, payload: payload, row: row)
                 reads += 1
             }
             guard let held else { return }
@@ -68,7 +69,7 @@ actor SessionPageMaker {
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId) {
                 add(opening.msgId, opening.kind, opening.payload, opening.createdAt)
             }
-            add(row.msgId, row.kind, row.payload, row.createdAt)
+            add(row.msgId, row.kind, row.payload, row.createdAt, permission: row.permission?.state)
         }
         if next.count < rows.count { parsed = parsed.filter { next[$0.key] != nil || $0.key.hasSuffix("-report") } }
         rows = next

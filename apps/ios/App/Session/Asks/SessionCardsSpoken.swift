@@ -22,7 +22,7 @@ nonisolated struct SessionCardsHeard: Equatable {
 extension SessionDesk {
     var heard: SessionCardsHeard {
         var heard = SessionCardsHeard()
-        heard.ask = front.map(id)
+        heard.ask = announcedAsk.map(id) ?? (canAct ? nil : hooks.page()?.pendingID)
         heard.problem = SessionAnswerProblem.words(state)
         heard.error = asksAboutStop ? "stop" : trouble?.id
         heard.isRead = sender.loaded
@@ -75,13 +75,19 @@ extension SessionDesk {
 
     /// The title of the card in front.
     private var asked: String? {
-        switch front {
+        switch announcedAsk {
         case .question(let question):
             SessionQuestionWords.title(of: question, on: SessionQuestionWords.page(draft(for: question), of: question))
         case .page(let question, _, _): SessionOpenPageCard.title(question.form?.server)
         case .approval(let approval): SessionApprovalFace(approval, workspace: folder, row: row(of: approval)).title
         case .plan: String(localized: "Plan ready for review")
-        case nil: nil
+        case nil:
+            switch readOnlyAsk {
+            case .question(let items): items.first.map(SessionQuestionWords.title)
+            case .approval(let row): row.title
+            case .plan: String(localized: "Plan ready for review")
+            case .liveApproval, nil: nil
+            }
         }
     }
 }

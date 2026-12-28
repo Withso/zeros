@@ -741,6 +741,12 @@ final class WorkspaceStore {
 
     func isClosed(_ key: ChatCacheKey) -> Bool { session(key)?.isClosed == true }
 
+    /// An earlier launch's saved copy can show a plan while the workspace and chat rights are still unknown.
+    func hasConfirmedSession(_ key: ChatCacheKey) -> Bool {
+        !savedDetails.contains(key.workspace) && !savedSessions.contains(key.workspace) &&
+            (session(key) != nil || isStarted(key))
+    }
+
     /// Renames, closes or reopens a chat. The lists show it at once, and take it back when the server refuses.
     /// `patience`: how long to ask again while the server says that the chat's agent still works.
     func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit, patience: Duration = .zero, pause: Duration = .milliseconds(700)) async throws {

@@ -210,6 +210,10 @@ public struct CloudMessageWindowResult: Codable, Sendable {
 }
 
 public struct CloudIndexedMessage: Codable, Equatable, Sendable {
+    public struct Permission: Codable, Equatable, Sendable {
+        public let state: String
+    }
+    public private(set) var permission: Permission?
     public let index: Int
     public let msgId: String
     public let kind: String

@@ -118,6 +118,8 @@ public struct CloudWorkspaceDocument: Codable, Sendable {
     public let creatorUserId: String?
     public let readOnly: Bool?
     public let canExecute: Bool?
+    /// Active shared execution needs the acting user's identity for each turn.
+    public let teamWriting: Int?
     public let canManage: Bool?
     public let viewerRole: CloudResponseValue<CloudViewerRole>?
     /// Whether you follow this workspace and whether you pinned it. Only with team sharing.

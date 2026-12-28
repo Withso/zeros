@@ -50,6 +50,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var requests: [String: CheckedContinuation<Bool, Never>] = [:]
     /// An ask left the screen by itself or by an answer. What you wrote on its card is still kept while this runs.
     @ObservationIgnored var ended: @MainActor (LiveAskSession.Ending) -> Void = { _ in }
+    /// A shared workspace can let you write while someone else owns the turn.
+    @ObservationIgnored var mayAnswer: @MainActor (LiveAsk) -> Bool = { _ in true }
     /// An answer the agent didn't wait on also goes out as the next message.
     @ObservationIgnored var says: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private let transport: any ShellTransport
@@ -77,7 +79,7 @@ final class LiveAskConnection {
         asks.filter { ask in
             switch state(of: ask) {
             case .expired: false
-            case .sending, nil: !quiet.contains(ask.id)
+            case .sending, nil: !quiet.contains(ask.id) || !mayAnswer(ask)
             case .unconfirmed, .refused: true
             }
         }
@@ -89,7 +91,7 @@ final class LiveAskConnection {
 
     /// Answers this approval and every later call of the same tool in this chat, without a card.
     func allowForChat(_ approval: LiveApproval) {
-        guard let rule = LiveAllowance(approval), let option = rule.option(for: approval) else { return }
+        guard mayAnswer(.approval(approval)), let rule = LiveAllowance(approval), let option = rule.option(for: approval) else { return }
         allowances.insert(rule)
         answer(.approve(approval, optionId: option.id))
     }
@@ -188,12 +190,17 @@ final class LiveAskConnection {
                 quiet.remove(askID)
             }
             if case let .failed(id?, _, _) = frame { requests.removeValue(forKey: id)?.resume(returning: false) }
+            let previousActor = session?.actingUserId
             let replies = session?.receive(frame) ?? []
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
             if case .ask(let ask) = frame { forgetDrafts(before: ask) }
             if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
+            // The worker can replay the asks before naming the acting user.
+            if previousActor != session?.actingUserId, session?.actingUserId != nil {
+                for case .approval(let approval) in asks where state(of: .approval(approval)) == nil { allowQuietly(approval) }
+            }
         }
     }
 
@@ -242,7 +249,7 @@ final class LiveAskConnection {
     private func allowQuietly(_ approval: LiveApproval) {
         let ask = LiveAsk.approval(approval)
         // One you answered yourself keeps your answer, also when it didn't arrive: a No is never turned into a yes.
-        guard session?.asks.contains(where: { $0.id == ask.id }) == true, last[ask.id] == nil || quiet.contains(ask.id),
+        guard mayAnswer(ask), asks.contains(ask), last[ask.id] == nil || quiet.contains(ask.id),
               let option = allowances.lazy.compactMap({ $0.option(for: approval) }).first else { return }
         quiet.insert(ask.id)
         post(.approve(approval, optionId: option.id))
@@ -258,7 +265,8 @@ final class LiveAskConnection {
 
     private func post(_ frame: BridgeClientFrame) {
         let requestId = nextID()
-        guard let socket, let outgoing = session?.send(frame, requestId: requestId) else { return }
+        guard let socket, let ask = frame.ask, mayAnswer(ask), asks.contains(ask),
+              let outgoing = session?.send(frame, requestId: requestId) else { return }
         if let askID = frame.askID {
             last[askID] = frame
             if case let .answer(question, answers) = frame, !question.blocking {
@@ -271,6 +279,7 @@ final class LiveAskConnection {
         writing.insert(requestId)
         Task {
             do {
+                guard self.socket === socket, mayAnswer(ask), asks.contains(ask) else { throw CancellationError() }
                 try await socket.send(text)
                 writing.remove(requestId)
             } catch {

@@ -339,6 +339,38 @@ struct SavedCopyTests {
         #expect(offline.documents.map(\.id) == shown)
     }
 
+    @Test func aSavedPlanIsOnlyForReadingUntilRightsAreConfirmed() async throws {
+        let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()
+        let first = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                 now: { Self.firstLaunch }, uuid: UUID.init)
+        await first.open()
+        let scope = try #require(first.scope), workspace = scope.key.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-6")
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: key))
+        await store.open()
+        await first.identitySaved()
+        await scope.workspaces.savesSettled()
+
+        await transport.set(.unreachable)
+        let relaunched = SessionStore(transport: transport, credentials: { FixtureTransport.account }, cache: cache,
+                                      now: { Self.secondLaunch }, uuid: UUID.init)
+        await relaunched.open()
+        let saved = try #require(relaunched.scope)
+        await saved.workspaces.openWorkspace(workspace)
+        let chat = try #require(saved.chats.store(for: key))
+        await chat.open()
+        let model = SessionModel(store: chat, scope: saved)
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(SessionAskCards.isShown(model) && model.desk.front == nil)
+
+        await transport.set(.reachable)
+        await relaunched.verified()
+        #expect(model.desk.front != nil)
+    }
+
     /// Who the account is was saved by the launch that read it; an offline launch opens Home on it.
     @Test func theAccountOpensOnWhoItWasWhileTheServerCantBeReached() async throws {
         let cache = GRDBChatCache.inMemory(), transport = SwitchTransport()

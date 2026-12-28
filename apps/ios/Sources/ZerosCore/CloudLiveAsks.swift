@@ -379,7 +379,8 @@ public enum BridgeServerFrame: Sendable, Equatable {
     case ready(capabilities: [String])
     case rejected
     /// The chat's session is open; `executionId` names it for a request about the session itself.
-    case loaded(executionId: String? = nil)
+    case loaded(executionId: String? = nil, actingUserId: String? = nil)
+    case turn(chatId: String, executionId: String, actingUserId: String?)
     case ask(LiveAsk)
     case settled(chatId: String?, askID: String, outcome: LiveAskOutcome? = nil)
     case accepted(requestId: String)
@@ -388,7 +389,15 @@ public enum BridgeServerFrame: Sendable, Equatable {
 
     private struct Envelope: Decodable { let type: String }
     private struct Ready: Decodable { let capabilities: [String]? }
-    private struct Loaded: Decodable { let executionId: String? }
+    private struct Loaded: Decodable { let executionId, actingUserId: String? }
+    private struct SessionUpdate: Decodable {
+        let chatId, executionId: String
+        let notification: Notification
+        struct Notification: Decodable {
+            let update: Update
+            struct Update: Decodable { let sessionUpdate: String; let state, actingUserId: String? }
+        }
+    }
     private struct QuestionFrame: Decodable {
         let chatId: String
         let questionId: String
@@ -475,7 +484,15 @@ public enum BridgeServerFrame: Sendable, Equatable {
         switch try decoder.decode(Envelope.self, from: data).type {
         case "ENGINE_READY": return .ready(capabilities: try decoder.decode(Ready.self, from: data).capabilities ?? [])
         case "CONNECTION_REJECTED": return .rejected
-        case "AGENT_SESSION_LOADED": return .loaded(executionId: try decoder.decode(Loaded.self, from: data).executionId)
+        case "AGENT_SESSION_LOADED":
+            let frame = try decoder.decode(Loaded.self, from: data)
+            return .loaded(executionId: frame.executionId, actingUserId: frame.actingUserId)
+        case "AGENT_SESSION_UPDATE":
+            guard let frame = try? decoder.decode(SessionUpdate.self, from: data),
+                  frame.notification.update.sessionUpdate == "turn_state" else { return .ignored }
+            let update = frame.notification.update
+            return .turn(chatId: frame.chatId, executionId: frame.executionId,
+                         actingUserId: update.state == "running" ? update.actingUserId : nil)
         case "AGENT_QUESTION_REQUEST":
             let frame = try decoder.decode(QuestionFrame.self, from: data)
             let request = frame.request
@@ -681,6 +698,7 @@ public struct LiveAskSession: Sendable, Equatable {
     public private(set) var answers: [String: AnswerState] = [:]
     /// The open session's own name, once the workspace has it.
     public private(set) var executionId: String?
+    public private(set) var actingUserId: String?
     /// Frame id → the ask it answers.
     private var inFlight: [String: String] = [:]
     /// Asks whose end arrived while this phone's answer was still out: what comes back for it says whose answer won.
@@ -725,8 +743,12 @@ public struct LiveAskSession: Sendable, Equatable {
             guard !ready else { return [] }
             ready = true
             return [.connected, .load(agentId: agentId, chatId: chatId)]
-        case .loaded(let executionId):
-            if let executionId { self.executionId = executionId }
+        case let .loaded(executionId, user):
+            self.executionId = executionId
+            actingUserId = user
+        case let .turn(chat, execution, user):
+            guard chat == chatId, execution == executionId else { return [] }
+            actingUserId = user
         case .ask(let ask):
             guard Self.chat(of: ask) == chatId else { return [] }
             if let index = asks.firstIndex(where: { $0.id == ask.id }) {
@@ -808,6 +830,7 @@ public struct LiveAskSession: Sendable, Equatable {
         closing = [:]
         taken = []
         executionId = nil
+        actingUserId = nil
     }
 
     private static func chat(of ask: LiveAsk) -> String {
@@ -819,11 +842,12 @@ public struct LiveAskSession: Sendable, Equatable {
 }
 
 extension BridgeClientFrame {
-    /// The ask this frame answers; nil for one that answers none.
-    public var askID: String? {
+    public var askID: String? { ask?.id }
+
+    public var ask: LiveAsk? {
         switch self {
-        case .approve(let approval, _): "p:" + approval.id
-        case .answer(let question, _), .decline(let question), .dismiss(let question): "q:" + question.id
+        case .approve(let approval, _): .approval(approval)
+        case .answer(let question, _), .decline(let question), .dismiss(let question): .question(question)
         case .connected, .load, .compact: nil
         }
     }

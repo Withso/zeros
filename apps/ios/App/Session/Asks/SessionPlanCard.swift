@@ -15,7 +15,7 @@ struct SessionPlanCard: View {
     /// Hands the plan to a new chat; nil where none can be started.
     let newChat: (() -> Void)?
     var maxHeight: CGFloat = 380
-    let answer: (SessionPlanAnswer) -> Void
+    let answer: ((SessionPlanAnswer) -> Void)?
     @State private var opened = false
     /// What "Try again" sends once more.
     @State private var last: SessionPlanAnswer?
@@ -29,7 +29,9 @@ struct SessionPlanCard: View {
                     .accessibilityIdentifier("plan-open")
                 if let problem = SessionAnswerProblem.text(state) { SessionCardNote(text: problem, bad: true) }
             } buttons: {
-                SessionPlanButtons(plan: plan, again: state == .unconfirmed ? last : nil, newChat: newChat, answer: send)
+                if let send {
+                    SessionPlanButtons(plan: plan, again: state == .unconfirmed ? last : nil, newChat: newChat, answer: send)
+                }
             }
         }
         .sessionAnswering(state)
@@ -37,9 +39,12 @@ struct SessionPlanCard: View {
         .sheet(isPresented: $opened) { SessionPlanSheet(plan: plan, newChat: newChat, answer: send) }
     }
 
-    private func send(_ choice: SessionPlanAnswer) {
-        last = choice
-        answer(choice)
+    private var send: ((SessionPlanAnswer) -> Void)? {
+        guard let answer else { return nil }
+        return { choice in
+            last = choice
+            answer(choice)
+        }
     }
 }
 

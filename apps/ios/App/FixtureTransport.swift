@@ -91,6 +91,10 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if Self.sharedActor != nil {
+            revisited["teamWriting"] = 1
+            revisited["canExecute"] = true
+        }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
@@ -101,7 +105,9 @@ actor FixtureTransport: ShellTransport {
         archived["name"] = "Archived workspace"
         archived["createdAt"] = "2025-11-01T00:00:00.000Z"
         archived["archivedAt"] = sample.createdAt
-        return [template, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
+        var viewer = template
+        if viewerAsk { viewer["state"] = "running" }
+        return [viewer, shared, archived] + (Self.gone.withLock { $0 } ? [] : [revisited]) + created + (Self.lists ? try Self.listRows(sample) : [])
     }
 
     /// `-fixture-lists`: the Home board's rows in two repositories, dated from the real clock so their times read as on
@@ -109,6 +115,11 @@ actor FixtureTransport: ShellTransport {
     /// one is idle.
     static let lists = ProcessInfo.processInfo.arguments.contains("-fixture-lists")
     static let asleep = ProcessInfo.processInfo.arguments.contains("-fixture-asleep")
+    static var sharedActor: String? {
+        if slow.contains("-fixture-my-turn") { return account.accountID }
+        if slow.contains("-fixture-their-turn") { return "99999999-9999-4999-8999-999999999999" }
+        return nil
+    }
     /// `-fixture-slow-create`: a new workspace stays on its way until the app ends, as on the New workspace board's
     /// Creating frame, so that frame can't finish before it is drawn.
     static let slowCreate = ProcessInfo.processInfo.arguments.contains("-fixture-slow-create")
@@ -306,6 +317,13 @@ actor FixtureTransport: ShellTransport {
             }
         }
         openingChats(&chats)
+        if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
+            chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
+        }
+        if Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
+            chats[index]["agentId"] = "codex"
+            chats[index]["model"] = "gpt-5.5"
+        }
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
@@ -327,6 +345,55 @@ actor FixtureTransport: ShellTransport {
         return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
+    private static let viewerApproval = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-approval")
+    private let viewerAsk: Bool
+    private let steerStatus: String?
+
+    init(viewerQuestion: Bool = ProcessInfo.processInfo.arguments.contains("-fixture-viewer-question"), steerStatus: String? = nil) {
+        self.steerStatus = steerStatus
+        viewerAsk = Self.viewerApproval || viewerQuestion
+    }
+
+    func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        guard Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
+        return messages.contains("opening") ? ["opening": actor] : [:]
+    }
+
+    /// The viewer gets the question and its later answer at the same index, without a bridge frame.
+    private func viewerRow(answered: Bool) throws -> [String: Any] {
+        let id = Self.viewerApproval ? "command" : "runner-question"
+        let prompt = "Which runner should the parity tests use?"
+        let question: [String: Any] = [
+            "id": "runner", "prompt": prompt, "question": prompt, "allowOther": true, "defaultOptionIds": ["vitest"],
+            "options": [["id": "vitest", "label": "Vitest (Recommended)", "description": "Matches the rest of the repo."],
+                        ["id": "jest", "label": "Jest", "description": "Keeps the old config."]],
+        ]
+        var fields: [String: Any] = [
+            "id": "tool-" + id, "kind": "tool", "toolCallId": id, "nativeToolCallId": "native-7",
+            "createdAt": 1700000220000, "updatedAt": 1700000220000,
+        ]
+        if Self.viewerApproval {
+            fields["title"] = "Run: pnpm test:parity"
+            fields["toolKind"] = "execute"
+            fields["status"] = "pending"
+            fields["rawInput"] = ["approvalKind": "command", "command": "pnpm test:parity", "reason": "Check the new runner."]
+        } else {
+            fields["title"] = "User input"
+            fields["toolKind"] = "question"
+            fields["status"] = answered ? "completed" : "in_progress"
+            fields["rawInput"] = ["questions": [question]]
+            if answered {
+                fields["settledAt"] = 1700000230000
+                fields["updatedAt"] = 1700000230000
+                fields["rawOutput"] = ["zerosQuestion": ["outcome": "answered", "summary": "Vitest (Recommended)",
+                                                       "answers": [["prompt": prompt, "value": "Vitest (Recommended)"]]]]
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
+                "payload": String(decoding: data, as: UTF8.self)]
+    }
+
     private var missedNews = false
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
@@ -341,6 +408,23 @@ actor FixtureTransport: ShellTransport {
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            if let steerStatus, key.chatID == "chat-7" {
+                if index == 0, steerStatus == "disconnected" { throw URLError(.networkConnectionLost) }
+                if index == 500 {
+                    var question = try viewerRow(answered: false)
+                    question["index"] = index
+                    return question
+                }
+                let payload = switch index {
+                case 0: #"{"role":"user","text":"Check","turnSummary":{"status":"\#(steerStatus)"}}"#
+                case 1: #"{"role":"user","text":"Also this","steeredTurnId":"turn-0"}"#
+                default: #"{"role":"agent","text":"Checking","phase":"commentary"}"#
+                }
+                return ["index": index, "msgId": "turn-\(index)", "kind": "text", "payload": payload, "createdAt": index]
+            }
+            if viewerAsk, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7", index == 2 {
+                return try viewerRow(answered: false)
+            }
             let place = index - (history.messageCount - own.count)
             if place >= 0 {
                 var fields = ["role": "user", "text": own[place].text]
@@ -351,6 +435,15 @@ actor FixtureTransport: ShellTransport {
             }
             if key.chatID == "retry" || key.chatID == "model" {
                 return try failedTurn(index, missingModel: key.chatID == "model")
+            }
+            if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
+                let payload = switch index {
+                case 0: #"{"role":"user","text":"Plan this","turnSummary":{"status":"completed","agentId":"codex"}}"#
+                case 1: #"{"role":"agent","text":"Checked the rows."}"#
+                default: ##"{"role":"agent","text":"# Working rows\n1. Read the rows.","codexPlanReady":true}"##
+                }
+                return ["index": index, "msgId": index == 0 ? "opening" : "written-\(index)", "kind": "text",
+                        "payload": payload, "createdAt": index]
             }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
@@ -383,7 +476,9 @@ actor FixtureTransport: ShellTransport {
         var result: [String: Any] = ["revision": history.revision, "messageCount": history.messageCount,
                                      "fromIndex": bounds.lowerBound, "toIndex": bounds.upperBound,
                                      "rows": try bounds.map(row)]
-        if !longTurn && !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
+        if !longTurn && !bounds.isEmpty && bounds.lowerBound > 0 && !(steerStatus != nil && bounds.lowerBound == 1) {
+            result["turnOpening"] = try row(0)
+        }
         return try decode(["result": result])
     }
 
@@ -421,6 +516,10 @@ actor FixtureTransport: ShellTransport {
                                       "payload": #"{"role":"agent","text":"Two checks passed."}"#]
             return try decode(["result": ["resync": false, "revision": 2, "fromRevision": revision,
                                           "messageCount": history.messageCount, "rows": [row]]])
+        }
+        if viewerAsk, !Self.viewerApproval, key.workspace.workspaceID == workspaceID, key.chatID == "chat-7" {
+            return try decode(["result": ["resync": false, "fromRevision": revision, "revision": 2,
+                                          "messageCount": 3, "rows": revision == 1 ? [try viewerRow(answered: true)] : []]])
         }
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
@@ -558,6 +657,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         switch type {
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if let actor = FixtureTransport.sharedActor {
+                push(["type": "AGENT_SESSION_LOADED", "agentId": "claude", "sessionId": "exec-7",
+                      "executionId": "exec-7", "promptActive": true])
+                if !answered.contains("q:runner-question") { push(Self.question) }
+                push(["type": "AGENT_SESSION_UPDATE", "agentId": "claude", "chatId": chat, "executionId": "exec-7",
+                      "notification": ["sessionId": "exec-7", "update": ["sessionUpdate": "turn_state", "turnId": "turn",
+                                                                         "state": "running", "startedAt": 1, "actingUserId": actor]]])
+                return
+            }
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
