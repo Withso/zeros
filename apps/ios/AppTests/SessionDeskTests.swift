@@ -965,8 +965,13 @@ import ZerosCore
         let screen = try await screen([.failed("Check the notebook")])
         let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
                                        cache: screen.journal, isPersonal: false, now: Date.init)
-        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
         let model = SessionModel(store: screen.store, scope: scope)
+        #expect(model.desk.trouble == nil)
+        await scope.workspaces.openWorkspace(model.workspace)
+        try #require(model.desk.canAct)
+        #expect(model.chat.page == nil)
         let rows = [SessionTestRow.failed("Check the notebook"), .agent("Done")].map { row in
             CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
                                    "payload": .string(row.payload)])
@@ -975,7 +980,7 @@ import ZerosCore
         model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
             .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
         model.desk.act(.tryAgain, on: try #require(model.desk.trouble))
-        try await sessionWait { await server.accepted.count == 1 }
+        try await sessionWait { await server.accepted.count == 1 && !model.desk.acting }
         #expect(await server.accepted.first?.said == ChatSender.continuation + "Check the notebook")
     }
 
@@ -1872,6 +1877,11 @@ actor SessionTestServer {
         try JSONDecoder().decode(CloudWorkspaceResponse.self, from: Data(#"{"workspace":\#(document)}"#.utf8))
     }
 
+    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
+        guard workspace == Self.key.workspace else { throw ShellError.mismatchedOwner }
+        return try decode(["result": ["chats": [["id": Self.key.chatID]], "chatDeletions": []]])
+    }
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         if readsFail { throw URLError(.notConnectedToInternet) }
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
@@ -1942,7 +1952,6 @@ actor SessionTestServer {
     func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
         throw ShellError.missingFixture
     }
-    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> { throw ShellError.missingFixture }
 }
 
 /// The phone's own store, whose saves of the queue can be held back or fail as on a full iPhone.
