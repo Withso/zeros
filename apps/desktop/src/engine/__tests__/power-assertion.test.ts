@@ -31,7 +31,7 @@ const UNPLUGGED = { AC: { type: "Mains", online: "0" }, BAT0: { type: "Battery",
 function inhibitor(dir: string, refuse = "") {
   const file = path.join(dir, "inhibit"), held = path.join(dir, "held"), log = path.join(dir, "log");
   writeFileSync(file, `#!/bin/sh
-echo "$1" >> '${log}'
+echo "$1 $2" >> '${log}'
 [ "$1" = "--what=${refuse}" ] || [ "${refuse}" = all ] && exit 1
 while [ "\${1#--}" != "$1" ]; do shift; done
 echo $$ > '${held}'
@@ -102,73 +102,66 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
     power.release();
     await vi.waitFor(() => expect(fake.held()).toBe(false));
     expect(log).not.toHaveBeenCalled();
-    expect(new Set(fake.asked())).toEqual(new Set(["--what=sleep"]));
+    expect(new Set(fake.asked())).toEqual(new Set(["--what=sleep --mode=block"]));
   });
 
-  function retries(dir: string, file: string) {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  function retries(dir: string, file: string, pollMs?: number) {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     vi.mocked(spawn).mockClear();
     const log = vi.fn();
-    const power = holdPower(log, { platform: "linux", inhibitor: file, gnome: desktop(folder()).gnome, supplies: supplies(dir, PLUGGED) });
+    const power = holdPower(log, { platform: "linux", inhibitor: file, pollMs, gnome: desktop(folder()).gnome, supplies: supplies(dir, PLUGGED) });
     onTestFinished(() => { power.release(); vi.useRealTimers(); });
     const poll = (times = 1) => vi.advanceTimersByTime(30_000 * times);
     const last = () => vi.mocked(spawn).mock.results.at(-1)!.value;
     return { power, log, poll, last };
   }
 
-  it("retries only sleep, backs off to ten minutes and logs each loss and recovery once", async () => {
+  it("retries sleep at every power check and warns once across failures and recoveries", async () => {
     const dir = folder(), fake = inhibitor(dir, "all");
     const { power, log, poll, last } = retries(dir, fake.file);
-    await once(last(), "close");
-    expect(log.mock.calls).toEqual([["This computer may go to sleep while Zeros runs."]]);
-    for (const delay of [1, 2, 4, 8, 16, 20, 20]) {
-      const attempts = fake.asked().length;
-      poll(delay - 1);
-      expect(spawn).toHaveBeenCalledTimes(attempts);
-      poll();
-      expect(spawn).toHaveBeenCalledTimes(attempts + 1);
+    for (let i = 1; i <= 6; i++) {
+      expect(spawn).toHaveBeenCalledTimes(i);
       await once(last(), "close");
-      expect(log).toHaveBeenCalledTimes(1);
+      if (i === 6) inhibitor(dir);
+      poll();
     }
-    inhibitor(dir);
-    poll(20);
     await once(last().stdout, "data");
     poll(3);
-    expect(fake.asked()).toEqual(Array(9).fill("--what=sleep"));
-    expect(log.mock.calls.slice(1)).toEqual([["Zeros is keeping this computer awake again."]]);
-
-    // A successful helper can also go away without a refusal.
+    expect(fake.asked()).toEqual(Array(7).fill("--what=sleep --mode=block"));
+    // Losing a confirmed hold also retries without another warning.
     const closed = once(last(), "close");
     last().stdin.end();
     await closed;
-    expect(log).toHaveBeenCalledTimes(3);
     poll();
     await once(last().stdout, "data");
     poll();
-    expect(log).toHaveBeenCalledTimes(4);
     power.release();
     await once(last(), "close");
     poll(20);
-    expect(spawn).toHaveBeenCalledTimes(10);
-    expect(log).toHaveBeenCalledTimes(4);
+    expect(spawn).toHaveBeenCalledTimes(8);
+    expect(log.mock.calls).toEqual([["This computer may go to sleep while Zeros runs."]]);
   });
 
-  it("tries again immediately on returning to external power, even during backoff", async () => {
-    const dir = folder(), fake = inhibitor(dir, "all");
-    const { log, poll, last } = retries(dir, fake.file);
-    await once(last(), "close");
+  it.each(["timeout", "battery", "release"])("kills an unconfirmed helper on %s", async reason => {
+    const dir = folder(), file = path.join(dir, "hung");
+    writeFileSync(file, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
+    const { log, poll, last, power } = retries(dir, file, reason === "battery" ? 5_000 : undefined);
+    const child = last(), closed = once(child, "close");
+    onTestFinished(() => { if (!child.killed) child.kill("SIGKILL"); });
+    await once(child, "spawn");
+    vi.advanceTimersByTime(reason === "battery" ? 4_999 : 9_999);
+    expect(child.killed).toBe(false);
+    if (reason === "release") power.release();
+    else if (reason === "battery") {
+      supplies(dir, UNPLUGGED);
+      // Start another poll before the ten-second deadline.
+      vi.advanceTimersByTime(1);
+    } else vi.advanceTimersByTime(1);
+    expect(child.killed).toBe(true);
+    expect(await closed).toEqual([null, "SIGKILL"]);
+    expect(log).toHaveBeenCalledTimes(reason === "timeout" ? 1 : 0);
     poll();
-    await once(last(), "close");
-    poll(2);
-    await once(last(), "close");
-    supplies(dir, UNPLUGGED);
-    poll();
-    expect(spawn).toHaveBeenCalledTimes(3);
-    supplies(dir, PLUGGED);
-    poll();
-    expect(spawn).toHaveBeenCalledTimes(4);
-    await once(last(), "close");
-    expect(log).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledTimes(reason === "timeout" ? 2 : 1);
   });
 
   it.each(["missing", "throw"])("recovers when the helper could not start (%s)", async failure => {
@@ -181,7 +174,7 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
     expect(spawn).toHaveBeenCalledTimes(2);
     await once(last().stdout, "data");
     poll();
-    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 
   it("follows GNOME on its user's bus across login and replacement, on AC only", async () => {

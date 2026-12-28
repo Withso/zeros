@@ -309,7 +309,7 @@ zeros host start --profile <absolute-folder>
 
 While the computer is plugged in, the host asks to prevent only sleep. The screen may turn off and lock as usual. On battery, the computer can sleep as usual.
 
-On Linux, logind may refuse the sleep request when nobody is signed in. The host keeps serving, logs one warning and tries again while plugged in. It waits 30 seconds at first, then up to 10 minutes between attempts. It logs one line when the request succeeds. While the sleep block is active, choosing Suspend may require administrator approval.
+On Linux, logind may refuse the sleep request when nobody is signed in. The host waits up to 10 seconds for confirmation. If the request fails, the host keeps serving, warns once and retries every 30 seconds while plugged in. While the sleep block is active, choosing Suspend may require administrator approval.
 
 A host stops within about two seconds when its profile folder is unmounted, moved or replaced, without changing anything at that path. Restore the folder, then start the host again.
 
