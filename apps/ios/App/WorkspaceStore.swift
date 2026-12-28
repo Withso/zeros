@@ -764,7 +764,7 @@ final class WorkspaceStore {
             // A change that was on its way while this read was may not be in it, and the list here shows it already.
             let since = self.edits.filter { one in !under.contains { $0.id == one.id } }
             return (under + since).reduce(result) { list, one in
-                one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: self.now()) : list
+                one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: nil) : list
             }
         }
         if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
@@ -793,13 +793,18 @@ final class WorkspaceStore {
         guard valid, !isRevoked(key.workspace.workspaceID), let list = sessionLists[key.workspace] else { throw ShellError.mismatchedOwner }
         let before = session(key), id = UUID()
         edits.append((id, key, edit))
-        if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: now())) }
+        if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: nil)) }
         let clock = ContinuousClock(), end = clock.now + patience
         do {
             while true {
                 do {
-                    _ = try await transport.editChat(key, edit)
-                    if case .closed(true) = edit { chatEnded(key) }
+                    let reply = try await transport.editChat(key, edit)
+                    if case .closed(true) = edit {
+                        if let time = reply.closedAt, let shown = list.value {
+                            list.retain(shown.applying(edit, to: key.chatID, at: Date(timeIntervalSince1970: Double(time) / 1000)))
+                        }
+                        chatEnded(key)
+                    }
                     break
                 } catch let refusal as CloudRefusal where refusal.code == "session_busy" && clock.now < end {
                     try await Task.sleep(for: pause)

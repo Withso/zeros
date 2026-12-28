@@ -61,7 +61,8 @@ struct ChatEditTests {
         let before = try list([["id": "a", "title": "A", "updatedAt": 1_000, "model": "m"], ["id": "b", "title": "B", "updatedAt": 2_000]])
         let closed = before.applying(.closed(true), to: "a", at: Date(timeIntervalSince1970: 5))
         #expect(closed.chats(closed: false).map(\.id) == ["b"])
-        #expect(closed.chats(closed: true) == [WorkspaceChat(id: "a", title: "A", isClosed: true, date: Date(timeIntervalSince1970: 5))])
+        #expect(closed.chats(closed: true) == [WorkspaceChat(id: "a", title: "A", isClosed: true, date: Date(timeIntervalSince1970: 1),
+                                                             closedAt: Date(timeIntervalSince1970: 5))])
         #expect(closed.chats.first?.fields["model"] == "m")
 
         let renamed = before.applying(.rename("Z"), to: "a", at: Date(timeIntervalSince1970: 5))

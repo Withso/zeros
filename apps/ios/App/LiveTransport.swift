@@ -207,7 +207,7 @@ actor LiveTransport: ShellTransport {
     func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
-        request.setValue("interaction-result-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        request.setValue("interaction-result-v1, chat-closed-at-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(op)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
