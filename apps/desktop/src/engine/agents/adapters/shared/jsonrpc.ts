@@ -254,7 +254,7 @@ export class JsonRpcStdioClient {
         }
         // Only a leading response envelope can identify a request before the
         // line ends. A notification or nested payload can also contain an id.
-        const id = /^ *\{ *(?:"jsonrpc" *: *"2\.0" *, *)?"id" *: *(\d+) *, *"result" *:/.exec(this.stdoutBuffer.slice(0, 64))?.[1];
+        const id = /^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(\d+)\s*,\s*"result"\s*:/.exec(this.stdoutBuffer.slice(0, 64))?.[1];
         const pending = id && this.pending.get(id);
         if (pending && pending.oversizedResponseMessage) {
           this.pending.delete(id);

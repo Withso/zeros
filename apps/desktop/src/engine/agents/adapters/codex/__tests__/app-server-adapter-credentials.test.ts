@@ -86,7 +86,7 @@ vi.mock("../app-server", () => ({
           record.resumed.push({ threadId: params.threadId });
           if (rt.resumeFailure) throw rt.resumeFailure;
           const initialTurnsPage = params.initialTurnsPage
-            ? rt.replies.get("initialTurnsPage") ?? { data: [{ id: "saved-turn", status: "completed" }] }
+            ? rt.replies.has("initialTurnsPage") ? rt.replies.get("initialTurnsPage") : { data: [{ id: "saved-turn", status: "completed" }] }
             : null;
           return { threadId: params.threadId, raw: { initialTurnsPage } };
         },
@@ -522,6 +522,21 @@ describe("finished Local Codex threads", () => {
     await send();
     return { ...fixture, sessionId, send, child: rt.boots[0]! };
   }
+
+  it.each(["saved-turn", "other"])("checks a rested turn separately when an older server omits the page (%s)", async id => {
+    const { child, send } = await finished();
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    expect(child.disposed).toBe(true);
+    rt.calls.mockClear();
+    rt.replies.set("initialTurnsPage", undefined);
+    rt.replies.set("thread/turns/list", { data: [{ id, status: "completed" }] });
+    if (id === "saved-turn") await send();
+    else await expect(send()).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+    expect(rt.calls).toHaveBeenCalledWith("thread/turns/list", {
+      threadId: "thread-1", limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+    });
+    expect(rt.boots[1].turns).toHaveLength(id === "saved-turn" ? 1 : 0);
+  });
 
   it("verifies a rested turn on resume without waiting for a second lookup", async () => {
     const { child, send } = await finished();

@@ -3116,9 +3116,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ),
           };
           const result = await resumeCodexThread(runtime, params);
-          if (opts.idleOwner && !this.matchesSavedTurn(
-            (result.raw as ThreadResumeResponse | null)?.initialTurnsPage?.data[0], opts.idleOwner.idleTurn,
-          )) throw codexDisconnectedFailure();
+          if (opts.idleOwner) {
+            // Older servers can ignore initialTurnsPage. An explicit empty or
+            // mismatched page is still authoritative and must block the send.
+            const page = (result.raw as ThreadResumeResponse | null)?.initialTurnsPage ??
+              await runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
+                "thread/turns/list", { threadId: result.threadId, ...lastTurnPage(opts.idleOwner.idleTurn) });
+            if (!this.matchesSavedTurn(page.data[0], opts.idleOwner.idleTurn)) throw codexDisconnectedFailure();
+          }
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
