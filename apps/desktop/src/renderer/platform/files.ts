@@ -264,7 +264,9 @@ export async function writeWorkspaceFile(
         error: error instanceof Error ? error.message : "The other computer didn’t confirm the save." }));
   }
   refuseRemoteFile(cwd, relPath);
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
+  // Keep the original folder until the bridge has the repository list to resolve it.
+  if (isCloudWorkspace(cwd)) return bridgeFileWrite(requireBridge("write the repository file"), cwd, relPath, content, expectedContent);
+  if (isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(
       cwd,
       "write the repository file",
