@@ -1,0 +1,128 @@
+import { randomUUID } from "node:crypto";
+import { linkSync,lstatSync,renameSync,unlinkSync,type Stats } from "node:fs";
+import { lstat,open,readdir,mkdir,unlink } from "node:fs/promises";
+import { basename,dirname,join } from "node:path";
+import { openBoundedDirectorySync } from "../files/bounded-read-sync";
+import { excludeLocalGitPath } from "../git/local-path-exclude";
+import { checkPath,DriveError,maxBytes,maxFiles,pathKey } from "./names";
+
+export const mark=".zeros-drive";
+export const relativeDrive=".context/drive";
+export type Place={key:string; root:string; drive:string; workspace?:string; retiring?:boolean};
+export type Seen={path:string;stat:Stats};
+export const absent=(error:unknown)=>(error as NodeJS.ErrnoException)?.code==="ENOENT";
+export const reason=(error:unknown)=>error instanceof DriveError?error.message:"Could not read or write this file.";
+export const same=(a:Stats,b:Stats)=>a.isFile()&&b.isFile()&&a.nlink===1&&b.nlink===1&&
+ a.size===b.size&&a.ino===b.ino&&a.dev===b.dev&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+
+export async function prepare(place:Place){
+  if(place.workspace){
+    const workspace=dirname(dirname(place.root));
+    const held=openBoundedDirectorySync(workspace);
+    try{
+      if(!excludeLocalGitPath(workspace,relativeDrive,true))return false;
+      for(const name of [".context",relativeDrive]){
+        const path=join(held.path,name);
+        await mkdir(path,{mode:0o700}).catch(error=>{if(error.code!=="EEXIST")throw error;});
+        if(!(await lstat(path)).isDirectory())return false;
+      }
+    }finally{held.close();}
+  }else openBoundedDirectorySync(place.root,!place.retiring).close();
+  return true;
+}
+
+function checkFolders(root:string,path:string){
+  let current=root;
+  for(const component of [".",...path.split("/").slice(0,-1)]){
+    current=join(current,component);
+    if(lstatSync(join(current,".git"),{throwIfNoEntry:false})) throw new DriveError("Another repository owns this folder.");
+  }
+}
+
+// Pin the parent through publication. A new file is linked into a free slot
+// atomically, so a concurrent creator always wins. A replacement must still
+// match the file inspected on intake, including inode and change time.
+export async function publish(root:string,path:string,data:Uint8Array|null,expected:Stats|undefined,allowed:()=>boolean){
+  if(path!==mark)checkPath(path);
+  const parent=openBoundedDirectorySync(join(root,dirname(path)),!!data);
+  const target=join(parent.path,basename(path)), temp=join(parent.path,".zeros-"+randomUUID());
+  let staged=false;
+  try{
+    if(data){
+      const handle=await open(temp,"wx",0o600);
+      staged=true;
+      try{await handle.writeFile(data);await handle.sync();}finally{await handle.close();}
+    }
+    checkFolders(root,path);
+    if(!allowed())return;
+    if(expected&&!same(expected,lstatSync(target)))throw new DriveError("File changed while saving.");
+    if(!data){
+      if(expected)unlinkSync(target);
+      return;
+    }
+    if(expected)renameSync(temp,target);
+    else {linkSync(temp,target);unlinkSync(temp);}
+    staged=false;
+    return lstatSync(target);
+  }finally{
+    if(staged)await unlink(temp).catch(()=>{});
+    parent.close();
+  }
+}
+
+export async function readMark(root:string){
+  const folder=openBoundedDirectorySync(root);
+  try{
+    const file=join(folder.path,mark);
+    const stat=await lstat(file).catch(error=>{if(!absent(error))throw error;});
+    if(!stat)return;
+    if(!stat.isFile()||stat.nlink!==1||stat.size>128)throw new DriveError("Unexpected Drive mark.");
+    const {constants}=await import("node:fs");
+    const handle=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    try{
+      if(!same(stat,await handle.stat()))throw new DriveError("The Drive mark changed.");
+      const bytes=Buffer.alloc(129);
+      const {bytesRead}=await handle.read(bytes,0,129,0);
+      return {id:bytes.toString("utf8",0,bytesRead).trim(),stat};
+    }finally{await handle.close();}
+  }finally{folder.close();}
+}
+
+export async function inspect(root:string){
+  const files=new Map<string,Seen>(), refused=new Map<string,string>();
+  let count=0;
+  const visit=async (prefix:string,depth:number)=>{
+    const folder=openBoundedDirectorySync(join(root,prefix));
+    try{
+      const names=await readdir(folder.path);
+      if(names.includes(".git"))throw new DriveError("Another repository owns this folder.");
+      for(let i=0;i<names.length;i+=64){
+        const group=names.slice(i,i+64);
+        const stats=await Promise.all(group.map(name=>lstat(join(folder.path,name))));
+        for(const [j,name] of group.entries()){
+          if(!depth&&name===mark)continue;
+          const path=prefix+name,stat=stats[j];
+          if(!stat.isDirectory()&&++count>maxFiles)throw new DriveError("A Drive holds up to 10,000 files.");
+          try{
+            checkPath(path);
+            if(stat.isDirectory()){
+              if(depth>=16)throw new DriveError("A Drive holds up to 16 levels of folders.");
+              await visit(path+"/",depth+1);
+            }else{
+              if(!stat.isFile()||stat.nlink!==1)throw new DriveError("Choose a regular file without links.");
+              if(stat.size>maxBytes)throw new DriveError("Drive files can be at most 100 MB.");
+              const key=pathKey(path);
+              if(files.has(key))throw new DriveError("Another file uses the same name.");
+              files.set(key,{path,stat});
+            }
+          }catch(error){
+            if(count>maxFiles||!(error instanceof DriveError))throw error;
+            refused.set(path,reason(error));
+          }
+        }
+      }
+    }finally{folder.close();}
+  };
+  await visit("",0);
+  return {files,refused};
+}

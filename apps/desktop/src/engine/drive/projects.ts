@@ -75,6 +75,10 @@ function absorb(db: Db, keep: string, other: string) {
   }
   db.prepare("UPDATE drive_files SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("UPDATE drive_projects SET drive_id=? WHERE drive_id=?").run(keep, other);
+  // Keep the proof of ownership even after the old Finder folder is gone.
+  // A sleeping workspace may still have that mark when it next opens.
+  db.prepare("UPDATE drive_redirects SET drive_id=? WHERE drive_id=?").run(keep,other);
+  db.prepare("INSERT INTO drive_redirects SELECT id,?,finder_name,finder_key FROM drives WHERE id=?").run(keep,other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
   return true;
 }
@@ -123,7 +127,7 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
   }
   if (!id) {
     id = randomUUID();
-    const finder = finderName(name, (key) => !!db.prepare("SELECT 1 FROM drives WHERE finder_key=?").get(key));
+    const finder = finderName(name, (key) => !!db.prepare("SELECT 1 FROM drives WHERE finder_key=? UNION ALL SELECT 1 FROM drive_redirects WHERE finder_key=?").get(key,key));
     db.prepare(
       `INSERT INTO drives(id, organization_id, github_id, repository, name, finder_name, finder_key, created_at)
       VALUES (?,?,?,?,?,?,?,?)`,
