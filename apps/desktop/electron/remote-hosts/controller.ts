@@ -457,7 +457,7 @@ const textEvent = z.object({ ...eventBase, kind: z.literal("text"), text: z.stri
 const refusedEvent = z.object({ ...eventBase, kind: z.literal("refused"), capability: z.literal("edit"), reason: z.literal("capability-not-granted") }).strict();
 /** What a controller may see of agent activity on the host (`RemoteHostEvent`). */
 export const RemoteHostEventSchema = z.discriminatedUnion("kind", [
-  textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
+  RemoteDeferredEventSchema, textEvent, RemoteMessageEventSchema, RemoteQueueEventSchema, RemoteHistoryEventSchema,
   ...PromptSchema.options,
   z.object({ ...eventBase, kind: z.literal("done"), stopReason: z.enum(["end_turn", "cancelled"]) }).strict(),
   refusedEvent,

@@ -66,6 +66,7 @@ export class RemoteTranscripts {
   constructor(private readonly deps: {
     /** The window has the host's stream, so it would hear of anything it missed. */
     follows: (hostId: string) => boolean;
+    hidden?: (hostId: string, key: string) => boolean;
     now: () => number;
     files: Pick<RemoteMessageFiles, "of">;
   }) {}
@@ -75,6 +76,10 @@ export class RemoteTranscripts {
     const prefix = await transcriptPrefix(host, chatId);
     const key = remoteScopedId(target, chatId);
     const known = this.chats.get(key);
+    const hidden = () => this.deps.hidden?.(target.hostId, key);
+    // A pane can mount before its selection is acknowledged. Keep its confirmed page until the
+    // acknowledgement invalidates it, so a gap is filled only once, after live delivery resumes.
+    if (known?.prefix === prefix && known.unread && known.messages.length && hidden()) return known.messages;
     const current = known?.prefix === prefix && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
     const held: Chat = current ? known! : { prefix, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true, bare: [] };
     this.chats.delete(key);
@@ -84,8 +89,14 @@ export class RemoteTranscripts {
     const drop = () => { if (this.chats.get(key) === held) this.chats.delete(key); };
     // Again only when yet another turn began meanwhile.
     for (let attempt = 0; held.unread && attempt < 3; attempt += 1) {
+      const openingHidden = hidden();
       held.reading ??= this.catchUp(host, chatId, held, drop).catch(error => { drop(); throw error; }).finally(() => { held.reading = undefined; });
       await held.reading;
+      // A cold read while hidden can be followed by more silent chunks of this very turn.
+      if (openingHidden && held.turn) {
+        held.unread = true;
+        if (hidden()) break;
+      }
     }
     if (held.bare.length) await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
     return held.messages;

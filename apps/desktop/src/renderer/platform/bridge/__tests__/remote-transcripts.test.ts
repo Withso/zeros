@@ -778,3 +778,22 @@ it("keeps the last real number across omitted chunks and shares the history read
   expect(host.resync).not.toHaveBeenCalled();
   expect(content(live)).toEqual(content(await host.afresh()));
 });
+
+it("does not count an early read of a hidden turn as the end of the omission", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  await host.show();
+  const focus = (visible: boolean) => host.bridge.apply({
+    kind: "focus", hostId: HOST, stream: STREAM(2), chats: visible ? [{ workspaceId: WS, chatId: CHAT }] : [],
+  });
+  focus(false);
+  host.record(1, text("a"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  await host.show();
+  host.record(1, text("b"));
+  focus(true);
+  host.say(1, text("c"));
+  expect((await host.show()).at(-1)?.text).toBe("abc");
+  host.say(1, done);
+  expect(content(await host.show())).toEqual(content(await host.afresh()));
+});
