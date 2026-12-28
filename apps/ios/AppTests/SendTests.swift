@@ -300,7 +300,8 @@ struct SendTests {
         if scenario == "lost" { #expect(sender.stop == .unconfirmed(throughEpoch: "0")) }
     }
 
-    @Test func stopTargetsTheLatestSendNowReceipt() async throws {
+    @Test(arguments: ["modern", "joined", "finished"])
+    func stopTargetsTheLatestSendNowReceipt(_ scenario: String) async throws {
         let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
         let phone = sender(script, journal: journal)
         try await phone.send("first", options: SendOptions())
@@ -310,7 +311,10 @@ struct SendTests {
         let id = try #require(phone.queue.entries.first?.id)
         await phone.sendNow(id)
         try await waitUntil { phone.queue.joined?.last?.id == id }
+        if scenario != "modern" { await script.stopReply(scenario) }
         await phone.stopTurn()
+        #expect(await script.attempts.count == (scenario == "joined" ? 2 : 1))
+        #expect(phone.stopNote == (scenario == "finished" ? .alreadyFinished : nil))
         let target = try #require(await script.attempts.first)
         #expect(target.expectedSequence == "2" && target.expectedUserMessageId == id)
     }
@@ -1113,7 +1117,7 @@ private actor SendScript: ShellTransport {
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             let stopped = receipt.epoch != epoch
-            let finished = stopResult == "finished" && !attempts.isEmpty
+            let finished = !attempts.isEmpty && (stopResult == "finished" || stopResult == "joined" && receipt.sequence == "2")
             return ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
                     "state": stopped ? "cancelled" : finished ? "completed" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
         }
