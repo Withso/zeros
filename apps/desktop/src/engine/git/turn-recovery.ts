@@ -98,7 +98,7 @@ export async function settleOrphanRunningTurns(
         post = await snapshotWorkingTree(
           row.folder,
           snapshotRef(row.chatId, row.turnId, "post"),
-          { largeFiles: skippedFiles, after: true },
+          { largeFiles: skippedFiles, preSnapshot: row.preSnapshot, beforeUntracked: row.beforeUntracked },
         );
         if (post) {
           // row.folder is the worktree TOP (beginTurn stores the root); the

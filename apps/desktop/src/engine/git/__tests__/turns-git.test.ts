@@ -102,10 +102,28 @@ describe("turns-git", () => {
     const largeFiles: SkippedFile[] = [];
     const movie = path.join(root, "clip.mov");
     await writeFile(movie, "small");
-    await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles });
+    const beforeUntracked: string[] = [];
+    const preSnapshot = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles, beforeUntracked });
     await truncate(movie, 50_000_001);
     await git("add", "clip.mov");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, after: true });
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, preSnapshot, beforeUntracked });
+    expect(await blobOid(root, post!, "clip.mov")).toBeNull();
+    expect(largeFiles).toMatchObject([{ path: "clip.mov" }]);
+  });
+
+  it("skips a file that grows past the limit and is committed before a restart", async () => {
+    const git = (...args: string[]) => exec("git", args, { cwd: root });
+    const largeFiles: SkippedFile[] = [];
+    const movie = path.join(root, "clip.mov");
+    await writeFile(movie, "small");
+    const beforeUntracked: string[] = [];
+    const preSnapshot = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles, beforeUntracked });
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    await git("commit", "-qm", "movie");
+    vi.resetModules();
+    const fresh = await import("../turns-git");
+    const post = await fresh.snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, preSnapshot, beforeUntracked: JSON.parse(JSON.stringify(beforeUntracked)) });
     expect(await blobOid(root, post!, "clip.mov")).toBeNull();
     expect(largeFiles).toMatchObject([{ path: "clip.mov" }]);
   });
@@ -115,11 +133,12 @@ describe("turns-git", () => {
     await writeFile(movie, "video");
     await truncate(movie, 51_000_000);
     const largeFiles: SkippedFile[] = [];
-    await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles });
+    const beforeUntracked: string[] = [];
+    const preSnapshot = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles, beforeUntracked });
     await rename(movie, clip);
     await writeFile(clip, "small");
     const saved: SkippedFile[] = JSON.parse(JSON.stringify(largeFiles));
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: saved, after: true });
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: saved, preSnapshot, beforeUntracked });
     expect(await blobOid(root, post!, "clip.mov")).toBeNull();
     expect(saved).toContainEqual(expect.objectContaining({ path: "clip.mov", identity: expect.any(String) }));
   });
@@ -155,7 +174,7 @@ describe("turns-git", () => {
     for (const name of ["limit", "seed.txt"]) expect(await blobOid(root, pre!, name)).toBe((await git("hash-object", name)).stdout.trim());
     await writeFile(path.join(root, "over"), "staged");
     await git("add", "over");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, after: true });
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, preSnapshot: pre });
     expect(await blobOid(root, post!, "over")).toBeNull();
     expect((await git("show", ":over")).stdout).toBe("staged");
     const next = await snapshotWorkingTree(root, snapshotRef("c", "next", "pre"), { largeFiles: [] });
@@ -757,6 +776,35 @@ PATCH"`;
     }));
     // Asserting the whole table at once names the offending adapter in the diff.
     expect(got).toEqual(want);
+  });
+
+  it.each(["Reset", "Undo"])("leaves a later ignored file alone during %s", async phase => {
+    const file = path.join(root, "notes");
+    await writeFile(file, "old\nsecond\nthird\n");
+    const pre = await snapshotWorkingTree(root, snapshotRef("a", "one", "pre"), { largeFiles: [] });
+    await writeFile(file, "new\nsecond\nthird\n");
+    const post = await snapshotWorkingTree(root, snapshotRef("a", "one", "post"), { largeFiles: [] });
+    const ignore = () => writeFile(path.join(root, ".gitignore"), "notes\n");
+    if (phase === "Reset") await ignore();
+    await writeFile(file, "new\nsecond\nmine\n");
+    const reset = await applyTurnSpanReset(root, "a", [{ paths: ["notes"], preSnapshot: pre, postSnapshot: post }]);
+    if (phase === "Undo") await ignore();
+    const undone = await undoTurnReset(root, reset.preResetSnapshot!, reset.undoPaths!, reset.postResetSnapshot);
+    expect(await read(root, "notes")).toBe((phase === "Reset" ? "new" : "old") + "\nsecond\nmine\n");
+    expect(phase === "Reset" ? reset.skipped : undone).toMatchObject([{ path: "notes", result: "skipped" }]);
+  });
+
+  it("does not delete a file behind a gitlink in the safety copy", async () => {
+    const pre = await snapshotWorkingTree(root, snapshotRef("a", "one", "pre"), { largeFiles: [] });
+    const cwd = path.join(root, "inner");
+    await mkdir(cwd);
+    await writeFile(path.join(cwd, "notes"), "new");
+    const post = await snapshotWorkingTree(root, snapshotRef("a", "one", "post"), { largeFiles: [] });
+    await exec("git", ["init", "-q"], { cwd });
+    await exec("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "initial"], { cwd });
+    const reset = await applyTurnSpanReset(root, "a", [{ paths: ["inner/notes"], preSnapshot: pre, postSnapshot: post }]);
+    expect(await read(root, "inner/notes")).toBe("new");
+    expect(reset.skipped).toMatchObject([{ path: "inner/notes" }]);
   });
 
   it("does not offer an inverse for a path missing from the post-reset copy", async () => {

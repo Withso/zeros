@@ -36,20 +36,13 @@ export function turnAdd(excluded: string[], raw: Buffer[]) {
   ]) };
 }
 
-// Reuse the ordered listing while a turn is live. Keep only a bounded number
-// of listings. On restart or eviction the caller checks staged additions.
-const indexes = new Map<string, string[]>();
-export function newlyTracked(key: string, tracked: string[], after: boolean): string[] | undefined {
-  if (!after) {
-    if (indexes.size >= 8) indexes.delete(indexes.keys().next().value!);
-    indexes.set(key, tracked);
-    return [];
-  }
-  const before = indexes.get(key);
-  if (!before) return;
-  if (tracked.length === before.length && tracked.every((name, i) => name === before[i])) return [];
-  const prior = new Set(before);
-  return tracked.filter(name => !prior.has(name));
+// The before-tree already includes small untracked files. Check those that
+// became tracked as well as additions since that tree, even after a restart.
+export function newlyTracked(tracked: string[], untracked: string[], additions: string): string[] {
+  if (!untracked.length && !additions) return [];
+  const candidates = new Set(untracked);
+  for (const name of additions.split("\0")) candidates.add(name);
+  return tracked.filter(name => candidates.has(name));
 }
 
 /** A previously skipped path stays excluded even after shrinking, staging or deletion. */

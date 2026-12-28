@@ -414,6 +414,7 @@ interface TurnSnapshotContext {
   startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
+  beforeUntracked: string[];
   skippedFiles: SkippedFile[];
   isGit: boolean;
   backgroundPaths?: Set<string>;
@@ -8281,6 +8282,7 @@ export class ZerosEngine {
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
+      const beforeUntracked: string[] = [];
       const skippedFiles: SkippedFile[] = [];
       if (isGit) {
         // A warm already hashing this checkout finishes sooner than a fresh
@@ -8294,8 +8296,8 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          skippedFiles.length = 0;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { largeFiles: skippedFiles });
+          beforeUntracked.length = skippedFiles.length = 0;
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { largeFiles: skippedFiles, beforeUntracked });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8317,7 +8319,7 @@ export class ZerosEngine {
         agentId,
         summary,
         startedAt,
-        preSnapshot: pre, skippedFiles,
+        preSnapshot: pre, skippedFiles, beforeUntracked,
       });
       const checkpoint: TurnSnapshotContext = {
         sessionId,
@@ -8328,7 +8330,7 @@ export class ZerosEngine {
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
         startedAt,
-        pre, skippedFiles,
+        pre, skippedFiles, beforeUntracked,
         isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
@@ -8394,7 +8396,7 @@ export class ZerosEngine {
         ? await snapshotWorkingTree(
             ctx.root,
             snapshotRef(ctx.chatId, ctx.turnId, "post"),
-            { largeFiles: ctx.skippedFiles, after: true },
+            { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked },
           )
         : null;
       // What this turn's own shell tools reported committing, kept only when
@@ -8524,7 +8526,7 @@ export class ZerosEngine {
       const snapshotStartedAt = Date.now();
       const authored = new Set(paths);
       const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"),
-        { largeFiles: ctx.skippedFiles, after: true });
+        { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked });
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {

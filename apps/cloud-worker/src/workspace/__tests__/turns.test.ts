@@ -81,6 +81,24 @@ describe("cloud recorded turn changes", () => {
     expect(store.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
   });
 
+  it("skips a file that grows past the limit and is committed before a restart", async () => {
+    const { root, store, git, begin, tool, scope, state } = await setup();
+    const movie = join(root, "clip.mov");
+    await writeFile(movie, "small");
+    await begin();
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    await git("commit", "-qm", "movie");
+    vi.resetModules();
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await store.finish("chat", "opening", { stopReason: "end_turn" });
+    const { TurnService } = await import("../turns");
+    const reopened = await SessionStore.open(state, scope.key);
+    await new TurnService(reopened, scope).finish("chat", "opening", { status: "completed", stopReason: "end_turn" });
+    expect(reopened.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "clip.mov", tooLarge: true }]);
+    expect(reopened.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+  });
+
   it("preserves a renamed and shrunk skipped file through Reset and Undo", async () => {
     const { root, store, scope, turns, begin, tool, finish } = await setup();
     const chat = new ChatService(store, scope, async () => {}, turns, { historyReplacement: () => true });

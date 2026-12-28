@@ -56,6 +56,32 @@ async function setup() {
   return { root, scope, store, turns, chats, edit, read, git, state: state_ };
 }
 
+it.each(["Reset", "Undo"])("leaves a later ignored file alone during %s", async phase => {
+  const f = await setup();
+  const file = join(f.root, "web/notes");
+  await writeFile(file, "old\nsecond\nthird\n");
+  await f.edit("one", { "web/notes": "new\nsecond\nthird\n" });
+  await writeFile(file, "new\nsecond\nmine\n");
+  if (phase === "Reset") await f.edit("two", { "web/.gitignore": "notes\n" });
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string; skipped: unknown[] };
+  if (phase === "Undo") await writeFile(join(f.root, "web/.gitignore"), "notes\n");
+  const undo = await f.chats.handle("turns.undoReset", { resetId: reset.resetId }) as { restored: unknown[] };
+  expect(await f.read("web/notes")).toBe((phase === "Reset" ? "new" : "old") + "\nsecond\nmine\n");
+  expect(phase === "Reset" ? reset.skipped : undo.restored).toContainEqual(expect.objectContaining({ path: "web/notes", result: "skipped" }));
+});
+
+it("does not delete a file behind a gitlink in the safety copy", async () => {
+  const f = await setup();
+  await mkdir(join(f.root, "web/inner"));
+  await f.edit("one", { "web/inner/notes": "new" });
+  const git = f.git("web/inner");
+  await git("init", "-q");
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "initial");
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" });
+  expect(await f.read("web/inner/notes")).toBe("new");
+  expect(reset).toMatchObject({ skipped: [{ path: "web/inner/notes" }] });
+});
+
 it.each(["during a turn", "during reset"])("protects the repository without a safety copy %s", async when => {
   const f = await setup();
   await f.edit("one", { "web/demo": "mine", "api/demo": "other" });
