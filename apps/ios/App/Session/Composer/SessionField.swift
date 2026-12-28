@@ -268,7 +268,7 @@ extension ChatStore {
     fileprivate func submit(_ upload: WaitingUpload, resuming: Bool = false) {
         if case .message = upload.target, !resuming { sender.submittedMessage() }
         let waits = resuming || upload.items.contains { if case .uploaded = $0.state { false } else { true } }
-        composer.send(upload: waits ? upload : nil) { [weak self] content in
+        composer.send(upload: waits ? upload : nil, userInitiated: !resuming) { [weak self] content in
             guard let self, screen?.desk.blocksWriting != true else { throw SendError.notSaved }
             let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort, speed: upload.speed,
                                        permissionMode: upload.permissionMode)

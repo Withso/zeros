@@ -518,7 +518,12 @@ class OriginalRequestTest : AboveFlow() {
     }
 
     @Test
-    fun aLostCutReplyReusesTheGuardAndChangesOnlyTheRequestId() {
+    fun aLostCutReplyReusesTheGuardAndChangesOnlyTheRequestId() = lostCutReply(false)
+
+    @Test
+    fun aStopAfterALostCutReplyStillPausesTheReplacement() = lostCutReply(true)
+
+    private fun lostCutReply(stopped: Boolean) {
         earlierSends()
         guardedEdit()
         val cut = app.cloud.operations.getValue("messages.truncateFrom")
@@ -532,8 +537,15 @@ class OriginalRequestTest : AboveFlow() {
         press("Send")
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals(false, app.cloud.isOnline)
+        if (stopped) app.cloud.prompts.stop(chat)
         app.cloud.isOnline = true
         compose.mainClock.advanceTimeBy(5_000)
+        if (stopped) {
+            waitFor(hasText("Paused after Stop"))
+            assertEquals(3, prompts.size)
+            assertEquals(1, cuts.size)
+            return
+        }
         assertEquals(4, prompts.size)
         assertEquals(2, cuts.size)
         assertEquals(cuts.first(), cuts.last())

@@ -125,6 +125,12 @@ describe("isLoopbackHost", () => {
 });
 
 describe("isLoopbackUrl", () => {
+  it("accepts the DNS root dot only after the full localhost name", () => {
+    expect(isLoopbackUrl("http://localhost.:5173/")).toBe(true);
+    expect(isLoopbackUrl("https://app.LOCALHOST./")).toBe(true);
+    expect(isLoopbackUrl("http://localhost.example./")).toBe(false);
+  });
+
   it("accepts http(s) loopback URLs on any port/path", () => {
     expect(isLoopbackUrl("http://localhost:3000")).toBe(true);
     expect(isLoopbackUrl("https://localhost")).toBe(true);

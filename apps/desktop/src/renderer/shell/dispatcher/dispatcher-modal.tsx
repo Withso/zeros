@@ -79,6 +79,7 @@ import { forgetSectionWorkspaces } from "../../state/sidebar-sections";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { spawnPreparedDefaultChat } from "../../state/spawn-default-chat";
 import { prepareProjectFolder } from "../project-folder-setup";
+import { createPreparedWorkspace } from "../create-prepared-workspace";
 import type { AddProjectOptions } from "../add-project-provider";
 import {
   hasConfirmedAgents,
@@ -90,7 +91,6 @@ import { dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../../features/agent/composer-editor/context-graph-staging";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import {
-  workspaceCreate,
   workspacePrepareCreate,
   isGitErrorShape,
   isWorkspaceOpStillRunning,
@@ -905,7 +905,7 @@ function ActiveDispatcherPage({
     };
 
     try {
-      await workspaceCreate({
+      await createPreparedWorkspace({
         repoRoot: project.repoRoot,
         repoSlug: project.repoSlug,
         ...owner,

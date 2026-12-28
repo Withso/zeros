@@ -7,35 +7,13 @@
 // local-development tools. Design Mode runs on any http(s) page; its gate is
 // `isPickerPageUrl` in features/browser/picker-message-guard.ts.
 
+import { isLoopbackHost } from "../../../../../shared/loopback-url";
+
+export { isLoopbackHost, isLoopbackUrl } from "../../../../../shared/loopback-url";
+
 const HTTP_SCHEME_RE = /^https?:\/\//i;
 const ANY_SCHEME_RE = /^[a-z][a-z\d+.-]*:\/\//i;
 const EXPLICIT_SCHEME_RE = /^[a-z][a-z\d+.-]*:/i;
-
-/** True for loopback / local-dev hostnames: `localhost` (and
- *  `*.localhost` per RFC 6761), the IPv4 loopback block 127.0.0.0/8,
- *  IPv6 `::1`, and the unspecified `0.0.0.0` dev servers bind to.
- *  Private LAN ranges are not loopback. */
-export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost")) return true;
-  if (h === "0.0.0.0" || h === "::1") return true;
-  const match = h.match(/^127(?:\.(\d{1,3})){3}$/);
-  if (!match) return false;
-  return h.split(".").every((octet) => Number(octet) <= 255);
-}
-
-/** True when `url` is an http(s) URL whose host is loopback/local-dev. */
-export function isLoopbackUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      isLoopbackHost(parsed.hostname)
-    );
-  } catch {
-    return false;
-  }
-}
 
 /** Does a quick-open query look intentionally URL-like? Plain words stay file
  *  searches; hosts, IPs, localhost ports, and explicit schemes become URLs. */

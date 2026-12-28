@@ -31,13 +31,13 @@ import { createComposerDraftKey } from "../state/create-composer-drafts";
 
 import { openCreateSection } from "./dispatcher/create-section";
 import { prepareProjectFolder } from "./project-folder-setup";
+import { createPreparedWorkspace } from "./create-prepared-workspace";
 import { dbDeleteUnusedChat } from "../features/agent/agent-history-client";
 import { discardQueuedContextGraphWrites } from "../features/agent/composer-editor/context-graph-staging";
 import { trackWorkspaceOpened } from "../platform/observability/analytics/agent-events";
 import {
   isGitErrorShape,
   isWorkspaceOpStillRunning,
-  workspaceCreate,
   workspacePrepareCreate,
 } from "../platform/git";
 import {
@@ -208,7 +208,7 @@ export async function createWorkspaceForProject(args: {
     finishPendingCreate(pendingToken);
   };
   try {
-    const created = await workspaceCreate({
+    const created = await createPreparedWorkspace({
       repoRoot: project.repoRoot,
       repoSlug: project.repoSlug,
       ...owner,

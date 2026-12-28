@@ -163,7 +163,20 @@ public class ChatDesk internal constructor(
     private var shown = emptySet<String>()
     private var isQueueRead = false
 
+    private val resetAt = MutableStateFlow<Long?>(null)
+
     init {
+        scope.launch {
+            combine(sender.foreground, resetAt, ::Pair).collectLatest { (screen, at) ->
+                if (screen == null || at == null) return@collectLatest
+                look()
+                val left = at - clock.millis()
+                if (left > 0) {
+                    delay(left)
+                    look()
+                }
+            }
+        }
         scope.launch {
             with(signs) { merge(live, workspace, isListed, isOnline, isCloudOff, putAway.state) }.collect { look() }
         }
@@ -234,6 +247,12 @@ public class ChatDesk internal constructor(
             try {
                 coroutineScope {
                     val chat = openChat()
+                    launch {
+                        signs.workspace
+                            .map { it?.state?.known == WorkspaceState.Stopped }
+                            .distinctUntilChanged()
+                            .collect { asleep -> sender.readWake(asleep) }
+                    }
                     launch { visit.follow(chat) }
                     launch { visit.listen() }
                     launch { visit.askForEnds(chat) }
@@ -451,8 +470,8 @@ public class ChatDesk internal constructor(
 
     /** Ends the turn that runs. */
     public fun stop() {
-        val turn = visit?.turn?.takeUnless { it.hasEnded }?.id
-        scope.launch { sender.stop(turn) }
+        val turn = visit?.turn?.takeUnless { it.hasEnded }
+        scope.launch { sender.stop(turn?.id, turn?.joined.orEmpty()) }
     }
 
     /**
@@ -498,6 +517,20 @@ public class ChatDesk internal constructor(
         action: Action,
     ): Boolean {
         val messageId = trouble.messageId
+        if (trouble is Trouble.UsageLimit && trouble.canPlan &&
+            (action == Action.TryAgain || action == Action.Continue)
+        ) {
+            if (trouble.planned) {
+                sender.cancelPlan()
+                return true
+            }
+            return sendAgain(
+                trouble.turnId,
+                retry = action == Action.TryAgain,
+                continuing = action == Action.Continue,
+                later = trouble,
+            )
+        }
         return when (action) {
             Action.TryAgain -> {
                 val retry =
@@ -542,11 +575,13 @@ public class ChatDesk internal constructor(
         choseModel: Boolean = false,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
+        later: Trouble.UsageLimit? = null,
+        afterCompact: Boolean = false,
     ): Boolean {
         val speed = message?.options?.speed ?: sender.state.value.sentSpeeds[messageId]
         val target =
             when {
-                continuing || speed == null -> {
+                continuing || later != null || afterCompact || speed == null -> {
                     selected
                 }
 
@@ -562,6 +597,10 @@ public class ChatDesk internal constructor(
                     selected?.copy(speed = speed)
                 }
             }
+
+        suspend fun submit(content: MessageContent): Boolean =
+            send(content, target, later, messageId.takeIf { afterCompact })
+
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
@@ -570,7 +609,7 @@ public class ChatDesk internal constructor(
         if (continuing &&
             (history == null || turn?.isFromOtherChat == true)
         ) {
-            return send(MessageContent(CONTINUE), selected)
+            return submit(MessageContent(CONTINUE))
         }
         return when {
             // Another model or more room is all that helps there.
@@ -583,7 +622,7 @@ public class ChatDesk internal constructor(
                     continuing || content.isContinuation || local?.isContinuation == true ||
                         (retry && turn?.worked != false)
                 val label = CONTINUE.takeIf { retry || goOn }
-                send(content.sideChatRetry(history, local?.words, label, goOn), target)
+                submit(content.sideChatRetry(history, local?.words, label, goOn))
             }
 
             content != null -> {
@@ -593,7 +632,7 @@ public class ChatDesk internal constructor(
                     } else {
                         content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
                     }
-                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, target)
+                submit(if (retry) request.continued(turn?.worked != false, CONTINUE) else request)
             }
 
             text != null -> {
@@ -610,10 +649,13 @@ public class ChatDesk internal constructor(
     private suspend fun send(
         content: MessageContent,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
+        later: Trouble.UsageLimit? = null,
+        afterCompact: String? = null,
     ): Boolean {
         val options = selected ?: return false
+        if (later != null) return sender.plan(later, content, options)
         val place = if (sender.state.value.isPaused) SendPlace.First else SendPlace.Last
-        return sender.send(content, options, place, isRetry = true) is SendResult.Saved
+        return sender.send(content, options, place, isRetry = true, afterCompact = afterCompact) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */
@@ -689,7 +731,7 @@ public class ChatDesk internal constructor(
                 ?.let(TurnRecord::latest)
         // Someone went on meanwhile.
         if (latest?.id != messageId) return true
-        return sendAgain(messageId, message = message, selected = selected)
+        return sendAgain(messageId, message = message, selected = selected, afterCompact = true)
     }
 
     // What is sent from here
@@ -742,6 +784,7 @@ public class ChatDesk internal constructor(
         val sending = sender.state.value
         val judged = visit?.judge(sending) ?: Judgement()
         val problem = judged.trouble
+        resetAt.value = (problem as? Trouble.UsageLimit)?.until?.toEpochMilli()
         latest = visit?.options ?: latest
         agent.value = visit?.turn?.agent?.wireName ?: owner
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
@@ -756,9 +799,26 @@ public class ChatDesk internal constructor(
                 send = sending.copy(rows = sending.rows.filterNot { Decision.of(it.message.content)?.askId in asked }),
                 trouble =
                     when {
-                        isCloudOff -> Trouble.CloudIsOff
-                        problem is Trouble.TooLong && problem.turnId == refusedCompact -> problem.copy(failed = true)
-                        else -> problem
+                        isCloudOff -> {
+                            Trouble.CloudIsOff
+                        }
+
+                        problem is Trouble.TooLong && problem.turnId == refusedCompact -> {
+                            problem.copy(failed = true)
+                        }
+
+                        problem is Trouble.UsageLimit && problem.until != null &&
+                            (problem.until > clock.instant() || sending.planned?.continueTurn == problem.turnId) -> {
+                            problem.copy(
+                                canPlan = sending.canPlan,
+                                planned =
+                                    sending.planned?.continueTurn == problem.turnId,
+                            )
+                        }
+
+                        else -> {
+                            problem
+                        }
                     },
                 reconnecting = judged.reconnecting,
                 stopped = judged.stopped,

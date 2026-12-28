@@ -239,6 +239,10 @@ internal class OpenSession(
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
         val stopNumber = desk.sender.state.value.stopNumber
+        val reopen =
+            rooms.state.value
+                .room(chat.chatId)
+                ?.isClosed == true
         val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
@@ -257,7 +261,13 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest, stopNumber))
+                    isSent(
+                        content,
+                        target,
+                        unavailable = unavailable,
+                        submitted = SubmittedDraft(rest, stopNumber),
+                        reopen = reopen,
+                    )
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.
@@ -301,7 +311,7 @@ internal class OpenSession(
      */
     suspend fun give(job: AgentJob): Boolean {
         val options = options() ?: return false
-        val id = job.messageId ?: return hand(job.message, options) is SendResult.Saved
+        val id = job.messageId ?: return desk.sender.send(job.message, options) is SendResult.Saved
         // A tap on Send can still be waiting for files, or saving that message to this queue.
         composers.awaitUploads(chat)
         composers.drafts.awaitSubmission(chat)
@@ -332,9 +342,18 @@ internal class OpenSession(
         replaces: String? = null,
         unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
+        reopen: Boolean = false,
     ): Boolean {
         if (options == null) return false
-        val result = hand(content, options, replaces, unavailable, submitted)
+        val result =
+            desk.sender.send(
+                content,
+                options,
+                replaces = replaces,
+                unavailable = unavailable,
+                submitted = submitted,
+                reopen = reopen,
+            )
         if (result is SendResult.Saved || result == SendResult.Empty) {
             above.isNotSaved = false
             return true
@@ -342,21 +361,6 @@ internal class OpenSession(
         // The card of the messages says when no more can wait.
         if (result == SendResult.NotSaved) above.isNotSaved = true
         return false
-    }
-
-    /**
-     * Writing in a closed session opens it again. Here that shows at once, and the message is saved at once too. It goes
-     * when the server has opened the session.
-     */
-    private suspend fun hand(
-        content: MessageContent,
-        options: SendOptions,
-        replaces: String? = null,
-        unavailable: Boolean = false,
-        submitted: SubmittedDraft? = null,
-    ): SendResult {
-        if (home.sends) scope.launch { rooms.reopen(chat.chatId) }
-        return desk.sender.send(content, options, replaces = replaces, unavailable = unavailable, submitted = submitted)
     }
 
     /** The words of a message that waits, changed in the field. */
@@ -442,6 +446,8 @@ internal class OpenSession(
         }
         return isCurrent && chat.chatId !in rooms.deleted.value && !rooms.state.value.isGone
     }
+
+    override fun writing(): Unit = desk.sender.cancelPlan()
 
     override fun stopAgent(): Unit = desk.stop()
 

@@ -32,6 +32,7 @@ public class SendQueueChange(
     public val moved: NewDraft? = null,
     /** A normal Send replaces the source field, including an empty remainder. */
     public val submitted: SubmittedDraft? = null,
+    public val schedule: Boolean = false,
 )
 
 public class SubmittedDraft(
@@ -55,6 +56,12 @@ public class NewDraft(
  * says so when it fails, because a message must never be lost.
  */
 public interface SavedSends {
+    /** Leaving the organization ends foreground delivery even if the queue itself didn't change. */
+    public suspend fun leaving(
+        account: AccountKey,
+        organizationId: String,
+    ) {}
+
     /** Null if there is nothing. Throws [java.io.IOException] if it can't be read now. */
     public suspend fun sendQueue(
         account: AccountKey,
@@ -104,6 +111,7 @@ private class Head(
     val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
     val lastAcceptedSpeed: PromptSpeed? = null,
     val acceptedAt: Long? = null,
+    val pausedCount: String? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -126,6 +134,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         // The order can only lack a message if both were saved by different versions.
         messages = (head.order + messages.keys).distinct().mapNotNull { readable[it] },
         isPaused = head.isPaused,
+        pausedCount = head.pausedCount,
         stop = head.stop,
         stoppedTurns = head.stoppedTurns,
         readFrom = head.readFrom,
@@ -191,8 +200,10 @@ internal fun SendQueue.changeFrom(
             finishedSpeeds,
             lastAcceptedSpeed,
             acceptedAt,
+            pausedCount,
         )
     return SendQueueChange(
+        schedule = needsDelivery && !last.needsDelivery,
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
@@ -201,3 +212,26 @@ internal fun SendQueue.changeFrom(
         submitted = submitted,
     )
 }
+
+/** A delivered turn only needs background time while another message waits behind it. */
+internal val SendQueue.needsDelivery: Boolean
+    get() =
+        messages.any {
+            (it.continueTurn == null || it.notBefore == null) &&
+                (it.state == QueuedMessage.State.Unsure || it.state == QueuedMessage.State.Sending)
+        } ||
+            (
+                next(isBusy = false) != null || (
+                    !isPaused && (delivered.isNotEmpty() || stop != null) &&
+                        waiting.any { it.state == QueuedMessage.State.Waiting && it.id != editing }
+                )
+            )
+
+public suspend fun SavedSends.needsDelivery(
+    account: AccountKey,
+    organizationId: String,
+): Boolean =
+    chatsWithSends(account, organizationId).any { chat ->
+        chat.workspace.placement == Placement.Cloud && chat.workspace.organizationId.equals(organizationId, true) &&
+            sendQueue(account, chat)?.queue()?.needsDelivery == true
+    }

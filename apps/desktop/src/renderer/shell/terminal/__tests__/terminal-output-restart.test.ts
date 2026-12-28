@@ -12,11 +12,17 @@ import { clearSavedTerminalHistory, clearTerminalFolders, startTerminalHistory, 
 
 const transport = vi.hoisted(() => ({
   create: vi.fn(),
-  exit: undefined as ((event: { sessionId: string; exitCode: number; signal: null }) => void) | undefined,
+  exit: undefined as ((event: { sessionId: string; exitCode: number | null; signal: null; idle?: boolean }) => void) | undefined,
   replies: vi.fn(),
   clear: vi.fn(),
   data: undefined as ((event: { sessionId: string; data: string; clear?: true }) => void) | undefined,
   openUrl: vi.fn(),
+  info: vi.fn(() => "notice"),
+}));
+
+vi.mock("../../../shared/ui/primitives/elements/toast", async (original) => ({
+  ...await original<typeof import("../../../shared/ui/primitives/elements/toast")>(),
+  toast: { info: transport.info, isShown: () => true },
 }));
 
 vi.mock("@xterm/xterm", async () => {
@@ -201,8 +207,9 @@ async function prepareToQuit() {
   await Promise.all([...quitPreparers].map((prepare) => prepare()));
 }
 
-describe.each(placements)("terminal interactions in %s", (_placement, folder) => {
-  it("activates wrapped plain links and OSC 8 links through the host browser on Command-click", async () => {
+const remote = cloud.replace("cloud:", "remote:");
+describe.each([...placements, ["Remote fixture", remote] as const])("terminal links in %s", (_placement, folder) => {
+  it("routes wrapped links and hidden destinations from the terminal’s own workspace", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id, { pid: 1, prompt: "" });
     const url = `http://localhost:5173/${"path/".repeat(16)}page`;
@@ -218,9 +225,24 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     handler.activate(click, "https://example.org/docs", range);
     handler.activate(click, "file:///Users/test/private", range);
     handler.activate(click, "https://user:secret@example.org/", range);
-    expect(transport.openUrl.mock.calls).toEqual([[url], ["https://example.org/docs"]]);
+    handler.activate(click, "http://[::1]:5173/private?query", range);
+    handler.activate(new MouseEvent("mouseup", { button: 1 }), "http://0.0.0.0:5173/", range);
+    const elsewhere = folder === cloud || folder === remote;
+    expect(transport.openUrl.mock.calls).toEqual(elsewhere ? [["https://example.org/docs"]] :
+      [[url], ["https://example.org/docs"], ["http://[::1]:5173/private?query"]]);
+    if (elsewhere) {
+      const machine = folder === cloud ? "the cloud machine" : "another computer";
+      const description = folder === cloud ? "Previews aren’t available in cloud workspaces yet" : "Previews aren’t available on other computers yet";
+      const options = expect.objectContaining({ description });
+      expect(transport.info).toHaveBeenCalledWith(`localhost:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenCalledWith(`[::1]:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenCalledWith(`0.0.0.0:5173 runs on ${machine}`, options);
+      expect(transport.info).toHaveBeenLastCalledWith(`0.0.0.0:5173 runs on ${machine}`, { description, id: "notice" });
+    } else expect(transport.info).not.toHaveBeenCalled();
   });
+});
 
+describe.each(placements)("terminal interactions in %s", (_placement, folder) => {
   it("shows the destination of an OSC 8 link while hovering", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id, { pid: 1, prompt: "" });
@@ -529,6 +551,7 @@ beforeEach(() => {
   transport.create.mockReset();
   transport.replies.mockReset().mockResolvedValue(undefined);
   transport.clear.mockReset().mockResolvedValue(undefined);
+  transport.info.mockClear();
   transport.openUrl.mockReset().mockResolvedValue(undefined);
   window.__ZEROS_NATIVE__ = {
     invoke: vi.fn(async (_command, args) => {
@@ -927,4 +950,14 @@ describe("Local terminal output at app restart", () => {
     expect(await rendered(await mount(folder, id))).toBe("fresh prompt $");
     expect(transport.create.mock.lastCall?.[0].restore).toBe(folder === cloud ? true : undefined);
   });
+});
+
+it("shows only the dim closure line after a remote idle exit", async () => {
+  const folder = cloud.replace("cloud:", "remote:");
+  const id = createSession(folder);
+  const term = await mount(folder, id);
+  transport.exit?.({ sessionId: id, exitCode: null, signal: null, idle: true });
+  const output = await rendered(term);
+  expect(output).toContain("Zeros closed this idle terminal.");
+  expect(output).not.toContain("process exited");
 });

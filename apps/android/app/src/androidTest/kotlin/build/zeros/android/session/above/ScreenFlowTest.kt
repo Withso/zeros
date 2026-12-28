@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -22,6 +23,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.person
 import build.zeros.android.cloud.SampleMessages.reading
+import build.zeros.android.cloud.SampleTask
 import build.zeros.android.pressBack
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.live.LiveState
@@ -46,6 +48,52 @@ class ScreenFlowTest : AboveFlow() {
         val second = compose.onNodeWithText("zeros · Working rows", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertEquals(4f, (first.top - button.top).value, .5f)
         assertEquals(4f, (button.bottom - second.bottom).value, .5f)
+    }
+
+    private fun backgroundGap(below: SemanticsNodeInteraction = field) {
+        val task = text("pnpm dev").fetchSemanticsNode()
+        val next = below.fetchSemanticsNode()
+        val from = task.boundsInRoot.center.y
+        val to = next.boundsInRoot.center.y
+        val picture = compose.pictureWithDialogs()
+        val gap =
+            (from.toInt() until to.toInt()).count {
+                picture.getPixel(picture.width / 2, it) ==
+                    ZerosColors.bg1.toArgb()
+            }
+        assertEquals(with(task.layoutInfo.density) { 6.dp.roundToPx() }, gap)
+    }
+
+    private fun backgroundTask() {
+        open()
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor(hasText("pnpm dev"))
+    }
+
+    @Test
+    fun backgroundWorkLeavesSpaceAboveTheField() {
+        backgroundTask()
+        backgroundGap()
+    }
+
+    @Test
+    fun backgroundWorkLeavesSpaceWhileAsleep() {
+        backgroundTask()
+        app.cloud.sleep(workspace)
+        waitFor(hasText("The workspace is asleep"))
+        backgroundGap()
+    }
+
+    @Test
+    fun backgroundWorkLeavesSpaceAboveTheQueue() {
+        backgroundTask()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Next")
+        waitFor(hasText("Next") and !hasSetTextAction())
+        app.closeKeyboard()
+        save("session-041-queue")
+        backgroundGap(text("Next"))
     }
 
     @Test

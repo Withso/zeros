@@ -2,6 +2,7 @@ import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provid
 import { claudeUncheckedAutoCode, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
 import { claudeCompactionContent, CLAUDE_COMPACTION_ID_PREFIX } from "@zeros/protocol/claude-compaction";
 
+import { isBackgroundCommand } from "../../../../../shared/background-command";
 import { ClaudeQueryUsage } from "./usage-accounting";
 import { isClaudeBackgroundAcknowledgement, type ClaudeResultOwnership } from "./result-ownership";
 import { boundedStructuredOutput, canonicalResourceLinks, canonicalToolContent, mergeToolContent, type CanonicalToolContent } from "../shared/tool-content";
@@ -500,6 +501,8 @@ export class ClaudeStreamTranslator {
     null;
   private activityStartedAt: number | null = null;
   private activityStopped = false;
+  // The interrupted query still owns its commands across subsequent replies.
+  private followInterruptedCommands = false;
   private readonly ambientTaskIds = new Set<string>();
   /** Native Monitor identity is a fallback only when ambient is omitted. */
   private readonly monitorTaskIds = new Set<string>();
@@ -1026,9 +1029,16 @@ export class ClaudeStreamTranslator {
     if (wasWaiting || this.activityStartedAt !== null) this.emitBackgroundTasks();
   }
 
-  /** Stop/EOF releases process-owned activity, independently of the already
-   * settled prompt. Buffered frames cannot resurrect it before the next send. */
-  endActivity(): void {
+  /** An interrupted reply can leave shell commands on the same query.
+   * Retain them in place so a concurrent completion always wins. */
+  endActivity({ keepCommands = false } = {}): void {
+    this.followInterruptedCommands = keepCommands;
+    const retained = new Set<string>();
+    if (keepCommands) {
+      for (const [id, task] of this.backgroundTasks) {
+        if (isBackgroundCommand(task)) retained.add(id);
+      }
+    }
     this.feedback.stop();
     this.finishUnconfirmedCompaction();
     for (const [taskId, agent] of this.agentTasks) {
@@ -1040,7 +1050,7 @@ export class ClaudeStreamTranslator {
         );
     }
     for (const [taskId, record] of [...this.taskRecords]) {
-      if (!record.settlement) {
+      if (!record.settlement && !retained.has(taskId)) {
         this.settleTaskRecord(taskId, {
           status: "failed", providerStatus: "stopped",
           error: "Background task ended before reporting completion.",
@@ -1048,13 +1058,14 @@ export class ClaudeStreamTranslator {
       }
     }
     for (const taskId of new Set([...this.liveBackgroundTasks.keys(), ...this.backgroundTasks.keys(), ...this.workflows.keys()])) {
+      if (retained.has(taskId)) continue;
       addBoundedSet(this.terminalTaskIds, taskId, MAX_BACKGROUND_TASK_LIFECYCLE);
+      this.backgroundTasks.delete(taskId);
+      this.liveBackgroundTasks.delete(taskId);
     }
     this.activityStopped = true;
     this.sessionActivityState = null;
     this.activityStartedAt = null;
-    this.backgroundTasks.clear();
-    this.liveBackgroundTasks.clear();
     this.detachedToolKeys.clear();
     this.backgroundTaskOverflow = false;
     this.scheduledWakeups.clear();
@@ -1574,13 +1585,13 @@ export class ClaudeStreamTranslator {
     });
   }
 
-  private acceptTaskRun(taskId: string, runId?: string): boolean {
+  private acceptTaskRun(taskId: string, runId?: string, allowFirst = false): boolean {
     // Older CLIs omit run_id. Retain their existing task-id-only lifecycle.
     if (!runId) return true;
     const previous = this.taskRuns.get(taskId);
     if (previous && runId < previous.id) return false;
     if (previous?.id === runId) return true;
-    if (this.activityStopped) return false;
+    if (this.activityStopped && (previous || !allowFirst)) return false;
     setBoundedMap(this.taskRuns, taskId, {
       id: runId,
       ordinal: previous ? previous.ordinal + 1 : 1,
@@ -1618,7 +1629,15 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskStarted(event: ClaudeSystemEvent): void {
-    if (!event.task_id || this.activityStopped || !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id) return;
+    // A shell can already be running when both of its first SDK frames
+    // arrive after Stop. Only the retained process may introduce it.
+    const shell = this.followInterruptedCommands && !event.ambient && isBackgroundCommand({
+      taskType: event.task_type,
+      command: event.tool_use_id ? this.toolInputs.get(event.tool_use_id)?.command : undefined,
+    });
+    if (this.activityStopped && !shell && !this.backgroundTasks.has(event.task_id)) return;
+    if (!this.acceptTaskRun(event.task_id, event.run_id, shell)) return;
     if (event.task_type === "local_agent" || this.agentTasks.has(event.task_id))
       this.bindAgentTask(event.task_id, event.tool_use_id, {
         ...event,
@@ -1779,7 +1798,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onBackgroundTasksChanged(event: ClaudeSystemEvent): void {
-    if (this.activityStopped || !Array.isArray(event.tasks)) return;
+    if (!Array.isArray(event.tasks) || (this.activityStopped && !this.followInterruptedCommands)) return;
     const now = Date.now();
     const next = new Map<string, BackgroundTask>();
     const previousOwnership = new Map(this.liveBackgroundTasks);
@@ -1791,7 +1810,12 @@ export class ClaudeStreamTranslator {
       if (!incoming || typeof incoming.task_id !== "string" || !incoming.task_id) {
         continue;
       }
-      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id)) {
+      const shell = this.followInterruptedCommands && !incoming.ambient && isBackgroundCommand({
+        taskType: incoming.task_type ?? this.backgroundTaskMetadata.get(incoming.task_id)?.taskType,
+        command: this.backgroundTaskMetadata.get(incoming.task_id)?.command,
+      });
+      if (this.activityStopped && !shell && !this.backgroundTasks.has(incoming.task_id)) continue;
+      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id, shell)) {
         // A stale entry names this task, but cannot remove its newer run.
         // Tasks omitted entirely still leave through the authoritative level.
         if (previousOwnership.has(incoming.task_id)) this.trackBackgroundOwnership(incoming.task_id, previousOwnership.get(incoming.task_id)!);
@@ -1860,6 +1884,16 @@ export class ClaudeStreamTranslator {
       // an ambient skip_transcript task cannot flash into history.
       if (this.taskStartedIds.has(incoming.task_id)) {
         this.ensureBackgroundTaskRecord(incoming.task_id, task);
+      }
+    }
+    // A shell can disappear without a terminal event. A later notification
+    // can still refine the outcome on the same transcript row.
+    if (this.followInterruptedCommands) {
+      for (const [id, task] of this.backgroundTasks) {
+        if (this.liveBackgroundTasks.has(id) || !isBackgroundCommand(task)) continue;
+        addBoundedSet(this.terminalTaskIds, id, MAX_BACKGROUND_TASK_LIFECYCLE);
+        if (!this.taskRecords.has(id)) continue;
+        this.settleTaskRecord(id, { status: "completed", providerStatus: "stopped" });
       }
     }
     this.backgroundTasks.clear();
@@ -2120,13 +2154,20 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskUpdated(event: ClaudeSystemEvent): void {
-    if (!event.task_id || this.activityStopped || !this.acceptTaskRun(event.task_id, event.run_id)) return;
-    // Level and edge ordering is unspecified. Once either terminal bookend has
-    // won, no later task_updated edge may mutate or reopen that lifecycle.
-    if (this.terminalTaskIds.has(event.task_id)) return;
     const status = event.patch?.status;
     const terminal =
       status === "completed" || status === "failed" || status === "killed";
+    // A surviving shell can finish before its first start or list arrives.
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, terminal && this.followInterruptedCommands)) return;
+    // Level and edge ordering is unspecified. Once either terminal bookend has
+    // won, no later task_updated edge may mutate or reopen that lifecycle.
+    if (this.terminalTaskIds.has(event.task_id)) return;
+    if (this.activityStopped && !this.backgroundTasks.has(event.task_id) &&
+        !(terminal && this.taskRecords.has(event.task_id))) {
+      if (terminal && this.followInterruptedCommands)
+        addBoundedSet(this.terminalTaskIds, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
+      return;
+    }
     if (this.taskIsAmbient(event)) {
       if (terminal) this.endAmbientTask(event);
       else if (event.patch?.is_backgrounded === true && this.acceptsBackgroundEdge(event.task_id)) {
@@ -2314,7 +2355,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskNotification(event: ClaudeSystemEvent): void {
-    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, this.followInterruptedCommands)) return;
     // The SDK joins these links to the originating MCP call by tool_use_id.
     // Never guess a parent or revive a retracted call. Background completion
     // enriches that existing row, including after foreground settlement.
@@ -2356,7 +2397,9 @@ export class ClaudeStreamTranslator {
     // row even if this completion bookend arrives without task_started (for
     // example after a transiently missed edge).
     const activeTask = this.backgroundTasks.get(event.task_id);
-    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id);
+    // A preceding killed patch already retired the live metadata. The saved
+    // row still owns the command when this notification adds output details.
+    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id) ?? this.taskRecords.get(event.task_id)?.task;
     const wasBackground =
       !!activeTask ||
       this.taskRecords.has(event.task_id) ||

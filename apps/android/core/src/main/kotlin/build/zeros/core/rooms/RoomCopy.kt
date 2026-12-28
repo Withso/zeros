@@ -6,6 +6,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.chat.ChatSummary
 import build.zeros.core.composer.AgentChoice
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** What a later start of the app shows before the server answers. */
 @Serializable
@@ -31,6 +32,8 @@ internal data class RoomDraft(
     val title: String? = null,
     /** Words are waiting in it, so it stays when the person looks at another one. */
     val hasWords: Boolean = false,
+    /** After restart the server may already know this draft's ID. */
+    @Transient val createdHere: Boolean = false,
 )
 
 /** Enough to reopen the previous field while the list is being restored. No messages or draft words. */

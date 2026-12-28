@@ -77,14 +77,18 @@ function agent() {
         });
         return finishedRun("run-elicit", answer ? answer.action : "none");
       }
-      if (text === "approve" || text === "approve-abort") {
+      if (text === "approve" || text === "approve-abort" || text === "approve-overnight") {
         // Unset is the SDK's default for Auto-review: refuse without asking.
         if (!local.onToolApproval) return finishedRun("run-approve", "unset");
         const controller = new AbortController();
+        const timers = text === "approve-overnight" ? require("node:test").mock.timers : null;
+        timers?.enable({ apis: ["setTimeout"] });
         const deciding = local.onToolApproval(
           { kind: "write", toolCallId: "call-2", path: "/repo/a.ts", isNewFile: false, diff: "-a\n+b", reason: "Auto-review flagged it", extra: "dropped" },
           { signal: controller.signal },
         );
+        timers?.tick(2 * 60 * 60_000);
+        timers?.reset();
         if (text === "approve-abort") setTimeout(() => controller.abort(), 10);
         return finishedRun("run-approve", JSON.stringify(await deciding));
       }

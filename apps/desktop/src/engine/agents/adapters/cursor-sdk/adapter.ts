@@ -1476,8 +1476,8 @@ export class CursorSdkAdapter implements AgentAdapter {
           resolve(cursorToolApprovalDecision(response));
         };
         const onAbort = () => finish();
-        const timer = setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS);
-        timer.unref?.();
+        const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         pending.set(permissionId, finish);
         context.signal.addEventListener("abort", onAbort, { once: true });
         this.ctx.emit.onPermissionRequest(AGENT_ID, permissionId, permission);
@@ -3544,6 +3544,8 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (session) {
       session.cancellations = (session.cancellations ?? 0) + 1;
       session.cancelRequested = true;
+      // The SDK can wait for an answer before returning a cancellable run.
+      this.cancelToolApprovals(session);
       // Release the prompts waiting now. A fresh signal keeps this Stop from
       // cancelling prompts sent while the stopped summary unwinds.
       if (session.compacting) {
