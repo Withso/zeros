@@ -560,6 +560,7 @@ export function createApp(
       ...(workosProvider ? { workosProvider } : {}),
       inviteLinkBase: config.inviteLinkBase,
       remoteMachines: !!dependencies.remoteMachines,
+      cliSignInNotices: config.cliSignInNotices === true,
     }),
   );
   if (config.github) app.route("/", createGithubRoutes(pool, config.github, cloudGithub ? { cloudGithub } : {}));

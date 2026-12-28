@@ -83,6 +83,12 @@ describe("database authority configuration", () => {
 
 
 
+  it("sends command-line sign-in messages only when enabled", () => {
+    expect(loadConfig(baseEnv()).cliSignInNotices).toBe(false);
+    expect(loadConfig({ ...baseEnv(), CLI_SIGN_IN_NOTICES: "on" }).cliSignInNotices).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), CLI_SIGN_IN_NOTICES: "true" })).toThrow();
+  });
+
   it("keeps session verdicts off unless AUTH_SESSION_VERDICTS is off, shadow or on", () => {
     expect(loadConfig(baseEnv()).sessionVerdicts).toBe("off");
     expect(loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: " Shadow " }).sessionVerdicts).toBe("shadow");

@@ -1,3 +1,4 @@
+import { queueCliSignIn } from "./cli-sign-in-notice.js";
 // ──────────────────────────────────────────────────────────
 // Organization API.
 //
@@ -482,12 +483,15 @@ export function createRoutes(
     inviteLinkBase?: string;
     /** This server lets people connect computers. */
     remoteMachines?: boolean;
+    cliSignInNotices?: boolean;
   } = {},
 ): Hono {
   const app = new Hono();
 
   app.get("/v1/me", async (c) => {
     const user = c.get("user");
+    await queueCliSignIn(pool, user, options.cliSignInNotices === true, c.req.header("x-zeros-cli-sign-in"))
+      .catch(() => console.warn("[notifications] Could not queue a sign-in message."));
     const result = await withUserTx(pool, user.id, (tx) =>
       tx.query<OrganizationRow>(
         `${ORGANIZATION_SUMMARY_SQL}

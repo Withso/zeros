@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
+import { Hono } from "hono";
+import { createRoutes } from "./routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureUser } from "./auth.js";
+import { ensureUser, resolveAuthenticatedUser } from "./auth.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 import {
   SecurityNotificationDeliveryError,
@@ -249,5 +251,77 @@ d("security notification outbox", () => {
     expect(content.html).not.toContain("<img");
     expect(content.html).not.toContain("onerror");
     expect(content.html).toContain("hi@zeros.build");
+  });
+});
+
+d("command-line sign-in messages", () => {
+  const pool = new pg.Pool({ connectionString: url, max: 4 });
+  afterAll(() => pool.end());
+
+  async function login(kind: "desktop" | "web" | "android" | "ios" = "desktop") {
+    await resetMigratedTestDatabase(pool);
+    const session = randomUUID();
+    const user = await resolveAuthenticatedUser(pool, { provider: "workos", providerSubject: randomUUID(),
+      email: "person@example.test", displayName: "Person",
+      session: { id: session, clientKind: kind, authTime: null, tokenExpiresAt: Math.floor(Date.now()/1000)+600 } });
+    return async (name?: string, enabled = true) => {
+      const app = new Hono();
+      app.use("*", async (c, next) => { c.set("user", user); await next(); });
+      app.route("/", createRoutes(pool, undefined, { cliSignInNotices: enabled }));
+      const headers = new Headers();
+      if (name !== undefined) headers.set("x-zeros-cli-sign-in", Buffer.from(JSON.stringify({ name })).toString("base64url"));
+      expect((await app.request("/v1/me", { headers })).status).toBe(200);
+    };
+  }
+
+  it("sends one message per sign-in even on concurrent retries and a mail retry", async () => {
+    const queue = await login();
+    const name = "Studio <West>\n& " + "a".repeat(110);
+    await Promise.all([queue(name), queue(name)]);
+    const send = vi.fn().mockRejectedValueOnce(new SecurityNotificationDeliveryError("busy", true))
+      .mockResolvedValue({ providerMessageId: "sent" });
+    expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
+    await queue(name);
+    await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now()");
+    expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
+    expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
+    expect(send.mock.calls[0][0].html).toContain("Studio &lt;West&gt; &amp;");
+    expect(send.mock.calls[0][0].html).not.toContain("<West>");
+    const events = await pool.query("SELECT payload FROM security_events WHERE kind::text='account.cli_signed_in'");
+    expect(events.rows).toHaveLength(1);
+    expect(events.rows[0].payload.body).toContain("Sessions and devices");
+    expect(events.rows[0].payload.body).not.toMatch(/\n|a{90}/);
+  });
+
+  it.each(["web", "android", "ios", "desktop"] as const)("skips ordinary %s sessions and the off switch", async kind => {
+    const queue = await login(kind);
+    await queue();
+    await queue("Studio", false);
+    if (kind !== "desktop") await queue("Studio");
+    expect((await pool.query("SELECT id FROM security_notification_outbox")).rowCount).toBe(0);
+  });
+
+  it("uses a device name that arrives after login", async () => {
+    const queue = await login();
+    await queue("");
+    await pool.query(`INSERT INTO local_command_devices
+      (user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
+      SELECT user_id,gen_random_uuid(),provider_session_id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_bytes(32),'Studio'
+      FROM auth_sessions`);
+    await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now()");
+    const send = vi.fn().mockResolvedValue({ providerMessageId: "sent" });
+    expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
+    expect(send.mock.calls[0][0].html).toContain("Studio");
+  });
+
+  it("waits up to a minute for a missing name, then says a computer", async () => {
+    const queue = await login();
+    await queue("");
+    const send = vi.fn().mockResolvedValue({ providerMessageId: "sent" });
+    const worker = new SecurityNotificationProcessor(pool, send);
+    expect(await worker.tick()).toBe(0);
+    expect((await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now() WHERE next_attempt_at <= now()+interval '1 minute'")).rowCount).toBe(1);
+    expect(await worker.tick()).toBe(1);
+    expect(send.mock.calls[0][0].html).toContain("on a computer");
   });
 });

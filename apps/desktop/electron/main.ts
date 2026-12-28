@@ -17,6 +17,8 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
   process.exit(1);
 }
 
+import { machineIdFor } from "./local-commands/device-identity";
+import { showCliSignIn } from "./cli-sign-in-notice";
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
@@ -37,6 +39,7 @@ import {
   ipcMain,
   nativeImage,
   nativeTheme,
+  Notification,
   powerMonitor,
   screen,
   shell,
@@ -96,6 +99,7 @@ import {
   getMainWindow,
   setMainWindow,
   setLocalNavigationWindowOpener,
+  openMainWindowForNavigation,
   emitEvent,
   whenRendererReady,
 } from "./ipc/events";
@@ -1927,6 +1931,21 @@ app.whenReady().then(async () => {
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
+      cliSignIn(binding, payload) {
+        if (process.platform !== "darwin" || !Notification.isSupported()) return;
+        void showCliSignIn(binding, payload, {
+          machine: machineIdFor, session: getValidSessionForMain,
+          show(title, body, click) {
+            const notification = new Notification({ title, body });
+            notification.once("click", click);
+            notification.show();
+          },
+          open() {
+            openMainWindowForNavigation();
+            void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+          },
+        }).catch(() => console.warn("[notifications] Could not show a sign-in message."));
+      },
       emit: (name, payload) => {
         // Remote workspaces read the account's entitlement again; nothing else about them goes through here.
         if (remoteHostsAuthorizationSignal(name, payload))

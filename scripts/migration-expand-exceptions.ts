@@ -112,6 +112,18 @@ BEGIN
 END;
 $$;`],
   },
+  "0382_cli_sign_in_notice.sql": {
+    "widen-check": [`ALTER TABLE security_notification_outbox
+  DROP CONSTRAINT security_notification_outbox_template_check,
+  ADD CONSTRAINT security_notification_outbox_template_check CHECK (template IN (
+    'account_identity_disabled', 'account_recovered',
+    'sessions_revoked', 'organization_access_revoked',
+    'account_deletion_scheduled', 'account_deletion_restored',
+    'account_deletion_completed', 'organization_deletion_scheduled',
+    'organization_deletion_restored', 'organization_deletion_completed',
+    'cli_signed_in'
+  )) NOT VALID;`],
+  },
   "0370_agent_handover_results.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_prompt_outbox
   DROP CONSTRAINT cloud_v2_prompt_outbox_sender_credential_kind_check,

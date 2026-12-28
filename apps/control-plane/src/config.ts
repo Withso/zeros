@@ -48,6 +48,10 @@ const EnvSchema = z.object({
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
   CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
+  CLI_SIGN_IN_NOTICES: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
    * refusals a kept verdict would have hidden. */
   AUTH_SIGN_IN_CACHE: z.preprocess(
@@ -327,6 +331,7 @@ export type Config = {
    * The first one names each account to the Relay for good, so that a new one moves nobody's rooms.
    * `paused`: on, but nobody connects, as if a platform owner had paused it (remote-hosts/pause.ts).
    * `everyone` (REMOTE_MACHINES_FOR): not only staff may use them (remote-hosts/staff.ts). */
+  cliSignInNotices?: boolean;
   remoteMachines?: { secrets: DirectorySecret[]; relaySecrets?: DirectorySecret[]; paused?: true; everyone?: true };
   /** A Zeros Dev preview whose enrolled hosts reach GitHub through Zeros Internal (remote-hosts/preview-github.ts). */
   previewGithub?: { id: string; proof: string; appId: number; clientId: string };
@@ -1603,6 +1608,7 @@ export function loadConfig(
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
+    cliSignInNotices: e.CLI_SIGN_IN_NOTICES === "on",
     ...(remoteMachines ? { remoteMachines } : {}),
     ...(previewGithub ? { previewGithub } : {}),
     isProduction: e.NODE_ENV === "production",
