@@ -7,6 +7,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
@@ -419,6 +420,178 @@ d("cloud v2 retention", () => {
   const notFound = () => new CloudProviderError("provider_not_found", "Boat API request did not succeed", false, { httpStatus: 404 });
   const deletes = () => boat.calls.filter(call => call.op === "delete").map(call => call.args[0]);
 
+  const kept = async () => (await pool.query(
+    "SELECT sandbox_id FROM cloud_v2_kept_machines WHERE workspace_id=$1 AND removed_at IS NULL ORDER BY kept_at", [id]
+  )).rows.map(entry => entry.sandbox_id);
+  const retry = () => pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=NULL WHERE id=$1", [id]);
+
+  for (const retention of [false, true]) describe(`machine loss with retention ${retention}`, () => {
+    it.each(["current", "older", "partial", "suspect", "missing"])("checks the original twice with a %s backup", async backup => {
+      setCloudV2RetentionDocuments(retention);
+      boat.write(vm, `${path("app")}/UNPUSHED`, "work");
+      await stop();
+      if (backup !== "missing") {
+        const object = `cloud-v2/checkpoints/${id}/${randomUUID()}.zck`;
+        archives.set(object, new Map([[`${path("app")}/UNPUSHED`, "saved"]]));
+        await pool.query(`UPDATE cloud_v2_workspaces SET checkpoint_object=$2, checkpoint_key='{"sealed":true}', checkpoint_sha256=$3,
+          checkpoint_bytes=100, checkpoint_saved_at=stopped_at+interval '1 second', checkpoint_partial=$4,
+          checkpoint_stop_generation=stop_generation-$5::bigint, stop_archive_failed_generation=CASE WHEN $6 THEN stop_generation END
+          WHERE id=$1`, [id, object, "e".repeat(64), backup === "partial", backup === "older" ? 1 : 0, backup === "suspect"]);
+      }
+      await store.transition(id, ["stopped"], "starting");
+      const oldToken = await store.rotateWorkerToken(id);
+      expect(await store.byWorkerToken(oldToken)).not.toBeNull();
+      const resume = vi.spyOn(boat, "resume");
+      const inspect = vi.spyOn(boat, "inspect");
+      const sleep = vi.fn(async (_ms: number) => {});
+      for (const error of [notFound(), new BoatSnapshotExpiredError()]) {
+        resume.mockRejectedValueOnce(error);
+        inspect.mockRejectedValueOnce(notFound());
+        await retry();
+        await lifecycle({ retention, sleep }).tick();
+        expect(await row()).toMatchObject({ state: "starting", boat_sandbox_id: vm, restore_pending: false });
+        expect(await lostWork()).toBeUndefined();
+        expect(deletes()).toEqual([]);
+        expect(boat.machine(vm)!.files.get(`${path("app")}/UNPUSHED`)).toBe("work");
+      }
+      expect(sleep.mock.calls.filter(([ms]) => ms === CLOUD_V2_LOSS_CONFIRM_MS)).toHaveLength(2);
+      expect(await kept()).toEqual([]);
+      await retry();
+      boat.machine(vm)!.expired = true;
+      const stopOld = vi.spyOn(boat, "stop").mockRejectedValueOnce(notFound());
+      await lifecycle({ retention, sleep }).tick();
+      expect(sleep.mock.calls.filter(([ms]) => ms === CLOUD_V2_LOSS_CONFIRM_MS)).toHaveLength(3);
+      expect(deletes()).toEqual([]);
+      expect(await store.byWorkerToken(oldToken)).toBeNull();
+      if (!retention && backup === "missing") {
+        expect(await row()).toMatchObject({ state: "failed", boat_sandbox_id: vm });
+        expect(await kept()).toEqual([]);
+        return;
+      }
+      const replacement = (await row()).boat_sandbox_id;
+      expect(replacement).toBeTruthy();
+      expect(replacement).not.toBe(vm);
+      expect(await kept()).toEqual([vm]);
+      expect(stopOld).toHaveBeenCalledExactlyOnceWith(vm);
+      expect(await store.setWorkerRoute(id, vm, "https://example.test", {})).toBe(false);
+      expect((await lostWork())?.restored).toBe(backup === "current" ? undefined : backup === "missing" ? "none" : "earlier");
+      expect(boat.calls.filter(call => call.op === "hostPort").map(call => call.args[0])).toEqual([replacement]);
+    });
+
+    it("leaves a newer wake of the same machine alone after the confirmation wait", async () => {
+      await store.transition(id, ["running"], "stopping");
+      await lifecycle({ retention }).tick();
+      await store.transition(id, ["stopped"], "starting");
+      boat.machine(vm)!.expired = true;
+      const stopOld = vi.spyOn(boat, "stop");
+      const before = boat.calls.length;
+      await lifecycle({ retention, sleep: async ms => {
+        if (ms === CLOUD_V2_LOSS_CONFIRM_MS)
+          await pool.query("UPDATE cloud_v2_workspaces SET stop_generation=stop_generation+1 WHERE id=$1", [id]);
+      } }).tick();
+      expect(await row()).toMatchObject({ state: "starting", boat_sandbox_id: vm, restore_pending: false });
+      expect(await kept()).toEqual([]);
+      expect(stopOld).not.toHaveBeenCalled();
+      expect(boat.calls.slice(before).filter(c => ["create", "fork", "delete"].includes(c.op))).toEqual([]);
+    });
+
+    it("defers a disputed stop until the machine can be stopped", async () => {
+      await store.transition(id, ["running"], "stopping");
+      vi.spyOn(boat, "inspect").mockRejectedValueOnce(notFound());
+      await lifecycle({ retention }).tick();
+      expect(await row()).toMatchObject({ state: "stopping", boat_sandbox_id: vm });
+      expect(warnings.some(line => line.includes("provider_loss_unconfirmed"))).toBe(true);
+      await retry();
+      await lifecycle({ retention }).tick();
+      expect((await row()).state).toBe("stopped");
+      expect(deletes()).toEqual([]);
+    });
+  });
+
+  it("keeps both machines across a restore restart and a successful checkpoint", async () => {
+    const save = async () => {
+      await store.transition(id, ["running"], "stopping");
+      await lifecycle({ retention: false }).tick();
+      expect((await row()).checkpoint_object).toBeTruthy();
+      await store.transition(id, ["stopped"], "starting");
+    };
+    await save();
+    boat.machine(vm)!.state = "deleted";
+    const create = vi.spyOn(boat, "create").mockRejectedValueOnce(new Error("interrupted"));
+    await lifecycle({ retention: false }).tick();
+    expect(await row()).toMatchObject({ restore_pending: true, boat_sandbox_id: null });
+    expect(deletes()).toEqual([]);
+    expect(await kept()).toEqual([vm]);
+    await retry();
+    await lifecycle({ retention: false }).tick();
+    expect(create.mock.calls[1]![0].key).toBe(create.mock.calls[0]![0].key);
+    const second = (await row()).boat_sandbox_id;
+    expect(second).toBeTruthy();
+    await store.transition(id, ["starting"], "running");
+    await save();
+    expect(await kept()).toEqual([vm]);
+    boat.machine(second)!.state = "deleted";
+    await lifecycle({ retention: false }).tick();
+    expect(await kept()).toEqual([vm, second]);
+    expect(deletes()).toEqual([]);
+    expect([vm, second]).not.toContain((await row()).boat_sandbox_id);
+  });
+
+  it("imports the old machine field when applying the kept machines migration", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("UPDATE cloud_v2_workspaces SET lost_work_machine='bx_legacy' WHERE id=$1", [id]);
+      await client.query("DROP TABLE cloud_v2_kept_machines");
+      await client.query(readFileSync(new URL("../../migrations/0382_cloud_v2_kept_machines.sql", import.meta.url), "utf8"));
+      expect((await client.query("SELECT sandbox_id, reason FROM cloud_v2_kept_machines WHERE workspace_id=$1", [id])).rows)
+        .toEqual([{ sandbox_id: "bx_legacy", reason: "legacy" }]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("refuses to complete deletion with an outstanding machine in the list or the old field", async () => {
+    await store.transition(id, ["running"], "deleting");
+    await pool.query("UPDATE cloud_v2_workspaces SET lost_work_machine='bx_legacy' WHERE id=$1", [id]);
+    expect(await store.transition(id, ["deleting"], "deleted")).toBeNull();
+    expect(await store.keptMachinesForDeletion(id)).toEqual(["bx_legacy"]);
+    await pool.query("UPDATE cloud_v2_workspaces SET lost_work_machine=NULL WHERE id=$1", [id]);
+    expect(await store.transition(id, ["deleting"], "deleted")).toBeNull();
+    expect((await row()).state).toBe("deleting");
+  });
+
+  it.each(["workspace", "organization", "account"])("retries kept machines before completing %s deletion", async scope => {
+    const first = boat.stopped("previous", {}), legacy = boat.stopped("legacy", {}), other = boat.stopped("unrelated", {});
+    await pool.query("INSERT INTO cloud_v2_kept_machines (workspace_id,sandbox_id,reason) VALUES ($1,$2,'restore')", [id, first]);
+    await pool.query("UPDATE cloud_v2_workspaces SET lost_work_machine=$2 WHERE id=$1", [id, legacy]);
+    const foreign = randomUUID();
+    await pool.query(`INSERT INTO cloud_v2_workspaces (id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES ($1,$2,$3,'other','acme/app','zeros/other','main','stopped')`, [foreign, org, user]);
+    await pool.query("INSERT INTO cloud_v2_kept_machines (workspace_id,sandbox_id,reason) VALUES ($1,$2,'restore')", [foreign, other]);
+    if (scope === "workspace") await store.transition(id, ["running"], "deleting");
+    else await withSystemTx(pool, tx => scheduleCloudDeletion(tx, scope === "organization" ? { organizationId: org } : { userId: user }));
+    // Isolate this claim even when the enclosing deletion scheduled both workspaces.
+    await pool.query("UPDATE cloud_v2_workspaces SET next_attempt_at=clock_timestamp()+interval '1 hour' WHERE id=$1", [foreign]);
+    const remove = boat.delete.bind(boat);
+    let refused = false;
+    vi.spyOn(boat, "delete").mockImplementation(async machine => {
+      if (!refused && machine === first) { refused = true; throw new Error("busy"); }
+      return remove(machine);
+    });
+    await lifecycle({ retention: false }).tick();
+    expect(refused).toBe(true);
+    expect((await row()).state).toBe("deleting");
+    expect(await kept()).toContain(first);
+    await retry();
+    await lifecycle({ retention: false }).tick();
+    expect((await row()).state).toBe("deleted");
+    expect(await kept()).toEqual([]);
+    expect(deletes().sort()).toEqual([vm, first, legacy].sort());
+    expect(boat.machine(other)!.state).not.toBe("deleted");
+  });
+
   it("does not rebuild a workspace with unbacked work on a single 404, and loses nothing", async () => {
     boat.write(vm, `${path("api")}/UNPUSHED`, "api work");
     await stop();
@@ -490,15 +663,16 @@ d("cloud v2 retention", () => {
     expect(boat.machine(vm)!.files.get(`${path("api")}/UNPUSHED`)).toBe("api work");
   });
 
-  it("keeps the clean rebuild immediate, and deletes the old machine there", async () => {
+  it("confirms a clean rebuild and keeps its original machine", async () => {
     await stop();
     boat.machine(vm)!.state = "deleted";
     const sleeps: number[] = [];
     await store.transition(id, ["stopped"], "starting");
     await lifecycle({ sleep: async ms => { sleeps.push(ms); } }).tick();
-    expect(sleeps).not.toContain(CLOUD_V2_LOSS_CONFIRM_MS);
+    expect(sleeps).toContain(CLOUD_V2_LOSS_CONFIRM_MS);
     expect((await row()).boat_sandbox_id).not.toBe(vm);
-    expect(deletes()).toContain(vm);
+    expect(deletes()).not.toContain(vm);
+    expect(await kept()).toEqual([vm]);
     expect(await lostWork()).toBeUndefined();
   });
 
@@ -931,7 +1105,7 @@ d("cloud v2 retention", () => {
     await wake();
     const replacement = boat.machine((await row()).boat_sandbox_id)!;
     expect(replacement.files.get(`${path("app")}/UNPUSHED`)).toBe("older work");
-    expect(warnings.some(line => line.startsWith("[cloud-v2] restored an earlier backup or checkpoint"))).toBe(true);
+    expect(warnings.some(line => line.startsWith("[cloud-v2] restored an earlier backup or incomplete checkpoint"))).toBe(true);
     expect(timings).toContainEqual(expect.objectContaining({ phase: "checkpoint_restore", checkpoint: "earlier" }));
   });
 
@@ -1932,6 +2106,15 @@ d("cloud v2 retention", () => {
           expect(await columns("state, error_code, archive_scrub, stop_generation::text AS g"))
             .toEqual({ state: "stopped", error_code: null, archive_scrub: "backup", g: generation });
           expect((await columns("stopped_at")).stopped_at.getTime()).toBe(boat.machine(vm)!.stoppedAt);
+        });
+
+        it("leaves a failed open alone when the machine reappears during confirmation", async () => {
+          await scrubbed();
+          await failedOpen(true);
+          vi.spyOn(boat, "inspect").mockRejectedValueOnce(notFound());
+          await heal();
+          expect((await row()).state).toBe("failed");
+          expect(boat.machine(vm)!.state).toBe("running");
         });
 
         it("treats a machine Boat reports deleted as gone, and stops the failed open in place", async () => {
