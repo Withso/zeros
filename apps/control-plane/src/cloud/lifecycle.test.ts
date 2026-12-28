@@ -1,4 +1,4 @@
-import { BoatApiClient, BoatBootPendingError, BoatSnapshotExpiredError } from "./boat-client.js";
+import { BoatApiClient, BoatBootPendingError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
@@ -54,7 +54,7 @@ function vmCommands(f: { compute: CloudV2Compute }, overrides: { checkpoint?: st
 }
 const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(f.compute.exec).mock.calls.find(([, command]) => command.includes(marker));
 
-function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
+function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { fastWake?: boolean; sleep?: (ms: number) => Promise<void>; snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
   retention?: boolean; checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
@@ -145,7 +145,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   const logs: { warn: string[]; error: string[] } = { warn: [], error: [] };
   const lifecycle = new CloudV2Lifecycle({
     ...(options.recovery ? { recovery: options.recovery } : {}),
-    store, compute, now: options.now ?? (() => NOW), sleep: async () => {},
+    store, compute, now: options.now ?? (() => NOW), sleep: options.sleep ?? (async () => {}), fastWake: options.fastWake === true,
     ...(options.retention ? { retention: true } : {}),
     ...(options.checkpointRetry ? { checkpointRetry: true } : {}),
     ...(options.checkpointRetry || options.logs ? { logger: { warn: (line: string) => logs.warn.push(line), error: (line: string) => logs.error.push(line) } } : {}),
@@ -1642,6 +1642,49 @@ describe("cloud v2 lifecycle", () => {
     await slow.lifecycle.tick();
     expect(slow.compute.resume).toHaveBeenCalledWith("bx_abc1");
     expect(slow.compute.exec).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["exec", "hostPort"] as const)("backs off only on a pending %s and bounds the wait", async call => {
+    const delays: number[] = [];
+    const f = setup([workspace("creating")], { fastWake: true, sleep: async ms => { delays.push(ms); } });
+    vi.mocked(f.compute[call]).mockRejectedValueOnce(new BoatBootPendingError()).mockRejectedValueOnce(new BoatBootPendingError());
+    await f.lifecycle.tick();
+    expect(delays).toEqual([200, 400]);
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+    delays.length = 0;
+    vi.mocked(f.compute[call]).mockRejectedValue(new BoatBootPendingError());
+    await f.lifecycle.tick();
+    expect(delays).toEqual([200, 400, 800, 1600, 2000, 2000, 2000, 1000]);
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+  });
+
+  it("lets Boat hold the first command without sleeping, and stops retrying a stopped machine", async () => {
+    const sleep = vi.fn(async (_ms: number) => {});
+    const f = setup([workspace("creating")], { fastWake: true, sleep });
+    const held = Promise.withResolvers<{ exitCode: number; stdout: string; timedOut: boolean }>();
+    vi.mocked(f.compute.exec).mockReturnValueOnce(held.promise);
+    const tick = f.lifecycle.tick();
+    await vi.waitFor(() => expect(f.compute.exec).toHaveBeenCalledOnce());
+    expect(sleep).not.toHaveBeenCalled();
+    held.resolve({ exitCode: 0, stdout: "", timedOut: false });
+    await tick;
+    expect(sleep).not.toHaveBeenCalled();
+    const stopped = setup([workspace("creating")], { fastWake: true, sleep });
+    vi.mocked(stopped.compute.exec).mockRejectedValue(new BoatNotReadyError());
+    await stopped.lifecycle.tick();
+    expect(stopped.compute.exec).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(stopped.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing delays when disabled or when the command error is unknown", async () => {
+    for (const fastWake of [false, true]) {
+      const delays: number[] = [];
+      const f = setup([workspace("creating")], { fastWake, sleep: async ms => { delays.push(ms); } });
+      vi.mocked(f.compute.exec).mockRejectedValue(fastWake ? new Error("unavailable") : new BoatBootPendingError());
+      await f.lifecycle.tick();
+      expect(delays).toEqual([2000, 2000, 2000, 2000, 2000]);
+    }
   });
 
   it("retries a command while a resumed VM is still restoring", async () => {
