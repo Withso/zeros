@@ -63,6 +63,13 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor @Suite(.serialized)
 struct LiveTransportTests {
+    @Test func theBridgeAsksForCompactionOnTheUpgradeAndKeepsExplicitWake() throws {
+        let url = try #require(URL(string: "wss://example.test/bridge"))
+        let request = WebSocketBridge.request(url: url, protocols: ["bridge", CloudBridge.explicitWake])
+        #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "context-compact-v1")
+        #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "bridge, " + CloudBridge.explicitWake)
+    }
+
     private let list = "/v1/cloud-v2/workspaces"
     private let org = "22222222-2222-4222-8222-222222222222"
     private let ws = "44444444-4444-4444-8444-444444444444"

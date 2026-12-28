@@ -33,6 +33,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     public fileprivate(set) var spent = false
     /// It goes at this time and not before, and what stands behind it waits too.
     public fileprivate(set) var notBefore: Date?
+    /// Continue then belongs to one failed turn. A later message supersedes that retry.
+    public fileprivate(set) var scheduledTurn: String?
     /// The words the server may already have under this id, for a message changed after a post without an answer.
     fileprivate var posted: Posted?
 
@@ -60,10 +62,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
-                notBefore: Date? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
+                notBefore: Date? = nil, scheduledTurn: String? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
         self.id = id
         self.replaced = replaced
         self.notBefore = notBefore
+        self.scheduledTurn = scheduledTurn
         body = pending.body
         self.sideChatBreaks = sideChatBreaks
         self.text = text
@@ -87,6 +90,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case scheduledTurn
         case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced, sideChatBreaks
     }
 
@@ -105,6 +109,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         queuedBody = try container.decodeIfPresent(Data.self, forKey: .queuedBody)
         spent = try container.decodeIfPresent(Bool.self, forKey: .spent) ?? false
         notBefore = try container.decodeIfPresent(Date.self, forKey: .notBefore)
+        scheduledTurn = try container.decodeIfPresent(String.self, forKey: .scheduledTurn)
         posted = try container.decodeIfPresent(Posted.self, forKey: .posted)
         replaced = try container.decodeIfPresent(Replaced.self, forKey: .replaced)
     }
@@ -370,6 +375,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// When the first message may go, while it waits for a time of its own.
     public func wakes(after now: Date) -> Date? { head.flatMap { $0.waits(at: now) ? $0.notBefore : nil } }
 
+    @discardableResult public mutating func cancelScheduled(unless turn: String? = nil) -> Bool {
+        let count = entries.count
+        entries.removeAll { $0.state == .waiting && $0.scheduledTurn != nil && $0.scheduledTurn != turn }
+        return entries.count != count
+    }
+
     /// Send now while a turn runs. The message never reached the server (it is still waiting), so its saved request
     /// can still change: `body` is the same request marked as a steer, under the same id. Persist before posting.
     @discardableResult public mutating func sendNow(_ id: String, body: Data) -> Bool {
@@ -378,6 +389,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         entries[index].body = body
         entries[index].steer = true
         entries[index].notBefore = nil
+        entries[index].scheduledTurn = nil
         return true
     }
 
@@ -400,6 +412,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// goes before what waited behind it.
     public mutating func enqueue(_ send: QueuedSend, first: Bool = false) {
         guard !entries.contains(where: { $0.id == send.id }) else { return }
+        cancelScheduled()
         // The chat was cut once more, so an earlier cut can't be undone any longer.
         if send.replaced != nil { dropReplaced() }
         if first || send.notBefore != nil {
@@ -567,6 +580,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public mutating func forgetTime(_ id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return }
         entries[index].notBefore = nil
+        entries[index].scheduledTurn = nil
     }
 
     public mutating func moveToTop(_ id: String) {
@@ -610,6 +624,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
     public mutating func stopped(through epoch: String) {
+        cancelScheduled()
         if let delivered, let ended = Int64(epoch), let started = Int64(delivered.epoch), started <= ended {
             self.delivered = nil
             stopping = (stopping ?? []) + [delivered]
@@ -634,6 +649,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// The stream shows a Stop under way in this chat, from any device: what waits waits for Resume. `fence`: what was
     /// queued when this phone's Stop was tapped, so one sent since goes on.
     public mutating func stopSeen(fence: [String]? = nil) {
+        cancelScheduled()
         unsteer()
         if pendingStop != nil || fence != nil {
             pauseWaiting(fence: fence)

@@ -35,6 +35,9 @@ final class SessionDesk {
     @ObservationIgnored var hooks = Hooks()
     /// Cards you put away, by id.
     private var closed: Set<String> = []
+    let hints: SessionCardHints
+    private var namedCreator: (id: String, name: String?)?
+    private var interruption: SessionTrouble?
     /// What the button of the trouble's card asked for is under way.
     private(set) var acting = false
     /// The waiting message whose retry first starts the workspace again.
@@ -51,9 +54,11 @@ final class SessionDesk {
         self.store = store
         self.workspaces = workspaces
         self.requests = requests
+        hints = SessionCardHints(store.key, settings: settings ?? .standard)
         if let settings { store.planDecisions = SessionPlanDecisions(store.key, settings: settings) }
         // Older phones kept rejections and handoffs together. Keep them closed without assigning a decision.
         closed = Set((settings ?? .standard).stringArray(forKey: "session.closedPlans") ?? [])
+        closed.formUnion(hints.closedTools)
         store.sender.pausesAfterError = true
         store.sender.sayStop = { [weak self] in self?.hooks.say(SessionStopNotice($0).text) }
         // The chat may be left before the workspace has taken the answer; its words still have to go.
@@ -99,7 +104,13 @@ final class SessionDesk {
     var listening: String? {
         guard canAct, let agent = store.savedAgent else { return nil }
         let running = sender.shownLive == .working || sender.shownLive == .waiting
-        return running || read().asksQuestion || trouble?.kind == .tooLong ? agent : nil
+        return running || read().asksQuestion || compactingTurn != nil ? agent : nil
+    }
+
+    /// A session loaded while the agent was working could not compact yet. Ask again for the ended turn.
+    var compactingTurn: String? {
+        guard let card = trouble, card.kind == .tooLong || card.kind == .noRoom else { return nil }
+        return card.id
     }
 
     /// The server took a message of yours that the chat doesn't show yet: what stands last in it is of an older turn.
@@ -524,11 +535,82 @@ final class SessionDesk {
                                agent: agentName(store.savedAgent), model: options?.model, offers: agentOptions,
                                lostWork: workspaces.document(key)?.lostWork?.stoppedAt)
         let seen = read()
-        if let last = seen.trouble, last.asked == asked { return last.found }
-        let found = SessionTrouble.current(in: snapshot, lastEnd: asked.lastEnd, busy: busy, agent: asked.agent, model: modelName,
-                                           lostWork: workspaces.document(key)?.lostWork, closed: closed, movedOn: movedOn)
-        seen.trouble = (asked, found)
-        return found
+        if seen.trouble?.asked != asked {
+            seen.trouble = (asked, SessionTrouble.current(in: snapshot, lastEnd: asked.lastEnd, busy: busy, agent: asked.agent,
+                model: modelName, lostWork: workspaces.document(key)?.lostWork, closed: closed, movedOn: movedOn))
+        }
+        if var found = seen.trouble?.found {
+            switch found.kind {
+            case .creatorLogin(let agent):
+                if workspaces.document(key)?.creatorUserId == key.account.accountID {
+                    return SessionTrouble(id: found.id, kind: .signedOut(agent: agent))
+                }
+                found.creator = creatorName
+            case .tooLong, .noRoom:
+                // Older workers give no capability. Keep their existing action for locally recognized failures.
+                found.canCompact = asks.session?.canCompact ?? (seen.turn?.markedFull != true)
+            default: break
+            }
+            return found
+        }
+        if !busy, !movedOn, let interruption, let id = interruptedTurn, interruption.id == "turn-" + id {
+            return interruption
+        }
+        return movedOn ? nil : hints.warning
+    }
+
+    var planUsage: CloudAgentOptions.Usage? {
+        guard canAct, let agent = store.savedAgent ?? options?.agent.rawValue, agent == "claude" || agent == "codex",
+              let usage = agentOptions?.agent(agent)?.usage, usage.provider == agent else { return nil }
+        return usage
+    }
+
+    private var creatorName: String? {
+        guard namedCreator?.id == workspaces.document(key)?.creatorUserId else { return nil }
+        return namedCreator?.name
+    }
+
+    var creatorToName: String? {
+        guard let id = workspaces.document(key)?.creatorUserId, id != key.account.accountID else { return nil }
+        if case .creatorLogin = trouble?.kind { return id }
+        return queue?.wait == .refused(CloudSendOutcome.creatorLoginRequired) ? id : nil
+    }
+
+    func nameCreator() async {
+        guard let id = creatorToName else { return }
+        let name = await workspaces.memberName(id)
+        if !Task.isCancelled { namedCreator = (id, name) }
+    }
+
+    /// Only a confirmed author may continue a shared turn. The existing sender lookup runs as the page opens.
+    var interruptedTurn: String? {
+        guard canAct, !sender.atWork, let row = workspaces.document(key), let id = read().turn?.possiblyInterrupted,
+              sender.queue.lastEnd?.id != id, !row.isShared || chat?.mine.contains(id) == true else { return nil }
+        return id
+    }
+
+    func readInterruption() async {
+        interruption = nil
+        guard let id = interruptedTurn else { return }
+        var cursor: String?
+        repeat {
+            await store.loadQueue(next: cursor != nil)
+            guard !Task.isCancelled, !store.queue.failed, id == interruptedTurn, let page = store.queue.value else { return }
+            guard let next = page.nextAfter else {
+                guard let receipt = page.everyoneInChat.last, receipt.receipt.userMessageId == id else { return }
+                guard receipt.state == .known(.cancelled), !receipt.startFailed else { return }
+                let kind: SessionTrouble.Kind
+                switch receipt.cancelCause {
+                case .workspaceAsleep: kind = .asleep
+                case .workspaceSilent: kind = .silent
+                default: return
+                }
+                interruption = SessionTrouble(id: "turn-" + id, kind: kind)
+                return
+            }
+            guard next != cursor else { return }
+            cursor = next
+        } while true
     }
 
     /// What was read out of the chat's rows, kept while they are the same: a long turn has many.
@@ -575,6 +657,7 @@ final class SessionDesk {
         }()
 
         lazy var parkedPlan = TranscriptPage.parkedPlan(lastTurn)
+        lazy var turn = snapshot.flatMap(SessionTroubleTurn.init)
         lazy var asksQuestion = TranscriptPage.asksQuestion(lastTurn)
     }
 
@@ -623,7 +706,10 @@ final class SessionDesk {
     /// A hint can be put away; what stopped the work stays until you go on.
     func canClose(_ trouble: SessionTrouble) -> Bool { trouble.isHint }
 
-    func close(_ trouble: SessionTrouble) { closed.insert(trouble.id) }
+    func close(_ trouble: SessionTrouble) {
+        hints.close(trouble)
+        closed.insert(trouble.id)
+    }
 
     func act(_ action: SessionTrouble.Action, on trouble: SessionTrouble) {
         guard !acting, self.trouble == trouble else { return }
@@ -636,14 +722,14 @@ final class SessionDesk {
         switch action {
         case .tryAgain: perform { try await self.goOn(from: trouble) }
         case .goOn: perform { try await self.goOn(from: trouble, always: true) }
-        case .continueThen(let time): perform { try await self.goOn(from: trouble, at: time) }
+        case .continueThen(let time):
+            guard !sender.queue.pausedAfterStop else { return }
+            perform { try await self.goOn(from: trouble, at: time) }
         // The button's menu has set the model before.
         case .chooseModel: perform { try await self.goOn(from: trouble) }
         case .compact, .compactAgain:
-            perform {
-                guard await self.asks.compact() else { return self.hooks.say(String(localized: "Couldn’t compact this chat")) }
-                self.close(trouble)
-            }
+            guard trouble.canCompact else { return }
+            perform { try await self.compact(trouble) }
         case .signIn(let server):
             perform {
                 let owner = OrganizationKey(account: self.key.account, organizationID: self.key.organizationID)
@@ -671,17 +757,40 @@ final class SessionDesk {
 
     @ObservationIgnored weak var chat: SessionChat?
 
+    /// Silence on the socket rules out an immediate refusal. Only the new, completed step confirms success.
+    private func compact(_ card: SessionTrouble) async throws {
+        let confirmed = asks.session?.canCompact == true
+        let previous = read().turn?.manualCompact?.id
+        let sent = sender.sends, stopped = sender.stopGeneration
+        guard await asks.compact() else { return hooks.say(String(localized: "Couldn’t compact this chat")) }
+        // A worker before context-compact-v1 keeps its old behavior, without an automatic send.
+        guard confirmed else { return close(card) }
+        for attempt in 0..<30 {
+            if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
+            guard canAct, sender.sends == sent, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
+            await store.open(fresh: true)
+            guard canAct, sender.sends == sent, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
+            guard !store.transcript.failed, let turn = read().turn, let step = turn.manualCompact, step.id != previous else { continue }
+            if step.status == "failed" { return }
+            if step.status == "completed" {
+                try await goOn(from: card)
+                return
+            }
+        }
+        hooks.say(String(localized: "Couldn’t compact this chat"))
+    }
+
     /// Sends the turn's message once more, or tells the agent to go on with it when it had begun.
     private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil,
                       newChat: SendOptions? = nil) async throws {
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
-        let end = sender.queue.lastEnd
+        let end = sender.queue.lastEnd, stopped = sender.stopGeneration
         let retry = try await trouble.again(in: store, chat: chat, always: always)
         // Loading the opening can change the card's id from the last row to the opening itself.
         guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
-              sender.queue.lastEnd == end else { return }
-        try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments,
+              sender.queue.lastEnd == end, sender.stopGeneration == stopped else { return }
+        try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments, turn: retry.id,
                                   options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
                                   newChat: newChat == nil ? nil : hooks.retryInNewChat)
         if newChat != nil { close(current) }
@@ -767,7 +876,7 @@ final class SessionDesk {
         }
         let code = reason == ChatSendQueue.missingAgent ? "agent_credentials_unavailable" : reason
         let agent = request?.agentId.rawValue
-        return SessionTrouble.refusal(code, agent: agent.map(agentName), creator: nil,
+        return SessionTrouble.refusal(code, agent: agent.map(agentName), creator: creatorName,
                                       mine: row?.creatorUserId == key.account.accountID)
     }
 

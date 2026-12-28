@@ -3911,7 +3911,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, plan-usage-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.agent-options",
@@ -3975,6 +3975,79 @@
                 },
                 "name": {
                   "type": "string"
+                },
+                "usage": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "provider": {
+                          "type": "string"
+                        },
+                        "windows": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "properties": {
+                                  "cycleId": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "id": {
+                                    "type": "string"
+                                  },
+                                  "observedAt": {
+                                    "type": "integer"
+                                  },
+                                  "resetsAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "usedPercent": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "id",
+                                  "observedAt"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "provider"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4028,7 +4101,7 @@
       "headers": {
         "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, context-compact-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.connect",
@@ -4756,7 +4829,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.sessions",
@@ -4855,7 +4928,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.range",
@@ -4905,6 +4978,16 @@
               "rows": {
                 "items": {
                   "properties": {
+                    "contextFull": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "createdAt": {
                       "type": "integer"
                     },
@@ -4957,6 +5040,16 @@
                 "anyOf": [
                   {
                     "properties": {
+                      "contextFull": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
                       "createdAt": {
                         "type": "integer"
                       },
@@ -5032,7 +5125,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.since",
@@ -5085,6 +5178,16 @@
               "rows": {
                 "items": {
                   "properties": {
+                    "contextFull": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "createdAt": {
                       "type": "integer"
                     },
@@ -5178,7 +5281,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, context-compact-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.prompts",

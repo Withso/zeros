@@ -16,6 +16,16 @@ struct SessionScreen: View {
 
     private var store: ChatStore { model.store }
 
+    private struct Listening: Equatable {
+        let agent: String
+        let compactingTurn: String?
+    }
+
+    private var listening: Listening? {
+        guard scenePhase != .background, let agent = model.listensTo else { return nil }
+        return Listening(agent: agent, compactingTurn: model.desk.compactingTurn)
+    }
+
     var body: some View {
         @Bindable var model = model
         // One view around whatever the chat shows. Without it all that follows belongs to each of its states, and the message
@@ -49,17 +59,37 @@ struct SessionScreen: View {
             .environment(model)
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
-            .task(id: scenePhase == .background ? nil : model.listensTo) {
+            .task(id: listening) {
                 guard scenePhase != .background, let agent = model.listensTo else { return }
                 await store.asks.run(store.key, agentId: agent)
             }
             .sessionFollowsTasks(model)
+            .task(id: model.desk.creatorToName) { await model.desk.nameCreator() }
+            .task(id: model.desk.interruptedTurn) { await model.desk.readInterruption() }
+            .task(id: model.desk.planUsage) {
+                let desk = model.desk
+                while let seconds = desk.hints.update(desk.planUsage) {
+                    do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { refreshPlan() }
+            }
+            .onChange(of: model.isWorking) { _, working in
+                if !working { refreshPlan() }
+            }
             .task(id: store.key) {
                 let workspaces = model.workspaces, workspace = model.workspace
-                async let options: Void = workspaces.loadAgentOptions(workspace)
+                let refresh = workspaces.agentOptions(workspace)?.loading == false && model.canWrite
+                async let options: Void = workspaces.loadAgentOptions(workspace, again: refresh)
                 await store.sender.load()
                 await options
             }
+    }
+
+    private func refreshPlan() {
+        guard model.canWrite, scenePhase == .active else { return }
+        Task { await model.workspaces.loadAgentOptions(model.workspace, again: true) }
     }
 
     private var bottom: some View {

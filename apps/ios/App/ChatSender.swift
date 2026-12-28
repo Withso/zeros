@@ -200,12 +200,21 @@ final class ChatSender {
     @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
     private(set) var loaded = false
     private(set) var stop = StopState.idle
+    private(set) var stopGeneration = 0
+    @ObservationIgnored weak var retryScope: OrganizationStores?
+    @ObservationIgnored private(set) var loginWatch: Task<Void, Never>?
+    var loginRights: CreatorLoginRetry.Rights? {
+        guard let scope = retryScope, scope.authorizes(.chat(key)), scope.mayWrite(in: key.workspace),
+              scope.workspaces.hasConfirmedSession(key), !scope.workspaces.isClosed(key) else { return nil }
+        return CreatorLoginRetry.Rights(scope.workspaces.document(key.workspace), in: key.workspace)
+    }
     private(set) var stopNote: StopNote? {
         didSet { if let stopNote, stopNote != oldValue { sayStop(stopNote) } }
     }
     @ObservationIgnored var sayStop: (StopNote) -> Void = { _ in }
     enum StopHistory { case current, unavailable, newer }
     @ObservationIgnored var refreshStopOpening: (Int) async -> StopHistory = { _ in .current }
+    @ObservationIgnored var confirmScheduled: (String) async -> Bool? = { _ in nil }
     @ObservationIgnored var stopOpening: () -> (id: String, result: CloudPromptState?)? = { nil }
     /// A local send can still be missing from the chat at the tap. Its predecessor is not a later turn.
     private var previousOpening: String?
@@ -399,6 +408,7 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         guard queue.upload != upload else { return }
         queue.upload = upload
+        if queue.uploadingMessage != nil { queue.cancelScheduled() }
         try await persist()
     }
 
@@ -414,7 +424,7 @@ final class ChatSender {
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
               first: Bool = false, waits: Bool = false, id known: String? = nil,
-              replaced: QueuedSend.Replaced? = nil) async throws -> String {
+              replaced: QueuedSend.Replaced? = nil, scheduledTurn: String? = nil) async throws -> String {
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -429,7 +439,7 @@ final class ChatSender {
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
-                                 replaced: replaced, sideChatBreaks: breaks), first: first)
+                                 scheduledTurn: scheduledTurn, replaced: replaced, sideChatBreaks: breaks), first: first)
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -506,15 +516,38 @@ final class ChatSender {
     }
 
     /// Sends what can go now, one message at a time.
-    func drain() async {
+    func drain(afterLogin retry: CreatorLoginRetry? = nil) async {
         guard loaded, valid, !draining else { return }
+        if let retry {
+            guard retry.stillWaiting(self) else { return }
+            queue.retry(retry.message.id)
+        }
         draining = true
         defer {
             draining = false
             wakeLater()
         }
         while valid, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
-            let missing = await missingChoice(head)
+            let stopped = stopGeneration, sent = sends
+            let reconnect = retry?.message.id == head.id
+            if let turn = head.scheduledTurn {
+                guard let current = await confirmScheduled(turn) else {
+                    if reconnect {
+                        queue.settle(head.id, .refused(CloudSendOutcome.creatorLoginRequired), at: now())
+                    } else {
+                        unreachable = true
+                        tryLater()
+                    }
+                    return
+                }
+                guard valid, queue.next(busy: busy, at: now()) == head else { continue }
+                if !current {
+                    queue.cancelScheduled()
+                    try? await persist()
+                    continue
+                }
+            }
+            let missing = reconnect ? nil : await missingChoice(head)
             guard valid, !holdsQueue, editing == nil else { return }
             guard queue.next(busy: busy, at: now()) == head else { continue }
             if let missing {
@@ -522,15 +555,27 @@ final class ChatSender {
                 try? await persist()
                 return
             }
+            let rights = loginRights
             queue.begin(head.id)
             do { try await persist() } catch {
-                queue.settle(head.id, .neverLeft, at: now())
+                queue.settle(head.id, reconnect ? .refused(CloudSendOutcome.creatorLoginRequired) : .neverLeft, at: now())
                 return
             }
             // A Stop seen while that was saved ended the turn a Send now was for. It hasn't left: it goes back to the
             // queue as it was and waits for Resume.
             if head.steer, queue.entries.first(where: { $0.id == head.id })?.steer == false {
                 queue.settle(head.id, .neverLeft, at: now())
+                try? await persist()
+                return
+            }
+            if reconnect, stopped != stopGeneration || retry?.rights != loginRights || held || Task.isCancelled {
+                queue.settle(head.id, .refused(CloudSendOutcome.creatorLoginRequired), at: now())
+                try? await persist()
+                return
+            }
+            if let turn = head.scheduledTurn, stopped != stopGeneration || sends != sent || stopOpening()?.id != turn || held {
+                queue.settle(head.id, .neverLeft, at: now())
+                queue.cancelScheduled()
                 try? await persist()
                 return
             }
@@ -541,8 +586,11 @@ final class ChatSender {
                 return
             }
             guard valid else { return }
-            let outcome = await transport.send(key, body: head.body)
+            var outcome = await transport.send(key, body: head.body)
             guard valid else { return }
+            if reconnect, outcome == .neverLeft || outcome == .maintenance {
+                outcome = .refused(CloudSendOutcome.creatorLoginRequired)
+            }
             queue.settle(head.id, outcome, at: now())
             unreachable = outcome == .neverLeft
             maintenance = outcome == .maintenance
@@ -566,7 +614,12 @@ final class ChatSender {
             case .neverLeft, .maintenance:
                 tryLater()
                 return
-            case .refused: return
+            case .refused(let code):
+                if code == CloudSendOutcome.creatorLoginRequired, !reconnect, let rights, stopped == stopGeneration {
+                    loginWatch?.cancel()
+                    loginWatch = CreatorLoginRetry(message: head, stop: stopped, rights: rights).watch(self, transport: transport)
+                }
+                return
             }
         }
     }
@@ -662,6 +715,8 @@ final class ChatSender {
     func chatRead(toItsEnd: Bool = true) async {
         if toItsEnd { unread = [] }
         guard loaded, valid else { return }
+        if toItsEnd, queue.entries.contains(where: { $0.scheduledTurn != nil }), let opening = stopOpening(),
+           queue.cancelScheduled(unless: opening.id) { try? await persist() }
         if let target = queue.stopTarget, let opening = stopOpening() {
             if opening.id == target.id, let result = opening.result {
                 queue.stopTarget?.result = result
@@ -735,6 +790,9 @@ final class ChatSender {
         }
         guard valid, loaded, !isStopping, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
         stop = .stopping
+        stopGeneration += 1
+        loginWatch?.cancel()
+        queue.cancelScheduled()
         stopNote = nil
         let tapped = now(), delivered = queue.delivered
         stopTappedAt = tapped
@@ -969,6 +1027,7 @@ final class ChatSender {
         guard valid, loaded, let entry = queue.entries.first(where: { $0.id == id }), entry.changeable,
               let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
         editing = id
+        loginWatch?.cancel()
         return request.withoutPreamble(entry.sideChatBreaks)
     }
 
@@ -1038,7 +1097,7 @@ final class ChatSender {
     /// Sends the last turn's message once more, as a new message: the turn that failed stays in the chat. `continuing`:
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
-    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
+    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [], turn: String? = nil,
                   options: SendOptions, at time: Date? = nil, newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
@@ -1060,10 +1119,10 @@ final class ChatSender {
         }
         do {
             do {
-                try await send(retry, options: options, at: time, first: true)
+                try await send(retry, options: options, at: time, first: true, scheduledTurn: time == nil ? nil : turn)
             } catch SendError.tooLarge where !continuing {
                 // Adding retryText can put an otherwise valid message over the wire limit, before it is queued.
-                try await send(content, options: options, at: time, first: true)
+                try await send(content, options: options, at: time, first: true, scheduledTurn: time == nil ? nil : turn)
             }
         } catch {
             if let end { queue.bringBack(end) }
@@ -1164,7 +1223,11 @@ final class ChatSender {
             queue.agentBegan()
             if queue.dropReplaced() { Task { try? await persist() } }
         }
-        if live == .stopping { turnSinceStop = false }
+        if live == .stopping {
+            stopGeneration += 1
+            loginWatch?.cancel()
+            turnSinceStop = false
+        }
         // A note about the last Stop lasts until the chat moves on: a new turn, or the newer turn ending.
         if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }
         if !busy, stopNote == .newerTurn { stopNote = nil }
@@ -1195,6 +1258,7 @@ final class ChatSender {
 
     func invalidate() {
         valid = false
+        loginWatch?.cancel()
         editing = nil
         again?.cancel()
         wake?.cancel()

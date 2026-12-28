@@ -72,8 +72,9 @@ actor LiveTransport: ShellTransport {
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         let options: CloudAgentOptions
         do {
-            options = try await read(.agentOptions, URLRequest(url: workspace(key).appending(component: "agent-options")),
-                                     key.account)
+            var request = try URLRequest(url: workspace(key).appending(component: "agent-options"))
+            request.setValue("plan-usage-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+            options = try await read(.agentOptions, request, key.account)
         } catch let error as AuthHTTPError where error.status == 404 {
             // A server before this route answers 404, as one does for a workspace you can't reach; either way the chat
             // keeps its own agent and a send is judged by the server.
@@ -202,7 +203,7 @@ actor LiveTransport: ShellTransport {
     func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
-        request.setValue("interaction-result-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        request.setValue("interaction-result-v1, context-compact-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(op)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

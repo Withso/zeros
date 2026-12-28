@@ -305,6 +305,13 @@ nonisolated struct SessionPageBuilder {
         }
         // The line in the chat says it already.
         if let newest, SessionLineReader.isCompaction(newest), newest.isOpen { return nil }
+        let rows = scope.rows[place.stretch.rows]
+        if !scope.isHelper, let last = rows.last(where: { !$0.isYours }),
+           last.kind == "error_notice", last.fields["code"]?.text == "api_retry",
+           last.fields["parentToolId"]?.text == nil,
+           (rows.first?.fields["turnSummary"]?.objectValue?["status"]?.text ?? "running") == "running" {
+            return SessionLive(text: String(localized: "Reconnecting the agent…"), since: last.createdAt, work: feed.hand(), waits: true)
+        }
         if place.writing != nil { return SessionLive(text: SessionStepWords.writing, since: start) }
         let work = feed.hand()
         // A command that was sent to the background goes on beside the agent's own steps.

@@ -85,6 +85,16 @@ final class ChatStore {
             let shown = isVisible ? shownRows() : nil
             return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
         }
+        sender.confirmScheduled = { [weak self] turn in
+            guard let self else { return false }
+            if self.metadata == nil { await self.findSummary(self.key) }
+            let before = transcript.ended
+            await open(fresh: true)
+            guard transcript.ended > before, !transcript.failed, !requestedOlder,
+                  let snapshot = transcript.value?.read.snapshot, snapshot.revision >= wantedRevision else { return nil }
+            guard let latest = SessionTroubleTurn(snapshot), latest.id == turn, !latest.wentOn else { return false }
+            return latest.isLimited && self.metadata?.isClosed != true && sender.stopOpening()?.id == turn
+        }
         sender.refreshStopOpening = { [weak self] tapped in
             guard let self else { return .unavailable }
             guard !isVisible else { return .current }

@@ -337,6 +337,7 @@ final class SessionStore {
     func identitySaved() async { await identitySaves.settled() }
 
     private func resetScope() {
+        if let account { SessionCardHints.clear(account) }
         choices.removeAll()
         scope?.invalidate()
         scope = nil
