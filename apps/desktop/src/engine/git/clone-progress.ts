@@ -75,7 +75,7 @@ export class CloneProgress {
       const stage = stages[match[1] as keyof typeof stages];
       const percent = Math.min(100, Number(match[2]));
       // Delta resolution and checkout can take minutes without any network I/O.
-      this.local = stage !== "receiving" || (percent === 100 && line.includes("done."));
+      this.local = stage !== "receiving";
       state = { stage, percent };
       const size = /, ([\d.]+) (bytes|[KMGT]iB)(?: \| ([\d.]+) (bytes|[KMGT]iB)\/s)?/.exec(line);
       if (stage === "receiving" && size) {

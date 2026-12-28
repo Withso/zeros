@@ -45,7 +45,7 @@ it("warns after 20 awake seconds but never aborts a transfer for quiet progress 
   progress.dispose();
 });
 
-it("clears a warning on activity and stops the clock after receiving the last pack", () => {
+it("warns if receiving stalls even at 100% and clears the hint on unpacking", () => {
   vi.useFakeTimers();
   const send = vi.fn();
   const progress = new CloneProgress(send);
@@ -54,7 +54,11 @@ it("clears a warning on activity and stops the clock after receiving the last pa
   progress.feed("remote: Counting objects: 16%\r");
   expect(send.mock.lastCall?.[0].quiet).toBeUndefined();
   progress.feed("Receiving objects: 100% (15/15), 800 bytes | 21.00 KiB/s, done.\n");
+  vi.advanceTimersByTime(20_000);
+  expect(progress.current).toMatchObject({ stage: "receiving", percent: 100, quiet: 20 });
+  progress.feed("Resolving deltas: 100% (10/10), done.\n");
   vi.advanceTimersByTime(95_000);
+  expect(progress.current).toEqual({ stage: "unpacking", percent: 100 });
   expect(progress.controller.signal.aborted).toBe(false);
   progress.dispose();
 });

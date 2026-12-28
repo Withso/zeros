@@ -7,7 +7,7 @@ import { cloneRepo } from "../init-clone";
 
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
-  return { ...fs, rm: vi.fn(fs.rm) };
+  return { ...fs, rm: vi.fn(fs.rm), writeFile: vi.fn(fs.writeFile) };
 });
 
 let parentFolder: string;
@@ -163,4 +163,15 @@ it.each([
     throw { code: options?.mapErrorCode?.(line) };
   });
   await expect(cloneRepo({ parentFolder, url })).rejects.toMatchObject({ code: expected });
+});
+
+it.each([false, true])("clears the new staging folder if the first mark runs out of space (partial %s)", async partial => {
+  const { stageClone } = await import("../clone-staging");
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(writeFile).mockImplementationOnce(async (file, _data, options) => {
+    if (partial) await fs.writeFile(file, "", options);
+    throw Object.assign(new Error("full"), { code: "ENOSPC" });
+  });
+  await expect(stageClone(parentFolder)).rejects.toMatchObject({ code: "ENOSPC" });
+  expect(await readdir(parentFolder)).toEqual([]);
 });

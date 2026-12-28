@@ -37,8 +37,19 @@ export async function stageClone(parent: string, records?: string) {
   if (records) await mkdir(records, { recursive: true, mode: 0o700 });
   await mkdir(root, { mode: 0o700 });
   const result = stage(root, id, receipt);
+  const owner = await identity(root);
   try {
-    await writeFile(result.marker, `${id}:${await identity(root)}`, { flag: "wx", mode: 0o600 });
+    await writeFile(result.marker, `${id}:${owner}`, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    // An exclusive write can run out of space after creating the file. No checkout exists yet.
+    if (await identity(root).catch(() => null) === owner) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOSPC" || code === "EDQUOT") await rm(result.marker, { force: true }).catch(() => {});
+      await rmdir(root).catch(() => {});
+    }
+    throw error;
+  }
+  try {
     if (receipt) await writeFile(receipt, root, { flag: "wx", mode: 0o600 });
     return result;
   } catch (error) {

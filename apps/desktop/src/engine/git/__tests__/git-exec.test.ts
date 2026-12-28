@@ -1912,6 +1912,17 @@ describe("runGit — transient lock retry", () => {
     const ssh = await fakeGithubSsh("keepalive", "hostname github.com\n", "Timeout, server github.com not responding.");
     await expect(cloneRepo({ parentFolder: dir, url: "git@github.com:owner/remote.git" })).rejects.toMatchObject({ code: "CLONE_TIMEOUT" });
     expect(await ssh.log()).toContain("-o ServerAliveInterval=15 -o ServerAliveCountMax=4");
+    expect(await ssh.log()).toContain("-o ConnectTimeout=30");
+  });
+
+  it.each(["none", "75"])("respects ConnectTimeout %s on the actual SSH clone host", async timeout => {
+    const ssh = await fakeGithubSsh("greeting", `hostname mirror.example\nconnecttimeout ${timeout}\n`, "Connection timed out during banner exchange");
+    await expect(cloneRepo({ parentFolder: dir, url: "git@mirror.example:owner/remote.git" }))
+      .rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    const args = await ssh.log();
+    expect(args).toContain("ServerAliveInterval=15");
+    if (timeout === "none") expect(args).toContain("ConnectTimeout=30");
+    else expect(args).not.toContain("ConnectTimeout=");
   });
 
   it("does not add keep-alives for an account with its own SSH command", async () => {
@@ -1920,7 +1931,7 @@ describe("runGit — transient lock retry", () => {
     try {
       await writeFile(path.join(dir, ".gitconfig"), "[core]\n  sshCommand = ssh -F user-config\n");
       await expect(cloneRepo({ parentFolder: dir, url: "git@github.com:owner/remote.git" })).rejects.toThrow();
-      expect(await ssh.log()).not.toContain("ServerAlive");
+      expect(await ssh.log()).not.toMatch(/ServerAlive|ConnectTimeout/);
     } finally { vi.unstubAllEnvs(); }
   });
 

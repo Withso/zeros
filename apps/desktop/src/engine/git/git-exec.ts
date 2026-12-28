@@ -1567,14 +1567,18 @@ async function engineGitPolicyArgs(
   command: string,
   allowSsh: boolean,
   boundSshConnect = false,
-  clone = false,
+  cloneSsh?: string,
 ): Promise<string[]> {
   const dynamic = await dynamicEngineGitPolicy(cwd, callerGlobalArgs, env);
   const ssh = allowSsh ? engineSshBinary() : "";
-  const keepAlive = allowSsh && clone && !process.env.GIT_SSH_COMMAND && !process.env.GIT_SSH &&
-    !(await accountGitConnections(cwd)).some(([key]) => key.toLowerCase() === "core.sshcommand");
-  const sshOptions = (boundSshConnect ? ` -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}` : "") +
-    (keepAlive ? " -o ServerAliveInterval=15 -o ServerAliveCountMax=4" : "");
+  const keepAliveHost = allowSsh && cloneSsh && !process.env.GIT_SSH_COMMAND && !process.env.GIT_SSH &&
+    !(await accountGitConnections(cwd)).some(([key]) => key.toLowerCase() === "core.sshcommand") ? cloneSsh : undefined;
+  // Probe the effective clone destination, including host aliases and URL rewrites.
+  const boundClone = keepAliveHost && await runFile(ssh, ["-G", "--", keepAliveHost], { timeoutMs: 5_000 })
+    .then(({ stdout }) => !/^connecttimeout\s+\d+/im.test(stdout), () => false);
+  const sshOptions = (boundClone ? " -o ConnectTimeout=30" :
+    boundSshConnect ? ` -o ConnectTimeout=${GITHUB_SSH_CONNECT_TIMEOUT_SECONDS}` : "") +
+    (keepAliveHost ? " -o ServerAliveInterval=15 -o ServerAliveCountMax=4" : "");
   return configArgs([
     ...dynamic,
     ["commit.gpgSign", "false"],
@@ -1849,6 +1853,7 @@ interface NetworkTarget {
   transport: "http" | "ssh" | null;
   request: GitCredentialRequest | null;
   hasEmbeddedCredential: boolean;
+  cloneSsh?: string;
   github?: GithubSshRemote;
   /** This repository chose HTTPS for that remote. */
   githubHttps?: boolean;
@@ -1932,6 +1937,9 @@ async function networkCredentialRequest(
     return {
       network: true,
       transport: ssh ? "ssh" : null,
+      cloneSsh: command !== "clone" || !ssh ? undefined : ssh === "scp"
+        ? target.slice(0, target.indexOf(":"))
+        : `ssh://${ssh.username ? ssh.username + "@" : ""}${ssh.host}`,
       request: null,
       hasEmbeddedCredential,
       ...(github ? { github } : {}),
@@ -2105,7 +2113,7 @@ export async function runGit(
       parsedCommand.command,
       allowSsh,
       Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
-      Boolean(opts.onProgress),
+      opts.onProgress ? networkTarget.cloneSsh : undefined,
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
