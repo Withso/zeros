@@ -2539,3 +2539,144 @@ describe("work for another computer", () => {
     expect(elsewhere.send).not.toHaveBeenCalled(); expect(elsewhere.computers).not.toHaveBeenCalled();
   });
 });
+
+describe("project Drive through Local chat admission", () => {
+  let root: string, workspace: string, folder: string;
+  let finish: (() => Promise<void>) | undefined;
+  let stop: () => Promise<void>;
+  const run = async (...argv: string[]) => {
+    const { parseLocalCliArgs } = await import("../cli-parse");
+    const parsed = parseLocalCliArgs(["drive", ...argv]);
+    return call(parent, parsed.command!, parsed.args);
+  };
+  beforeEach(async () => {
+    const { setStateRootForTesting } = await import("../../git/state");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    const { driveFolders } = await import("../../drive/folders");
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "local-drive-"));
+    workspace = path.join(root, "one");
+    folder = path.join(workspace, ".context/drive");
+    fs.mkdirSync(workspace);
+    fs.mkdirSync(path.join(root, "data/.appdata"), { recursive: true });
+    setStateRootForTesting(path.join(root, "data"));
+    vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+    upsertRepoByRoot({ repoRoot: workspace });
+    ports.projects = [project("one", workspace, "one")];
+    ports.upsertChat(chat("p", workspace));
+    const folders = driveFolders()!;
+    await folders.open(null, workspace);
+    stop = folders.start();
+    finish = await folders.begin(null, workspace, { chatId: "p", author: "claude" });
+  });
+  afterEach(async () => {
+    await finish?.();
+    await stop?.();
+    vi.unstubAllEnvs();
+    (await import("../../git/state")).setStateRootForTesting(null);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  it("saves, describes, searches, fetches large files and restores by file and version", async () => {
+    fs.writeFileSync(path.join(workspace, "draft"), "intro\n# Winter\nrelease detail");
+    expect(ok(await run("save", "draft", "--as", "docs/release.md"))).toMatchObject({ version: 1 });
+    expect(ok(await run("list", "docs"))).toMatchObject({
+      files: [{ path: "docs/release.md", firstLine: "Winter", chat: "p" }],
+    });
+    expect(ok(await run("search", "release"))).toMatchObject({
+      hits: [{ path: "docs/release.md" }, { line: 3, text: "release detail" }],
+    });
+    expect(ok(await run("history", "docs/release.md"))).toMatchObject({ versions: [{ version: 1, who: "claude" }] });
+    const large = Buffer.alloc(1000001, 0);
+    fs.writeFileSync(path.join(workspace, "large"), large);
+    ok(await run("save", "large"));
+    expect(fs.existsSync(path.join(folder, "large"))).toBe(false);
+    expect(ok(await run("get", "large"))).toMatchObject({ replaced: false });
+    expect(fs.readFileSync(path.join(folder, "large")).equals(large)).toBe(true);
+    expect(ok(await run("delete", "large"))).toMatchObject({ result: "deleted" });
+    expect(ok(await run("history", "large"))).toMatchObject({ versions: [{ kind: "deleted" }, { kind: "saved" }] });
+    expect(code(await run("restore", "large", "999"))).toBe("NOT_FOUND");
+    expect(ok(await run("restore", "large", "1"))).toMatchObject({ version: 3 });
+  });
+  it("takes in a pending local edit before explicitly replacing it mid-turn", async () => {
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    fs.writeFileSync(path.join(workspace, "one"), "a\nb");
+    ok(await run("save", "one"));
+    ok(await run("get", "one"));
+    const head = store.byPath(drive, "one")!;
+    await store.save(drive, "one", Buffer.from("A\nb"), head.id, { who: "person" }, crypto.randomUUID());
+    fs.writeFileSync(path.join(folder, "one"), "a\nB");
+    expect(ok(await run("get", "one"))).toMatchObject({ replaced: true });
+    expect(fs.readFileSync(path.join(folder, "one"), "utf8")).toBe("A\nB");
+    const history = await Promise.all(store.history(head.file_id).map((v) => store.read(v.id).then(String)));
+    expect(history).toContain("a\nB");
+  });
+  it("allows reads in Plan and rejects mutations, foreign chats and project overrides", async () => {
+    fs.writeFileSync(path.join(workspace, "sample"), "one");
+    ok(await run("save", "sample"));
+    ports.setLive("p", "turn-p", "plan");
+    for (const argv of [["list"], ["status"], ["search", "one"], ["history", "sample"]]) ok(await run(...argv));
+    for (const argv of [
+      ["save", "sample"],
+      ["get", "sample"],
+      ["delete", "sample"],
+      ["restore", "sample", "1"],
+    ])
+      expect(code(await run(...argv))).toBe("MODE_FORBIDS");
+    expect(code(await call({ ...parent, executionId: "wrong" }, "drive.list"))).toBe("NO_CAPABILITY");
+    expect(code(await call({ ...parent, chatId: "x" }, "drive.list"))).toBeTruthy();
+    expect(code(await call(parent, "drive.list", { workspace: "ws_b" }))).toBe("USAGE");
+    expect(code(await call({ ...parent, chatId: "o" }, "drive.list"))).toBe("NOT_LOCAL");
+    vi.stubEnv("ZEROS_DRIVE_ENABLED", "0");
+    expect(code(await call(parent, "drive.list"))).toBe("USAGE");
+  });
+  it("keeps refused content out of results and never follows an outside source", async () => {
+    const secret = "NEVER_INCLUDE_THIS_TEXT";
+    fs.writeFileSync(path.join(root, "outside"), secret);
+    fs.symlinkSync(path.join(root, "outside"), path.join(workspace, "alias"));
+    fs.writeFileSync(path.join(folder, "private.pem"), secret);
+    const { driveFolders } = await import("../../drive/folders");
+    await driveFolders()!.open(null, workspace, { end: true });
+    for (const source of ["alias", "../outside", ".context/drive/private.pem", "/etc/passwd"]) {
+      const result = await run("save", source, "--as", "public");
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(ok(await run("status"))).toMatchObject({ refused: [{ path: "private.pem" }] });
+    expect(ok(await run("search", secret))).toEqual({ hits: [] });
+    expect(ok(await run("list"))).toMatchObject({ files: [] });
+  });
+  it("does not revive a save from the Drive folder after an immediate delete", async () => {
+    fs.writeFileSync(path.join(folder, "once"), "an edit");
+    ok(await run("save", ".context/drive/once"));
+    ok(await run("delete", "once"));
+    await finish!();
+    finish = undefined;
+    const { openDriveStore } = await import("../../drive/store");
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    expect(openDriveStore()!.list(drive)).toEqual([]);
+    expect(fs.existsSync(path.join(folder, "once"))).toBe(false);
+  });
+  it("pages the map, caps search and warns about the combined opening files through zeros_local", async () => {
+    const { openDriveStore } = await import("../../drive/store");
+    const { callLocalTool } = await import("../admission");
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const store = openDriveStore()!;
+    const write = async (file: string, content: string) =>
+      store.save(drive, file, Buffer.from(content), null, { who: "person" }, crypto.randomUUID());
+    for (let n = 0; n < 199; n++) await write("reports/r" + n, "intro\n# " + "heading".repeat(20));
+    await write("MEMORY.md", "a".repeat(5000));
+    await write("AGENTS.md", "b".repeat(4000));
+    const page = ok<{ files: { firstLine: string }[]; next: number; warning: string }>(await run("list"));
+    expect(page.files).toHaveLength(200);
+    expect(page.files[2].firstLine).toBe("heading".repeat(20).slice(0, 80));
+    expect(page.next).toBe(2);
+    expect(page.warning).toContain("8 KB");
+    expect(ok<{ files: unknown[] }>(await run("list", "--page", "2")).files).toHaveLength(1);
+    expect(ok<{ hits: unknown[] }>(await run("search", "heading")).hits).toHaveLength(50);
+    const response = await callLocalTool(service, parent, { args: ["drive", "status"] }, new AbortController().signal);
+    expect(JSON.stringify(response.content)).toContain("Please shorten");
+    await write("MEMORY.md", "conflicting");
+    expect(ok<{ beside: string[] }>(await run("status")).beside).toHaveLength(1);
+  }, 30000);
+});

@@ -20,6 +20,14 @@ const LABELS: Record<LocalCommand, readonly [string, string]> = {
   whoami: ["Identity checked", "Checking identity"],
   models: ["Models listed", "Listing models"],
   "repo.list": ["Repos listed", "Listing repos"],
+  "drive.list": ["Drive files listed", "Listing Drive files"],
+  "drive.search": ["Drive searched", "Searching Drive"],
+  "drive.get": ["Drive file fetched", "Fetching Drive file"],
+  "drive.save": ["Drive file saved", "Saving Drive file"],
+  "drive.delete": ["File moved to bin", "Moving file to bin"],
+  "drive.history": ["File history checked", "Checking file history"],
+  "drive.restore": ["Drive file restored", "Restoring Drive file"],
+  "drive.status": ["Drive status checked", "Checking Drive status"],
   "workspace.list": ["Workspaces listed", "Listing workspaces"],
   "workspace.status": ["Workspace status", "Checking workspace"],
   "workspace.create": ["Workspace created", "Creating workspace"],
@@ -41,6 +49,8 @@ const LABELS: Record<LocalCommand, readonly [string, string]> = {
   link: ["Link read", "Reading link"],
 };
 const VALUE_FLAGS = new Set([
+  "as",
+  "page",
   "agent",
   "model",
   "effort",

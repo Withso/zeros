@@ -154,7 +154,7 @@ export class DriveStore {
       .run(place, version.file_id, id, version.bytes, mtimeMs, path, ctimeMs);
   }
 
-  private byPath(drive: string, path: string) {
+  byPath(drive: string, path: string) {
     return this.db
       .prepare(entries + " WHERE f.drive_id=? AND f.path_key=? AND f.deleted_at IS NULL")
       .get(drive, pathKey(path)) as Entry | undefined;

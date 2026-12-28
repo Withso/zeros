@@ -137,3 +137,13 @@ describe("Local CLI argv", () => {
     expect(localCliHelp("chat.search")).toContain("--limit N");
   });
 });
+
+it("only offers Drive commands when enabled and parses bounded pages", () => {
+  expect(localCliHelp(undefined, false)).not.toContain("drive list");
+  expect(() => parseLocalCliArgs(["drive", "--help"], false)).toThrow(/Unknown command/);
+  expect(() => parseLocalCliArgs(["drive.list"], false)).toThrow(/Unknown command/);
+  expect(parseLocalCliArgs(["drive", "--help"], true).help).toContain("drive restore");
+  expect(parseLocalCliArgs(["drive", "list", "reports", "--page", "2"], true).args).toEqual({ folder: "reports", page: 2 });
+  expect(() => parseLocalCliArgs(["drive", "list", "--page", "0"], true)).toThrow();
+  expect(parseLocalCliArgs(["drive", "search", "release", "name"], true).args).toEqual({ query: "release name" });
+});
