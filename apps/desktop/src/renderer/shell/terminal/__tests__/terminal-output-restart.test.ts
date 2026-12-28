@@ -12,7 +12,7 @@ import { clearSavedTerminalHistory, clearTerminalFolders, startTerminalHistory, 
 
 const transport = vi.hoisted(() => ({
   create: vi.fn(),
-  exit: undefined as ((event: { sessionId: string; exitCode: number; signal: null }) => void) | undefined,
+  exit: undefined as ((event: { sessionId: string; exitCode: number | null; signal: null; idle?: boolean }) => void) | undefined,
   replies: vi.fn(),
   clear: vi.fn(),
   data: undefined as ((event: { sessionId: string; data: string; clear?: true }) => void) | undefined,
@@ -950,4 +950,14 @@ describe("Local terminal output at app restart", () => {
     expect(await rendered(await mount(folder, id))).toBe("fresh prompt $");
     expect(transport.create.mock.lastCall?.[0].restore).toBe(folder === cloud ? true : undefined);
   });
+});
+
+it("shows only the dim closure line after a remote idle exit", async () => {
+  const folder = cloud.replace("cloud:", "remote:");
+  const id = createSession(folder);
+  const term = await mount(folder, id);
+  transport.exit?.({ sessionId: id, exitCode: null, signal: null, idle: true });
+  const output = await rendered(term);
+  expect(output).toContain("Zeros closed this idle terminal.");
+  expect(output).not.toContain("process exited");
 });

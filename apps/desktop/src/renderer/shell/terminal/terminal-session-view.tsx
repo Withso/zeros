@@ -29,6 +29,7 @@ import {
   ptyWrite,
   type PtyOutputPosition,
 } from "../../platform/pty";
+import { IDLE_TERMINAL_LINE } from "../../../../shared/remote-terminal-contract";
 import { watchRemoteTerminalView } from "../../platform/bridge/pty-bridge";
 import { isDirectPty, onDirectPtyReconnected, watchCloudTerminalView } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
@@ -997,6 +998,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       restartBlockedRef.current = exitPolicy.restartBlocked;
       const term = spawnStartedRef.current ? xtermRef.current : null;
       if (term) {
+        if (evt.idle) {
+          term.write(IDLE_TERMINAL_LINE);
+          return;
+        }
         const code = evt.exitCode ?? evt.signal;
         if (exitPolicy.restartBlocked) {
           // In a tab, what failed is the one row under the toolbar and the

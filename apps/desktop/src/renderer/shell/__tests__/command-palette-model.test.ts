@@ -796,3 +796,12 @@ describe("Design in ⌘K", () => {
     expect(ran).toEqual(["copy"]);
   });
 });
+
+it("offers terminal agents in Local and Cloud but only ordinary terminals on another computer", () => {
+  const remote = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  for (const folder of [local.path, cloud.path, remote]) {
+    const ids = actionPaletteEntries(paletteCapabilities({ ...capabilityInput, folder, terminalAgents: true, cloudStatus: "ready" })).map(entry => entry.id);
+    expect(ids.includes("action:new-terminal-agent")).toBe(folder !== remote);
+    expect(ids).toContain("action:new-terminal");
+  }
+});
