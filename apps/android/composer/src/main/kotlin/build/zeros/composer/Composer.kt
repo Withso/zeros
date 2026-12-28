@@ -22,6 +22,8 @@ import build.zeros.core.composer.ContextUse
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
+import build.zeros.core.composer.PlanHints
+import build.zeros.core.composer.PlanLimits
 import build.zeros.core.composer.SendState
 import build.zeros.core.composer.Suggestion
 import build.zeros.core.composer.Tile
@@ -38,6 +40,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,6 +52,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import java.time.Clock
 
 /**
  * The message field of one chat with everything behind it. [Composers.open] makes it, and it belongs to the main
@@ -63,6 +67,8 @@ public class Composer internal constructor(
     private val big: StateFlow<Set<String>>,
     private val work: CoroutineScope,
     ears: Ears,
+    private val hints: PlanHints,
+    private val clock: Clock,
 ) : ComposerActions {
     public val state: ComposerState = ComposerState(draft.now.words)
     public val dictation: Dictation = Dictation(ears, work, ::hear)
@@ -85,6 +91,9 @@ public class Composer internal constructor(
     private val tools = MutableStateFlow(ChatTools.State(waitsForAgent = true))
     private val use = MutableStateFlow<ContextUse?>(null)
 
+    private val currentHint = MutableStateFlow<String?>(null)
+    private val checkedAt = MutableStateFlow(clock.millis())
+
     private val mutableLook = MutableStateFlow(look())
     public val look: StateFlow<ComposerLook> = mutableLook.asStateFlow()
 
@@ -92,6 +101,13 @@ public class Composer internal constructor(
     internal fun start() {
         desk.agents.load()
         screen.launch { catchUp() }
+        screen.launch {
+            look.map { it.context.plan }.distinctUntilChanged().collectLatest { plan ->
+                val expires = plan?.limits?.mapNotNull { it.validUntil }?.minOrNull() ?: return@collectLatest
+                delay(expires - clock.millis())
+                checkedAt.value = maxOf(expires, clock.millis())
+            }
+        }
         screen.launch { draft.all.collect { takeWords(it.words) } }
         screen.launch { desk.place.collect { suggestions.place = it } }
         screen.launch {
@@ -189,8 +205,31 @@ public class Composer internal constructor(
         state.over = Over.Tools
     }
 
+    /** Refresh while a turn is using the plan, and once more when it ends. */
+    public suspend fun followUsage() {
+        var working = false
+        session.news.map { it.stop != null }.distinctUntilChanged().collectLatest { active ->
+            if (working && !active) desk.agents.load()
+            working = active
+            while (active) {
+                delay(60_000)
+                desk.agents.load()
+            }
+        }
+    }
+
+    public fun showedHint(limit: PlanLimits.Limit) {
+        currentHint.value = limit.cycleId
+        hints.remember(limit)
+    }
+
+    public fun dismissHint() {
+        currentHint.value = null
+    }
+
     /** How full the chat is, and how much of the plan is left. */
     public fun showContext() {
+        desk.agents.load()
         state.over = Over.Context
     }
 
@@ -467,6 +506,9 @@ public class Composer internal constructor(
             desk.uploads.waitsFor,
             desk.waiting,
             desk.agents.state,
+            hints.shown,
+            currentHint,
+            checkedAt,
             desk.choices.chats,
             desk.choices.last,
             session.news,
@@ -485,6 +527,10 @@ public class Composer internal constructor(
         val dictation = dictation.state.value
         val leftOut = attaching.leftOut
         val noDictation = (dictation as? DictationState.Off)?.problem
+        val available = desk.agents.state.value
+        val selected = agent
+        val provider = available.options?.agents?.find { it.id == selected && it.available }
+        val plan = hints.plan(provider, maxOf(checkedAt.value, clock.millis()))
         return ComposerLook(
             tiles = draft.tiles,
             photos = draft.tiles.mapNotNull { attaching.photos.value[it.id] },
@@ -509,7 +555,8 @@ public class Composer internal constructor(
             dictation = dictation,
             takesLong = draft.tiles.any { it.id in big.value },
             tools = tools.value,
-            context = ContextLook(use.value, news.compactLook),
+            context = ContextLook(use.value, news.compactLook, plan),
+            planHint = hints.next(plan, currentHint.value),
         )
     }
 

@@ -1,6 +1,7 @@
 package build.zeros.core.composer
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /**
  * `GET /v1/cloud-v2/workspaces/{id}/agent-options`: what a message to this workspace may name. The server answers it
@@ -20,7 +21,11 @@ public data class AgentOptions(
         val available: Boolean,
         val defaultModel: String?,
         val models: List<Model>,
-    )
+        /** The server includes a reading only for the person paying for this agent. */
+        val usage: JsonElement? = null,
+    ) {
+        internal val plan by lazy { usage?.let { readPlan(it, id) } }
+    }
 
     @Serializable
     public data class Model(

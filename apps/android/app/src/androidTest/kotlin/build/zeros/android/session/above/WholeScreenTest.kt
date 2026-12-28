@@ -25,7 +25,9 @@ import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -34,6 +36,74 @@ import org.junit.runner.RunWith
 /** The chat, the cards and the message field together, at the moments that only the whole screen can show. */
 @RunWith(AndroidJUnit4::class)
 class WholeScreenTest : AboveFlow() {
+    private fun report(
+        week: Double = 31.0,
+        expired: Boolean = false,
+    ) {
+        val now = System.currentTimeMillis()
+        app.cloud.composer.reportsUsage = true
+        app.cloud.composer.usage =
+            buildJsonObject {
+                put("provider", "claude")
+                put("plan", "max")
+                putJsonArray("windows") {
+                    for ((id, value) in listOf("five-hour" to 90.0, "weekly" to week)) {
+                        addJsonObject {
+                            put("id", id)
+                            put("usedPercent", value)
+                            val reset = if (id == "five-hour") 3_600_000L else 172_800_000L
+                            put("resetsAt", if (expired && id == "five-hour") now - 1 else now + reset)
+                            put("observedAt", now)
+                            put("cycleId", "w_$id")
+                        }
+                    }
+                }
+            }
+    }
+
+    @Test
+    fun planHintOpensBothLimitsAndStaysDismissed() {
+        report()
+        app.cloud.status(chat, LiveState.Working)
+        open()
+        val hint = "90% of the 5-hour limit used"
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithText(hint).assertIsDisplayed()
+        save("session-118-hint")
+        press(hint)
+        waitFor(hasText("Claude Max"))
+        compose.onNodeWithText("5-hour limit").assertIsDisplayed()
+        compose.onNodeWithText("Weekly limit").assertIsDisplayed()
+        save("composer-074-limits")
+        press("Close")
+        waitUntilGone(hasText("Claude Max"))
+        compose.onNodeWithText(hint).assertDoesNotExist()
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun planHintSkipsAnExpiredWindowAndCanBeClosed() {
+        report(week = 93.0, expired = true)
+        open()
+        val hint = "93% of the weekly limit used"
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithText(hint).assertIsDisplayed()
+        pressIn(hint, "Close")
+        waitUntilGone(hasText(hint))
+        compose.onNodeWithText("Claude Max").assertDoesNotExist()
+    }
+
+    @Test
+    fun planHintNeverShowsAnotherPayersBalance() {
+        report()
+        app.cloud.composer.payer = SampleAccount.COLLEAGUE
+        open()
+        compose.mainClock.advanceTimeBy(1000)
+        val requests = app.cloud.requests.filter { it.path.endsWith("/agent-options") }
+        assertEquals(true, requests.any { it.hasFeature("plan-usage-v1") })
+        compose.onNodeWithText("90% of the 5-hour limit used").assertDoesNotExist()
+    }
+
     private fun save(name: String) {
         compose.mainClock.advanceTimeBy(600)
         val screen = compose.onAllNodes(isRoot()).onFirst()

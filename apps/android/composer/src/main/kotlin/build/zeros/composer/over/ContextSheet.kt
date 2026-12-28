@@ -46,7 +46,7 @@ public data class ContextLook(
     val use: ContextUse? = null,
     /** Null for an agent that can't make room when a person asks. */
     val compact: CompactLook? = null,
-    /** Null while nobody knows it. No workspace of Cloud says it yet. */
+    /** Null without a current reading for this account. */
     val plan: PlanLimits? = null,
 )
 

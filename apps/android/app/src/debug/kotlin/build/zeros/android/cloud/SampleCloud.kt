@@ -84,7 +84,7 @@ internal class SampleCloud :
     private val asks = mutableListOf<JsonObject>()
     private var starts = 1
 
-    private val composer = SampleComposer()
+    val composer = SampleComposer()
 
     /** The messages that the app sent. */
     val prompts = SamplePrompts(this)
@@ -109,7 +109,8 @@ internal class SampleCloud :
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it.body) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
-            "GET /v1/cloud-v2/workspaces/{id}/agent-options" to { composer.options(workspace(it)) },
+            "GET /v1/cloud-v2/workspaces/{id}/agent-options" to
+                { composer.options(workspace(it), it.hasFeature("plan-usage-v1")) },
         )
 
     /** By operation, what a workspace answers to its parameters. */

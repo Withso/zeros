@@ -1,12 +1,15 @@
 package build.zeros.android.cloud
 
 import build.zeros.core.WireJson
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -38,9 +41,29 @@ internal class SampleComposer {
             "tools.session.repositoryInventory" to { _, _ -> TOOLS },
         )
 
+    var reportsUsage = false
+    var payer = SampleAccount.ID
+    var usage: JsonObject? = null
+
     /** `GET …/agent-options` */
-    fun options(workspace: SampleWorkspace): JsonObject =
-        JsonObject(OPTIONS + buildJsonObject { put("workspaceId", workspace.id) })
+    fun options(
+        workspace: SampleWorkspace,
+        requested: Boolean = false,
+    ): JsonObject {
+        val options = OPTIONS + buildJsonObject { put("workspaceId", workspace.id) }
+        if (!reportsUsage || !requested) return JsonObject(options)
+        val agents =
+            options.getValue("agents").jsonArray.map {
+                val agent = it.jsonObject
+                val reading =
+                    usage?.takeIf { report ->
+                        payer == SampleAccount.ID &&
+                            report.text("provider") == agent.text("id")
+                    }
+                JsonObject(agent + ("usage" to (reading ?: JsonNull)))
+            }
+        return JsonObject(options + ("agents" to JsonArray(agents)))
+    }
 
     /** Whole, in parts, or only the question whether it is there already. */
     private fun write(asked: JsonObject): JsonObject {

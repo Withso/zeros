@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="above_five_hour_hint">%1$s%% of the 5-hour limit used</string>
+    <string name="above_weekly_hint">%1$s%% of the weekly limit used</string>
     <string name="above_more_choices">More choices</string>
     <string name="above_recommended">Recommended</string>
     <string name="above_show_all">Show all</string>

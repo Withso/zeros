@@ -152,8 +152,15 @@ public class CloudClient(
         get("$accounts/${encoded(organizationId)}/members", MembersReply.serializer()).members
 
     /** What a message to this workspace may name: agents, models, efforts and modes. It never starts the workspace. */
-    public suspend fun agentOptions(workspaceId: String): AgentOptions =
-        get("$workspaces/${encoded(workspaceId)}/agent-options", AgentOptions.serializer())
+    public suspend fun agentOptions(
+        workspaceId: String,
+        withUsage: Boolean = false,
+    ): AgentOptions {
+        val url = "$workspaces/${encoded(workspaceId)}/agent-options"
+        if (!withUsage) return get(url, AgentOptions.serializer())
+        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, plan-usage-v1")
+        return ask(HttpRequest("GET", url, headers), AgentOptions.serializer())
+    }
 
     /** One operation about pull requests, such as `gh.prList`. It is answered while the workspace sleeps, too. */
     internal suspend fun github(

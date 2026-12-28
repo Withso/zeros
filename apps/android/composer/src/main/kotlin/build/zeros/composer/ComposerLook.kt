@@ -7,6 +7,7 @@ import build.zeros.composer.voice.DictationState
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.ChatTools
 import build.zeros.core.composer.OfferedAgents
+import build.zeros.core.composer.PlanLimits
 import build.zeros.core.composer.SuggestionMenu
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.WaitsFor
@@ -37,6 +38,7 @@ public data class ComposerLook(
     /** Only an agent that runs can name them. */
     val tools: ChatTools.State = ChatTools.State(waitsForAgent = true),
     val context: ContextLook = ContextLook(),
+    val planHint: PlanLimits.Limit? = null,
 )
 
 /** What the empty field says. */
