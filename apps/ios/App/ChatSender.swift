@@ -196,10 +196,8 @@ final class ChatSender {
     /// What the first message takes along unseen, such as the chat a side chat was started from. It goes with the next
     /// message, once.
     @ObservationIgnored var preamble: SessionSideChat.Preamble?
-    var fittingSideChat: Bool {
-        if let editing { return queue.entries.first { $0.id == editing }?.sideChatBreaks != nil }
-        return preamble != nil
-    }
+    /// A queued side chat can have no history left. Every edit is checked against its exact request in change.
+    var usesExactRequestSize: Bool { preamble != nil || editing != nil }
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
