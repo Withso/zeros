@@ -408,12 +408,25 @@ final class ComposerModel {
         return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
     }
 
+    struct QueuedEdit {
+        let id: String
+        let text: ComposerText
+        let items: [ComposerItem]
+    }
+
     /// A deleted chat's waiting messages, followed by what was in its field. This is a draft, never a send.
-    func recover(_ waiting: [QueuedSend], field: ComposerDraft, from old: ChatCacheKey) async throws {
+    func recover(_ waiting: [QueuedSend], edit: QueuedEdit?, field: ComposerDraft, from old: ChatCacheKey) async throws {
         await load()
         var messages: [ComposerText] = []
         var brought: [ComposerItem] = []
+        var local = field.items
         for entry in waiting {
+            if let edit, edit.id == entry.id {
+                messages.append(edit.text)
+                brought += edit.items
+                local += edit.items
+                continue
+            }
             let request = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
             let message = ComposerMessage.recover(request.withoutPreamble)
             messages.append(message.text)
@@ -426,11 +439,11 @@ final class ComposerModel {
                 brought.append(held.item)
             }
         }
-        for item in field.items {
+        brought += field.items
+        for item in local {
             if let name = item.file, let url = files.url(name, in: old), FileManager.default.fileExists(atPath: url.path) {
                 try await files.copy(url, as: name, in: key)
             }
-            brought.append(item)
         }
 
         guard !ended else { throw SendError.gone }

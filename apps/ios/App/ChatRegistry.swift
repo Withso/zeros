@@ -402,6 +402,13 @@ final class ChatRegistry {
         let old = entries.compactMap { key, entry in
             key.workspace == workspace && ids.contains(key.chatID) ? entry.store : nil
         }
+        // Invalidation clears the sender's edit ID. The field still holds the unsaved change at this point.
+        var edits: [ChatCacheKey: ComposerModel.QueuedEdit] = [:]
+        for store in old {
+            if let id = store.sender.editing, store.composer.isChanging {
+                edits[store.key] = .init(id: id, text: store.composer.text, items: store.composer.items)
+            }
+        }
         let target = drafts.reserve(in: workspace, list: list)
         invalidate(workspace: workspace, chatIDs: ids)
         let previous = recovery
@@ -419,7 +426,7 @@ final class ChatRegistry {
                 let key = ChatCacheKey(workspace: workspace, chatID: id)
                 guard valid, drafts.isDeleted(key) else { return }
                 let composer = old.first { $0.key == key }?.composer
-                try? await recover(key, composer: composer, into: target)
+                try? await recover(key, composer: composer, edit: edits[key], into: target)
             }
             await drafts.settled()
         }
@@ -427,14 +434,15 @@ final class ChatRegistry {
         return task
     }
 
-    private func recover(_ key: ChatCacheKey, composer: ComposerModel?, into target: ChatCacheKey) async throws {
+    private func recover(_ key: ChatCacheKey, composer: ComposerModel?, edit: ComposerModel.QueuedEdit?,
+                         into target: ChatCacheKey) async throws {
         let queue = try await cache.sendQueue(key)
         let saved = try await cache.attachments.draft(key)
         let field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
         let waiting = queue.entries.filter { !$0.wasStopped }
         if !waiting.isEmpty || !field.isEmpty {
             guard let store = store(for: target) else { return }
-            try await store.composer.recover(waiting, field: field, from: key)
+            try await store.composer.recover(waiting, edit: edit, field: field, from: key)
         }
         // The new field is durable before either original is removed.
         guard valid, drafts.isDeleted(key) else { return }
