@@ -13,7 +13,7 @@ vi.mock("../../platform/bridge/workspace-bridge", () => ({
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
 
-import { loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
+import { loadProjects, removeProject, removeProjectFromEngine, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
 
 const local = { id: "saved-repository", repoRoot: "/repo/local", repoSlug: "local",
   name: "Local repository", originUrl: null as string | null, addedAt: 1 };
@@ -42,7 +42,7 @@ describe("native project recovery after an empty renderer cache", () => {
     const again = upsertProject({ repoRoot: "/link" });
     await Promise.resolve();
     // The chats carry the folder as it was opened.
-    removeProject(again.id, { keep: ["shown"] });
+    await removeProjectFromEngine(again, ["shown"]);
     expect(mocks.remove).toHaveBeenLastCalledWith(mocks.bridge, local.repoRoot, { folder: "/link", keep: ["shown"] });
   });
 

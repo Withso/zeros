@@ -524,7 +524,7 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
 export async function removeProjectFromEngine(project: Project, keepChats?: string[]): Promise<void> {
   const bridge = getActiveBridge();
   if (!bridge) throw new Error("The engine is not connected.");
-  const root = project.registeredRoot ?? project.repoRoot;
+  const root = loadProjects().find(p => p.id === project.id)?.registeredRoot ?? project.repoRoot;
   await (keepChats ? bridgeProjectRemove(bridge, root, { folder: project.repoRoot, keep: keepChats }) : bridgeProjectRemove(bridge, root));
 }
 
