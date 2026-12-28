@@ -76,6 +76,7 @@ import {
 } from "../../features/settings/terminal-scrollback";
 import { useShortcut } from "../../state/shortcuts";
 import { recordWorkspaceActivity } from "../../state/workspace-store";
+import { isMacPlatform } from "../../platform/mac";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -391,10 +392,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       host.addEventListener("compositionend", noteBrowserInput);
     }
 
-    // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
-    // when-selection on Ctrl/Cmd+C. Returning `false` from the
-    // handler stops xterm from processing the key further so our
-    // clipboard path wins.
+    // Returning `false` keeps a key from the shell. On a Mac only Command copies
+    // and pastes, because Control with a letter belongs to the program; elsewhere
+    // Control is the only key for both.
     term.attachCustomKeyEventHandler((evt) => {
       // Only act on keydown so we don't double-fire on the matching
       // keyup. Letting keyup through means xterm still gets it (we
@@ -417,20 +417,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // window handlers; macOS terminals never deliver Cmd+Option to the shell.
       // editable-target.ts exempts xterm's hidden textarea for the same reason.
       if (mod && evt.altKey) return false;
-      if (!mod || evt.altKey) return true;
+      if (isMacPlatform() ? !evt.metaKey : !mod) return true;
       const key = evt.key.toLowerCase();
       if (key === "v") {
         // Do not call term.paste(): the platform paste path (Electron's paste role, the
         // context menu, or a relay client's Cmd/Ctrl+V) already fires xterm's native
         // paste handler, which adds bracketed-paste markers, so calling it pasted a
         // second copy. Returning false only stops xterm from also sending Ctrl+V (0x16)
-        // to the PTY; it does not preventDefault, so exactly one paste happens.
+        // to the PTY off macOS; it does not preventDefault, so exactly one paste happens.
         return false;
       }
-      // ⌃⌘C is the workspace's Copy link.
+      // ⌃⌘C is the workspace's Copy link. Off macOS, Ctrl+C without a selection still interrupts.
       if (key === "c" && evt.metaKey !== evt.ctrlKey && term.hasSelection()) {
-        // Copy the selection instead of sending SIGINT. If there's no
-        // selection we fall through so Ctrl/Cmd+C still interrupts.
         try {
           const sel = term.getSelection();
           if (sel) void writeClipboard(sel);
