@@ -6,7 +6,9 @@ import { countLocalAgentsWithActiveWork, useSessionsStore } from "../agent/sessi
  *  only the count this window reports. */
 export function startQuitConfirmReporter(): () => void {
   let disposed = false;
-  let lastReported: number | undefined;
+  // A window that was just loaded knows no chat yet, so its first zero says nothing: until it has seen an agent work,
+  // main keeps to the engine's own number.
+  let lastReported: number | undefined = 0;
   const report = () => {
     if (disposed) return;
     const working = countLocalAgentsWithActiveWork(useSessionsStore.getState());
