@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 
-import { cliSignInWords, publishCliSignIn } from "./cli-sign-in-notice.js";
+import { signInWords, publishSignIn } from "./sign-in-notice.js";
 import { withSystemTx } from "./db.js";
 
 export type SecurityNotificationTemplate =
-  | "cli_signed_in"
+  | "signed_in"
   | "account_identity_disabled"
   | "account_recovered"
   | "sessions_revoked"
@@ -78,10 +78,10 @@ export function securityNotificationContent(
       ? deletionCodeCandidate
       : undefined;
   switch (template) {
-    case "cli_signed_in": {
-      const { title, body } = cliSignInWords(payload);
-      const text = body.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-      return { subject: title, html: securityEmailHtml(title, [text], undefined, false) };
+    case "signed_in": {
+      const { title, email } = signInWords(payload);
+      const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      return { subject: title, html: securityEmailHtml(escape(title), [escape(email)], undefined, false) };
     }
     case "account_identity_disabled":
       return {
@@ -254,7 +254,7 @@ export class SecurityNotificationProcessor {
         [this.workerId],
       );
       const row = result.rows[0];
-      if (row?.template === "cli_signed_in" && row.attempt_count === 1) await publishCliSignIn(tx, row.id, row.payload);
+      if (row?.template === "signed_in" && row.attempt_count === 1) await publishSignIn(tx, row.id, row.payload);
       return row
         ? {
             id: row.id,

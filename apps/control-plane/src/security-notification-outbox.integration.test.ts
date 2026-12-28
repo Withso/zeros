@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { Hono } from "hono";
-import { createRoutes } from "./routes.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureUser, resolveAuthenticatedUser } from "./auth.js";
@@ -254,74 +252,107 @@ d("security notification outbox", () => {
   });
 });
 
-d("command-line sign-in messages", () => {
+d("sign-in messages", () => {
   const pool = new pg.Pool({ connectionString: url, max: 4 });
   afterAll(() => pool.end());
+  beforeEach(() => resetMigratedTestDatabase(pool));
 
-  async function login(kind: "desktop" | "web" | "android" | "ios" = "desktop") {
-    await resetMigratedTestDatabase(pool);
-    const session = randomUUID();
-    const user = await resolveAuthenticatedUser(pool, { provider: "workos", providerSubject: randomUUID(),
-      email: "person@example.test", displayName: "Person",
-      session: { id: session, clientKind: kind, authTime: null, tokenExpiresAt: Math.floor(Date.now()/1000)+600 } });
-    return async (name?: string, enabled = true) => {
-      const app = new Hono();
-      app.use("*", async (c, next) => { c.set("user", user); await next(); });
-      app.route("/", createRoutes(pool, undefined, { cliSignInNotices: enabled }));
-      const headers = new Headers();
-      if (name !== undefined) headers.set("x-zeros-cli-sign-in", Buffer.from(JSON.stringify({ name })).toString("base64url"));
-      expect((await app.request("/v1/me", { headers })).status).toBe(200);
-    };
+  const identity = () => ({ provider: "workos" as const, providerSubject: randomUUID(),
+    email: "person@example.test", displayName: "Person" });
+  async function account(kind: "desktop" | "web" | "android" | "ios" = "desktop", existing = true) {
+    const person = identity();
+    if (existing) await ensureUser(pool, person);
+    const session = { id: randomUUID(), clientKind: kind, authTime: null, tokenExpiresAt: Math.floor(Date.now()/1000)+600 };
+    return { person, session, login: (computerName?: string, signInNotices = true) =>
+      resolveAuthenticatedUser(pool, { ...person, session }, { signInNotices, computerName }) };
   }
+  const due = () => pool.query("UPDATE security_notification_outbox SET next_attempt_at=now() WHERE next_attempt_at <= now()+interval '55 seconds'");
+  const hint = (name: string) => Buffer.from(name).toString("base64url");
+  const events = async () => (await pool.query("SELECT payload FROM security_events WHERE kind::text='account.signed_in'")).rows;
 
-  it("sends one message per sign-in even on concurrent retries and a mail retry", async () => {
-    const queue = await login();
-    const name = "Studio <West>\n& " + "a".repeat(110);
-    await Promise.all([queue(name), queue(name)]);
+  it("queues one message across simultaneous requests, token renewal and mail retry", async () => {
+    const { login, session } = await account();
+    const name = hint("Studio <West>\n& " + "a".repeat(110));
+    await Promise.all([login(name), login(name)]);
     const send = vi.fn().mockRejectedValueOnce(new SecurityNotificationDeliveryError("busy", true))
       .mockResolvedValue({ providerMessageId: "sent" });
-    expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
-    await queue(name);
+    const worker = new SecurityNotificationProcessor(pool, send);
+    expect(await worker.tick()).toBe(0);
+    expect((await due()).rowCount).toBe(1);
+    expect(await worker.tick()).toBe(1);
+    session.tokenExpiresAt += 600;
+    await login(name);
     await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now()");
     expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
     expect(send.mock.calls[1][0]).toEqual(send.mock.calls[0][0]);
     expect(send.mock.calls[0][0].html).toContain("Studio &lt;West&gt; &amp;");
     expect(send.mock.calls[0][0].html).not.toContain("<West>");
-    const events = await pool.query("SELECT payload FROM security_events WHERE kind::text='account.cli_signed_in'");
-    expect(events.rows).toHaveLength(1);
-    expect(events.rows[0].payload.body).toContain("Sessions and devices");
-    expect(events.rows[0].payload.body).not.toMatch(/\n|a{90}/);
+    const [event, ...other] = await events();
+    expect(other).toEqual([]);
+    expect(event.payload.title).toBe("Zeros was signed in on " + ("Studio <West> & " + "a".repeat(110)).slice(0, 100));
+    expect(event.payload.sessionId).toBe(session.id);
+    expect(event.payload.body).toBe("Wasn't you? Sign it out in Settings.");
   });
 
-  it.each(["web", "android", "ios", "desktop"] as const)("skips ordinary %s sessions and the off switch", async kind => {
-    const queue = await login(kind);
-    await queue();
-    await queue("Studio", false);
-    if (kind !== "desktop") await queue("Studio");
-    expect((await pool.query("SELECT id FROM security_notification_outbox")).rowCount).toBe(0);
+  it.each(["web", "android", "ios"] as const)("skips %s sessions", async kind => {
+    await (await account(kind)).login(hint("Studio"));
+    expect((await due()).rowCount).toBe(0);
   });
 
-  it("uses a device name that arrives after login", async () => {
-    const queue = await login();
-    await queue("");
+  it("skips account creation and sessions first seen with the switch off", async () => {
+    const { login, session } = await account("desktop", false);
+    await login();
+    // The account and its first session become visible to concurrent requests together.
+    expect((await pool.query(`SELECT u.xmin = s.xmin AS together FROM users u JOIN auth_sessions s ON s.user_id=u.id
+      WHERE s.provider_session_id=$1`, [session.id])).rows).toEqual([{ together: true }]);
+    await login();
+    session.id = randomUUID();
+    await login(undefined, false);
+    await login();
+    expect((await due()).rowCount).toBe(0);
+  });
+
+  it("announces a session WorkOS reported first, even if it ends before delivery", async () => {
+    const { login, session, person } = await account();
+    await pool.query("INSERT INTO auth_sessions (provider_session_id,provider_sub) VALUES ($1,$2)", [session.id, person.providerSubject]);
+    await login(hint("Old name"));
     await pool.query(`INSERT INTO local_command_devices
       (user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name)
-      SELECT user_id,gen_random_uuid(),provider_session_id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_bytes(32),'Studio'
+      SELECT user_id,gen_random_uuid(),provider_session_id,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),gen_random_bytes(32),'WIN-TWO'
       FROM auth_sessions`);
-    await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now()");
+    await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now()");
+    expect((await due()).rowCount).toBe(1);
     const send = vi.fn().mockResolvedValue({ providerMessageId: "sent" });
     expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
-    expect(send.mock.calls[0][0].html).toContain("Studio");
+    expect(send.mock.calls[0][0].subject).toBe("Zeros was signed in on WIN-TWO");
+    expect((await events())[0].payload.sessionId).toBe(session.id);
   });
 
-  it("waits up to a minute for a missing name, then says a computer", async () => {
-    const queue = await login();
-    await queue("");
+  it.each([undefined, "not a name!"])("uses a computer without a usable name (%s)", async name => {
+    await (await account()).login(name);
+    expect((await due()).rowCount).toBe(1);
     const send = vi.fn().mockResolvedValue({ providerMessageId: "sent" });
-    const worker = new SecurityNotificationProcessor(pool, send);
-    expect(await worker.tick()).toBe(0);
-    expect((await pool.query("UPDATE security_notification_outbox SET next_attempt_at=now() WHERE next_attempt_at <= now()+interval '1 minute'")).rowCount).toBe(1);
-    expect(await worker.tick()).toBe(1);
-    expect(send.mock.calls[0][0].html).toContain("on a computer");
+    expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(1);
+    expect(send.mock.calls[0][0].subject).toBe("Zeros was signed in on a computer");
   });
+
+  it("keeps the sign-in when the queue is unavailable", async () => {
+    const { login } = await account();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await pool.query("ALTER TABLE security_notification_outbox ADD CONSTRAINT paused CHECK (false) NOT VALID");
+    try {
+      expect((await login()).accountStatus).toBe("active");
+      expect(log).toHaveBeenCalledExactlyOnceWith("[notifications] Could not queue a sign-in message.");
+      expect((await pool.query("SELECT id FROM auth_sessions WHERE status='active'")).rowCount).toBe(1);
+    } finally {
+      log.mockRestore();
+      await pool.query("ALTER TABLE security_notification_outbox DROP CONSTRAINT paused");
+    }
+  });
+});
+
+it("names the computer and time in UTC", () => {
+  const mail = securityNotificationContent("signed_in", { name: "WIN-TWO", at: "2026-12-29T01:50:00Z" });
+  expect(mail.subject).toBe("Zeros was signed in on WIN-TWO");
+  expect(mail.html).toContain("Your Zeros account was signed in on WIN-TWO, on 29 December 2026 at 1:50 am UTC. If this was you, there's nothing to do. If it wasn't, open Zeros, go to Settings, Sessions and devices, and sign it out there.");
 });

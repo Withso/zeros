@@ -46,7 +46,7 @@ it("polls Dev with backoff, verifies the Zeros account and revokes only that log
   expect(lines.join(" ")).toContain(grant.user_code);
   expect(deps.client.verifyIssuedSession).toHaveBeenCalledOnce();
   expect(await run("whoami")).toBe(0);
-  const notices = deps.send.mock.calls.filter(([url]) => url.endsWith("/v1/me")).map(([, options]) => new Headers(options.headers).has("x-zeros-cli-sign-in"));
+  const notices = deps.send.mock.calls.filter(([url]) => url.endsWith("/v1/me")).map(([, options]) => new Headers(options.headers).has("x-zeros-computer-name"));
   expect(notices).toEqual([true, false]);
   expect(readFileSync(join(home, ".zeros-cli-dev", "last-preview"), "utf8")).toBe("zd-1234abcd/12345678abcd\n");
   const file = readdirSync(home, { recursive: true, encoding: "utf8" }).find(f => f.endsWith(".sealed"))!;

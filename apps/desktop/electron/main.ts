@@ -17,8 +17,7 @@ if (LOCAL_DEVELOPMENT_BUILD_ERROR) {
   process.exit(1);
 }
 
-import { machineIdFor } from "./local-commands/device-identity";
-import { showCliSignIn } from "./cli-sign-in-notice";
+import { SignInNotices } from "./sign-in-notice";
 import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document-security";
@@ -155,6 +154,7 @@ import {
 import {
   clearWorkOSSessionAfterServerRevocation,
   getAccessTokenReplacingForMain,
+  getSessionUserForMain,
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
@@ -1926,25 +1926,29 @@ app.whenReady().then(async () => {
   let startAuthSecurityMonitor = () => {};
   if (!IS_LOCAL_DEVELOPMENT) {
     installAccountStream({ emit: emitEvent, token: getAccessTokenReplacingForMain, stored: target => ({ revision: cloudCacheStoredRevision(target) }) });
+    const signInNotices = new SignInNotices({
+      session: getSessionUserForMain,
+      show(title, body, click, closed) {
+        const notification = new Notification({ title, body });
+        notification.once("click", click);
+        notification.once("close", closed);
+        notification.show();
+        return notification;
+      },
+      open(binding) {
+        openMainWindowForNavigation();
+        void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
+      },
+    });
     const authSecurityMonitor = new WorkOSDesktopSecurityMonitor({
       baseUrl: controlPlaneBaseUrl(),
       fetch: controlPlaneFetch,
       getSession: getValidSessionForMain,
       clearSession: clearWorkOSSessionAfterServerRevocation,
-      cliSignIn(binding, payload) {
+      signInNotice(binding, payload) {
         if (process.platform !== "darwin" || !Notification.isSupported()) return;
-        void showCliSignIn(binding, payload, {
-          machine: machineIdFor, session: getValidSessionForMain,
-          show(title, body, click) {
-            const notification = new Notification({ title, body });
-            notification.once("click", click);
-            notification.show();
-          },
-          open() {
-            openMainWindowForNavigation();
-            void whenRendererReady().then(() => emitEvent("open-account-sessions", binding));
-          },
-        }).catch(() => console.warn("[notifications] Could not show a sign-in message."));
+        try { signInNotices.receive(binding, payload); }
+        catch { console.warn("[notifications] Could not display a sign-in message."); }
       },
       emit: (name, payload) => {
         // Remote workspaces read the account's entitlement again; nothing else about them goes through here.
@@ -1974,6 +1978,7 @@ app.whenReady().then(async () => {
     powerMonitor.on("unlock-screen", onAuthResume);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
+      signInNotices.sessionChanged();
       accountStreamSessionChanged();
       emitEvent("auth-store-changed", {});
       void authSecurityMonitor.revalidate("session_changed", true);
@@ -1993,6 +1998,7 @@ app.whenReady().then(async () => {
     void importDevFixtureSession(devSessionAssignment);
     app.on("will-quit", () => {
       disposeGithubSessionSync();
+      signInNotices.clear();
       app.off("browser-window-focus", onAuthWindowFocus);
       powerMonitor.off("resume", onAuthResume);
       powerMonitor.off("unlock-screen", onAuthResume);

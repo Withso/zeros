@@ -27,7 +27,7 @@ export const SECURITY_TOPIC_COOL_OFFS_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000
 const STICKY_TOPIC_FALLBACKS: ReadonlySet<AccountStreamTopicFallback | "silent"> = new Set(["not_offered", "not_served", "ended_repeatedly"]);
 
 const SECURITY_EVENT_KINDS = new Set([
-  "account.cli_signed_in",
+  "account.signed_in",
   "account.revoked",
   "account.authorization_changed",
   "session.revoked",
@@ -38,7 +38,7 @@ const SECURITY_EVENT_KINDS = new Set([
 ]);
 
 export type DesktopSecurityEventKind =
-  | "account.cli_signed_in"
+  | "account.signed_in"
   | "account.revoked"
   | "account.authorization_changed"
   | "session.revoked"
@@ -115,7 +115,7 @@ export type WorkOSDesktopSecurityMonitorOptions = {
   getSession(): Promise<DesktopSecuritySession | null>;
   clearSession(expected: { accountId: string; sessionId: string }): boolean;
   emit(name: string, payload: unknown): void;
-  cliSignIn?(binding: { accountId: string; sessionId: string }, payload: Record<string, unknown>): void;
+  signInNotice?(binding: { accountId: string; sessionId: string }, payload: Record<string, unknown>): void;
   fetch?: typeof fetch;
   now?: () => number;
   logger?: MonitorLogger;
@@ -374,7 +374,7 @@ export function desktopSecurityEventAction(
   if (kind === "account.revoked" || kind === "session.revoked") {
     return "sign_out";
   }
-  if (kind === "account.cli_signed_in") return "none";
+  if (kind === "account.signed_in") return "none";
   return SECURITY_EVENT_KINDS.has(kind) ? "refresh" : "none";
 }
 
@@ -916,8 +916,8 @@ export class WorkOSDesktopSecurityMonitor {
     this.reconnectAttempt = 0;
     const fresh = event.sequence > this.cursor;
     this.cursor = Math.max(this.cursor, event.sequence);
-    if (event.kind === "account.cli_signed_in") {
-      if (fresh) this.options.cliSignIn?.(binding, event.payload);
+    if (event.kind === "account.signed_in") {
+      if (fresh) this.options.signInNotice?.(binding, event.payload);
       return;
     }
     // A cloud workspace change on a catalog-events-v1 stream refreshes that organization's catalog, not /v1/me.
