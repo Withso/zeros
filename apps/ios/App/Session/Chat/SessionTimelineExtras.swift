@@ -40,6 +40,8 @@ final class SessionTimelineExtras {
             for item in page.items {
                 guard let anchor = report.anchors.removeValue(forKey: item.receipt.userMessageId),
                       case .known(.cancelled) = item.state, item.cancelCause == .person || item.stoppedByUserId != nil else { continue }
+                if report.lines[anchor] == SessionStopMarks.Words.byYou.text,
+                   item.stoppedByUserId == nil || item.stoppedByUserId == model.workspace.account.accountID { continue }
                 var line = SessionStopMarks.Words.elsewhere.text
                 if let id = item.stoppedByUserId, id != model.workspace.account.accountID,
                    let name = await model.workspaces.memberName(id, displayOnly: true)?.trimmingCharacters(in: .whitespacesAndNewlines),

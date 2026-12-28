@@ -300,6 +300,44 @@ struct SendTests {
         if scenario == "lost" { #expect(sender.stop == .unconfirmed(throughEpoch: "0")) }
     }
 
+    @Test func stopTargetsTheLatestSendNowReceipt() async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let phone = sender(script, journal: journal)
+        try await phone.send("first", options: SendOptions())
+        try await waitUntil { phone.queue.delivered != nil }
+        phone.live = .working
+        try await phone.send("join", options: SendOptions())
+        let id = try #require(phone.queue.entries.first?.id)
+        await phone.sendNow(id)
+        try await waitUntil { phone.queue.joined?.last?.id == id }
+        await phone.stopTurn()
+        let target = try #require(await script.attempts.first)
+        #expect(target.expectedSequence == "2" && target.expectedUserMessageId == id)
+    }
+
+    @Test(arguments: [true, false])
+    func stopFromHomeReadsTheOpeningBeforeSending(changed: Bool) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let other = sender(script, journal: GRDBChatCache.inMemory())
+        try await other.send("other screen", options: SendOptions())
+        try await waitUntil { other.queue.delivered != nil }
+        let id = try #require(other.queue.delivered?.id)
+        let phone = sender(script, journal: journal, now: Date(timeIntervalSince1970: 1_800_000_000))
+        phone.live = .working
+        phone.refreshStopOpening = { _ in
+            phone.stopOpening = { (id, nil) }
+            return changed ? .newer : .current
+        }
+        await phone.stopTurn()
+        if changed {
+            #expect(await script.attempts.isEmpty)
+            #expect(phone.stopNote == .newerTurn)
+        } else {
+            let stop = try #require(await script.attempts.first)
+            #expect(stop.expectedUserMessageId == id && stop.expectedSequence == "1")
+        }
+    }
+
     @Test func stopEndsTheTurnAndKeepsWhatIsQueued() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)

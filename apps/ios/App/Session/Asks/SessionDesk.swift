@@ -497,12 +497,9 @@ final class SessionDesk {
     private func ended(_ ending: LiveAskSession.Ending) {
         saving.remove(ending.ask.id)
         if let note = notes.removeValue(forKey: ending.ask.id), sender.canSteer { Task { await sender.sendNow(note) } }
-        guard ending.how != .answeredHere else { return }
         announce(ending.how)
-        // What you had written for it is not thrown away.
         guard case .question(let question) = ending.ask else { return }
-        let draft = asks.kept(for: question), start = LiveAskDraft(question)
-        let written = question.items.compactMap { $0.secret || draft.words[$0.id] == start.words[$0.id] ? nil : draft.words[$0.id] }
+        let written = asks.unsentWords(question, ending: ending)
         guard !written.isEmpty else { return }
         let answer = written.joined(separator: "\n")
         let composer = store.composer

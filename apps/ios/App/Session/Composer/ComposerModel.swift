@@ -772,9 +772,12 @@ final class ComposerModel {
         return (ComposerText(draft.text.parts + later.parts), draft.items + items.filter { !message.tiles.contains($0.id) })
     }
 
-    func endEditing() {
+    func endEditing(keepingChanges: Bool = false) {
         guard var aside else { return }
-        if isDelivering, let pending { aside = following(aside, pending) }
+        if keepingChanges {
+            let divider: [ComposerText.Part] = aside.text.isBlank || text.isBlank ? [] : [.words("\n\n")]
+            aside = (ComposerText(text.parts + divider + aside.text.parts), items + aside.items)
+        } else if isDelivering, let pending { aside = following(aside, pending) }
         self.aside = nil
         if unfinishedEdit != nil {
             unfinishedEdit = nil

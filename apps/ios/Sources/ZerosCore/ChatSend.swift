@@ -294,6 +294,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public var body: Data?
         public var sideChatBreaks: [Int]?
         public var attachments: [String]?
+        /// A steer can finish before the opening. Keep its receipt for Stop until that turn ends.
+        public var latestJoin: CloudPromptReceipt?
         /// The account stream showed the agent at work on it.
         public var began: Bool?
         /// It is a changed message whose turn may still never start.
@@ -907,7 +909,10 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         let taken = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.plainBody,
                               sideChatBreaks: entry.sideChatBreaks, attachments: entry.attachments, replaced: entry.replaced)
-        if entry.steer, delivered != nil { joined = (joined ?? []) + [taken] } else { started(taken) }
+        if entry.steer, delivered != nil {
+            delivered?.latestJoin = receipt
+            joined = (joined ?? []) + [taken]
+        } else { started(taken) }
     }
 
     private mutating func started(_ turn: Delivered) {

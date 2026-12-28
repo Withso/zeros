@@ -106,6 +106,12 @@ struct MobileCloudContractTests {
         #expect(kept["stoppedByUserId"] == .string("member"))
     }
 
+    @Test func anUnrecognizedStopCannotAuthorizeAHistoryReset() throws {
+        let request = CloudPromptStopRequest(chatId: "chat", throughEpoch: "1", expectedSequence: "2", expectedUserMessageId: "msg")
+        let reply = try decode(CloudPromptStopReply.self, #"{"chatId":"chat","epoch":"1","result":"new_result"}"#)
+        #expect(request.outcome(for: reply) == .newerTurn)
+    }
+
     @Test func futureEpochConflictRequiresRereadAndAnotherTap() throws {
         #expect(try error("prompt_epoch_changed").stopOutcome(status: 409) == .readEpochAndOfferStop)
         let request = CloudPromptStopRequest(chatId: "chat", throughEpoch: "9")

@@ -157,11 +157,11 @@ final class SessionModel {
     }
 
     /// The message was changed, or it stays as it was.
-    func endEditing() {
+    func endEditing(keepingChanges: Bool = false) {
         guard editing != nil else { return }
         editing = nil
         desk.blockedEdit = nil
-        composer.endEditing()
+        composer.endEditing(keepingChanges: keepingChanges)
     }
 
     // MARK: Moving

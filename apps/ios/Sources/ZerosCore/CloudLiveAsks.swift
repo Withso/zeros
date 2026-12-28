@@ -31,7 +31,7 @@ public enum CloudBridge {
     /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
     /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
-    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, context-compact-v1, interaction-result-v1, setup-rerun-v1"
+    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, context-compact-v1, interaction-result-v1, setup-rerun-v1, cut-revision-v1"
 
     /// `POST …/workspaces/:id/connect?wakePolicy=explicit` for one workspace, asking for a ticket without waking it.
     public static func connectRequest(workspace: URL, idempotencyKey: String) throws -> URLRequest {
@@ -709,9 +709,12 @@ public struct LiveAskSession: Sendable, Equatable {
         public let ask: LiveAsk
         public let how: How
 
-        public init(ask: LiveAsk, how: How) {
+        public let replyID: String?
+
+        public init(ask: LiveAsk, how: How, replyID: String? = nil) {
             self.ask = ask
             self.how = how
+            self.replyID = replyID
         }
     }
 
@@ -730,7 +733,7 @@ public struct LiveAskSession: Sendable, Equatable {
     /// Asks whose end arrived while this phone's answer was still out: what comes back for it says whose answer won.
     private var closing: [String: Closing] = [:]
     /// Asks this phone answered and the workspace took.
-    private var taken: Set<String> = []
+    private var taken: [String: String] = [:]
     /// Asks whose answer was out when the last socket closed: back again, they say that it didn't arrive.
     private var interrupted: Set<String>
     private var ended: [Ending] = []
@@ -763,11 +766,11 @@ public struct LiveAskSession: Sendable, Equatable {
     /// Answers that are out with no word yet, for the next socket.
     public var outstanding: Set<String> {
         interrupted.union(inFlight.values).union(closing.values.map(\.ask.id))
-            .union(answers.filter { $0.value == .unconfirmed }.keys).subtracting(taken)
+            .union(answers.filter { $0.value == .unconfirmed }.keys).subtracting(taken.keys)
     }
 
-    /// The workspace took this phone's answer to it, and its end is still to come.
-    public func isTaken(_ askID: String) -> Bool { taken.contains(askID) }
+    /// The card can leave before the receipt arrives. A disconnect must still recover its draft.
+    public var awaitingReceipt: [LiveAsk] { closing.values.map(\.ask) }
 
     /// What ended since the last call.
     public mutating func takeEndings() -> [Ending] {
@@ -807,28 +810,26 @@ public struct LiveAskSession: Sendable, Equatable {
             if let ask = asks.first(where: { $0.id == askID }) {
                 let answered = outcome == .answered || outcome == .declined
                 if let result, result.reason != "answered" || result.replyId != nil || replies.isEmpty {
-                    if answers[askID] != .expired { ended.append(Ending(ask: ask, how: result.ending(replies: replies))) }
-                } else if taken.contains(askID) {
-                    ended.append(Ending(ask: ask, how: .answeredHere))
+                    if answers[askID] != .expired { ended.append(Ending(ask: ask, how: result.ending(replies: replies), replyID: result.replyId)) }
+                } else if let winner = taken[askID] {
+                    ended.append(Ending(ask: ask, how: .answeredHere, replyID: winner))
                 } else if let request = open.first {
                     closing[request] = Closing(ask: ask, answered: answered)
                 } else if answers[askID] != .expired {
-                    // One that expired under this phone's answer has said so already. An answer with no word is most
-                    // likely the one that ended it.
-                    let mine = answers[askID] == .unconfirmed
-                    ended.append(Ending(ask: ask, how: !answered ? .ended : mine ? .answeredHere : .answeredElsewhere))
+                    let elsewhere = answered && answers[askID] != .unconfirmed
+                    ended.append(Ending(ask: ask, how: elsewhere ? .answeredElsewhere : .ended))
                 }
             }
             asks.removeAll { $0.id == askID }
             answers[askID] = nil
-            taken.remove(askID)
+            taken[askID] = nil
             for request in open { inFlight[request] = nil }
         case .accepted(let requestId):
             // Taken: the settled frame that follows removes the card.
             if let closed = closing.removeValue(forKey: requestId) {
-                ended.append(Ending(ask: closed.ask, how: .answeredHere))
+                ended.append(Ending(ask: closed.ask, how: .answeredHere, replyID: requestId))
             } else if let askID = inFlight.removeValue(forKey: requestId) {
-                taken.insert(askID)
+                taken[askID] = requestId
             }
         case let .failed(requestId, code, message):
             guard let requestId else { return [] }
@@ -874,7 +875,7 @@ public struct LiveAskSession: Sendable, Equatable {
         answers = [:]
         inFlight = [:]
         closing = [:]
-        taken = []
+        taken = [:]
         executionId = nil
         canCompact = nil
         actingUserId = nil

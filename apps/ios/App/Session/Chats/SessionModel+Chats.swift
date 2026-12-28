@@ -115,7 +115,11 @@ extension SessionModel {
         // Never sent, so nobody but this phone knows it: leaving it is all there is to do.
         guard let known = workspaces.session(key)?.chat else { return leave(chat) }
         let stops = await holdsWork(chat)
-        if stops { await scope.chats.store(for: key)?.sender.stopTurn() }
+        if stops, let sender = scope.chats.store(for: key)?.sender, let reason = await sender.stopTurn(),
+           reason != .alreadyFinished {
+            if key != self.key { say(SessionNotice(id: "stop", words: SessionStopNotice(reason).text)) }
+            return
+        }
         leave(chat)
         do {
             // The server learns a moment later that the agent stopped.

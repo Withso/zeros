@@ -423,6 +423,20 @@ import ZerosCore
         #expect(heard.endings == [expected])
     }
 
+    @Test func historyRecognizesThisPhonesReplyAfterLosingTheSocket() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let question = try await asked(connection, .question("q", .item("route")))
+        try write("the coast", to: question, connection)
+        try await sessionWait { worker.answers.count == 1 }
+        let id = try #require(worker.answers.first?.request)
+        worker.take("q")
+        try await sessionWait { connection.asks.isEmpty }
+        run.cancel()
+        await run.value
+        let result = try JSONDecoder().decode(InteractionResult.self, from: Data(#"{"reason":"answered","replyId":"\#(id)"}"#.utf8))
+        #expect(connection.historyEnding(result) == .answeredHere)
+    }
+
     @Test(arguments: [true, false])
     func theWinningReplyIdentifiesTheDeviceEvenAfterARetry(here: Bool) async throws {
         let connection = connection(), run = try await listen(connection)
@@ -625,7 +639,7 @@ import ZerosCore
         run.cancel()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aFollowUpGoesOnceWhenTheAnswerWasOutAsTheSocketClosed() async throws {
+    @Test(.timeLimit(.minutes(1))) func aMissingQuestionIsNotAReceiptForAnAnswer() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
@@ -633,10 +647,8 @@ import ZerosCore
         // The workspace took it, and its word for that is lost with the socket.
         worker.forget("q")
         try await reconnect(connection)
-        try await sessionWait(4) { !heard.said.isEmpty }
-        try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.2))
-        #expect(heard.said == [message])
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.endings == [.ended] && heard.kept == ["the coast"])
         run.cancel()
     }
 
@@ -657,20 +669,20 @@ import ZerosCore
     }
 
     /// The network is dead: the answer gets no word for ten seconds, and only then the socket closes.
-    @Test(.timeLimit(.minutes(1))) func aFollowUpIsNotLostWhenTheSocketClosesAfterTheWaitForAWord() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTimeoutThenADisconnectDoesNotAuthorizeAFollowUp() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
         try await sessionWait(12) { connection.state(of: .question(question)) == .unconfirmed }
         worker.forget("q")
         try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.5))
-        #expect(heard.said == [message], "The workspace took the answer, and the agent never reads it")
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.kept == ["the coast"] && heard.endings == [.ended])
         run.cancel()
     }
 
     /// The workspace tells the question's end first and confirms the answer after it.
-    @Test(.timeLimit(.minutes(1))) func aFollowUpIsNotLostWhenTheSocketClosesBetweenTheEndAndTheReceipt() async throws {
+    @Test(.timeLimit(.minutes(1))) func anEndWithoutTheReceiptCannotAuthorizeAFollowUp() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
@@ -678,8 +690,8 @@ import ZerosCore
         worker.settle("q", "answered")
         try await sessionWait { connection.asks.isEmpty }
         try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.5))
-        #expect(heard.said == [message], "The workspace took the answer, and the agent never reads it")
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.kept == ["the coast"] && heard.endings == [.ended])
         run.cancel()
     }
 

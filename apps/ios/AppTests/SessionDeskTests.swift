@@ -417,6 +417,22 @@ import ZerosCore
         #expect(await server.accepted[0].mode == .steer && screen.restored.isEmpty)
     }
 
+    @Test(arguments: [true, false])
+    func onlyTheWinningWordsGoToTheChatAfterAChangedRetry(firstWins: Bool) async throws {
+        let screen = try await asking(.question("q", blocking: false, .item("route")))
+        #expect(screen.desk.take("the coast"))
+        try await sessionWait { worker.answers.count == 1 }
+        worker.drop()
+        try await sessionWait { worker.sockets == 2 && screen.desk.state == .unconfirmed }
+        #expect(screen.desk.take("the hills"))
+        try await sessionWait { worker.answers.count == 2 }
+        let reply = try #require(worker.answers.dropFirst(firstWins ? 0 : 1).first)
+        worker.settle("q", "answered", reason: "answered", reply: reply.request)
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.map(\.said) == [firstWins ? followUp : "Answering your question(s):\n- route? → the hills"])
+        #expect(screen.restored == [firstWins ? "the hills" : "the coast"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func itStillGoesWhenTheScreenIsGone() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
@@ -427,7 +443,7 @@ import ZerosCore
         #expect(await server.accepted.map(\.said) == [followUp])
     }
 
-    @Test(.timeLimit(.minutes(1))) func itGoesOnceTheChatIsOpenedAgainWhenYouLeftItBeforeTheWord() async throws {
+    @Test(.timeLimit(.minutes(1))) func anUnconfirmedAnswerReturnsWhenTheChatIsOpenedAgain() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
         try await sessionWait { worker.answers.count == 1 }
@@ -436,9 +452,9 @@ import ZerosCore
         worker.forget("q")
         screen.openDesk(server, settings)
         try await screen.listen()
-        try await sessionWait(4) { await server.accepted.count == 1 }
-        await sessionSettle()
-        #expect(await server.accepted.map(\.said) == [followUp])
+        try await sessionWait(4) { !screen.restored.isEmpty }
+        #expect(await server.accepted.isEmpty)
+        #expect(screen.restored == ["the coast"])
     }
 
     @Test(.timeLimit(.minutes(1))) func itComesBackToTheFieldWhenItCanNotBeSaved() async throws {
@@ -452,7 +468,7 @@ import ZerosCore
         #expect(await server.accepted.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func twoAnswersThatWereOutAsTheSocketClosedBothGoAsMessages() async throws {
+    @Test(.timeLimit(.minutes(1))) func twoMissingAnswersBothComeBackWithoutSendingMessages() async throws {
         let screen = try await asking(.question("q", blocking: false, .item("route")))
         #expect(screen.desk.take("the coast"))
         try await sessionWait { worker.answers.count == 1 }
@@ -465,7 +481,8 @@ import ZerosCore
         worker.forget("r")
         worker.drop()
         try await sessionWait(5) { let sent = await server.accepted.count; return sent + screen.restored.count == 2 }
-        #expect(await server.accepted.count == 2, "In the field instead: \(screen.restored)")
+        #expect(await server.accepted.isEmpty)
+        #expect(Set(screen.restored) == ["Sunday", "the coast"])
     }
 
     // MARK: A plan that Claude waits with

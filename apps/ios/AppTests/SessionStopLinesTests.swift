@@ -55,6 +55,13 @@ struct SessionStopLinesTests {
         #expect(rows.map(\.stopped) == [nil, nil, "Stopped by you"])
     }
 
+    @Test func evenALocalMarkNeedsTheConfirmedStoppingMember() async throws {
+        let chat = try snapshot([("q1", cancelled, 0), ("a1", plain, 5)])
+        let tap = Date(timeIntervalSince1970: Double(Self.start) / 1000 + 8)
+        let report = await SessionStopLines.lines([message("q1"), words("a1")], chat, stops: [tap], elsewhere: [])
+        #expect(report.anchors["q1"] == "a1")
+    }
+
     @Test func aStopFromSomewhereElseSaysSo() throws {
         let chat = try snapshot([("q1", cancelled, 0), ("a1", plain, 5), ("q2", plain, 20)])
         let items = [message("q1"), words("a1"), message("q2")]

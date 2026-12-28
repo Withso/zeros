@@ -388,6 +388,9 @@ actor FixtureTransport: ShellTransport {
             if let index = chats.firstIndex(where: { $0["id"] as? String == key.chatID }) { chats[index]["archived"] = true }
         }
         listChats(&chats)
+        if Self.stopScenario == .newer, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-1" }) {
+            chats[index]["historyCache"] = ["messageCount": 2, "revision": 1]
+        }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
@@ -880,6 +883,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
+        let lostQuestion = ProcessInfo.processInfo.arguments.contains("-fixture-lost-question")
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
@@ -896,6 +900,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
                 : ["relativePath": path, "absolutePath": "/workspace/" + path]
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
+        case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
+                  "result": ["messages": []]])
         case "WORKSPACE_REQUEST" where Self.liveRows && frame["op"] as? String == "messages.window":
             guard (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-7", !answered.contains("checks") else { return }
             answered.insert("checks")
@@ -910,6 +917,18 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             guard !Self.liveRows else { return }
             if elsewhere {
                 if !answered.contains("p:delete-runner") { push(Self.approval) }
+                return
+            }
+            if lostQuestion {
+                push(["type": "AGENT_SESSION_LOADED", "agentId": "codex", "sessionId": "exec-7",
+                      "executionId": "exec-7", "promptActive": true])
+                guard !answered.contains("q:runner-question") else { return }
+                var question = Self.question
+                var request = question["request"] as? [String: Any] ?? [:]
+                request["blocking"] = false
+                request["questions"] = [["id": "route", "prompt": "Which route?", "allowOther": true, "options": []]]
+                question["request"] = request
+                push(question)
                 return
             }
             if expired {
@@ -954,6 +973,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
             answered.insert((question ? "q:" : "p:") + id)
+            if question && lostQuestion { feed.finish(); return }
             if elsewhere {
                 push(["type": "AGENT_PERMISSION_SETTLED", "agentId": "claude", "chatId": chat, "permissionId": id,
                       "sessionId": "exec-7", "executionId": "exec-7", "permission": ["state": "denied"],
