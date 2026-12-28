@@ -60,6 +60,7 @@ public data class DetailsFailure(
     val code: String?,
     /** It can still run, so it only has to be started again, whatever the usual advice for [code] is. */
     val isRecoverable: Boolean,
+    val isTeamWorkspace: Boolean = false,
 )
 
 /** What the details of a workspace say. All of it stands in its document, so they open while it sleeps too. */
@@ -93,6 +94,8 @@ public data class Details(
                     DetailsFailure(
                         code = workspace.errorCode,
                         isRecoverable = workspace.recoverable == true && workspace.errorCode !in RETRIED,
+                        // Shared execution carries canExecute even for a read-only viewer.
+                        isTeamWorkspace = workspace.canExecute != null && workspace.privateOwnerUserId == null,
                     ).takeIf { state == DetailsState.Failed },
                 makerId = makerId,
                 isMine = makerId == viewerId,
