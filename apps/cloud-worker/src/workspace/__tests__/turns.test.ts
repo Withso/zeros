@@ -1,4 +1,4 @@
-import { chmod, truncate, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { rename, chmod, truncate, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as commands from "../commands";
@@ -56,6 +56,46 @@ describe("cloud recorded turn changes", () => {
       expect(calls.filter(args => args.includes("rev-parse") && (args.includes("--show-toplevel") || args.includes("--git-path")))).toHaveLength(1);
       expect(calls.some(args => args.includes("--no-skip-worktree"))).toBe(false);
     } finally { spy.mockRestore(); }
+  });
+
+  it("captures a repository beside a non-UTF8 file and a literal replacement character", async () => {
+    const { root, store, begin, git } = await setup();
+    await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]), "odd");
+    await writeFile(join(root, "�"), "literal");
+    await begin();
+    const pre = store.turnRecord("chat", "opening")?.preSnapshot;
+    expect(pre).toBeTruthy();
+    expect(await git("show", pre + ":�")).toBe("literal");
+  });
+
+  it("skips a file that grows past the limit and is staged in the same turn", async () => {
+    const { root, store, git, begin, tool, finish } = await setup();
+    const movie = join(root, "clip.mov");
+    await writeFile(movie, "small");
+    await begin();
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "clip.mov", tooLarge: true }]);
+    expect(store.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+  });
+
+  it("preserves a renamed and shrunk skipped file through Reset and Undo", async () => {
+    const { root, store, scope, turns, begin, tool, finish } = await setup();
+    const chat = new ChatService(store, scope, async () => {}, turns, { historyReplacement: () => true });
+    const movie = join(root, "movie.mov"), clip = join(root, "clip.mov");
+    await writeFile(movie, "");
+    await truncate(movie, 51_000_000);
+    await begin();
+    await rename(movie, clip);
+    await writeFile(clip, "small");
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await finish();
+    const reset = await chat.handle("turns.reset", { chatId: "chat", turnId: "opening" }) as { resetId: string };
+    expect(await readFile(clip, "utf8")).toBe("small");
+    await chat.handle("turns.undoReset", { resetId: reset.resetId });
+    expect(await readFile(clip, "utf8")).toBe("small");
   });
 
   it("leaves a new 51 MB file out of Git and protects it through shrink, reset and undo", async () => {

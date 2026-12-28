@@ -2,7 +2,7 @@
 // repository's tree, and a reset or its undo touches exactly the files the
 // turn authored, in the repository that holds each one.
 import { execFile } from "node:child_process";
-import { truncate, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { rename, truncate, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -55,6 +55,69 @@ async function setup() {
     worktree: await git(name)("diff"), readme: await read(`${name}/readme.txt`) });
   return { root, scope, store, turns, chats, edit, read, git, state: state_ };
 }
+
+it.each(["during a turn", "during reset"])("protects the repository without a safety copy %s", async when => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "mine", "api/demo": "other" });
+  const target = f.turns as unknown as { captureRepository(...args: unknown[]): Promise<string | null> };
+  const real = target.captureRepository.bind(target);
+  const capture = vi.spyOn(target, "captureRepository").mockImplementation(async (...args) => {
+    if ((args[0] as { folder: string }).folder === "web") return null;
+    return real(...args);
+  });
+  if (when === "during a turn") {
+    await f.edit("two", { "api/other": "more" });
+    capture.mockRestore();
+  }
+  try {
+    await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" });
+    expect(await f.read("web/demo")).toBe("mine");
+    await expect(f.read("api/demo")).rejects.toMatchObject({ code: "ENOENT" });
+  } finally { capture.mockRestore(); }
+});
+
+it("does not let Undo touch a path omitted from the post-reset copy", async () => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "new" });
+  const target = f.turns as unknown as { captureRepository(...args: unknown[]): Promise<string | null> };
+  const real = target.captureRepository.bind(target);
+  const capture = vi.spyOn(target, "captureRepository").mockImplementation(async (...args) => {
+    if (String(args[3]).endsWith("/post")) (args[1] as { path: string }[]).push({ path: "demo" });
+    return real(...args);
+  });
+  const reset = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string };
+  capture.mockRestore();
+  await f.chats.handle("turns.undoReset", { resetId: reset.resetId });
+  await expect(f.read("web/demo")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.each(["Reset", "Undo"])("protects the skipped inode renamed after the turn, before %s", async when => {
+  const f = await setup();
+  const movie = join(f.root, "web/movie");
+  await writeFile(movie, "large");
+  await truncate(movie, 51_000_000);
+  await f.edit("one", { "web/readme.txt": "edited" });
+  const reset = () => f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as Promise<{ resetId: string }>;
+  const id = when === "Undo" ? (await reset()).resetId : undefined;
+  const value = await f.read("web/readme.txt");
+  await rename(movie, join(f.root, "web/readme.txt"));
+  await writeFile(join(f.root, "web/readme.txt"), value);
+  if (id) await f.chats.handle("turns.undoReset", { resetId: id });
+  else await reset();
+  expect(await f.read("web/readme.txt")).toBe(value);
+});
+
+it("counts the reset span without a path silently skipped in a later turn", async () => {
+  const f = await setup();
+  const scope = () => f.chats.handle("turns.get", { chatId: "chat", turnId: "one", resetScope: true });
+  await f.edit("one", { "web/demo": "small", "api/demo": "small" });
+  expect(await scope()).toMatchObject({ resetCount: 2 });
+  await truncate(join(f.root, "web/demo"), 51_000_000);
+  await f.edit("two", { "api/demo": "other" });
+  expect(await scope()).toMatchObject({ resetCount: 1 });
+  expect(await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }))
+    .toMatchObject({ resetPaths: ["api/demo"] });
+});
 
 it("protects the skipped path across the span, without protecting its namesake in another repository", async () => {
   const f = await setup();

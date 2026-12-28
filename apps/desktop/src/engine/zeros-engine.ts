@@ -8304,6 +8304,7 @@ export class ZerosEngine {
         if (isGit) await deleteSnapshotRefs(root, chatId, [turnId]);
         return null;
       }
+      if (isGit && !pre) skippedFiles.push({ path: "" });
       startTurnRow({
         chatId,
         turnId,
@@ -8420,6 +8421,7 @@ export class ZerosEngine {
         // surface is Git-backed anyway), so snapshot-less turns record no files.
         files = [];
       }
+      if (ctx.isGit && !post) ctx.skippedFiles.push({ path: "" });
       files = observedFiles(files, ctx.skippedFiles, paths);
       finishTurnRow(ctx.chatId, ctx.turnId, {
         skippedFiles: ctx.skippedFiles,

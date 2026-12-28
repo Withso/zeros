@@ -79,7 +79,7 @@ export class ChatService {
               if (mode === "transcriptOnly") return;
               result = await this.turns.reset(id, resetUuid, span);
               if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
-              reset.paths = result.applied.map(file => file.path);
+              reset.paths = result.undoPaths ?? [];
               reset.snapshot = result.preResetSnapshot;
               reset.postSnapshot = result.postResetSnapshot;
             };
@@ -97,7 +97,8 @@ export class ChatService {
           const current = this.store.resetRecord(resetId);
           if (!current) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
           const { record, chatId: id } = current;
-          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot) : [];
+          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot,
+            record.turns.length ? record.turns : this.store.turnRecords(id, { resettableOnly: true })) : [];
           const result = await this.store.undoReset(id, resetId);
           await this.turns.prune(id).catch(() => {});
           return { restored, ...result, chatId: id };

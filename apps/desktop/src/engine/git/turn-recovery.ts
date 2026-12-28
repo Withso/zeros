@@ -124,6 +124,7 @@ export async function settleOrphanRunningTurns(
     } catch {
       /* attribution is best-effort; the settle below must still happen */
     }
+    if (row.preSnapshot && !post) skippedFiles.push({ path: "" });
     finishTurn(row.chatId, row.turnId, {
       endedAt,
       stopReason: null,

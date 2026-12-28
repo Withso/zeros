@@ -51,7 +51,7 @@ import {
   turnHistoryCursorSchema,
 } from "@zeros/protocol/changes-history";
 import { historyDiff, listHistoryCommitLinks, listHistoryTurns } from "../git/history-diff";
-import { resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
 import {
   getPrInlineReview,
   getPrReviewDiff,
@@ -438,6 +438,7 @@ import {
   deleteTurnsFrom,
   deleteTurnsForChat,
   getRawTurnsFrom,
+  toTurnRow,
   reinsertTurns,
 } from "../db/turns";
 import {
@@ -6081,10 +6082,13 @@ export class WorkspaceService {
           throw new GitError({ code: "VALIDATION_FAILED", message: "turns.commits requires full commit SHAs" });
         return { commits: await listHistoryCommitLinks(reqStr(params, "workspaceId"), shas) };
       }
-      case "turns.get":
-        return {
-          turn: getTurn(reqStr(params, "chatId"), reqStr(params, "turnId")),
-        };
+      case "turns.get": {
+        const chatId = reqStr(params, "chatId");
+        const turn = getTurn(chatId, reqStr(params, "turnId"));
+        return turn && params.resetScope === true
+          ? { turn, resetCount: resetCount(listTurnsForChat(chatId, { resettableOnly: true }), turn.ord) }
+          : { turn };
+      }
       case "turns.diff": {
         const turn = getTurn(
           reqStr(params, "chatId"),
@@ -6162,6 +6166,7 @@ export class WorkspaceService {
                   preSnapshot: item.preSnapshot,
                   postSnapshot: item.postSnapshot,
                 })),
+              skippedIdentities(span),
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
@@ -6182,7 +6187,7 @@ export class WorkspaceService {
               folder: folder || null,
               snapshot: fileResult.preResetSnapshot,
               postSnapshot: fileResult.postResetSnapshot,
-              resetPaths: fileResult.applied.map(file => file.path),
+              resetPaths: fileResult.undoPaths ?? [],
               cutOrd: captured?.cutOrd ?? null,
               messages: captured?.rows ?? [],
               turns: capturedTurns,
@@ -6242,6 +6247,8 @@ export class WorkspaceService {
                   rec.snapshot,
                   rec.resetPaths,
                   rec.postSnapshot,
+                  skippedIdentities(rec.turns.length ? rec.turns.map(row => toTurnRow(row, true))
+                    : listTurnsForChat(rec.chatId, { resettableOnly: true })),
                 )
               : [];
           // 2) Transcript — re-insert the stashed messages + turns ONLY when the

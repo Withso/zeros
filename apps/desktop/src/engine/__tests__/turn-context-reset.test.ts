@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZerosEngine } from "../zeros-engine";
-import { closeZerosDb, setZerosDbPathForTesting } from "../db";
+import { openZerosDb, closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { getChat, upsertChat, updateChatProviderIdentity, type ChatRow } from "../db/chats";
 import { startTurn, finishTurn, getTurn, getRawTurnsFrom } from "../db/turns";
 import { upsertChatMessagesBulk, windowChatMessages } from "../db/messages";
@@ -137,6 +137,28 @@ it.for([false, true])("never resets an unreadable pre-image after a retry (track
   await request("turns.undoReset", { resetId });
   expect(readFileSync(file, "utf8")).toBe("edited");
   expect(getTurn("a", "start")?.files.map(file => file.path)).toEqual(["new.txt"]);
+});
+
+it("never unwinds a deletion across an unreadable observation", async () => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  upsertChat(chat("a", "claude"));
+  const sessionId = route("a", "claude");
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    writeFileSync(path.join(root, "mine"), "own");
+    state.agents.events.onSessionUpdate("claude", { sessionId, update: { sessionUpdate: "tool_call",
+      toolCallId: "edit", title: "Edit", kind: "edit", status: "completed", rawInput: { path: "mine" } } });
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "one", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "one", prompt: [{ type: "text", text: "edit" }] }, client);
+  expect(getTurn("a", "one")?.files).toHaveLength(1);
+  const scope = () => request("turns.get", { chatId: "a", turnId: "one", resetScope: true });
+  expect(await scope()).toMatchObject({ resetCount: 1 });
+  openZerosDb().prepare("UPDATE turns SET observation = ? WHERE chat_id = ?").run("{", "a");
+  expect(await scope()).toMatchObject({ resetCount: 0 });
+  await request("turns.reset", { chatId: "a", turnId: "one", mode: "filesOnly" });
+  expect(readFileSync(path.join(root, "mine"), "utf8")).toBe("own");
 });
 
 it("persists a skipped file before prompt and protects a skipped-only change through reset and undo", async () => {

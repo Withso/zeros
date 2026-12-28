@@ -17,8 +17,10 @@ export function filesFromTurnOnward(chatId: string, turnId: string, messages: re
   for (const path of skipped) paths.delete(path);
   const first = skipped.values().next().value?.split("/").pop();
   if (!first) return { count: paths.size };
+  const chars = Array.from(first);
+  const name = chars.length > 21 ? chars.slice(0, 12).join("") + "…" + chars.slice(-8).join("") : first;
   const hint = skipped.size === 1
-    ? `${first} is too large to reset. It stays as it is.`
-    : `${first} and ${skipped.size - 1} more are too large to reset. They stay as they are.`;
+    ? `${name} is too large to reset. It stays as it is.`
+    : `${skipped.size} files are too large to reset. They stay as they are.`;
   return { count: paths.size, hint };
 }

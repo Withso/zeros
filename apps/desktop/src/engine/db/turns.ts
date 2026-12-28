@@ -183,7 +183,7 @@ function sumUsageSources(usages: TurnUsageJson[]): TurnUsageJson {
   return result;
 }
 
-function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
+export function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
   const stored = readObservation(r.observation);
   const observation = resettableOnly ? undefined : stored;
   return {
@@ -201,7 +201,8 @@ function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
     preSnapshot: r.pre_snapshot,
     postSnapshot: observation ? observation.postSnapshot : r.post_snapshot,
     files: observation?.files ?? readStoredFiles(r.files),
-    ...(resettableOnly && stored?.skippedFiles ? { skippedFiles: stored.skippedFiles } : {}),
+    ...(resettableOnly && r.observation != null && !stored ? { skippedFiles: [{ path: "" }] }
+      : resettableOnly && stored?.skippedFiles !== undefined ? { skippedFiles: stored.skippedFiles } : {}),
     usage: parseUsage(r.usage),
     commits: parseCommits(r.commits),
     run: readRun(r.run),

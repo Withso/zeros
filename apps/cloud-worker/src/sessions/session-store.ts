@@ -664,7 +664,7 @@ export class SessionStore {
   }
 
   private turnInfo({ observation, skippedFiles, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): StoredTurn {
-    if (resettableOnly && skippedFiles) return { ...turn, skippedFiles };
+    if (resettableOnly && skippedFiles !== undefined) return { ...turn, skippedFiles };
     return !resettableOnly && observation
       ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
       : turn;

@@ -12,7 +12,7 @@ import { withResetIndex } from "./turn-reset-index";
 const LIMIT = 64 * 1024 * 1024;
 const oid = (value: string) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value) ? value : null;
 
-export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["snapshot"]): TurnResetHost {
+export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["snapshot"], identities?: ReadonlySet<string>): TurnResetHost {
   const checked = new CheckedFiles(scope), run = commandRunner(scope.root);
   const available = new Map<string, Promise<boolean>>();
   const git = async (args: string[], options: CommandOptions = {}) =>
@@ -125,6 +125,7 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
     canReset: async path => {
       try {
         const info = await lstat(scope.path(path));
+        if (identities?.has(`${info.dev}:${info.ino}`)) return false;
         return info.size <= TURN_FILE_LIMIT || !!oid((await git(["rev-parse", `:0:${scope.relative(path)}`])).trim());
       } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     },
