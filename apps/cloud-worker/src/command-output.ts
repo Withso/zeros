@@ -1,7 +1,5 @@
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 
-// Each entry holds at most one cumulative snapshot (the mapper caps it at 20,001 characters).
-const MAX_COMMANDS = 32;
 const OUTPUT_FIELDS = new Set(["sessionUpdate", "toolCallId", "status", "rawOutput", "at"]);
 
 interface Command {
@@ -13,6 +11,7 @@ interface Command {
 
 /** Live delivery only. SessionStore has already folded every provider update. */
 export class CommandOutput {
+  // One clock and at most one snapshot per live command, released on command or turn completion.
   private readonly commands = new Map<string, Command>();
 
   constructor(
@@ -35,12 +34,7 @@ export class CommandOutput {
     const command = this.commands.get(id);
     const now = Date.now();
     if (!command) {
-      if (this.commands.size >= MAX_COMMANDS) {
-        const [oldest, previous] = this.commands.entries().next().value!;
-        this.commands.delete(oldest);
-        await this.release(previous);
-      }
-      this.commands.set(id, { sent: Date.now() });
+      this.commands.set(id, { sent: now });
       return this.send(event);
     }
 

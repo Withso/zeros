@@ -137,20 +137,17 @@ it.each(["text", "error", "question", "permission", "command", "turn", "failure"
   },
 );
 
-it("bounds pending commands, drains the oldest and cancels every timer at a rich update", async () => {
+it("groups all 33 interleaved commands and cancels every timer at a rich update", async () => {
   const f = await setup();
   const ids = Array.from({ length: 33 }, (_, i) => "tool-" + i);
   ids.forEach(f.start);
-  for (const id of ids) {
-    f.delta(id, id);
-    f.delta(id, "!");
-  }
+  for (const id of ids) f.delta(id, id);
+  for (let round = 0; round < 10; round++) for (const id of ids) f.delta(id, "!");
   await f.events();
-  expect(f.output()).toHaveLength(34);
-  expect(f.output().slice(-2)).toEqual(["tool-0!", "tool-32"]);
+  expect(f.output()).toEqual(ids);
   f.driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "different", status: "in_progress", rawOutput: "progress", title: "Running" });
   await f.events();
-  expect(f.output()).toEqual([...ids.slice(0, 32), "tool-0!", "tool-32", ...ids.slice(1).map(id => id + "!"), "progress"]);
+  expect(f.output()).toEqual([...ids, ...ids.map(id => id + "!".repeat(10)), "progress"]);
   await vi.advanceTimersByTimeAsync(500);
   expect(f.output()).toHaveLength(67);
 });
