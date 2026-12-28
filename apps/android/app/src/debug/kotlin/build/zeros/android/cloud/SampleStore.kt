@@ -94,6 +94,7 @@ internal class SampleStore :
     }
 
     var blockDraftClear = false
+    var beforeDraftMove: (suspend () -> Unit)? = null
 
     override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> = drafts.toMap()
 
@@ -101,6 +102,7 @@ internal class SampleStore :
         account: AccountKey,
         changes: Map<ChatAddress, String?>,
     ): Boolean {
+        if (changes.size > 1) beforeDraftMove?.invoke()
         if (blockDraftClear && changes.values.any { it == null }) kotlinx.coroutines.awaitCancellation()
         for ((chat, draft) in changes) replace(chat, draft)
         return true
