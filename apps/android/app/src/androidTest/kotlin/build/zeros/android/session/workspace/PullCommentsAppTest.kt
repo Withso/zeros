@@ -464,6 +464,36 @@ class PullCommentsAppTest {
     }
 
     @Test
+    fun replyThatFits() {
+        pull.review("Maya", "changes_requested")
+        pull.becomeReady()
+        val log = "123456789 ".repeat(6000)
+        val warning = "Keep the old column." + " More data".repeat(500)
+        pull.thread(
+            "ActivityLead.swift",
+            42,
+            "Maya" to "Check the migration",
+            "Jonas" to warning,
+            "Bot" to log,
+            "Bot" to log,
+            "Bot" to log,
+            "Bot" to log.take(8300),
+        )
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        val document = sendOne()
+        assertTrue(warning in document)
+        assertFalse("omitted" in document)
+        val request =
+            app.cloud.prompts.sent
+                .single()
+                .body
+                .toString()
+        assertTrue(request.encodeToByteArray().size <= 256 * 1024)
+    }
+
+    @Test
     fun reviewLongThreadSend() {
         pull.review("Maya", "changes_requested")
         pull.becomeReady()
@@ -484,17 +514,29 @@ class PullCommentsAppTest {
         }
         assertEquals(1, app.cloud.prompts.sent.size)
         val document = sentDocument()
-        assertTrue(body.trim() in document)
+        assertTrue(body in document)
         assertTrue("1 earlier reply omitted" in document)
         assertTrue("**First**" !in document && "**Second**" in document && "**Last**" in document)
-        assertTrue(
+        val request =
             app.cloud.prompts.sent
                 .single()
                 .body
-                .toString()
-                .encodeToByteArray()
-                .size <= 256 * 1024,
-        )
+        assertTrue(request.toString().encodeToByteArray().size <= 256 * 1024)
+        val bubble = request.getValue("bubble").jsonObject
+        val file =
+            bubble
+                .getValue("attachments")
+                .jsonArray
+                .single()
+                .jsonObject
+        val segment =
+            bubble
+                .getValue("segments")
+                .jsonArray
+                .first()
+                .jsonObject
+        assertEquals(document.encodeToByteArray().size.toString(), file.text("size"))
+        assertEquals(file.text("attachmentId"), segment.text("attachmentId"))
     }
 
     private fun assertSavedWords() {

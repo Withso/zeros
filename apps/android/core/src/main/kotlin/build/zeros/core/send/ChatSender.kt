@@ -2,7 +2,6 @@ package build.zeros.core.send
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
-import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
@@ -1223,27 +1222,25 @@ public class ChatSender internal constructor(
 
     private fun QueuedMessage.request(): String {
         val isAnswer = planReview != null
-        return WireJson.encodeToString(
-            PromptBody(
-                chatId = chat.chatId,
-                userMessageId = id,
-                agentId = options.agent,
-                // The answer to a plan names nothing that the plan has settled.
-                model = options.model.takeUnless { isAnswer },
-                effort = options.effort.takeUnless { isAnswer },
-                mode =
-                    when {
-                        isAnswer -> PromptMode.Prompt
-                        joinsTurn -> PromptMode.Steer
-                        else -> null
-                    },
-                permissionMode = options.permissionMode.takeUnless { isAnswer },
-                planReview = planReview,
-                prompt = content.parts,
-                startedAt = createdAt,
-                bubble = content.bubble,
-            ),
-        )
+        return PromptBody(
+            chatId = chat.chatId,
+            userMessageId = id,
+            agentId = options.agent,
+            // The answer to a plan names nothing that the plan has settled.
+            model = options.model.takeUnless { isAnswer },
+            effort = options.effort.takeUnless { isAnswer },
+            mode =
+                when {
+                    isAnswer -> PromptMode.Prompt
+                    joinsTurn -> PromptMode.Steer
+                    else -> null
+                },
+            permissionMode = options.permissionMode.takeUnless { isAnswer },
+            planReview = planReview,
+            prompt = content.parts,
+            startedAt = createdAt,
+            bubble = content.bubble,
+        ).encodedWithComments(content, MOST_BYTES)
     }
 
     private companion object {

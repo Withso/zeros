@@ -1,6 +1,5 @@
 package build.zeros.core.composer
 
-import build.zeros.core.WireJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.LocalDateTime
@@ -156,44 +155,7 @@ public suspend fun Draft.outgoing(
     val sent = words.trimmed()
     val text = sent.written
     val segments = sent.segments()
-    val full = outgoing(text, segments, files)
-    if (sending.none { (it.content as? TileContent.Comment)?.source?.replyStarts?.isNotEmpty() == true }) return full
-    // Measure all the words, references, segments and Base64 together. Leave room for the request envelope.
-    val used =
-        WireJson.encodeToString(full.prompt).encodeToByteArray().size +
-            WireJson.encodeToString(full.bubble).encodeToByteArray().size
-    var excess = used + BESIDE - LARGEST_MESSAGE
-    if (excess <= 0) return full
-    val fitting = files.toMutableList()
-    for (index in sending.indices.sortedByDescending { files[it].second.size }) {
-        val comment = sending[index].content as? TileContent.Comment ?: continue
-        val source = comment.source ?: continue
-        if (source.replyStarts.isEmpty()) continue
-        val before = files[index].first as PromptPart.File
-        val reduced = source.omitEarlierReplies(excess)
-        val after = carried(comment.fileName, reduced)
-        fitting[index] = after
-        excess -= before.resource.blob.length - (after.first as PromptPart.File).resource.blob.length
-        if (excess <= 0) break
-    }
-    return outgoing(text, segments, fitting)
-}
-
-private fun CommentSource.omitEarlierReplies(excess: Int): String {
-    val start = replyStarts.first()
-    var removed = 0
-    for ((index, from) in replyStarts.withIndex()) {
-        val end = replyStarts.getOrNull(index + 1) ?: document.length
-        removed += document.encodeToByteArray(from, end).size
-        val count = index + 1
-        val label = if (count == 1) "reply" else "replies"
-        val note = "\n$count earlier $label omitted.\n"
-        // Three bytes saved remove four characters of Base64, rounded to complete groups.
-        if ((removed - note.length) / 3 * 4 >= excess || end == document.length) {
-            return document.substring(0, start) + note + document.substring(end)
-        }
-    }
-    return document
+    return outgoing(text, segments, files)
 }
 
 private fun outgoing(
@@ -266,7 +228,7 @@ private fun uploaded(
 }
 
 /** Its bytes name it, because the workspace refuses another text under a name it has. */
-private fun carried(
+internal fun carried(
     name: String,
     text: String,
 ): Attached {
@@ -285,7 +247,7 @@ private fun carried(
         PromptAttachment(name, PLAIN_TEXT, PromptAttachment.Kind.Text, "reference", bytes.size.toLong(), path, id)
 }
 
-private val PromptAttachment.segment: PromptSegment
+internal val PromptAttachment.segment: PromptSegment
     get() = PromptSegment.Attachment(name, mimeType, kind, delivery, size, diskPath, attachmentId)
 
 private fun Words.trimmed(): Words = copy(text = text.trim())
