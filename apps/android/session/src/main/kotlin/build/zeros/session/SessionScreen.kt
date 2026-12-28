@@ -427,15 +427,16 @@ private fun KeepUnsent(
         }
         launch {
             // A deleted chat cannot accept a draft, even after a restart. Move it before opening its replacement.
-            combine(rooms.deleted, drafts.unsent) { deleted, words ->
-                words.keys.filter { here(it) && it.chatId in deleted }
+            combine(rooms.deleted, drafts.all) { deleted, words ->
+                words.keys.filter { here(it) && it.chatId in deleted && words[it]?.revision?.isInSession != false }
             }.distinctUntilChanged().collect { lost ->
                 for (chat in lost) {
                     fields.composers.awaitImports(chat)
                     drafts.awaitSubmission(chat)
-                    if (drafts[chat].isEmpty) continue
+                    val draft = drafts[chat]
+                    if (draft.isEmpty || draft.revision?.isInSession == false) continue
                     val next = chat.copy(chatId = UUID.randomUUID().toString())
-                    if (drafts.move(chat, next).await()) rooms.start(next.chatId)
+                    if (drafts.move(chat, next).await()) rooms.recovered(chat.chatId, next.chatId)
                 }
             }
         }

@@ -164,6 +164,34 @@ class DraftTransferTest {
     }
 
     @Test
+    fun deletedQueueRestartsOnBothSidesOfTheRecoveryCommit() {
+        app.cloud.routes[route] = {
+            app.cloud.chats.delete(old)
+            throw SampleRefusal(409, "conversation_deleted")
+        }
+        field.performClick().performTextInput("Keep these words")
+        send.performClick()
+        app.waitUntil { started.isCompleted }
+        assertTrue(stored.isEmpty())
+        assertEquals(1, runBlocking { disk.messages(account) }.size)
+        app.resetPhone()
+        enter()
+        allow.complete(Unit)
+        app.waitUntil { committed.isCompleted }
+        assertTrue(runBlocking { disk.messages(account) }.isEmpty())
+        val (to, text) = stored.entries.single()
+        assertNotEquals(old.id, to.chatId)
+        val draft = WireJson.decodeFromString<Draft>(text)
+        assertEquals("Keep these words", draft.words.text)
+        assertEquals("claude", draft.choice?.agent)
+        app.resetPhone()
+        enter()
+        app.waitUntil { app.drafts.unsent.value.keys == setOf(to) }
+        assertEquals(1, prompts.size)
+        assertEquals(setOf(to), stored.keys)
+    }
+
+    @Test
     fun onlyTheMoveCanTakeTheQueueRow() {
         refuse()
         button("Save").assertIsNotEnabled().performClick()

@@ -8,6 +8,8 @@ internal interface WaitingMessages {
     /** Withdraw pending submissions without cancelling their files. True for an unsent draft. */
     fun withdrawSend(chat: ChatAddress): Boolean = false
 
+    fun deleted(chat: ChatAddress) {}
+
     /** How many there are that the server doesn't have. */
     suspend fun count(chat: ChatAddress): Int
 

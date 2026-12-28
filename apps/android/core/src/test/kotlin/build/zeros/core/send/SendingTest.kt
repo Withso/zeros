@@ -281,6 +281,37 @@ class SendingTest {
         }
 
     @Test
+    fun `a deletion refusal holds the whole queue for recovery even after restart`() =
+        phone { phone ->
+            phone.server.faults += conflict("conversation_deleted")
+            val first = phone.type("hello")
+            phone.type("later")
+            val deleted = listOf("hello: SessionDeleted", "later: SessionDeleted")
+            assertEquals(deleted, phone.card)
+            phone.start()
+            phone.tap { retry(first) }
+            phone.wait(10.minutes)
+            assertEquals(deleted, phone.card)
+            assertEquals(listOf("refused"), phone.server.asked)
+        }
+
+    @Test
+    fun `a lost receipt is never rescued with an unsent sibling`() =
+        phone { phone ->
+            phone.server.faults += listOf(Fault.After, lost, lost)
+            phone.type("hello")
+            phone.type("later")
+            phone.wait(3.seconds)
+            phone.sender.deleted()
+            phone.wait(1.seconds)
+            assertEquals(listOf("hello: Unsure", "later: SessionDeleted"), phone.card)
+            phone.isOnline.value = false
+            phone.start()
+            assertEquals(listOf("hello: Unsure", "later: SessionDeleted"), phone.card)
+            assertEquals(listOf("hello"), phone.server.texts)
+        }
+
+    @Test
     fun `each refusal says what the person can do`() {
         val refusals =
             mapOf(
@@ -295,7 +326,6 @@ class SendingTest {
                     SendProblem.CreatorNotSetUp,
                 conflict("workspace_creator_required") to SendProblem.CreatorMissing,
                 conflict("chat_agent_mismatch") to SendProblem.OtherAgent,
-                conflict("conversation_deleted") to SendProblem.SessionDeleted,
                 conflict("workspace_archived") to SendProblem.Archived,
                 conflict("workspace_read_only") to SendProblem.NoAccess,
                 conflict("something_new") to SendProblem.Refused,

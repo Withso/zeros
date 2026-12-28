@@ -89,6 +89,7 @@ public class ChatSender internal constructor(
     private val isRead = MutableStateFlow(false)
     private val saves = Mutex()
     private var hasEnded = false
+    private var sessionDeleted = false
 
     /** Moves each time there may be something to do. */
     private val news = MutableStateFlow(0)
@@ -344,6 +345,35 @@ public class ChatSender internal constructor(
     public suspend fun leaveEdit(ofId: String? = null) {
         here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
+
+    internal fun deleted() {
+        if (sessionDeleted) return
+        sessionDeleted = true
+        scope.launch {
+            isRead.first { it }
+            preparing?.job?.cancel()
+            change(mustSave = false) { it }
+        }
+    }
+
+    private fun SendQueue.checkedForDeletion(): SendQueue {
+        if (messages.any { it.problem == SendProblem.SessionDeleted }) sessionDeleted = true
+        return if (sessionDeleted) afterDeletion() else this
+    }
+
+    /** A refusal can race a move or a retry. Only the original, definitely unsent row may leave. */
+    public suspend fun recover(
+        message: QueuedMessage,
+        move: DraftMove,
+    ): Boolean =
+        here {
+            val moved = NewDraft(move.destination.chatId, { move.onStored(move) }) { move.text }
+            change(isLast = false, moved = moved, submitted = SubmittedDraft(move.restText)) { now ->
+                if (!sessionDeleted || !message.isHere || now[message.id] != message) return@change now
+                val rest = now.without(message.id)
+                rest.copy(isPaused = rest.isPaused && rest.waiting.isNotEmpty())
+            }
+        } ?: false
 
     /** The new field takes ownership of the files, so this removal has no undo or cleanup. */
     public suspend fun moveEdit(
@@ -635,7 +665,7 @@ public class ChatSender internal constructor(
             try {
                 val record = saved.sendQueue(account, chat)
                 kept = record?.queue() ?: SendQueue()
-                queue = kept.restored(record?.editedId)
+                queue = kept.restored(record?.editedId).checkedForDeletion()
                 break
             } catch (_: IOException) {
                 // A damaged queue must not keep the person from reading the chat.
@@ -669,7 +699,7 @@ public class ChatSender internal constructor(
         saves.withLock {
             val changed = change(queue)
             if (hasEnded || (moved != null && (changed == queue || discarded))) return@withLock false
-            val remaining = changed.without(cleared)
+            val remaining = changed.without(cleared).checkedForDeletion()
             // A send can return to the queue while its workspace is archived.
             val next = if (archived && remaining.waiting.isNotEmpty()) remaining.shut() else remaining
             val deleting = discard ?: discarded
@@ -801,14 +831,14 @@ public class ChatSender internal constructor(
             return look()
         }
         val workspace = availableWorkspace(message) ?: return
-        if (isHeld || queue.next(isBusy) != message) return
+        if (sessionDeleted || isHeld || queue.next(isBusy) != message) return
         try {
             // That took a while, so something else can be next.
             if (signs.open()) return look()
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
-        if (archived || isHeld || queue.next(isBusy) != message) return
+        if (sessionDeleted || archived || isHeld || queue.next(isBusy) != message) return
         if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
     }
 
@@ -879,7 +909,7 @@ public class ChatSender internal constructor(
         }
         if (queue[message.id]?.state != State.Sending) return
         // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
-        if (stops != stopsBefore || isHeld || archived) {
+        if (sessionDeleted || stops != stopsBefore || isHeld || archived) {
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value

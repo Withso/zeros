@@ -146,6 +146,34 @@ public data class SendQueue internal constructor(
         posted: Posted.Refused,
     ): SendQueue = changed(message.id) { message.failed(posted.problem).copy(agent = posted.agent) }
 
+    /** Sending, uncertain and delivered messages still belong to the server's receipt check. */
+    internal fun afterDeletion(): SendQueue {
+        // The private history of a side chat belongs to one first message, and may already have gone.
+        val first = messages.firstOrNull()?.takeIf { handoff != null && messages.all { it.isHere } }
+        return copy(
+            handoff = handoff.takeIf { first == null },
+            messages =
+                messages.map {
+                    when {
+                        !it.isHere -> {
+                            it
+                        }
+
+                        it === first -> {
+                            it
+                                .copy(
+                                    content = it.content.copy(handoff = handoff),
+                                ).failed(SendProblem.SessionDeleted)
+                        }
+
+                        else -> {
+                            it.failed(SendProblem.SessionDeleted)
+                        }
+                    }
+                },
+        )
+    }
+
     /** The server has it. It goes before everything that it doesn't have. */
     internal fun delivered(
         id: String,

@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import android.content.Intent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -30,6 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class WaitingUploadTest : AboveFlow() {
@@ -118,6 +120,162 @@ class WaitingUploadTest : AboveFlow() {
             }
             tick()
         }
+    }
+
+    private val post = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+    private val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+
+    @Test
+    fun aCloseJustBeforeCompletionDoesNotReopenTheChat() {
+        open()
+        val finish = upload()
+        compose.runOnIdle { chat.isArchived = true }
+        finish()
+        assertTrue(chat.isArchived && texts.isEmpty())
+        checkDraft(chat.id)
+    }
+
+    @Test
+    fun aDeletionJustBeforeCompletionIsSeenWithoutANotice() {
+        open()
+        val finish = upload()
+        var posts = 0
+        app.cloud.routes[post] = {
+            posts++
+            throw SampleRefusal(409, "conversation_deleted")
+        }
+        compose.runOnIdle { app.cloud.chats.delete(chat) }
+        finish()
+        assertEquals(0, posts)
+        val recovered =
+            app.drafts.unsent.value.keys
+                .single()
+        assertTrue(recovered.chatId != chat.id)
+        checkDraft(recovered.chatId)
+        field.assertTextContains("Read this")
+    }
+
+    @Test
+    fun aFailedListReadKeepsTheUploadWaiting() {
+        open()
+        val finish = upload()
+        val read = app.cloud.routes.getValue(history)
+        var offline = true
+        var tries = 0
+        app.cloud.routes[history] = {
+            if (it.body.text("op") == "chats.list") {
+                tries++
+                if (offline) throw IOException("offline")
+            }
+            read(it)
+        }
+        finish()
+        assertTrue(tries > 0)
+        assertTrue(texts.isEmpty())
+        field.performTextInput(" Later")
+        compose.runOnIdle { offline = false }
+        tick()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(listOf("Read this"), texts)
+        field.assertTextContains(" Later")
+    }
+
+    @Test
+    fun aDeletedDraftDoesNotInterruptAnotherField() {
+        open()
+        val finish = upload()
+        val rooms = home.rooms.open(workspace.id)
+        val other = rooms.start()
+        waitFor(hasText("Plan, ask, build…"))
+        write("Keep writing")
+        compose.runOnIdle {
+            app.cloud.chats.delete(chat)
+            CoroutineScope(Dispatchers.Main).launch { rooms.refresh() }
+        }
+        tick()
+        finish()
+        assertEquals(
+            other,
+            rooms.state.value.current
+                ?.id,
+        )
+        field.assertTextContains("Keep writing").assertIsFocused()
+        val recovered =
+            app.drafts.unsent.value.keys
+                .single { it.chatId != other }
+        assertTrue(
+            rooms.state.value
+                .room(recovered.chatId)
+                ?.isNew == true,
+        )
+        checkDraft(recovered.chatId)
+    }
+
+    @Test
+    fun aDeletionAtPostRecoversTheFileOnce() {
+        open()
+        var posts = 0
+        app.cloud.routes[post] = {
+            posts++
+            app.cloud.chats.delete(chat)
+            throw SampleRefusal(409, "conversation_deleted")
+        }
+        val finish = upload()
+        finish()
+        val recovered =
+            app.drafts.unsent.value.keys
+                .single()
+        assertTrue(recovered.chatId != chat.id)
+        checkDraft(recovered.chatId)
+        field.assertTextContains("Read this")
+        assertTrue(
+            home
+                .desk(workspace.id, chat.id)
+                .sender.state.value.rows
+                .isEmpty(),
+        )
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        tick()
+        assertEquals(1, posts)
+        assertEquals(setOf(recovered), app.drafts.unsent.value.keys)
+        checkDraft(recovered.chatId)
+    }
+
+    @Test
+    fun aDeletedQueueRecoversEveryUnsentMessageWithoutTakingFocus() {
+        open()
+        send("Sent")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("One")
+        send("Two")
+        write("Three")
+        val rooms = home.rooms.open(workspace.id)
+        val other = rooms.start()
+        waitFor(hasText("Plan, ask, build…"))
+        write("Keep writing")
+        compose.runOnIdle {
+            app.cloud.chats.delete(chat)
+            CoroutineScope(Dispatchers.Main).launch { rooms.refresh() }
+        }
+        tick()
+        assertEquals(listOf("Sent"), texts)
+        assertEquals(
+            other,
+            rooms.state.value.current
+                ?.id,
+        )
+        field.assertTextContains("Keep writing").assertIsFocused()
+        val drafts = app.drafts.unsent.value
+        assertEquals(listOf("Keep writing", "One", "Three", "Two"), drafts.values.map { it.words }.sorted())
+        assertTrue(
+            drafts.keys.all {
+                rooms.state.value
+                    .room(it.chatId)
+                    ?.isNew == true
+            },
+        )
     }
 
     @Test
