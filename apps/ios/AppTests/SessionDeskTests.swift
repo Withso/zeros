@@ -1322,6 +1322,33 @@ import ZerosCore
         #expect(await server.log == ["post one", "post one"])
     }
 
+    @Test func aRetiredModelCardCanOutliveItsAgent() async throws {
+        let screen = try await screen([.failed("Fix login"), .notice("model-unavailable")])
+        let onlyCodex = try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        {"workspaceId":"\#(screen.desk.key.workspaceID)","agents":[
+         {"id":"codex","name":"Codex","available":true,"defaultModel":"gpt","models":[{"id":"gpt","label":"GPT","effortLevels":[]}]}],
+         "permissionModes":[{"id":"plan","label":"Plan"}],"defaultPermissionMode":"plan"}
+        """#.utf8))
+        let list = try #require(screen.workspaces.agentOptions(screen.desk.key))
+        list.retain(.options(onlyCodex))
+        #expect(screen.desk.offers.agents.map(\.id) == ["codex"])
+        try await screen.sender.send("Keep this", options: SendOptions(model: "retired"))
+        await screen.sender.posting?.value
+        let entry = try #require(screen.sender.queue.entries.first)
+        screen.sender.choices = nil
+        let menu = try #require(screen.desk.replacement(for: entry.id))
+        #expect(menu.startsChat && menu.offers.agents.map(\.id) == ["codex"])
+        var moves = 0
+        screen.desk.hooks.moveToNewChat = { id, content, options in
+            #expect(id == entry.id && content.text == "Keep this" && options.agent == .codex)
+            moves += 1
+        }
+        menu.choose("gpt", "codex")
+        menu.choose("gpt", "codex")
+        await sessionSettle()
+        #expect(moves == 1)
+    }
+
     @Test func anUnreadListPostsTheManualChoiceOnce() async throws {
         let screen = try await screen()
         screen.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")

@@ -144,6 +144,49 @@ import ZerosCore
         #expect(model.said == nil)
     }
 
+    @Test func aRetiredModelAsksBeforeResettingAnEdit() async throws {
+        let model = try await open(["turns.reset": ["resetId": "undo"]])
+        await model.workspaces.loadAgentOptions(model.workspace)
+        model.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
+        model.edit(.sent(id: "yours"), text: "Changed words")
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.chat.change.begun == nil && model.chat.change.cut == nil)
+        #expect(model.composer.text.sent == "Changed words" && model.desk.trouble?.missingModel != nil)
+    }
+
+    @Test func editingWordsKeepsTheQueuedChoiceAndLeavesTheNextPickAlone() async throws {
+        let model = try await open([:], live: .working)
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "First"), options: SendOptions(model: "retired"))
+        let next = AgentChoice(agent: "claude", model: "claude-sonnet-5-5", permissionMode: "plan")
+        model.store.picked = next
+        model.edit(queued: id, try #require(sender.edit(id)))
+        try await sessionWait { model.composer.text.sent == "First" }
+        #expect(model.agentMenu?.now.model == "retired")
+        model.composer.insert(ComposerText(" again"))
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        let changed = try #require(sender.edit(id))
+        #expect(changed.model == "retired" && PromptAttachment.recover(changed).text == "First again" && model.store.picked == next)
+    }
+
+    @Test func aFirstMessageWaitingForAChoiceSurvivesRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let first = try await open([:], cache: cache)
+        let key = try #require(first.workspaces.startSession(in: first.workspace))
+        let chat = try #require(first.scope.chats.store(for: key))
+        try await chat.sender.send("Keep me", options: SendOptions(model: "retired"))
+        await chat.sender.posting?.value
+        #expect(first.openChats.contains { $0.id == key.chatID })
+        let again = try await open([:], cache: cache)
+        await again.scope.chats.resumeSaved()
+        #expect(again.openChats.contains { $0.id == key.chatID })
+        #expect(again.workspaces.isStarted(key))
+        #expect(again.scope.chats.store(for: key)?.sender.queue.entries.first?.text == "Keep me")
+    }
+
     @Test func nothingIsTakenAwayForAMessageThatCantGo() async throws {
         let model = try await open([:])
         let options = SendOptions()
