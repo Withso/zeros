@@ -8,6 +8,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var agent: CloudAgentID
     var model: String?
     var effort: String?
+    var speed: CloudPromptSpeed?
     var permissionMode: CloudPromptPermissionMode?
     /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
     var planReview: CloudPromptPlanReview?
@@ -20,11 +21,12 @@ nonisolated struct SendOptions: Equatable, Sendable {
         return current
     }
 
-    init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
+    init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil, speed: CloudPromptSpeed? = nil,
          permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
         self.agent = agent
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.permissionMode = permissionMode
         self.planReview = planReview
     }
@@ -37,7 +39,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
     /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
     init?(_ choice: AgentChoice) {
         guard let agent = CloudAgentID(rawValue: choice.agent) else { return nil }
-        self.init(agent: agent, model: choice.model.isEmpty ? nil : choice.model, effort: choice.effort,
+        self.init(agent: agent, model: choice.model.isEmpty ? nil : choice.model, effort: choice.effort, speed: choice.speed,
                   permissionMode: CloudPromptPermissionMode(rawValue: choice.permissionMode))
     }
 
@@ -153,7 +155,7 @@ nonisolated extension CloudPromptRequest {
         guard let preamble = preamble(breaks), case .text(let text, let annotations)? = prompt.first else { return self }
         let words = String(text.dropFirst(preamble.count))
         let parts = (words.isEmpty ? [] : [CloudPromptContent.text(text: words, annotations: annotations)]) + prompt.dropFirst()
-        return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort,
+        return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, speed: speed,
                                   mode: mode, permissionMode: permissionMode, planReview: planReview, prompt: parts,
                                   startedAt: startedAt,
                                   bubble: CloudPromptBubble(retryText: words, displayText: words, attachments: bubble?.attachments))
@@ -514,7 +516,7 @@ final class ChatSender {
         try content.fitting(options.carried(preamble)) { content in
             // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
             let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                             effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                             effort: options.effort, speed: options.speed, mode: options.planReview == nil ? nil : .prompt,
                                              permissionMode: options.permissionMode,
                                              planReview: options.planReview,
                                              prompt: content.prompt,
@@ -1186,7 +1188,8 @@ final class ChatSender {
     private static func changed(_ old: CloudPromptRequest, to content: SendContent, options: SendOptions?) -> CloudPromptRequest {
         CloudPromptRequest(chatId: old.chatId, userMessageId: old.userMessageId, agentId: options?.agent ?? old.agentId,
                            model: options == nil ? old.model : options?.model, effort: options == nil ? old.effort : options?.effort,
-                           mode: old.mode, permissionMode: options == nil ? old.permissionMode : options?.permissionMode,
+                           speed: options == nil ? old.speed : options?.speed, mode: old.mode,
+                           permissionMode: options == nil ? old.permissionMode : options?.permissionMode,
                            planReview: old.planReview, prompt: content.prompt, startedAt: old.startedAt, bubble: content.bubble)
     }
 
@@ -1213,9 +1216,11 @@ final class ChatSender {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
+        var options = options
         let content: SendContent
         if let end, let body = end.body {
             let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
+            if old.agentId == options.agent, old.model == options.model { options.speed = old.speed }
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
                 .carryingHistory(from: end)
         } else {

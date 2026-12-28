@@ -61,8 +61,8 @@ extension SessionModel {
     }
 
     func newChat() {
-        guard !isBlank, let next = workspaces.startSession(in: workspace, from: key.chatID), next != key else { return }
-        open(chat: next)
+        guard !isBlank else { return }
+        newChat(with: nil)
     }
 
     // MARK: Changing one

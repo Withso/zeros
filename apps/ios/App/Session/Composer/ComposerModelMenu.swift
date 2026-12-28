@@ -103,7 +103,10 @@ private struct ModelMenuButton: UIViewRepresentable {
 @MainActor private extension ComposerAgentMenu {
     /// Every menu in it has an identifier: by that an open one is changed in its place.
     func appleMenu(_ choose: @escaping (Choice) -> Void) -> UIMenu {
-        UIMenu(identifier: .init("agent"), children: [
+        if now.agent.isEmpty {
+            return UIMenu(identifier: .init("agent"), children: couldntLoad ? tryAgain(choose) : others(choose))
+        }
+        return UIMenu(identifier: .init("agent"), children: [
             section("models", title: agentName, models.map { model in
                 row(model.name, on: model.id == now.model, stays: false) { choose(.model(model.id)) }
             }),
@@ -141,10 +144,10 @@ private struct ModelMenuButton: UIViewRepresentable {
                 choose(.agent(agent.id))
             }
         }
-        guard otherAgents.contains(where: { $0.standing == .notSetUp }) else { return agents }
+        guard agents.isEmpty || otherAgents.contains(where: { $0.standing == .notSetUp }) else { return agents }
         // Apple's menus have no line under a section, only a title over it. So it is a row that can't be chosen.
         let setUp = row(String(localized: "Set up agents in Zeros on your Mac."), enabled: false) {}
-        return [section("agents", agents), section("set-up", [setUp])]
+        return agents.isEmpty ? [setUp] : [section("agents", agents), section("set-up", [setUp])]
     }
 
     /// Two rows, since a row of Apple's menus can't have a button in it.

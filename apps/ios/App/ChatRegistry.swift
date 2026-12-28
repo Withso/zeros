@@ -22,6 +22,7 @@ final class ChatStore {
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
     @ObservationIgnored var missing: () -> Void = {}
+    let context: SessionContextReadings
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
@@ -69,6 +70,7 @@ final class ChatStore {
          findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
          bridge: WorkspaceBridge? = nil, now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
+        context = SessionContextReadings(chat: key.chatID)
         self.cache = cache
         composer = ComposerModel(key: key, files: cache.attachments, bridge: bridge, now: now)
         self.transport = transport
@@ -173,10 +175,11 @@ final class ChatStore {
     }
 
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
+        guard picked != nil || savedAgent != nil else { return nil }
         guard case .options(let options) = read else {
             if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
-            if field("agentId") != nil { return SendOptions(continuing: metadata) }
-            return SendOptions(agent: savedAgent.flatMap(CloudAgentID.init(rawValue:)) ?? .claude)
+            guard let savedAgent, let agent = CloudAgentID(rawValue: savedAgent) else { return nil }
+            return field("agentId") == nil ? SendOptions(agent: agent) : SendOptions(continuing: metadata)
         }
         guard !options.offeredAgents.isEmpty else { return nil }
         return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
@@ -209,7 +212,13 @@ final class ChatStore {
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
-            return await TranscriptPage.reading(next)
+            let page = await TranscriptPage.reading(next)
+            // Compact can finish after the sheet closes, when only the history is listening.
+            if !older, let before = self.transcript.value, let previous = before.read.snapshot,
+               let end = page.lastCompaction, end.index >= previous.messageCount || end.index == before.compacting {
+                self.context.compacted(end.call)
+            }
+            return page
         }
         if fresh { await transcript.reload(fetch) } else { await transcript.load(fetch) }
         if !older { missedLatest = transcript.missed }

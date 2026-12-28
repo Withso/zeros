@@ -22,7 +22,7 @@ extension SessionModel {
     }
 
     /// Nil before the workspace's row was read.
-    fileprivate func makeLoader() -> ComposerListLoader? {
+    func makeLoader() -> ComposerListLoader? {
         guard let row else { return nil }
         let bridge = bridge, transport = store.transport, account = workspace.account
         return ComposerListLoader(api: transport.api, workspace: row, live: { op, params, timeout in
@@ -38,16 +38,45 @@ extension SessionModel {
     func opening(_ pill: ComposerPill) -> (() -> Void)? {
         switch pill.kind {
         case .pullRequest:
-            guard let repository = row?.repository, let url = URL(string: "https://github.com/\(repository)/pull/\(pill.value)") else { return nil }
-            return { UIApplication.shared.open(url) }
-        case .file: return { [weak self] in self?.showFile(pill.value) }
-        case .folder, .command, .skill: return nil
+            guard let repository = row?.repositories?.first?.repository ?? row?.repository,
+                  let url = URL(string: "https://github.com/\(repository)/pull/\(pill.value)") else { return nil }
+            return { [weak self] in
+                guard let self else { return }
+                if hasPullRequest(pill.value, repository: repository) { showPullRequest() }
+                else { UIApplication.shared.open(url) }
+            }
+        case .file, .folder: return { [weak self] in self?.showPath(pill) }
+        case .command, .skill: return nil
         }
     }
 
-    private func showFile(_ path: String) {
+    func hasPullRequest(_ number: String, repository: String) -> Bool {
+        work.pulls.contains { pull in
+            (pull.repository ?? row?.repository) == repository && pull.number.map(String.init) == number
+        }
+    }
+
+    private func showPath(_ pill: ComposerPill) {
+        guard sheet == nil, over == nil, cover == nil else { return }
+        let writing = fieldFocused
+        let draft = (composer.text, composer.selection, editing)
         fieldFocused = false
-        open(file: path)
+        if pill.kind == .folder {
+            present("folder-" + pill.value) { ComposerFolderContents(pill: pill, model: self) }
+        } else {
+            open(file: pill.value)
+        }
+        if writing { pillReturn = draft }
+    }
+
+    /// Only the originating sheet can hand focus back. Presenting another sheet cancels the return.
+    func closedPill() {
+        defer { pillReturn = nil }
+        guard let draft = pillReturn, sheet == nil, over == nil, cover == nil, pushed == nil,
+              field.viewing == nil, !field.showsPhotos, !field.voice.active, canWrite,
+              composer.text == draft.text, editing == draft.editing else { return }
+        composer.selection = draft.selection
+        fieldFocused = true
     }
 
     // MARK: Another chat
@@ -117,8 +146,7 @@ extension SessionModel {
         let call = WorkspaceCall("AGENT_LOAD_SESSION", ["agentId": .string(agent), "chatId": .string(key.chatID), "adoptOnly": true],
                                  reads: true)
         guard let answer = try? await bridge.send(call, timeout: .seconds(15)) else { return nil }
-        guard case .object(let fields) = answer, case .string(let run) = fields["executionId"] else { return nil }
-        return run
+        return SessionRun(answer).executionID
     }
 }
 
@@ -204,20 +232,35 @@ private struct SessionToolsSheet: View {
 
 private struct SessionContextSheet: View {
     let model: SessionModel
-    @State private var usage: SessionUsage?
+    @State private var checkedPlan = false
     @State private var run: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ComposerContextSheet(usage: usage, compact: canCompact ? { compact() } : nil)
+        ComposerContextSheet(usage: model.store.context.usage(for: model.agentMenu?.now),
+                             plan: plan, compact: canCompact ? { compact() } : nil)
             .task {
-                run = await model.openRun()
-                for await news in await model.bridge.news() {
-                    guard case .session(let chat, let update) = news, chat == nil || chat == model.key.chatID else { continue }
-                    var now = usage ?? SessionUsage()
-                    if now.take(.object(update)) { usage = now }
+                let workspaces = model.workspaces, key = model.workspace
+                if let read = workspaces.agentOptions(key), read.loading {
+                    await read.waitForLoad()
+                } else {
+                    await workspaces.loadAgentOptions(key, again: true)
                 }
+                checkedPlan = true
             }
+            .task {
+                let store = model.store
+                let events = await model.bridge.news()
+                run = await model.openRun()
+                guard !Task.isCancelled else { return }
+                if let run { store.context.opened(run) }
+                for await news in events { store.context.take(news, for: store.lastRun) }
+            }
+    }
+
+    private var plan: ComposerPlanUsage? {
+        guard checkedPlan, model.workspaces.agentOptions(model.workspace)?.missed == false else { return nil }
+        return .reading(model.agentOptions?.agent(model.agent))
     }
 
     private var canCompact: Bool {

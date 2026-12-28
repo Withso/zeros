@@ -354,6 +354,9 @@ actor FixtureTransport: ShellTransport {
                           "closedAt": Int(yesterday.timeIntervalSince1970 * 1000), "updatedAt": 1700000000000])
             chats.append(["id": "icons", "title": "Icon sizes", "archived": true, "updatedAt": Int(today.timeIntervalSince1970 * 1000)])
         }
+        if workspace.workspaceID == Self.writableID, let scenario = Self.fieldCase {
+            chats = ["empty", "retry"].contains(scenario) ? [] : chats.filter { $0["id"] as? String == "chat-5" }
+        }
         openingChats(&chats)
         if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
             chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
@@ -647,6 +650,12 @@ actor FixtureTransport: ShellTransport {
         if Self.asleep && started {
             return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
         }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
+            return SessionSampleBridge(SessionSample(answers: [
+                "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
+                "file.read": ["kind": "text", "content": "let timing = 95"],
+            ]))
+        }
         return FixtureBridge(answered: answeredAsks)
     }
 
@@ -692,6 +701,10 @@ actor FixtureTransport: ShellTransport {
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if Self.fieldCase == "refusal" {
+            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
+        }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
         if FixtureTrouble.chosen == .refused {
             guard let refusedForLogin else {
@@ -722,9 +735,18 @@ actor FixtureTransport: ShellTransport {
         return .accepted(receipt)
     }
 
+    private var fieldOptionsFailed = false
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
               key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
+        if key.workspaceID == Self.writableID, let scenario = Self.fieldCase {
+            if scenario == "retry", !fieldOptionsFailed {
+                fieldOptionsFailed = true
+                throw URLError(.timedOut)
+            }
+            return try Self.fieldOptions(key.workspaceID, scenario: scenario)
+        }
         func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }
@@ -875,6 +897,17 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && ProcessInfo.processInfo.arguments.contains("-fixture-context-kept"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]])
+            if !answered.contains("context") {
+                answered.insert("context")
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
+                          "notification": ["sessionId": "run", "update": ["sessionUpdate": "usage_update", "used": 124000, "size": 200000]]])
+                }
+            }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""

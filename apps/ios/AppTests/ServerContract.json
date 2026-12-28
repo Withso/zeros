@@ -3911,7 +3911,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, plan-usage-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-speed-v1, plan-usage-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.agent-options",
@@ -3962,6 +3962,16 @@
                       },
                       "label": {
                         "type": "string"
+                      },
+                      "supportsFast": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -4312,7 +4322,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-speed-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.send",
@@ -4398,7 +4408,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-speed-v1, prompt-wake-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.delayed",
@@ -4525,7 +4535,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1, prompt-speed-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.list",
@@ -4848,6 +4858,16 @@
                             "type": "object"
                           },
                           "type": "array"
+                        },
+                        "speed": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
                         "startedAt": {
                           "type": "integer"

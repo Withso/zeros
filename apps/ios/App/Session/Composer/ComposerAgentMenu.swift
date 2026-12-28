@@ -54,11 +54,14 @@ nonisolated struct ComposerAgentMenu: Equatable, Sendable {
     func pick(_ choice: Choice) -> AgentChoice {
         var next = now
         switch choice {
-        case .model(let id): next.model = id
+        case .model(let id):
+            if next.model != id { next.speed = nil }
+            next.model = id
         case .effort(let id): next.effort = id
         case .mode(let id): next.permissionMode = id
         case .agent(let id): next = AgentChoice(agent: id, model: "", permissionMode: now.permissionMode)
-        case .fast, .retry: break
+        case .fast(let on): if fast != nil { next.speed = on ? .fast : .off }
+        case .retry: break
         }
         return next
     }
@@ -66,15 +69,17 @@ nonisolated struct ComposerAgentMenu: Equatable, Sendable {
 
 extension ComposerAgentMenu {
     /// `wanted` is your pick, or else what the chat last ran with. `savedAgent` is the agent the chat began with, nil
-    /// before its first message. Without `options` the chat goes on with what it has, and only that is shown; nil when
-    /// nothing says what that is.
+    /// before its first message. A chat with neither stays at the choice of agent.
     /// An edit has its own choice. The original agent still tells us which choices start a new chat.
     init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, edit: AgentChoice? = nil,
           couldntLoad: Bool = false, isTryingAgain: Bool = false) {
-        guard let now = edit ?? options?.requested(wanted, keeping: savedAgent) ?? wanted else { return nil }
+        let selected = wanted != nil || savedAgent != nil
+        let resolved = selected ? options?.requested(wanted, keeping: savedAgent) : nil
+        let now = edit ?? resolved ?? wanted ?? AgentChoice(agent: savedAgent ?? "", model: "", permissionMode: "")
         let agent = options?.agent(now.agent), model = options?.model(now), short = agent?.name ?? now.agent
         self.now = now
-        agentName = AgentNames.product(agentID: now.agent, name: short)
+        if model?.supportsFast == true { fast = now.speed == .fast }
+        agentName = now.agent.isEmpty ? String(localized: "Agent") : AgentNames.product(agentID: now.agent, name: short)
         models = agent?.models.map { Item(id: $0.id, name: AgentNames.model($0.label, agentName: short)) } ?? []
         if options == nil, !now.model.isEmpty {
             models.insert(Item(id: now.model, name: AgentNames.model(id: now.model)), at: 0)
