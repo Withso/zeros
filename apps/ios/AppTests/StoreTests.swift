@@ -1289,7 +1289,7 @@ struct StoreTests {
         store.composer.text = ComposerText("Run the tests")
         // It wasn't saved: it leaves the queue, the words are still in the composer, and so is the way back to them.
         await cache.release(failing: true)
-        await #expect(throws: SendError.notSaved) { try await sending.value }
+        await #expect(throws: SendError.diskFull) { try await sending.value }
         draft.settleUnsent()
         #expect(store.sender.queue.entries.isEmpty && store.draft == "Run the tests")
         #expect(draft.unsentWaits && draft.openUnsent(in: scope) == chat)

@@ -754,7 +754,7 @@ final class SessionDesk {
         acting = true
         Task {
             defer { acting = false }
-            do { try await work() } catch SendError.notSaved {
+            do { try await work() } catch SendError.notSaved, SendError.diskFull {
                 hooks.say(String(localized: "iPhone is full, not saved"))
             } catch SendError.missingAttachment {
                 hooks.say(String(localized: "Couldn’t load files"))
