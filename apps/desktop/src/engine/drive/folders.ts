@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { openZerosDb } from "../db/database";
 import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
@@ -56,6 +57,10 @@ export class DriveFolders {
   private running = false;
   private watchers = new Map<string, () => Promise<void>>();
   private active = new Set<Promise<unknown>>();
+  private finderThrough = new Map<string, number>();
+  // A key means one delivery is running. Its value is the one waiting round's
+  // source to skip, or "" when several sources need each other's changes.
+  private deliveries = new Map<string, string | undefined>();
 
   constructor(private store: DriveStore) {
     this.syncer = new Reconciler(this.db, store, (place, delay) => this.revisit(place, delay));
@@ -168,9 +173,36 @@ export class DriveFolders {
       await this.watchers.get(old.key)?.();
       this.watchers.delete(old.key);
       this.places.delete(old.key);
+      this.finderThrough.delete(old_id);
       for (const place of this.places.values()) if (place.drive === old_id) place.drive = drive;
     }
     return !!rows.length;
+  }
+  private deliver(drive: string, source: string) {
+    if (this.deliveries.has(drive)) {
+      const waiting = this.deliveries.get(drive);
+      this.deliveries.set(drive, waiting === undefined || waiting === source ? source : "");
+      return;
+    }
+    this.background(this.drainDeliveries(drive, source));
+  }
+  private async drainDeliveries(drive: string, source: string) {
+    try {
+      for (;;) {
+        this.deliveries.set(drive, undefined);
+        await this.safely(async () => {
+          const finder = await this.finderScan(this.finder(drive));
+          await this.distribute(drive, finder.changed ? "" : source);
+        });
+        if (this.deliveries.get(drive) === undefined) return;
+        // A busy log can otherwise keep a full scan running continuously.
+        // Keep accepting changes into the same round during this short pause.
+        if (this.running) await wait(250);
+        source = this.deliveries.get(drive)!;
+      }
+    } finally {
+      this.deliveries.delete(drive);
+    }
   }
   private async distribute(drive: string, source: string) {
     // No writes or watches in idle worktrees. They catch up on their next open.
@@ -178,11 +210,15 @@ export class DriveFolders {
       .map((key) => this.places.get(key))
       .filter((p): p is Place => !!p && p.drive === drive && p.key !== source && !getWorkspaceLifecycle(p.key));
     const results = await Promise.all(peers.map((place) => this.safely(() => this.scan(place))));
-    if (results.some((result) => result?.changed)) await this.scan(this.finder(drive));
+    if (results.some((result) => result?.changed)) await this.finderScan(this.finder(drive));
   }
   private async finderScan(place: Place) {
     this.places.set(place.key, place);
+    // Count only changes present before the scan. A concurrent writer may
+    // have arrived after the list of files to publish was already read.
+    const before = this.store.details(place.drive)?.counter;
     const result = await this.scan(place);
+    if (before !== undefined) this.finderThrough.set(place.drive, before);
     if (this.running && !this.watchers.has(place.key)) {
       const stop = watchFinder(place.root, () => {
         if (this.running) this.background(this.refresh(place));
@@ -197,9 +233,12 @@ export class DriveFolders {
     const result = place.workspace ? await this.scan(place, options) : await this.finderScan(place);
     const finder = this.finder(drive);
     const notify = result.changed || merged;
+    // Direct store writes need no local intake, so a workspace can be current
+    // while Finder still needs the first publication of those files.
+    const behind = !this.deliveries.has(drive) && this.finderThrough.get(drive) !== this.store.details(drive)?.counter;
     if (
       place.workspace &&
-      (notify || !this.places.has(finder.key) || (this.running && !this.watchers.has(finder.key)))
+      (notify || behind || !this.places.has(finder.key) || (this.running && !this.watchers.has(finder.key)))
     ) {
       const other = await this.safely(() => this.finderScan(finder));
       if (other?.changed && !options.removing) await this.scan(place);
@@ -280,13 +319,12 @@ export class DriveFolders {
         verify();
         return result;
       }
+      const before = this.store.details(place.drive)?.counter;
       const result = await this.exclusive(place, execute);
-      this.background(
-        this.safely(async () => {
-          await this.finderScan(this.finder(place.drive));
-          await this.distribute(place.drive, "");
-        }),
-      );
+      if (this.store.details(place.drive)?.counter !== before) {
+        const local = command === "drive.add" || command === "drive.get" || command === "drive.delete";
+        this.deliver(place.drive, local ? place.key : "");
+      }
       return result;
     } catch (error) {
       if (error instanceof LocalOrchestrationError) throw error;
@@ -320,13 +358,7 @@ export class DriveFolders {
         const place = await this.bind(ws);
         if (!place) return;
         const result = await this.scan(place);
-        if (result.changed || !this.places.has("finder:" + place.drive))
-          this.background(
-            this.safely(async () => {
-              await this.finderScan(this.finder(place.drive));
-              await this.distribute(place.drive, place.key);
-            }),
-          );
+        if (result.changed || !this.places.has("finder:" + place.drive)) this.deliver(place.drive, place.key);
       }),
       new Promise<void>((done) => {
         timeout = setTimeout(done, 1500);

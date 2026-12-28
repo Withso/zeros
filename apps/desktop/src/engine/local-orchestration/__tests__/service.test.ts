@@ -2872,4 +2872,65 @@ describe("project Drive through Local chat admission", () => {
     expect(ok(await run("undo", "--yes"))).toMatchObject({ restored: 21 });
     expect(store.list(drive)).toHaveLength(21);
   });
+  it("folds a burst into one waiting delivery without scanning the caller after add", async () => {
+    const { store, drive } = await sharedFile("log", "start\n");
+    const { Reconciler } = await import("../../drive/reconcile");
+    // Drain the initial poll. Only commands can start a scan during this test.
+    await stop();
+    const original = Reconciler.prototype.sync;
+    const scanned: string[] = [];
+    let resume!: () => void;
+    const pause = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const spy = vi.spyOn(Reconciler.prototype, "sync").mockImplementation(async function (
+      this: InstanceType<typeof Reconciler>,
+      place,
+      options,
+    ) {
+      scanned.push(place.key);
+      const result = await original.call(this, place, options);
+      if (scanned.length === 1) await pause;
+      return result;
+    });
+    try {
+      for (let n = 0; n < 60; n++) ok(await run("add", "log", "result " + n));
+      expect(scanned).toEqual(["finder:" + drive]);
+      resume();
+      await stop();
+      expect(scanned).toEqual(["finder:" + drive, "finder:" + drive]);
+      const finder = path.join(root, "data/drive", store.details(drive)!.finder_name);
+      expect(fs.readFileSync(path.join(finder, "log"), "utf8")).toMatch(/result 59\n$/);
+      const history = ok<{ versions: { contributors: unknown[] }[] }>(await run("history", "log"));
+      expect(history.versions[0].contributors).toEqual([{ who: "claude", chat: "p", additions: 60 }]);
+    } finally {
+      resume();
+      spy.mockRestore();
+    }
+  });
+  it("limits history to 50 versions but can still restore an older one", async () => {
+    const { head, save } = await sharedFile();
+    let latest = head;
+    for (let n = 2; n <= 53; n++) latest = (await save("version " + n, latest.id)).newest!;
+    const history = ok<{ versions: { version: number }[]; older: number }>(await run("history", "a.md"));
+    expect(history.older).toBe(3);
+    expect(history.versions).toHaveLength(50);
+    expect(history.versions[0].version).toBe(53);
+    expect(history.versions[49].version).toBe(4);
+    expect(ok(await run("restore", "a.md", "1"))).toMatchObject({ version: 54 });
+  });
+  it("names at most 20 files restored beside recreated paths", async () => {
+    const { store, drive } = await sharedFile("file0");
+    for (let i = 1; i < 25; i++) await sharedFile("file" + i);
+    await store.deleteMany(
+      drive,
+      store.list(drive).map((v) => ({ file: v.file_id, base: v.id })),
+      { who: "person" },
+    );
+    for (let i = 0; i < 25; i++) await sharedFile("file" + i, "replacement");
+    const result = ok<{ beside: string[] }>(await run("undo", "--yes"));
+    expect(result).toMatchObject({ restored: 25, besideCount: 25 });
+    expect(new Set(result.beside).size).toBe(20);
+    for (const file of result.beside) expect(String(await store.read(store.byPath(drive, file)!.id))).toBe("one\n");
+  });
 });

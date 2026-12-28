@@ -123,8 +123,19 @@ export class DriveStore {
     if (more) rows.pop();
     return { reset: false, entries: rows, next: more ? rows.at(-1)!.change : info.counter, more };
   }
-  history(file: string) {
-    return this.db.prepare("SELECT * FROM drive_versions WHERE file_id=? ORDER BY number DESC").all(file) as Version[];
+  history(file: string, limit = -1) {
+    return this.db
+      .prepare("SELECT * FROM drive_versions WHERE file_id=? ORDER BY number DESC LIMIT ?")
+      .all(file, limit) as Version[];
+  }
+  historyCount(file: string) {
+    return this.db.prepare("SELECT count(*) FROM drive_versions WHERE file_id=?").pluck().get(file) as number;
+  }
+  byNumber(file: string, number: string) {
+    if (!/^[1-9]\d*$/.test(number)) return;
+    return this.db.prepare("SELECT * FROM drive_versions WHERE file_id=? AND number=?").get(file, number) as
+      | Version
+      | undefined;
   }
   private lookup(id: string) {
     return (
@@ -462,10 +473,13 @@ export class DriveStore {
       const heads = this.list(drive).filter((h) => expected.get(h.file_id) === h.id);
       for (const head of heads) if (head.kind === "added") await this.materialize(head);
       if (stillOwned && !(await stillOwned())) return 0;
-      return batch(this.db, drive, heads, writer, false);
+      return (await batch(this.db, drive, heads, writer, false)).count;
     });
   }
-  undo(drive: string, from: number, to: number, writer: Writer) {
+  async undo(drive: string, from: number, to: number, writer: Writer) {
+    return (await this.undoDetails(drive, from, to, writer)).count;
+  }
+  undoDetails(drive: string, from: number, to: number, writer: Writer) {
     return this.enqueue(drive, async () => {
       if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || from > to)
         throw new DriveError("Choose a valid Drive counter range.");

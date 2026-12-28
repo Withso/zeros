@@ -51,8 +51,10 @@ export class Reconciler {
     const rows = this.db
       .prepare(
         `SELECT c.file_id,c.version_id,coalesce(c.path,f.path) path,f.path target,c.bytes,c.mtime_ms,c.ctime_ms,coalesce(v.sha256,a.sha256) sha256
-   FROM drive_copies c JOIN drive_files f ON f.id=c.file_id LEFT JOIN drive_versions v ON v.id=c.version_id LEFT JOIN drive_additions a ON a.id=c.version_id
-   WHERE c.place=? AND f.drive_id=?`,
+   FROM drive_copies c JOIN drive_files f ON f.id=c.file_id
+   LEFT JOIN drive_versions v ON v.id=c.version_id AND v.file_id=c.file_id
+   LEFT JOIN drive_additions a ON a.id=c.version_id AND a.file_id=c.file_id
+   WHERE c.place=? AND f.drive_id=? AND (v.id IS NOT NULL OR a.id IS NOT NULL)`,
       )
       .all(place.key, place.drive) as Copy[];
     return new Map(rows.map((c) => [pathKey(c.path), c]));

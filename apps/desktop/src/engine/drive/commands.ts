@@ -249,7 +249,8 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
     if (!batch) return { count: 0, message: "There is no group of deleted files to restore." };
     if (!args.yes) return { ...batch, message: "Run drive undo --yes to restore these files." };
     active();
-    return { ...batch, restored: await store.undo(drive, batch.from, batch.to, writer) };
+    const { count, beside, besideCount } = await store.undoDetails(drive, batch.from, batch.to, writer);
+    return { ...batch, restored: count, beside, besideCount };
   }
   const raw = String(args.file);
   if (command === "drive.add") return addLine(call, location(call, raw).path, args);
@@ -325,22 +326,24 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
     store.forgetCopy(place.key, row.file_id);
     return { path: row.path, result: result.result };
   }
-  const history = store.history(row.file_id);
-  if (command === "drive.history")
+  if (command === "drive.history") {
+    const history = store.history(row.file_id, 50);
     return {
       path: row.path,
+      older: store.historyCount(row.file_id) - history.length,
       versions: history.map((v) => {
         if (v.kind !== "added") return describe(v);
         const contributors = store.contributors(v);
         const others = contributors.length - 1;
         return {
           ...describe(v),
-          contributors,
+          contributors: contributors.map(({ who, chat, additions }) => ({ who, chat, additions: additions.length })),
           who: (v.author ?? v.who) + (others ? " and " + others + (others === 1 ? " other" : " others") : ""),
         };
       }),
     };
-  const version = history.find((v) => String(v.number) === args.version);
+  }
+  const version = store.byNumber(row.file_id, String(args.version));
   if (!version) throw new LocalOrchestrationError("NOT_FOUND", "No such version of this file.");
   active();
   const restored = accepted(await store.restore(drive, version.id, writer, randomUUID()));

@@ -31,7 +31,8 @@ export function lastDeletion(db: Db, drive: string) {
 // The first chunk records the shared receipt with its counter. A restart can
 // recover even a partly completed batch by the same save ID.
 export async function batch(db: Db, drive: string, heads: Entry[], writer: Writer, restore: boolean) {
-  if (!heads.length) return 0;
+  const result = { count: heads.length, besideCount: 0, beside: [] as string[] };
+  if (!heads.length) return result;
   if (restore) {
     const live = db
       .prepare("SELECT count(*) FROM drive_files WHERE drive_id=? AND deleted_at IS NULL")
@@ -55,7 +56,7 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
   let counter = db.prepare("SELECT counter FROM drives WHERE id=?").pluck().get(drive) as number;
   const write = db.transaction((chunk: Entry[]) => {
     for (const head of chunk) {
-      const { saved, result } = decide({
+      const { saved, result: outcome } = decide({
         edit: restore ? { operation: "restore", original: head } : { operation: "delete", head },
         head,
         base: head.id,
@@ -67,11 +68,15 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
       });
       if (!saved) continue;
       const path = restore ? availableName(db, drive, head.path, writer.author ?? writer.who, now) : head.path;
+      if (path !== head.path) {
+        result.besideCount++;
+        if (result.beside.length < 20) result.beside.push(path);
+      }
       replace.run(now, head.id);
       insert.run(saved);
       publish.run(path, pathKey(path), saved.id, restore ? null : now, saved.change, head.file_id);
       counter = saved.change;
-      if (head === heads[0]) receipt.run(saveId, drive, request, result, head.file_id, saved.id, now);
+      if (head === heads[0]) receipt.run(saveId, drive, request, outcome, head.file_id, saved.id, now);
     }
     advance.run(counter, drive);
   });
@@ -79,5 +84,5 @@ export async function batch(db: Db, drive: string, heads: Entry[], writer: Write
     if (i) await setImmediate();
     write(heads.slice(i, i + 64));
   }
-  return heads.length;
+  return result;
 }
