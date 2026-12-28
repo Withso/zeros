@@ -310,10 +310,10 @@ export function projectForWorkspace(row: WorkspaceOwner, projects: readonly Proj
 
 // Worktree directory names and the legacy adopted-path map can both contain
 // the same slug for two checkouts. Prefer the live list's saved root.
-const liveRoots = new Map<string, WorkspaceOwner>();
+const liveRoots = new Map<string, WorkspaceOwner & { id: string }>();
 export function indexWorkspaceRoots(
   slug: string,
-  rows: readonly (WorkspaceOwner & { path: string })[],
+  rows: readonly (WorkspaceOwner & { id: string; path: string })[],
   cachedSlugs: readonly string[],
 ): void {
   const retained = new Set(cachedSlugs);
@@ -321,8 +321,13 @@ export function indexWorkspaceRoots(
     if (owner.repoSlug === slug || !retained.has(owner.repoSlug)) liveRoots.delete(path);
   for (const row of rows) {
     if (row.path?.startsWith("/") && row.repoRoot?.startsWith("/"))
-      liveRoots.set(normalizePath(row.path), { repoRoot: row.repoRoot, repoSlug: slug });
+      liveRoots.set(normalizePath(row.path), { id: row.id, repoRoot: row.repoRoot, repoSlug: slug });
   }
+}
+
+/** A stale workspace path can have been reused, even by the same project. */
+export function liveWorkspaceIdForFolder(folder: string): string | undefined {
+  return liveOwner(normalizePath(folder))?.row.id;
 }
 
 function liveOwner(folder: string) {
@@ -423,7 +428,9 @@ export function folderIsOwnedByProject(
   if (!root) return false;
   if (projects.some(other => other.id !== projectId &&
     folderIsWithinRoot(other.repoRoot, root) && folderIsWithinRoot(folder, other.repoRoot))) return false;
-  const nested = liveOwner(normalizePath(folder)) ?? findAdoptedWorktree(folder);
+  const live = liveOwner(normalizePath(folder));
+  if (live?.path === root) return projectForWorkspace(live.row, projects)?.id === projectId;
+  const nested = live ?? findAdoptedWorktree(folder);
   return !nested || nested.path.length <= root.length;
 }
 

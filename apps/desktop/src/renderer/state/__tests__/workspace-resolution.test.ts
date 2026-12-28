@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import {
   findProjectForFolder,
+  indexWorkspaceRoots,
   workspaceBelongsToProject,
   workspaceProjectKey,
   findWorkspaceForFolder,
@@ -647,6 +648,15 @@ describe("findProjectForFolder", () => {
 });
 
 describe("folderIsOwnedByProject", () => {
+  it("lets the live owner override an exact stale cleanup path", () => {
+    const owner = project({ id: "a", repoRoot: "/work/api", repoSlug: "api" });
+    const live = { id: "other", repoRoot: "/private/api", repoSlug: "api", path: "/tree/reused" };
+    indexWorkspaceRoots("api", [live], ["api"]);
+    try {
+      expect(folderIsOwnedByProject(live.path + "/src", owner.id, [owner], [live.path])).toBe(false);
+    } finally { indexWorkspaceRoots("api", [], []); }
+  });
+
   const nested = [
     project({ repoRoot: "/code", repoSlug: "parent" }),
     project({ repoRoot: "/code/packages/child", repoSlug: "child" }),

@@ -9,6 +9,8 @@ export interface RemovalPreview {
   workspaces: Workspace[];
   counts: ReadonlyMap<string, number | null>;
   checking: boolean;
+  failed?: boolean;
+  entryOnly?: boolean;
 }
 
 const CHECK_DEADLINE_MS = 5000;
@@ -17,12 +19,10 @@ const PARALLEL_CHECKS = 4;
 export function inspectRemoval(
   project: Pick<Project, "repoSlug" | "repoRoot">,
   cached: Workspace[],
-  order: readonly string[],
-  list: () => Promise<{ workspaces: Workspace[]; aliases?: string[] }>,
+  list: () => Promise<{ workspaces: Workspace[]; aliases?: string[]; entryOnly?: boolean }>,
   check: (id: string) => Promise<number>,
   publish: (preview: RemovalPreview) => void,
 ): () => void {
-  const positions = new Map(order.map((id, index) => [id, index]));
   function owned(rows: Workspace[], aliases: string[] = []) {
     const unique = new Map<string, Workspace>();
     for (const row of rows) {
@@ -32,12 +32,11 @@ export function inspectRemoval(
           !(workspaceBelongsToProject(row, project) || aliases.includes(row.repoRoot))) continue;
       unique.set(row.id, row);
     }
-    return [...unique.values()].sort((a, b) =>
-      (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity) ||
-      Number(a.archivedAt != null) - Number(b.archivedAt != null) ||
-      (b.archivedAt ?? 0) - (a.archivedAt ?? 0));
+    return [...unique.values()];
   }
 
+  let failed = true;
+  let entryOnly = false;
   let workspaces = owned(cached);
   const counts = new Map<string, number | null>();
   let retired = false;
@@ -46,7 +45,7 @@ export function inspectRemoval(
     retired = true;
     clearTimeout(timer);
     for (const row of workspaces) if (!counts.has(row.id)) counts.set(row.id, null);
-    publish({ workspaces, counts, checking: false });
+    publish({ workspaces, counts, checking: false, failed, entryOnly });
   }
   const timer = setTimeout(finish, CHECK_DEADLINE_MS);
   let next = 0;
@@ -59,17 +58,15 @@ export function inspectRemoval(
       publish({ workspaces, counts: new Map(counts), checking: true });
     }
   }
-  void list().then(result => {
-    if (!retired) workspaces = owned(result.workspaces, result.aliases);
-  }).catch(() => {
-    // A failed list leaves the exact-root cache in place. The engine checks
-    // ownership again inside the delete flight before stopping any process.
-  }).then(async () => {
+  void list().then(async result => {
     if (retired) return;
+    workspaces = owned(result.workspaces, result.aliases);
+    entryOnly = !!result.entryOnly;
+    failed = false;
     publish({ workspaces, counts: new Map(counts), checking: true });
     await Promise.all(Array.from({ length: Math.min(PARALLEL_CHECKS, workspaces.length) }, worker));
     finish();
-  });
+  }).catch(finish);
   return () => {
     retired = true;
     clearTimeout(timer);

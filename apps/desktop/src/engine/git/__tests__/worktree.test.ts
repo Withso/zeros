@@ -2923,9 +2923,9 @@ printf ran > '${sentinel}'
     expect(getWorkspace(created.workspaceId).archivedAt).not.toBeNull();
   });
 
-  it("never archives or deletes across a separately registered nested repository", async () => {
+  it.each(["nested-project", "..project"])("never archives or deletes across a separately registered nested repository %s", async name => {
     const created = await createWorkspace({ repoRoot });
-    const nestedRoot = path.join(created.path, "nested-project");
+    const nestedRoot = path.join(created.path, name);
     await mkdir(nestedRoot, { recursive: true });
     await execFileAsync("git", ["init", "-q", "-b", "main"], {
       cwd: nestedRoot,
@@ -3294,6 +3294,60 @@ printf ran > '${sentinel}'
     expect(await getWorkspaceRecoveryInfo(created.workspaceId)).toMatchObject({
       action: "none",
     });
+  });
+
+  it("rejects removal after an old root becomes a link to another registered clone", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const { listKnownRepoRoots } = await import("../../db/projects");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "other");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    for (const root of [repoRoot, other]) upsertRepoByRoot({ repoRoot: root });
+    const ws = await createWorkspace({ repoRoot: other });
+    await rename(repoRoot, repoRoot + "-moved");
+    await symlink(other, repoRoot);
+    const stop = vi.fn();
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    expect.soft(await repositoryRemovalWorkspaces(other)).toBeNull();
+    await expect(deleteWorkspace({ workspaceId: ws.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(ws.path)).toBe(true);
+    await service.handle("project.remove", { repoRoot });
+    expect(listKnownRepoRoots()).toEqual([other]);
+  });
+
+  it("rejects removal when a workspace pointer was replaced by another clone's pointer", async () => {
+    const other = path.join(workdir, "other");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot: other });
+    await writeFile(path.join(a.path, ".git"), await readFile(path.join(b.path, ".git")));
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    const stop = vi.fn();
+    await expect(deleteWorkspace({ workspaceId: a.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(a.path)).toBe(true);
+  });
+
+  it("leaves a checkout alone if the linked Git directory now uses another common directory", async () => {
+    const ws = await createWorkspace({ repoRoot });
+    const pointer = await readFile(path.join(ws.path, ".git"), "utf8");
+    const admin = pointer.trim().slice("gitdir: ".length);
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    await writeFile(path.join(admin, "commondir"), path.join(other, ".git"));
+    expect(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    await rename(path.join(admin, "commondir"), path.join(admin, "missing"));
+    expect(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+  });
+
+  it("reports an unreadable checkout as unchecked during repository removal", async () => {
+    const { removalChangeCount } = await import("../diff");
+    const ws = await createWorkspace({ repoRoot });
+    await rename(ws.path, ws.path + "-missing");
+    await expect(removalChangeCount(getWorkspace(ws.workspaceId))).rejects.toThrow();
   });
 
   it("scopes repository removal to the real checkout before stopping or deleting a workspace", async () => {
@@ -5511,7 +5565,7 @@ printf ran > '${sentinel}'
     expect(a.path.startsWith(repoRoot)).toBe(false);
 
     // Remove every worktree, exactly as the renderer's removal loop does.
-    for (const ws of await repositoryRemovalWorkspaces(repoRoot)) {
+    for (const ws of (await repositoryRemovalWorkspaces(repoRoot))!) {
       await deleteWorkspace({ workspaceId: ws.id, includeBranch: false, expectedRepoRoot: repoRoot });
     }
 

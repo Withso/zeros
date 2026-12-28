@@ -3414,6 +3414,7 @@ export class WorkspaceService {
       case "project.removalWorkspaces": {
         const repoRoot = reqStr(params, "repoRoot");
         const workspaces = await repositoryRemovalWorkspaces(repoRoot);
+        if (!workspaces) return { workspaces: [], entryOnly: true };
         const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
         return { workspaces, aliases };
       }

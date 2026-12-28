@@ -706,9 +706,15 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await page.getByRole("button", { name: "Remove repository" }).click();
   const empty = page.getByRole("dialog", { name: "Remove zeros-old?" });
   await expect(empty.getByRole("button", { name: "Remove", exact: true })).toBeEnabled();
-  await expect(empty).toContainText("The source directory /Users/sam/Code/zeros-old will not be modified.");
+  await expect(empty).toContainText("The folder /Users/sam/Code/zeros-old will not be modified.");
   await expect(empty).not.toContainText("permanently deleted");
   await empty.getByRole("button", { name: "Cancel" }).click();
+  await page.goto(harness + "?removal=long", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Remove repository" }).click();
+  const warning = page.locator('[data-slot="message-row"]');
+  await expect(warning).toContainText("has 2 uncommitted files");
+  expect(await warning.locator("strong").evaluate(name => name.scrollWidth > name.clientWidth && name.parentElement.scrollWidth <= name.parentElement.clientWidth)).toBe(true);
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   await page.goto(harness + "?removal=dirty", { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Remove repository" }).click();
   const dialog = page.getByRole("dialog", { name: "Remove zeros-old?" });

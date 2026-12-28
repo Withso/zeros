@@ -1099,6 +1099,7 @@ export async function repositoryRemovalWorkspaces(repoRoot: string) {
   return await workspaceOp(requireBridge("list workspaces"), "project.removalWorkspaces", { repoRoot }, 5000) as {
     workspaces: Workspace[];
     aliases?: string[];
+    entryOnly?: boolean;
   };
 }
 

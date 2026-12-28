@@ -205,7 +205,10 @@ export function upsertRepoByRoot(p: ProjectInput): void {
  *  hidden = 0, so the removal sticks. Re-adding the folder un-hides it. */
 export function removeRepoByRoot(repoRoot: string): void {
   if (!repoRoot) return;
-  const db = openZerosDb(), root = canonicalRepoRoot(repoRoot);
+  // A former checkout can now link to another project. Hide only the saved path.
+  const db = openZerosDb(), saved = path.resolve(repoRoot);
+  const root = process.platform === "darwin" && /^\/(var|tmp|etc)\//.test(saved)
+    ? "/private" + saved : saved;
   db.transaction(() => {
     // Explicit re-adds may point at a replacement checkout at the same path.
     db.prepare("DELETE FROM github_repository_remotes WHERE repo_id IN (SELECT id FROM repos WHERE root_path = ?)").run(root);

@@ -1,6 +1,6 @@
 import { inspectRemoval, type RemovalPreview } from "../repository-removal-preview";
 import type { Workspace } from "../../../platform/git";
-import { folderIsOwnedByProject } from "../../../state/workspace-resolution";
+import { folderIsOwnedByProject, indexWorkspaceRoots, liveWorkspaceIdForFolder } from "../../../state/workspace-resolution";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
@@ -30,7 +30,7 @@ async function fixture(options: { sibling?: boolean; offline?: boolean; cloudOnl
   const all = [{ ...workspace, id: cloudId }, sibling, ...(options.cloudOnly ? [] : [workspace])];
   const projects = [project,{id:"other",repoRoot:"/other",repoSlug:options.sibling ? "fixture" : "other"}];
   const preview = await new Promise<RemovalPreview>(resolve => {
-    inspectRemoval(project, all, [], async () => {
+    inspectRemoval(project, all, async () => {
       if (options.offline) throw new Error("offline");
       return { workspaces: all };
     }, async () => 0, value => { if (!value.checking) resolve(value); });
@@ -44,15 +44,100 @@ async function fixture(options: { sibling?: boolean; offline?: boolean; cloudOnl
   const workspaceDelete=vi.fn().mockResolvedValue(undefined);
   effects.dbDeleteChat.mockResolvedValue(undefined);
   const chats = options.sibling ? [{id:"owned",folder:workspace.path+"/src"},{id:"keep",folder:sibling.path+"/src"}] : [];
-  const scope={...effects,removing:{current:false},project,chats,activeChatId:"keep",newAgentFolder:null,
+  const recheck=vi.fn(async () => preview);
+  const scope={...effects,repoSlug:project.repoSlug,plainFolder:false,recheck,setPreview:vi.fn(),liveWorkspaceIdForFolder,removing:{current:false},project,chats,activeChatId:"keep",newAgentFolder:null,
     projects,loadProjects:()=>projects,preview,cloud:false,owner:{team:null,bridge:null},getActiveTeamId:()=>null,
     getActiveBridge:()=>null,isRemoteDestinationValue:()=>false,folderIsOwnedByProject,
     isLocalMainWorkspace:()=>false,localMainWorkspaceId:(slug:string)=>`local:${slug}`,workspaceDelete,toast};
   const run=new Function(...Object.keys(scope),`return ${code}`)(...Object.values(scope)) as ()=>Promise<void>;
-  return {run,effects,toast,workspaceDelete,projects};
+  return {run,effects,toast,workspaceDelete,projects,recheck,preview,scope,workspace};
 }
 
 describe("repository removal final-save continuation",()=>{
+  it("removes only the list entry for an ambiguous checkout", async () => {
+    const f=await fixture({sibling:true});
+    f.recheck.mockResolvedValue({ ...f.preview, workspaces:[], entryOnly:true });
+    await f.run();
+    expect(f.effects.removeProject).toHaveBeenCalledOnce();
+    expect(f.workspaceDelete).not.toHaveBeenCalled();
+    expect(f.effects.clearTerminalFolders).not.toHaveBeenCalled();
+    expect(f.effects.dbDeleteChat).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the fresh count increases", async () => {
+    const f=await fixture();
+    f.recheck.mockResolvedValue({ ...f.preview, counts:new Map([[f.workspace.id, 2]]) });
+    await f.run();
+    expect(f.workspaceDelete).not.toHaveBeenCalled();
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+    expect(f.scope.setPreview).toHaveBeenCalledWith(expect.objectContaining({counts:new Map([[f.workspace.id,2]])}));
+    f.preview.counts = new Map([[f.workspace.id, 2]]);
+    await f.run();
+    expect(f.workspaceDelete).toHaveBeenCalledOnce();
+  });
+
+  it("shows a newly increased count even when three other warnings were already visible", async () => {
+    const f=await fixture();
+    const rows = ["a","b","c","d"].map(id => ({...f.workspace,id}));
+    f.preview.workspaces = rows;
+    f.preview.counts = new Map(rows.map(row => [row.id, 1]));
+    f.recheck.mockResolvedValue({...f.preview, counts:new Map(f.preview.counts).set("d",2)});
+    await f.run();
+    expect(f.workspaceDelete).not.toHaveBeenCalled();
+    expect(f.scope.setPreview.mock.lastCall?.[0].workspaces[0].id).toBe("d");
+  });
+
+  it("does not delete from a cached preview when the engine list fails", async () => {
+    const f=await fixture({offline:true});
+    await f.run();
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+    expect(f.workspaceDelete).not.toHaveBeenCalled();
+    expect(f.toast.error).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a repository when the list fails or an older engine refuses the deletion", async () => {
+    const f=await fixture();
+    f.recheck.mockRejectedValueOnce(new Error("no list"));
+    await f.run();
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+    expect(f.workspaceDelete).not.toHaveBeenCalled();
+    expect(f.toast.error).toHaveBeenCalledOnce();
+    f.workspaceDelete.mockRejectedValue(new Error("unsupported operation"));
+    await f.run();
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+    expect(f.toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it("records a successful deletion before trying the next one", async () => {
+    const f=await fixture();
+    f.preview.workspaces.push({...f.workspace,id:"second",path:"/second"});
+    f.preview.counts = new Map([...f.preview.counts, ["second", 0]]);
+    let committed = false;
+    f.workspaceDelete.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+      committed = f.effects.commitWorkspaceDeleted.mock.calls.length === 1;
+      throw new Error("failed");
+    });
+    await f.run();
+    expect(committed).toBe(true);
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+  });
+
+  it("retains another live workspace's chats and terminals at a stale path", async () => {
+    const f=await fixture({sibling:true});
+    const live = { ...f.workspace, id:"ws_reused", repoRoot:"/other" };
+    indexWorkspaceRoots("fixture", [live], ["fixture"]);
+    const terminal = useTerminalStore.getState().createSession(live.path);
+    f.effects.clearTerminalFolders.mockImplementation(clearTerminalFolders);
+    try {
+      await f.run();
+      expect(f.effects.dbDeleteChat).not.toHaveBeenCalled();
+      expect(useTerminalStore.getState().sessions.map(s => s.id)).toContain(terminal.id);
+    } finally {
+      indexWorkspaceRoots("fixture", [], []);
+      useTerminalStore.setState(useTerminalStore.getInitialState(), true);
+    }
+  });
+
   it("does not issue a Cloud delete from a Local repository", async () => {
     const f = await fixture({cloudOnly:true});
     await f.run();
@@ -76,8 +161,8 @@ describe("repository removal final-save continuation",()=>{
     expect(f.toast.error).not.toHaveBeenCalled();
   });
 
-  it.each([true,false])("preserves sibling chats, navigation, filters and run actions, offline %s", async offline => {
-    const f=await fixture({sibling:true,offline});
+  it("preserves sibling chats, navigation, filters and run actions", async () => {
+    const f=await fixture({sibling:true});
     await Promise.all([f.run(),f.run()]);
     expect(f.workspaceDelete).toHaveBeenCalledExactlyOnceWith({
       workspaceId:"ws_local", includeBranch:false, expectedRepoRoot:"/repo",
@@ -130,17 +215,15 @@ describe("repository removal final-save continuation",()=>{
     await f.run();
     expect(f.effects.dbDeleteChat).not.toHaveBeenCalled();
     expect(f.effects.commitWorkspaceDeleted).not.toHaveBeenCalled();
-    expect(f.toast.warning).toHaveBeenCalledOnce();
+    expect(f.toast.error).toHaveBeenCalledOnce();
   });
 
   it("retains Viewed marks for a worktree whose deletion failed", async () => {
     const f = await fixture();
     f.workspaceDelete.mockRejectedValue(new Error("fixture deletion failed"));
     await f.run();
-    expect(f.effects.forgetViewedWorkspaces).toHaveBeenCalledExactlyOnceWith(["/repo"]);
-    expect(f.effects.forgetLastRunActions).toHaveBeenCalledExactlyOnceWith(["local:fixture"]);
-    expect(f.effects.forgetPinnedWorkspaces).toHaveBeenCalledExactlyOnceWith(["local:fixture"]);
-    expect(f.effects.forgetSectionWorkspaces).toHaveBeenCalledExactlyOnceWith(["local:fixture"]);
-    expect(f.toast.warning).toHaveBeenCalledOnce();
+    expect(f.effects.forgetViewedWorkspaces).not.toHaveBeenCalled();
+    expect(f.effects.forgetLastRunActions).not.toHaveBeenCalled();
+    expect(f.toast.error).toHaveBeenCalledOnce();
   });
 });

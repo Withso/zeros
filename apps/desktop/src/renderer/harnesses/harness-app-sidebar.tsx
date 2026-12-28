@@ -120,6 +120,7 @@ if (removal) {
     : removal === "many" ? ["atlanta", "boston", "cairo", "denver", "oslo", "vienna"] : ["atlanta", "boston"];
   const workspaces = (project: Project, names: string[], minutes: number) => names.map((name, i) => ({
     ...rows[0], id: "ws-" + name, repoRoot: project.repoRoot, repoSlug: project.repoSlug,
+    ...(removal === "long" && name === "boston" ? { title: "boston-".repeat(20) } : {}),
     branch: "zeros/" + name, path: "/Users/sam/zeros/workspaces/zeros/" + name,
     createdAt: Date.now() - (minutes + i * 8) * 60_000,
   }));

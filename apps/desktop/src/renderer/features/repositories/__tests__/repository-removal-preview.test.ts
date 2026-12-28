@@ -14,27 +14,27 @@ const rows = [
 ];
 afterEach(() => { vi.useRealTimers(); });
 
-it.each([true, false])("checks only owned Local rows in sidebar order, live list available %s", async available => {
+it.each([true, false])("checks only owned Local rows, live list available %s", async available => {
   const check = vi.fn(async (id: string) => {
     if (id === "a") throw new Error("unavailable");
     return 2;
   });
   let result: RemovalPreview | undefined;
-  inspectRemoval(project, rows, ["b", "a"], async () => {
+  inspectRemoval(project, rows, async () => {
     if (!available) throw new Error("offline");
     return { workspaces: rows };
   }, check, preview => { result = preview; });
   await vi.waitFor(() => expect(result?.checking).toBe(false));
-  expect(result?.workspaces.map(w => w.id)).toEqual(["b", "a"]);
-  expect(check.mock.calls.flat()).toEqual(["b", "a"]);
-  expect(result?.counts).toEqual(new Map([["b", 2], ["a", null]]));
+  expect(result?.workspaces.map(w => w.id)).toEqual(["a", "b"]);
+  expect(check.mock.calls.flat()).toEqual(available ? ["a", "b"] : []);
+  expect(result?.counts).toEqual(new Map([["b", available ? 2 : null], ["a", null]]));
 });
 
 it("shares five seconds between list and change checks and ignores late counts", async () => {
   vi.useFakeTimers();
   const publish = vi.fn();
   const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-  inspectRemoval(project, [], [], async () => {
+  inspectRemoval(project, [], async () => {
     await delay(4000);
     return { workspaces: rows };
   }, async id => {
@@ -54,7 +54,7 @@ it("retires a cancelled check and its deadline", async () => {
   vi.useFakeTimers();
   const publish = vi.fn();
   const check = vi.fn();
-  const cancel = inspectRemoval(project, [], [], async () => ({ workspaces: rows }), check, publish);
+  const cancel = inspectRemoval(project, [], async () => ({ workspaces: rows }), check, publish);
   cancel();
   await vi.advanceTimersByTimeAsync(6000);
   expect(check).not.toHaveBeenCalled();
@@ -65,10 +65,16 @@ it("uses only cached owners as unchecked when the list misses the deadline", asy
   vi.useFakeTimers();
   const publish = vi.fn();
   const check = vi.fn();
-  inspectRemoval(project, rows, ["b", "a"], () => new Promise(() => {}), check, publish);
+  inspectRemoval(project, rows, () => new Promise(() => {}), check, publish);
   await vi.advanceTimersByTimeAsync(5000);
   expect(publish.mock.lastCall?.[0]).toMatchObject({
-    checking: false, workspaces: [{ id: "b" }, { id: "a" }], counts: new Map([["a", null], ["b", null]]),
+    checking: false, failed:true, workspaces: [{ id: "a" }, { id: "b" }], counts: new Map([["a", null], ["b", null]]),
   });
   expect(check).not.toHaveBeenCalled();
+});
+
+it("distinguishes a failed list from a confirmed empty repository", async () => {
+  const publish = vi.fn();
+  inspectRemoval(project, [], async () => { throw new Error("offline"); }, vi.fn(), publish);
+  await vi.waitFor(() => expect(publish.mock.lastCall?.[0]).toMatchObject({ checking:false, failed:true }));
 });

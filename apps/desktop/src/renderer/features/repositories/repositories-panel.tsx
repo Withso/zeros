@@ -38,7 +38,6 @@ import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { inspectRemoval, type RemovalPreview } from "./repository-removal-preview";
-import { sidebarWorkspaceOrder } from "../../state/sidebar-workspace-order";
 import { workspaceLabel } from "../../shell/workspace-tabs";
 import { forgetAdoptedWorktree } from "../../state/adopted-worktrees";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
@@ -68,7 +67,6 @@ import {
   workspaceDelete,
   workspaceList,
   type RepoBranchCatalog,
-  type Workspace,
 } from "../../platform/git";
 import {
   forgetRepoBranchCatalog,
@@ -142,7 +140,7 @@ import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { clearDashboardRepoFilter } from "../dashboard/preferences";
 import { forgetRepositoryVisibility, forgetWorkspaceVisibility } from "../dashboard/workspace-visibility";
 import { forgetRepositoryCollapsed } from "../../shell/sidebar-collapsed-repositories";
-import { folderIsOwnedByProject } from "../../state/workspace-resolution";
+import { folderIsOwnedByProject, liveWorkspaceIdForFolder } from "../../state/workspace-resolution";
 import {
   isInheritedSource,
   ResetToInherited,
@@ -1794,17 +1792,27 @@ function OpenRemovalDialog({ project, onOpenChange }: {
   useEffect(() => subscribeActiveTeam(() => {
     if (!removing.current) onOpenChange(false);
   }), [onOpenChange]);
+  const stopCheck = useRef<() => void>(() => {});
+  const inspect = useCallback((publish: (value: RemovalPreview) => void) => inspectRemoval(
+    { repoRoot, repoSlug },
+    [...(peekWorkspacesFor(repoSlug) ?? []), ...peekArchivedWorkspaces()],
+    () => repositoryRemovalWorkspaces(repoRoot),
+    id => repositoryRemovalChanges(repoRoot, id),
+    publish,
+  ), [repoRoot, repoSlug]);
   useEffect(() => {
     if (plainFolder || cloud || isRemoteDestinationValue(repoRoot)) return;
-    return inspectRemoval(
-      { repoRoot, repoSlug },
-      [...(peekWorkspacesFor(repoSlug) ?? []), ...peekArchivedWorkspaces()],
-      sidebarWorkspaceOrder(),
-      () => repositoryRemovalWorkspaces(repoRoot),
-      id => repositoryRemovalChanges(repoRoot, id),
-      setPreview,
-    );
-  }, [cloud, plainFolder, repoRoot, repoSlug]);
+    stopCheck.current = inspect(value => {
+      setPreview(value);
+      if (value.failed) toast.error(`Couldn't remove ${project.name}`);
+    });
+    return () => stopCheck.current();
+  }, [cloud, plainFolder, repoRoot, project.name, inspect]);
+  const recheck = () => new Promise<RemovalPreview | null>(resolve => {
+    setPreview({ ...preview, checking: true });
+    const cancel = inspect(value => { if (!value.checking) resolve(value); });
+    stopCheck.current = () => { cancel(); resolve(null); };
+  });
   const warnings = preview.workspaces.filter(row => preview.counts.has(row.id) && preview.counts.get(row.id) !== 0);
   const total = preview.workspaces.length;
   const dispatch = useWorkspaceDispatch();
@@ -1820,14 +1828,35 @@ function OpenRemovalDialog({ project, onOpenChange }: {
       loadProjects().some(p => p.id === project.id && p.repoRoot === project.repoRoot);
     if (!current()) return onOpenChange(false);
     removing.current = true;
-    setBusy(true);
     const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
     const activeFolderAtStart = activeChat?.folder ?? newAgentFolder ?? null;
     try {
+      const fresh = plainFolder || cloud ? preview : await recheck();
+      if (!fresh) return;
+      if (!current()) return onOpenChange(false);
+      setPreview(fresh);
+      if (fresh.failed) throw new Error("Workspace list unavailable");
+      if (fresh.entryOnly) {
+        removeProject(project.id);
+        onOpenChange(false);
+        notifyProjectsChanged();
+        notifyWorkspacesChanged(repoSlug);
+        return;
+      }
+      // A new workspace, a larger count or a newly unreadable checkout needs
+      // confirmation with the new warning visible.
+      const increased = fresh.workspaces.find(({ id }) => {
+        const before = preview.counts.get(id), now = fresh.counts.get(id);
+        return before === undefined || (now == null ? before !== null : now > (before ?? 0));
+      });
+      if (increased) {
+        setPreview({ ...fresh, workspaces: [increased, ...fresh.workspaces.filter(ws => ws !== increased)] });
+        return;
+      }
+      setBusy(true);
       const workspaces = cloud
-        ? (await workspaceList({ repoSlug: project.repoSlug, includeDesign: true })
-            .catch(() => peekWorkspacesFor(project.repoSlug) ?? [])).filter(row => isCloudWorkspace(row.id))
-        : preview.workspaces;
+        ? (await workspaceList({ repoSlug: project.repoSlug, includeDesign: true })).filter(row => isCloudWorkspace(row.id))
+        : fresh.workspaces;
       const sharedSlug = projects.some(p => p.id !== project.id && p.repoSlug === project.repoSlug);
       // 2. Bounce the active workspace if the user is currently inside the repo
       //    being removed — BEFORE deleting, so nothing points at a worktree
@@ -1838,8 +1867,12 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         project.repoRoot,
         ...workspaces.map((w) => w.path),
       ]);
-      const retainedRoots: string[] = [];
-      let removedFolderRoots = [...removedFolders];
+      const ids = new Set(workspaces.map(ws => ws.id));
+      const removedFolderRoots = [...removedFolders];
+      const retainedRoots = removedFolderRoots.filter(folder => {
+        const liveId = liveWorkspaceIdForFolder(folder);
+        return liveId && !ids.has(liveId);
+      });
       const folderBelongsToRemovedRepo = (folder: string) =>
         folderIsOwnedByProject(
           folder,
@@ -1875,28 +1908,18 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         }
       }
 
-      // 3. Delete each worktree FOLDER. includeBranch:false → the source repo's
-      //    branches/refs are not modified. Per-worktree failures are collected
-      //    so one stuck worktree doesn't abort the rest.
-      const failed: string[] = [];
-      const deleted: Workspace[] = [];
       for (const ws of workspaces) {
         if (isLocalMainWorkspace(ws.id)) continue;
         if (!current()) return onOpenChange(false);
-        try {
-          await workspaceDelete({
-            workspaceId: ws.id, includeBranch: false,
-            ...(!cloud ? { expectedRepoRoot: project.repoRoot } : {}),
-          });
-          deleted.push(ws);
-        } catch {
-          failed.push(ws.id);
-          removedFolders.delete(ws.path);
-          retainedRoots.push(ws.path);
-        }
+        await workspaceDelete({
+          workspaceId: ws.id, includeBranch: false,
+          ...(!cloud ? { expectedRepoRoot: project.repoRoot } : {}),
+        });
+        commitWorkspaceDeleted(ws);
+        forgetWorkspaceVisibility(ws.id);
+        if (!cloud && !retainedRoots.includes(ws.path)) forgetAdoptedWorktree(ws.path);
       }
       if (!current()) return onOpenChange(false);
-      removedFolderRoots = [...removedFolders];
       forgetViewedWorkspaces([project.repoRoot]);
       if (!sharedSlug) {
         const main = [localMainWorkspaceId(project.repoSlug)];
@@ -1933,14 +1956,14 @@ function OpenRemovalDialog({ project, onOpenChange }: {
       // 6. Drop the project from the registry + per-repo UI prefs, then tell
       //    every consumer (sidebar, settings repo list) to refresh.
       clearRepoPerformanceSnapshots(project.repoRoot);
-      const keys = [project.repoRoot, ...deleted.map(row => row.id)];
+      const keys = [project.repoRoot, ...workspaces.map(row => row.id)];
       clearChangesFilters(keys);
       forgetChangesSnapshots(keys);
       forgetReviewCachesForFolders(folderBelongsToRemovedRepo);
       forgetFileSearches(folderBelongsToRemovedRepo);
       for (const workspaceId of new Set([
         project.repoRoot,
-        ...deleted
+        ...workspaces
           .filter((workspace) => folderBelongsToRemovedRepo(workspace.path))
           .map((workspace) => workspace.id),
       ])) {
@@ -1960,11 +1983,6 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         workspaceFolders: removedFolderRoots,
         retainedRoots,
       });
-      for (const ws of deleted) {
-        commitWorkspaceDeleted(ws);
-        forgetWorkspaceVisibility(ws.id);
-        if (!cloud) forgetAdoptedWorktree(ws.path);
-      }
       removeProject(project.id);
       clearRepoSettings(project.id);
       notifyProjectsChanged();
@@ -1983,19 +2001,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         });
       }
 
-      if (failed.length > 0) {
-        toast.warning(
-          `Removed ${project.name}, but ${failed.length} workspace${
-            failed.length === 1 ? "" : "s"
-          } couldn't be fully deleted.`,
-          {
-            description:
-              "The source folder is untouched. Re-open the repo to retry, or delete the leftover worktree folder manually.",
-          },
-        );
-      } else {
-        toast.success(`Removed ${project.name} from Zeros`);
-      }
+      toast.success(`Removed ${project.name} from Zeros`);
     } catch {
       toast.error(`Couldn't remove ${project.name}`);
     } finally {
@@ -2026,7 +2032,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
               <span>{total} workspace{total === 1 ? "" : "s"} will be permanently deleted.</span>
             )}
             <span>
-              {plainFolder || cloud || (!preview.checking && total === 0) ? "The source directory" : "The folder"}{" "}
+              {plainFolder || cloud ? "The source directory" : "The folder"}{" "}
               <span className="break-all">{project.repoRoot}</span> will not be modified.
             </span>
           </DialogDescription>
@@ -2034,12 +2040,14 @@ function OpenRemovalDialog({ project, onOpenChange }: {
             <div className="bg-bg1-raised rounded-lg py-0.5" aria-live="polite">
               {warnings.slice(0, 3).map(row => {
                 const count = preview.counts.get(row.id);
-                const name = <strong className="text-fg1 font-medium">{workspaceLabel(row)}</strong>;
+                const name = <strong className="text-fg1 min-w-0 truncate font-medium">{workspaceLabel(row)}</strong>;
                 return (
                   <MessageRow key={row.id} tone="warning">
-                    {count == null
-                      ? <>Couldn't check {name} for uncommitted files</>
-                      : <>{name} has {count} uncommitted file{count === 1 ? "" : "s"}</>}
+                    <span className="flex items-center gap-1">
+                      {count == null
+                        ? <><span className="shrink-0">Couldn’t check </span>{name}</>
+                        : <>{name}<span className="shrink-0"> has {count} uncommitted file{count === 1 ? "" : "s"}</span></>}
+                    </span>
                   </MessageRow>
                 );
               })}

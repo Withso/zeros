@@ -3119,7 +3119,7 @@ function registeredNestedOwnerPath(ws: Workspace): string | null {
     const relative = path.relative(root, resolved);
     if (
       relative !== "" &&
-      !relative.startsWith("..") &&
+      relative !== ".." && !relative.startsWith(".." + path.sep) &&
       !path.isAbsolute(relative)
     ) {
       return candidate;
@@ -5010,22 +5010,52 @@ async function restoreWorkspaceInner(
   };
 }
 
-export async function repositoryRemovalWorkspaces(repoRoot: string): Promise<Workspace[]> {
-  if (!path.isAbsolute(repoRoot)) return [];
+/** A saved name can now be a symlink to a different registered checkout.
+ * Such a removal may hide the saved entry only. */
+async function removalRoot(repoRoot: string): Promise<string | null> {
+  if (!path.isAbsolute(repoRoot)) return null;
   const root = await canonicalExistingPath(repoRoot);
+  for (const other of listKnownRepoRoots()) {
+    if (normalizePathForCompare(other) !== normalizePathForCompare(repoRoot) &&
+        await canonicalExistingPath(other) === root) return null;
+  }
+  return root;
+}
+
+async function removalPointerMatches(ws: Workspace, root: string): Promise<boolean> {
+  if (workspacePathIsAbsent(ws.path)) return true;
+  try {
+    const pointer = readWorktreeGitMetadata(path.join(ws.path, ".git"))?.match(/^gitdir:\s*(.+)$/);
+    if (!pointer) return false;
+    const admin = path.resolve(ws.path, pointer[1]);
+    if (path.dirname(await canonicalExistingPath(admin)) !== path.join(root, ".git", "worktrees")) return false;
+    const common = readWorktreeGitMetadata(path.join(admin, "commondir"));
+    return !!common && await canonicalExistingPath(path.resolve(admin, common)) === path.join(root, ".git");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return false;
+    throw error;
+  }
+}
+
+export async function repositoryRemovalWorkspaces(repoRoot: string): Promise<Workspace[] | null> {
+  const root = await removalRoot(repoRoot);
+  if (!root) return null;
   const rows = listWorkspaces().filter(row =>
     row.placement !== "cloud" && path.isAbsolute(row.repoRoot));
   const matches = new Set<string>();
   await Promise.all([...new Set(rows.map(row => row.repoRoot))].map(async candidate => {
     if (await canonicalExistingPath(candidate) === root) matches.add(candidate);
   }));
-  return rows.filter(row => matches.has(row.repoRoot));
+  const owned = rows.filter(row => matches.has(row.repoRoot));
+  return (await Promise.all(owned.map(ws => removalPointerMatches(ws, root)))).every(Boolean) ? owned : null;
 }
 
 export async function verifyRemovalOwner(workspaceId: string, repoRoot: string): Promise<Workspace> {
   const ws = getWorkspace(workspaceId);
-  if (ws.placement === "cloud" || !path.isAbsolute(repoRoot) || !path.isAbsolute(ws.repoRoot) ||
-      await canonicalExistingPath(ws.repoRoot) !== await canonicalExistingPath(repoRoot)) {
+  const root = await removalRoot(repoRoot);
+  if (!root || ws.placement === "cloud" || !path.isAbsolute(ws.repoRoot) ||
+      await canonicalExistingPath(ws.repoRoot) !== root || !(await removalPointerMatches(ws, root))) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "The workspace belongs to another repository." });
   }
   return ws;
