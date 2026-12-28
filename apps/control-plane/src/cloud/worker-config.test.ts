@@ -190,6 +190,15 @@ it("keeps live runtime updates on until a deployment turns them off, and refuses
   expect(loadConfig({ ...base, CLOUD_V2_RUNTIME_LIVE_UPDATES: "on" }).cloudV2?.runtimeLiveUpdates).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_RUNTIME_LIVE_UPDATES: "false" })).toThrow("CLOUD_V2_RUNTIME_LIVE_UPDATES must be off or on");
 });
+it("keeps clean machines off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.cleanMachines).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: "true" }).cloudV2?.cleanMachines).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: " FALSE " }).cloudV2?.cleanMachines).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: "1" })).toThrow("CLOUD_V2_CLEAN_MACHINES_ENABLED");
+});
+
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
