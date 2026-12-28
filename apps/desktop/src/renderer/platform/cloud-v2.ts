@@ -131,7 +131,7 @@ const RETRYABLE = new Set(["checkpoint_restore_failed", "checkpoint_download_fai
   "execution_first_boot_failed"]);
 const RECOVER_REPOSITORY = "Zeros can't confirm that this is still the same GitHub repository. The work is kept. Start it to try again.";
 const RECOVER_ERRORS: Record<string, string> = {
-  worker_boot_timeout: "The workspace computer did not start in time. Start it to try again.",
+  worker_boot_timeout: "The workspace computer did not start in time. The work is kept. Start it to try again.",
   cloud_source_checkout_failed: "The checkout couldn't be prepared and your files were kept. Start it to try again.",
   cloud_source_review_required: RECOVER_REPOSITORY,
   mcp_repository_identity_required: RECOVER_REPOSITORY,
@@ -154,6 +154,9 @@ function errorMessage(workspace: CloudV2Workspace, code: string, sharing: CloudW
   }
   return RECOVER_ERRORS[code] ?? RECOVER_ERROR;
 }
+/** With the sleep rules the button says "Wake workspace", and so do the sentences beside it. */
+const inButtonWords = (workspace: CloudV2Workspace, sentence: string) => workspace.wakesOnUseUntil === undefined ? sentence
+  : sentence.replace(/\bStart it\b/g, "Wake it").replace(/\bstart it\b/g, "wake it");
 
 export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocument {
   const [owner, name] = workspace.repository.split("/") as [string, string];
@@ -216,7 +219,7 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     },
     // The catalog orders observations by the server's workspace update time.
     version: Date.parse(workspace.updatedAt),
-    error: workspace.errorCode ? { code: workspace.errorCode, message: errorMessage(workspace, workspace.errorCode, sharing) } : null,
+    error: workspace.errorCode ? { code: workspace.errorCode, message: inButtonWords(workspace, errorMessage(workspace, workspace.errorCode, sharing)) } : null,
     createdAt: iso(workspace.createdAt),
     updatedAt: iso(workspace.updatedAt),
     deletedAt: workspace.state === "deleted" ? iso(workspace.updatedAt) : null,

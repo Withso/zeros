@@ -89,6 +89,15 @@ describe("default activation: a refused first boot", () => {
       expect(document.capabilities).toMatchObject({ canStart: true, startUnavailableReason: null });
     }
   });
+  it("asks to wake it in every such sentence once the server runs the sleep rules", () => {
+    const said = (errorCode: string, more: Record<string, unknown> = {}) =>
+      cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state: "failed", errorCode, recoverable: true, ...more })).error?.message;
+    for (const code of ["execution_first_boot_failed", "checkpoint_restore_failed", "worker_boot_timeout", "mcp_limit", "member_access_revoked", "unknown_code"]) {
+      const today = said(code)!;
+      expect(today).toMatch(/\bstart it\b/i);
+      expect(said(code, { wakesOnUseUntil: null })).toBe(today.replace("Start it", "Wake it").replace("start it", "wake it"));
+    }
+  });
   it("carries retention only from a server that runs it, each field dropped alone when malformed", () => {
     const parse = (fields: Record<string, unknown>) => CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, ...fields })));
     // An older server, or retention off: no keep, no retention at all.

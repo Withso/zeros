@@ -18,7 +18,9 @@ const fixture = vi.hoisted(() => ({
   now: 60_000,
   wake: null as "asleep" | "dozing" | "waiting" | null,
 }));
-vi.mock("../../../state/use-cloud-wake", () => ({ useCloudWake: (folder: string | null) => (folder ? fixture.wake : null) }));
+vi.mock("../../../state/use-cloud-wake", async original => ({
+  ...await original<object>(), useCloudWake: (folder: string | null) => (folder ? fixture.wake : null),
+}));
 vi.mock("../../../state/workbench-availability", () => ({
   useWorkbenchAvailability: () => ({
     availability: fixture.availability,

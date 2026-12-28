@@ -5601,7 +5601,8 @@ function AgentChatBody({
               agentName: steeringAgentName,
             },
             // A waiting message says it on its own card.
-            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer} />,
+            wake: queueWaits && dockQueue.length > 0 ? null : <CloudWakeRow folder={chatThread?.folder} onWake={focusComposer}
+              reasonShown={session.cloudSendWait?.state === "failed" && dockQueue.length > 0} />,
             asks: (
               <>
                 {/* The only permission gate: it docks above the still-usable composer.
