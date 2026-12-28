@@ -735,6 +735,34 @@ describe("what the window is told", () => {
     expect(told).toHaveLength(3);
   });
 
+  it("checks files every fifteen seconds only while an unseen chat works beside the visible one", () => {
+    vi.useFakeTimers();
+    const { bridge } = setup(() => ok({}));
+    const looks: string[] = [];
+    runtime.on("DB_CHANGED", message => {
+      const change = message as { kinds: string[]; workspaceIds: string[] };
+      if (change.kinds[0] === "workspaces") looks.push(...change.workspaceIds);
+    });
+    bridge.apply(sync);
+    const focus = (workspaceId?: string) => bridge.apply({ kind: "focus", hostId: HOST, stream: STREAM,
+      chats: workspaceId ? [{ workspaceId, chatId: TURN(2) }] : [] });
+    focus(WS);
+    bridge.apply(event(1, { kind: "deferred" }));
+    vi.advanceTimersByTime(30_000);
+    expect(looks).toEqual([key, key]);
+    focus();
+    vi.advanceTimersByTime(30_000);
+    focus(TURN(3));
+    vi.advanceTimersByTime(30_000);
+    expect(looks).toEqual([key, key]);
+    focus(WS);
+    bridge.apply(event(2, { kind: "done", stopReason: "end_turn" }));
+    expect(looks).toEqual([key, key, key]);
+    vi.advanceTimersByTime(30_000);
+    expect(looks).toHaveLength(3);
+    bridge.close();
+  });
+
   it("looks at the files again while a turn runs, a second after a tool ended and at most every five", () => {
     vi.useFakeTimers();
     const { bridge } = setup(() => ok({}));

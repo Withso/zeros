@@ -651,3 +651,25 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   await session.focus([]);
   expect(view()).toBe("standard");
 });
+
+it("gathers while nobody is connected and restores the original cadence and complete history for an older app", async () => {
+  const { h, connect } = await setup();
+  const session = await connect();
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID(), dest = workspaceDestination(workspaceId);
+  await session.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  expect(view()).toBe("standard");
+  session.close();
+  await session.ended;
+  await expect.poll(view).toBe("hidden");
+  h.port.emit({ kind: "text", turnId, text: "while away" });
+  const back = await connect();
+  expect(view()).toBe("standard");
+  h.port.emit({ kind: "text", turnId, text: " and back" });
+  h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+  const window = await back.read("messages.window", dest, { chatId });
+  const { entries } = window.result as { entries: { kind: string; text: string }[] };
+  expect(entries.filter(e => e.kind === "text").map(e => e.text).join("")).toBe("while away and back");
+});
