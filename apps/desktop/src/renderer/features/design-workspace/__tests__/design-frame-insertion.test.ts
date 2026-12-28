@@ -181,6 +181,16 @@ describe("child frame insertion", () => {
     }
   });
 
+  it("puts layers that stood in a group's row back into the row around it, unchanged", () => {
+    const layout = { parentId: parent.oid, x: 0, y: 40, parentWidth: 200, parentHeight: 200,
+      parentDisplay: "flex", parentPosition: "relative", isContainingBlock: true };
+    const group = { ...parent, oid: "selection-group-row", layout, styles: { display: "flex", position: "static", order: "0" } } as DesignRuntimeNodeDetails;
+    const child = (oid: string, order: string) => ({ ...parent, oid, styles: { position: "static", order }, layout: { ...layout, parentId: group.oid } }) as DesignRuntimeNodeDetails;
+    const operations = designUngroupOperations({ ...parent, styles: { display: "flex" } }, group, [child("a", "0"), child("b", "1")]);
+    expect(operations.map((op) => [op.type, "nodeId" in op ? op.nodeId : null])).toEqual([["node.move", "a"], ["node.move", "b"], ["node.set-styles", "b"], ["node.delete", group.oid]]);
+    expect(operations.find((op) => op.type === "node.set-styles")).toMatchObject({ styles: { order: "0" } });
+  });
+
   it("ungroups a generated wrapper by restoring children to its parent", () => {
     const group = {
       ...parent,

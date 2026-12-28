@@ -42,6 +42,9 @@ extension LiveTransport {
                                                     _ owner: ChatCacheKey.Account) async throws -> Answer {
         var request = CloudWorkspaceAPI.request(to: url)
         request.httpMethod = "POST"
+        if let call = body as? CloudGithubCall, call.op == .checks {
+            request.addValue("partial-checks-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let idempotencyKey { request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key") }
         request.httpBody = try JSONEncoder().encode(body)

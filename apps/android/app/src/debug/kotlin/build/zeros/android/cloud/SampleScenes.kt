@@ -31,6 +31,7 @@ internal class SampleScenes(
     private val scenes: Map<String, suspend () -> Unit> =
         mapOf(
             "answer" to ::answer,
+            "words" to ::words,
             "helpers" to ::helpers,
             "background" to { background() },
             "failed" to { failed() },
@@ -86,6 +87,19 @@ internal class SampleScenes(
             cloud.say(chat, agent(words.take(count).joinToString(" "), id))
             delay(120.milliseconds)
         }
+        cloud.status(chat, LiveState.Idle)
+    }
+
+    private suspend fun words() {
+        cloud.say(chat, person("now make the loader a little faster"))
+        cloud.status(chat, LiveState.Working)
+        val id = UUID.randomUUID().toString()
+        for (word in Regex("\\S+").findAll(ANSWER)) {
+            delay(300.milliseconds)
+            if (chat.state != LiveState.Working) return
+            cloud.stream(chat, agent(ANSWER.take(word.range.last + 1), id))
+        }
+        cloud.say(chat)
         cloud.status(chat, LiveState.Idle)
     }
 

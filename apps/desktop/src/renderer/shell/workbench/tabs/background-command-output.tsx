@@ -98,7 +98,7 @@ export function BackgroundCommandOutput({ command, active, onBack }: {
           pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 8;
         }}
         className={cn(
-          "text-fg1 focus-visible:outline-accent m-0 min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap select-text focus-visible:outline-1 focus-visible:-outline-offset-1",
+          "text-fg1 focus-visible:outline-accent m-0 min-h-0 flex-1 overflow-auto px-3 py-2 font-code text-xs leading-5 whitespace-pre-wrap select-text focus-visible:outline-1 focus-visible:-outline-offset-1",
           !text && "text-fg3",
         )}
       >

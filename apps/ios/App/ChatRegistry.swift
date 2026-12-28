@@ -21,6 +21,10 @@ final class ChatStore {
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
     let transcript = Resource<TranscriptPage>()
+    /// The screen can lay out saved messages while the other parts of the chat read the same rows.
+    private(set) var openingRows: TranscriptSnapshot?
+    /// Only a cache miss needs first-read lines while waiting for history.
+    private(set) var needsHistory = false
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
@@ -119,8 +123,14 @@ final class ChatStore {
         await transcript.load {
             self.requestedOlder = older
             let base = try await self.cache.read(self.key)
-            if base.snapshot != nil && self.transcript.value == nil {
-                self.transcript.retain(await TranscriptPage.reading(base))
+            try Task.checkCancellation()
+            if self.transcript.value == nil {
+                self.needsHistory = base.snapshot?.rows.isEmpty != false
+                if !self.needsHistory {
+                    self.openingRows = base.snapshot
+                    self.transcript.retain(await TranscriptPage.reading(base))
+                    self.openingRows = nil
+                }
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
@@ -178,6 +188,7 @@ final class ChatStore {
     }
 
     func invalidate() {
+        openingRows = nil
         transcript.invalidate()
         queue.invalidate()
         picked = nil
@@ -211,9 +222,10 @@ final class ChatRegistry {
     /// Where you left each chat in this launch, kept past its store: a chat opened again after many others still
     /// starts where you left it.
     private var places: [ChatCacheKey: (id: String, top: CGFloat?)] = [:]
-    /// The chat each workspace last showed on this phone, as "workspace/chat", the newest last. `settings` keeps it past this
+    /// The chat each workspace last showed this account on this phone, the newest last. `settings` keeps it past this
     /// launch: iOS ends an app in the background when it needs its memory, and you would come back to another chat.
     private var lastChats: [String]
+    private let selectionOwner: String
     private let settings: UserDefaults?
     static let lastChatsKey = "session.lastChats"
     /// Whether the account stream proves a workspace's live states now; nothing without one.
@@ -234,6 +246,9 @@ final class ChatRegistry {
          settings: UserDefaults? = nil) {
         self.connection = connection
         self.settings = settings
+        // Older entries have only "workspace/chat". No account can claim them.
+        selectionOwner = [owner.account.environment, owner.account.accountID, owner.organizationID]
+            .map { Data($0.utf8).base64EncodedString() }.joined(separator: ".") + "/"
         lastChats = settings?.stringArray(forKey: Self.lastChatsKey) ?? []
         self.drafts = drafts ?? UnsentDrafts()
         self.owner = owner
@@ -288,18 +303,19 @@ final class ChatRegistry {
     }
 
     func shown(_ key: ChatCacheKey) {
-        guard valid, lastShown(in: key.workspace) != key.chatID else { return }
-        let id = Self.mark(key.workspace.workspaceID)
+        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, lastShown(in: key.workspace) != key.chatID else { return }
+        let id = mark(key.workspace.workspaceID)
         lastChats = lastChats.filter { !$0.hasPrefix(id) }.suffix(127) + [id + key.chatID]
         settings?.set(lastChats, forKey: Self.lastChatsKey)
     }
 
     func lastShown(in workspace: ChatCacheKey.Workspace) -> String? {
-        let id = Self.mark(workspace.workspaceID)
+        guard owner.workspace(workspace.workspaceID) == workspace else { return nil }
+        let id = mark(workspace.workspaceID)
         return lastChats.last { $0.hasPrefix(id) }.map { String($0.dropFirst(id.count)) }
     }
 
-    private static func mark(_ workspaceID: String) -> String { workspaceID.lowercased() + "/" }
+    private func mark(_ workspaceID: String) -> String { selectionOwner + workspaceID.lowercased() + "/" }
 
     /// The chats of a workspace whose agent waits for you.
     func waiting(in workspace: ChatCacheKey.Workspace) -> Set<String> {
@@ -384,7 +400,8 @@ final class ChatRegistry {
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
-        lastChats.removeAll { $0.hasPrefix(Self.mark(id)) }
+        let prefix = mark(id)
+        lastChats.removeAll { $0.hasPrefix(prefix) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
         drafts.forget(id)
         bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }

@@ -17,7 +17,7 @@ const CodeBlock = React.forwardRef<HTMLDivElement, CodeBlockProps>(
     <div
       ref={ref}
       className={cn(
-        "bg-bg2/60 overflow-hidden rounded-lg border font-mono text-xs",
+        "bg-bg2/60 overflow-hidden rounded-lg border font-code text-xs",
         className,
       )}
       {...props}
