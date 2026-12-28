@@ -84,16 +84,16 @@ struct SessionOwnMessages: View {
         messages = await mine(SessionOwnMessage.held(in: model.page))
     }
 
-    private func mine(_ candidates: [SessionOwnMessage]) async -> [SessionOwnMessage] {
+    func mine(_ candidates: [SessionOwnMessage]) async -> [SessionOwnMessage] {
         guard model.row?.isShared != false else { return candidates }
-        let book = SessionSenderBook(key: model.key, reads: model.store.transport)
+        let book = SessionSenderBook(key: model.key, reads: model.store.transport, cache: model.scope.cache, page: model.page?.read)
         await book.identify(candidates.map(\.id))
         let mine = book.mine.union(model.chat.mine)
         return candidates.filter { mine.contains($0.id) }
     }
 
     /// The index has no visibility flags. Check older matches too, stopping as soon as all are accounted for.
-    private func visible(_ own: [SessionOwnMessage]) async throws -> [SessionOwnMessage] {
+    func visible(_ own: [SessionOwnMessage]) async throws -> [SessionOwnMessage] {
         let page = model.page, snapshot = page?.read.snapshot
         var missing = Set(own.map(\.id))
         var shown = Set(SessionOwnMessage.held(in: page).map(\.id))

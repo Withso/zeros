@@ -2,26 +2,24 @@ import Foundation
 import Observation
 import ZerosCore
 
-/// The repository's setup in a new workspace: whether it runs, and what it prints. What it prints comes from the
-/// workspace's own computer; that it runs or failed also stands in the workspace's document.
+/// A setup and its output belong to one repository and one attempt, across all chats of the workspace.
 @MainActor @Observable
 final class SetupWork {
     enum Stage: Equatable { case running(since: Date), failed }
 
+    private struct Attempt: Hashable {
+        let repository: String
+        let start: Int
+    }
+
     @ObservationIgnored private let workspaceID: String
     @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
-    private(set) var info: SetupInfo?
-    /// What it printed, line by line, without a terminal's colours.
-    private(set) var lines: [String] = []
+    private var retries: [String: Int] = [:]
+    private var reports: [String: (attempt: Attempt, info: SetupInfo, lines: [String])] = [:]
     private(set) var asleep = false
-    /// The last read brought nothing.
     private(set) var missed = false
-    /// One tap per attempt.
     var giving = false
-    /// The setup that `info` is about, and the one whose failure the agent has.
-    private var told: Int?
-    private var handed: Int?
 
     init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
@@ -29,53 +27,49 @@ final class SetupWork {
         self.ask = ask
     }
 
-    /// The reply can arrive before the workspace document catches up.
-    private var retry: (repository: String, start: Int)?
-    var retried: Bool { retry != nil }
-
-    private var repository: String? {
-        if let retry { return retry.repository }
-        guard let row = document() else { return nil }
-        return row.repositories?.first { $0.setup?.startedAt == row.setup?.startedAt && $0.setup != nil }?.repository ?? row.repository
-    }
-
-    private var status: CloudSetupStatus? {
-        guard let row = document() else { return nil }
-        return row.repositories?.first { $0.repository == repository }?.setup ?? row.setup
-    }
-
-    private var start: Int? { retry.map { max($0.start, status?.startedAt ?? 0) } ?? status?.startedAt }
-
-    var stage: Stage? {
-        if let retry, retry.start >= (status?.startedAt ?? 0) {
-            if status?.startedAt == retry.start && status?.state == "succeeded" { return nil }
-            switch told == retry.start ? info?.state : nil {
-            case .known(.passed): return nil
-            case .known(.failed), .known(.stopped): return .failed
-            default:
-                if status?.startedAt == retry.start, status?.state == "failed" { return .failed }
-                return .running(since: Date(timeIntervalSince1970: Double(retry.start) / 1000))
+    private var attempts: [(attempt: Attempt, stage: Stage?)] {
+        guard let row = document() else { return [] }
+        let repositories = row.repositories ?? []
+        let setups = repositories.isEmpty ? [(row.repository, row.setup)] : repositories.map { ($0.repository, $0.setup) }
+        return setups.compactMap { repository, status in
+            guard let status else { return nil }
+            let start = max(status.startedAt, retries[repository] ?? 0)
+            let attempt = Attempt(repository: repository, start: start)
+            let reported = reports[repository]
+            let state = reported?.attempt == attempt ? reported?.info.state : nil
+            if start == status.startedAt && status.state == "succeeded" || state == .known(.passed) {
+                return (attempt, nil)
             }
-        }
-        guard let status else { return nil }
-        switch status.state {
-        case "running":
-            // The computer knows first that it ended.
-            switch told == status.startedAt ? info?.state : nil {
-            case .known(.passed), .known(.stopped): return nil
-            case .known(.failed): break
-            default: return .running(since: Date(timeIntervalSince1970: Double(status.startedAt) / 1000))
+            if state == .known(.failed) || start == status.startedAt && status.state == "failed" {
+                return (attempt, .failed)
             }
-        case "failed": break
-        default: return nil
+            if state == .known(.stopped) { return (attempt, retries[repository] == start ? .failed : nil) }
+            if start > status.startedAt || status.state == "running" || state == .known(.running) {
+                return (attempt, .running(since: Date(timeIntervalSince1970: Double(start) / 1000)))
+            }
+            return (attempt, nil)
         }
-        return handed == status.startedAt ? nil : .failed
     }
 
-    /// When it failed, or when it began while that isn't known yet.
-    var endedAt: Int? { status.map { $0.finishedAt ?? $0.startedAt } }
+    /// The workspace-level setup describes just the first checkout. Keep the document's repository order.
+    private var selected: (attempt: Attempt, stage: Stage?)? {
+        let all = attempts
+        return all.first { $0.stage == .failed || ($0.stage != nil && retries[$0.attempt.repository] == $0.attempt.start) }
+            ?? all.first { $0.stage != nil } ?? all.first
+    }
 
-    /// Reads what it printed, and goes on while it runs and someone looks.
+    var stage: Stage? { selected?.stage }
+    var repository: String? { selected?.attempt.repository }
+    var retried: Bool { repository.map { retries[$0] != nil } ?? false }
+    var info: SetupInfo? {
+        guard let attempt = selected?.attempt, let report = reports[attempt.repository], report.attempt == attempt else { return nil }
+        return report.info
+    }
+    var lines: [String] {
+        guard let attempt = selected?.attempt, let report = reports[attempt.repository], report.attempt == attempt else { return [] }
+        return report.lines
+    }
+
     func follow() async {
         while !Task.isCancelled {
             await read()
@@ -85,52 +79,45 @@ final class SetupWork {
     }
 
     func read() async {
-        let current = start
-        var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
-        if let repository { params["repository"] = .string(repository) }
+        guard let attempt = selected?.attempt else { return }
         do {
-            let next = try await SetupInfo(answer: ask("workspace.setupInfo", params))
-            guard current == start else { return }
-            if next != info {
-                info = next
-                lines = SetupLog.lines(next.log ?? "")
-            }
-            told = current
+            let next = try await SetupInfo(answer: ask("workspace.setupInfo", [
+                "workspaceId": .string(workspaceID), "repository": .string(attempt.repository)
+            ]))
+            guard selected?.attempt == attempt else { return }
+            if next != info { reports[attempt.repository] = (attempt, next, SetupLog.lines(next.log ?? "")) }
             (asleep, missed) = (false, false)
         } catch is CancellationError {
         } catch {
-            guard current == start else { return }
+            guard selected?.attempt == attempt else { return }
             asleep = error as? WorkspaceRequestFailure == .asleep
             missed = !asleep
         }
     }
 
     /// Only an older workspace that explicitly refused the operation needs the agent.
-    func retryNeedsAgent() async -> Bool {
-        guard let repository, let start, stage == .failed else { return false }
+    func retryTask() async -> AgentTask? {
+        guard let attempt = selected?.attempt, stage == .failed else { return nil }
         do {
             let answer = try await ask("workspace.rerunSetup", [
-                "workspaceId": .string(workspaceID), "repository": .string(repository), "expectedStartedAt": .integer(Int64(start))
+                "workspaceId": .string(workspaceID), "repository": .string(attempt.repository),
+                "expectedStartedAt": .integer(Int64(attempt.start))
             ])
-            guard case .integer(let next) = answer.objectValue?["startedAt"], next > start else { return false }
-            retry = (repository, Int(next))
-            info = nil
-            lines = []
-            told = nil
+            guard case .integer(let next) = answer.objectValue?["startedAt"], next > attempt.start else { return nil }
+            retries[attempt.repository] = Int(next)
             await read()
         } catch let WorkspaceRequestFailure.refused(code, message) {
             let unknown = code == "CLOUD_V2_UNSUPPORTED" ||
                 (code == "VALIDATION_FAILED" && message == "unknown workspace op: workspace.rerunSetup")
-            return unknown && start == self.start && stage == .failed
+            guard unknown, attempt == selected?.attempt else { return nil }
+            let fallback = await task()
+            if attempt == selected?.attempt, stage == .failed { return fallback }
         } catch { }
-        return false
+        return nil
     }
 
     func task() async -> AgentTask {
-        if told == nil || told != start { await read() }
+        if info == nil { await read() }
         return .fixSetup(command: info?.command, log: info?.log ?? "")
     }
-
-    /// The agent has the task, so the card has done its work.
-    func handOver() { handed = status?.startedAt }
 }

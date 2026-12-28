@@ -268,11 +268,18 @@ extension ComposerModel {
 
     /// More text than fits in the field.
     func addPasted(_ words: String, at date: Date = .now) {
+        let item = Self.pastedItem(words, at: date)
+        addText(words, kind: .pastedText, name: item.name, detail: item.detail)
+    }
+
+    static func pastedItem(_ words: String, at date: Date) -> ComposerItem {
         let name = "Pasted text " + date.formatted(Date.VerbatimFormatStyle(
             format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
             timeZone: .current, calendar: .current)) + ".txt"
         let lines = words.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count
-        addText(words, kind: .pastedText, name: name, detail: String(localized: "\(lines) lines"))
+        let id = ComposerIntake.newID()
+        return ComposerItem(id: id, kind: .pastedText, name: name, detail: String(localized: "\(lines) lines"),
+                            mimeType: "text/plain", size: words.utf8.count, file: id, state: .waiting)
     }
 
     /// Words of an answer that you marked.

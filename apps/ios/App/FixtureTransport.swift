@@ -626,7 +626,8 @@ actor FixtureTransport: ShellTransport {
         if Self.asleep && started {
             return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
         }
-        return FixtureBridge(answered: answeredAsks)
+        guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
+        return FixtureBridge(answered: answeredAsks, upgrade: WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake]))
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.

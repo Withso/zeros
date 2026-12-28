@@ -19,6 +19,11 @@ extension FixtureTransport {
         guard let example = listScenario else { return }
         row["github"] = nil
         row["chatEdits"] = 1
+        if ["mine", "held", "offline-list"].contains(example) {
+            row["viewerRole"] = "creator"
+            row["teamWriting"] = 1
+            row["canExecute"] = true
+        }
         if example == "viewer" {
             row["readOnly"] = true
             row["canExecute"] = false
@@ -100,7 +105,23 @@ extension FixtureTransport {
     func useListExample(_ example: String) { listScenario = example }
 
     func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
-        guard listScenario != nil, case .rename(let name) = edit else { throw ShellError.missingFixture }
+        guard let listScenario else { throw ShellError.missingFixture }
+        let name: String
+        switch edit {
+        case .suggestTitle(let suggestion):
+            if listScenario.hasPrefix("legacy") {
+                if listScenario == "legacy-renamed" { self.listScenario = "named" }
+                throw CloudRefusal(status: 400, code: "invalid_request")
+            }
+            if listScenario == "lost-title" { throw URLError(.timedOut) }
+            if listScenario == "concurrent" {
+                let data = Data(#"{"chat":{"id":"\#(key.chatID)","title":"Already chosen","archived":false},"applied":false}"#.utf8)
+                return try JSONDecoder().decode(CloudChatEditReply.self, from: data).chat
+            }
+            name = suggestion
+        case .rename(let chosen): name = chosen
+        case .closed: throw ShellError.missingFixture
+        }
         listNames[key.chatID] = name
         return try JSONDecoder().decode(CloudChatEditReply.Chat.self, from: JSONEncoder().encode(["id": key.chatID, "title": name]))
     }

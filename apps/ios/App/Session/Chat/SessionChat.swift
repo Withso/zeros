@@ -70,7 +70,7 @@ final class SessionChat {
     }
 
     private func name(_ messages: [String], _ model: SessionModel) async {
-        let book = senderBook ?? SessionSenderBook(key: model.key, reads: model.store.transport)
+        let book = senderBook ?? SessionSenderBook(key: model.key, reads: model.store.transport, cache: model.scope.cache, page: model.page?.read)
         senderBook = book
         if let names = await book.look(up: messages), !Task.isCancelled, names != senders { senders = names }
         if !Task.isCancelled { mine = book.mine }

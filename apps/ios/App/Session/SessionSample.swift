@@ -234,7 +234,7 @@ actor SessionSampleTransport: ShellTransport {
             guard case .string(let id)? = chat["id"] else { return chat }
             return edits[id, default: []].reduce(into: chat) { chat, edit in
                 switch edit {
-                case .rename(let title): chat["title"] = .string(title)
+                case .rename(let title), .suggestTitle(let title): chat["title"] = .string(title)
                 case .closed(let closed):
                     chat["archived"] = .bool(closed)
                     chat["updatedAt"] = .integer(Int64(SessionSample.time()))

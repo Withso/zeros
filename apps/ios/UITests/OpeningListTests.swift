@@ -9,7 +9,9 @@ final class OpeningListTests: SessionAsksCase {
         app.launchEnvironment["CHAT_LIST_EXAMPLE"] = example
         app.launchEnvironment["OPENING_CACHE"] = cache
         app.launch()
-        press(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].firstMatch)
+        let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].firstMatch
+        XCTAssertTrue(eventually(15) { workspace.exists && workspace.isHittable && workspace.isEnabled })
+        workspace.tap()
         return app
     }
 

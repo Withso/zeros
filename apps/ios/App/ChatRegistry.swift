@@ -102,10 +102,9 @@ final class ChatStore {
             if let started, started > tapped { return .newer }
             return .current
         }
-        sender.accepted = { [weak self] in
+        sender.accepted = { [weak self] receipt in
             guard let self else { return }
             if let id = sender.newest { planDecisions.accepted(id) }
-            let receipt = sender.queue.delivered
             // The queue keeps the words shown in the bubble separately from the request's instructions and files.
             let first = receipt?.id == sender.newest && receipt?.sequence == "1" ? receipt?.text : nil
             summaryLookup = Task { await self.accepted(first: first) }

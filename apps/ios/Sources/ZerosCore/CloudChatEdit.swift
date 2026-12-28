@@ -3,6 +3,7 @@ import Foundation
 /// A change to a chat's name, or its closing. The server makes it without waking the workspace.
 public enum CloudChatEdit: Encodable, Equatable, Sendable {
     case rename(String)
+    case suggestTitle(String)
     case closed(Bool)
 
     /// The longest name the server takes.
@@ -18,12 +19,15 @@ public enum CloudChatEdit: Encodable, Equatable, Sendable {
         return name
     }
 
-    private enum Keys: CodingKey { case title, archived }
+    private enum Keys: CodingKey { case title, archived, onlyIfUntitled }
 
     public func encode(to encoder: Encoder) throws {
         var body = encoder.container(keyedBy: Keys.self)
         switch self {
         case .rename(let title): try body.encode(title, forKey: .title)
+        case .suggestTitle(let title):
+            try body.encode(title, forKey: .title)
+            try body.encode(true, forKey: .onlyIfUntitled)
         case .closed(let closed): try body.encode(closed, forKey: .archived)
         }
     }
@@ -108,6 +112,7 @@ extension CloudChatSummary {
     func applying(_ edit: CloudChatEdit, at date: Date) -> CloudChatSummary {
         var fields = fields
         switch edit {
+        case .suggestTitle: return self
         case .rename(let title): fields["title"] = .string(title)
         case .closed(let closed):
             fields["archived"] = .bool(closed)

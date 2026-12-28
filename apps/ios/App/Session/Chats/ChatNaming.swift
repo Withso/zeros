@@ -26,9 +26,21 @@ enum ChatNaming {
 extension WorkspaceStore {
     /// The account stream need not have reported a rename made elsewhere.
     func nameFirstMessage(_ key: ChatCacheKey, title: String) async {
+        guard let initial = session(key), initial.chat.title == nil, !initial.isClosed else { return }
+        guard await stillUntitled(key) else { return }
+        do {
+            try await edit(key, .suggestTitle(title))
+        } catch let refusal as CloudRefusal where refusal.status == 400 && refusal.code == "invalid_request" {
+            // Older servers reject the extra field before performing an edit.
+            if await stillUntitled(key) { try? await edit(key, .rename(title), automatic: true) }
+        } catch { }
+    }
+
+    private func stillUntitled(_ key: ChatCacheKey) async -> Bool {
+        await loadSessions(in: key.workspace, fresh: true)
         guard !Task.isCancelled, sessions(in: key.workspace)?.missed == false, hasConfirmedSession(key),
               canStartSession(in: key.workspace), (document(key.workspace)?.chatEdits ?? 0) >= 1,
-              let chat = session(key), chat.isChat, !chat.isClosed, chat.chat.title == nil else { return }
-        try? await edit(key, .rename(title), automatic: true)
+              let chat = session(key) else { return false }
+        return chat.isChat && !chat.isClosed && chat.chat.title == nil
     }
 }
