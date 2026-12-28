@@ -296,7 +296,11 @@ private fun LazyListScope.lines(
             }
         }
     }
-    val pale = state.changing?.let(chat::place) ?: -1
+    val pale =
+        state.changing?.let { id ->
+            val first = chat.page.items.firstOrNull() as? Asked
+            if (first?.original?.id == id) 0 else chat.place(id)
+        } ?: -1
     items(
         count = chat.size - start,
         key = { chat.lines[start + it].key },

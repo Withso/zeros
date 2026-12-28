@@ -461,7 +461,8 @@ public class ChatDesk internal constructor(
         return when (action) {
             Action.TryAgain -> {
                 val retry =
-                    trouble is Trouble.ModelUnavailable || (trouble is Trouble.UsageLimit && trouble.until != null)
+                    trouble is Trouble.ModelUnavailable || (trouble is Trouble.UsageLimit && trouble.until != null) ||
+                        (trouble is Trouble.StoppedWorking && visit?.turn?.hasFollowUp == true)
                 messageId != null && sendAgain(messageId, retry = retry)
             }
 

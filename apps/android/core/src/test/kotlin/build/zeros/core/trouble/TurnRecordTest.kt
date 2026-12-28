@@ -19,6 +19,17 @@ class TurnRecordTest {
     private fun latest(build: TroubledChat.() -> Unit) = assertNotNull(TurnRecord.latest(chat(build).transcript))
 
     @Test
+    fun `a follow up cannot retry a different or missing opening`() {
+        fun page(id: String) =
+            chat {
+                prompt("first", "failed").prompt("later", status = null, steers = id).failure()
+            }.withoutOpening
+        assertEquals("first", TurnRecord.latest(page("first"))?.id)
+        assertNull(TurnRecord.latest(page("another")))
+        assertNull(TurnRecord.latest(page("first").copy(opening = null)))
+    }
+
+    @Test
     fun missingWorkCannotBeTreatedAsAnEmptyTurn() {
         val page =
             chat {

@@ -376,8 +376,9 @@ internal class SampleChat(
             put("fromIndex", start)
             put("toIndex", end)
             putRows(start until end)
-            val opening = rows.take(start).indexOfLast { it.isFromPerson }
-            if (start < end && opening >= 0 && !rows[start].isFromPerson) put("turnOpening", rows[opening].stored)
+            val earlier = rows.take(start)
+            val opening = earlier.lastOrNull { it.beginsTurn } ?: earlier.lastOrNull { it.isFromPerson }
+            if (start < end && opening != null && !rows[start].beginsTurn) put("turnOpening", opening.stored)
         }
     }
 

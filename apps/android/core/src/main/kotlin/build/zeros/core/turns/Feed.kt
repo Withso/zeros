@@ -24,6 +24,7 @@ internal class FeedReader(
     private val progress: Progress,
     /** 0 for the agent of the chat, 1 for its helpers, and so on. */
     private val depth: Int = 0,
+    private val opening: Entry.Person? = null,
 ) {
     /** What still grows at the end of [items]. */
     private sealed interface Run {
@@ -75,6 +76,34 @@ internal class FeedReader(
         return Feed(items, helpers, answer.joinToString("\n\n") { it.text.trim() })
     }
 
+    private fun Entry.Person.asked(): Asked {
+        val state = page.state
+        val author =
+            from?.ifBlank { null }?.let { Author(it) }
+                ?: state.authors.senderOf(id, state.sentIds, null, state.unknownWriter)
+        return Asked(
+            id = id,
+            text = text,
+            at = at,
+            attachments = attachments,
+            author = author,
+            canChange = canChange && author == null,
+            handoff = handoff,
+        )
+    }
+
+    /** A follow-up can lead back to the original only when the viewer wrote both. */
+    private fun original(
+        row: Row,
+        entry: Entry.Person,
+        asked: Asked,
+    ): Asked? {
+        val first = opening ?: return null
+        if (row !== rows.first() || entry.joins != first.id || !entry.isOwn || asked.author != null) return null
+        if (!first.isReadable || !first.canChange) return null
+        return first.asked().takeIf { it.canChange }
+    }
+
     private fun add(row: Row) {
         // The viewer card only names the pending review. Both tool and text plans belong in the chat.
         val plan = page.state.viewerPlan
@@ -94,21 +123,9 @@ internal class FeedReader(
                     }
 
                     entry.isReadable -> {
-                        val state = page.state
-                        val author =
-                            entry.from?.ifBlank { null }?.let { Author(it) }
-                                ?: state.authors.senderOf(row.id, state.sentIds, null, state.unknownWriter)
-                        put(
-                            Asked(
-                                id = row.id,
-                                text = entry.text,
-                                at = entry.at,
-                                attachments = entry.attachments,
-                                author = author,
-                                canChange = entry.canChange && author == null,
-                                handoff = entry.handoff,
-                            ),
-                        )
+                        val asked = entry.asked()
+                        val original = original(row, entry, asked)
+                        put(if (original == null) asked else asked.copy(original = original))
                     }
 
                     else -> {

@@ -27,6 +27,8 @@ public data class Asked(
      */
     val canChange: Boolean = true,
     val handoff: Handoff? = null,
+    /** The original request when the page begins with a follow-up and the earlier rows are still missing. */
+    val original: Asked? = null,
 ) : ChatItem
 
 public data class Author(

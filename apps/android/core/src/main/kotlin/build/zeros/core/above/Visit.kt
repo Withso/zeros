@@ -306,7 +306,12 @@ internal class Visit(
 
     /** Sending a message again is no help when neither this phone nor the session has it. */
     private val Trouble.canBeHelped: Boolean
-        get() = actions != listOf(Trouble.Action.TryAgain) || messageId?.let { message(it) != null } == true
+        get() {
+            if (actions != listOf(Trouble.Action.TryAgain)) return true
+            val request = messageId?.let(::message) ?: return false
+            if (request.id == transcript?.opening?.id && turn?.id != request.id) return false
+            return Row(request).beginsTurn
+        }
 
     companion object {
         /** How long it is kept without a screen. */
