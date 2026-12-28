@@ -1,5 +1,6 @@
 package build.zeros.android.cloud
 
+import android.content.ContentResolver
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -36,6 +37,7 @@ internal class SamplePhone(
     context: Context,
     /** Without it, the app is as it will be until messages may leave the phone. */
     canSend: Boolean = true,
+    resolver: ContentResolver = context.contentResolver,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
     private val store = SampleStore()
@@ -63,6 +65,7 @@ internal class SamplePhone(
     private val composers =
         Composers(
             context = context,
+            resolver = resolver,
             account = account,
             folder = context.noBackupFilesDir.resolve("accounts/sample").apply { deleteRecursively() },
             savedDrafts = store,

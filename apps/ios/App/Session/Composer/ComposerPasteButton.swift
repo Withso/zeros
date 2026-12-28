@@ -81,14 +81,13 @@ private struct PasteOffering: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onAppear { offer.look() }
-            .onDisappear { offer.leave() }
+            .onDisappear { offer.checkForReplacement() }
+            .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+                if scenePhase == .active, offer.isShown { offer.checkForReplacement() }
+            }
             .onChange(of: scenePhase) { before, now in
-                if before == .active { offer.leave() }
-                switch now {
-                case .active: offer.look()
-                case .background: offer.close()
-                default: break
-                }
+                if before == .active { offer.checkForReplacement() }
+                if now == .active { offer.look() }
             }
     }
 }

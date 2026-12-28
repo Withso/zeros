@@ -547,7 +547,9 @@ final class WorkspaceStore {
     func document(_ key: ChatCacheKey.Workspace) -> CloudWorkspaceDocument? {
         guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return nil }
         switch details[key]?.value {
-        case .available(let row): return row
+        case .available(let row):
+            if savedDetails.contains(key), let current = confirmed[key.workspaceID], current.order > 0 { return current.document }
+            return row
         case .unavailableInThisVersion: return nil
         case nil: return confirmed[key.workspaceID]?.document
         }
@@ -575,12 +577,30 @@ final class WorkspaceStore {
         }
     }
 
+    func hasSavedSessions(in key: ChatCacheKey.Workspace) -> Bool { savedSessions.contains(key) }
+
+    private func restoreOpening(_ key: ChatCacheKey.Workspace, into resource: Resource<WorkspaceDetail>) async {
+        guard let savedReads, resource.value == nil else { return }
+        async let detail = savedReads.detail(key.workspaceID)
+        async let sessions = savedReads.sessions(key.workspaceID)
+        let (saved, list) = await (detail, sessions)
+        guard let saved, valid, !Task.isCancelled, details[key] === resource, resource.value == nil else { return }
+        resource.retain(saved)
+        savedDetails.insert(key)
+        if let list, sessionLists[key] == nil {
+            sessionLists[key] = Resource(retaining: list)
+            savedSessions.insert(key)
+        }
+    }
+
     func openWorkspace(_ key: ChatCacheKey.Workspace) async {
         guard valid, owner.workspace(key.workspaceID) == key, !isRevoked(key.workspaceID) else { return }
         let resource = details[key] ?? Resource()
         details[key] = resource
         if resource.value == nil || savedDetails.contains(key) {
             await resource.load { [transport] in
+                await self.restoreOpening(key, into: resource)
+                try Task.checkCancellation()
                 let detail: WorkspaceDetail
                 do {
                     let row = try await transport.detail(key).workspace
@@ -592,16 +612,10 @@ final class WorkspaceStore {
                 } catch let refusal as CloudRefusal where refusal.status == 409 && refusal.code == "team_ownership_required" {
                     detail = .unavailableInThisVersion
                 } catch {
-                    // Opened before, in an earlier launch: the workspace opens on what that read answered.
-                    if resource.value == nil, showsSavedCopy(error), let saved = await self.savedReads?.detail(key.workspaceID),
-                       self.valid, !Task.isCancelled, resource.value == nil, !self.isRevoked(key.workspaceID) {
-                        resource.retain(saved)
-                        self.savedDetails.insert(key)
-                    } else if self.valid, self.savedDetails.contains(key), endsSavedCopy(error) {
-                        self.dropSaved(key)
-                    }
+                    if !Task.isCancelled, self.savedDetails.contains(key), endsSavedCopy(error) { self.dropSaved(key) }
                     throw error
                 }
+                try Task.checkCancellation()
                 self.savedDetails.remove(key)
                 if let copy = self.savedReads {
                     let at = self.now()
@@ -610,7 +624,15 @@ final class WorkspaceStore {
                 return detail
             }
         }
-        if resource.value != nil { await loadSessions(in: key) }
+        guard resource.value != nil else { return }
+        if Task.isCancelled {
+            // Showing the saved chat cancels its workspace route. Finish the refresh only if that workspace
+            // is still visible and the chat's own read hasn't already refreshed the list.
+            guard onScreen == key.workspaceID.lowercased(), savedSessions.contains(key), sessionLists[key]?.ended == 0 else { return }
+            await Task { await loadSessions(in: key) }.value
+        } else {
+            await loadSessions(in: key)
+        }
     }
 
     func loadRepositories() async {

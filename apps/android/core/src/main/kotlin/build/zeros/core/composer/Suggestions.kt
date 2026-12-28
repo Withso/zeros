@@ -2,6 +2,8 @@ package build.zeros.core.composer
 
 import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +11,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Clock
 import java.time.Duration
 
@@ -38,6 +41,23 @@ public sealed interface SuggestionList {
 
     /** Only starting the workspace helps. */
     public data object Asleep : SuggestionList
+}
+
+/** Read only while a reference in the message field is open. */
+public sealed interface PillContents {
+    public data class Folder(
+        val path: String,
+        val names: List<String>,
+        val mayHaveMore: Boolean,
+    ) : PillContents
+
+    public data class Skill(
+        val text: String,
+    ) : PillContents
+
+    public data object Asleep : PillContents
+
+    public data object Missing : PillContents
 }
 
 /** The lists of one message field. Everything here runs on the one thread of [scope]. */
@@ -111,6 +131,23 @@ public class Suggestions(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect { ask() }
+        }
+    }
+
+    /** Looking at a pill never starts the workspace. */
+    public suspend fun read(pill: Pill): PillContents {
+        if (source.state.value == LinkState.Asleep) return PillContents.Asleep
+        return try {
+            withTimeoutOrNull(READ_WAIT) {
+                when (pill) {
+                    is Pill.Folder -> place.folder(source, pill)
+                    is Pill.Skill -> place.skill(source, agent, pill)
+                    else -> PillContents.Missing
+                }
+            } ?: PillContents.Missing
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            PillContents.Missing
         }
     }
 
@@ -245,3 +282,5 @@ public class Suggestions(
         val KNOWN = Answer(emptyList<SlashCommand>())
     }
 }
+
+private const val READ_WAIT = 10_000L

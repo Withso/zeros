@@ -72,16 +72,21 @@ struct ComposerAddLab: View {
         case "add-19": isCameraOff = true
         case "add-20": showsFiles = true
         case "add-21": showsChats = true
-        case "add-25":
-            UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { context in
-                UIColor.systemOrange.setFill()
-                context.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
-            }
-            // The count goes up only after this.
-            try? await Task.sleep(for: .milliseconds(300))
-            offer.look()
+        case "add-25": await Self.copyPicture(for: offer)
         default: break
         }
+    }
+
+    static func copyPicture(for offer: ComposerPasteOffer) async {
+        // The first read establishes the baseline, even on a fresh install.
+        await offer.look().value
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
+        }
+        // The count goes up only after this.
+        try? await Task.sleep(for: .milliseconds(300))
+        offer.look()
     }
 
     private static let here = [chat("Bottom bar", hours: 24), chat("Release notes", hours: 48)]
