@@ -11,7 +11,7 @@ import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
-import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
@@ -148,7 +148,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     localQueueReadRef: { current: new Set<string>() },
     ...lifecycle,
     backgroundBlocksPrompt,
-    hasBackgroundAgentWork,
+    hasBackgroundAgentWork, hasRunningBackgroundCommand,
     takeQueuedPromptDispatch,
     askForNotifications: vi.fn(),
     restoreDeferredLocalPrompt,

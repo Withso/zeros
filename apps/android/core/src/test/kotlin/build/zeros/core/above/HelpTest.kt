@@ -221,6 +221,12 @@ class HelpTest {
             assertIs<Trouble.CutOff>(screen.trouble)
             phone.taps(screen, Action.Continue)
             assertEquals(listOf("Continue"), phone.chat.prompts.texts)
+            assertNotEquals(
+                "0e8c9e0b-2dcf-5750-96e5-166e1d702164",
+                phone.chat.prompts.items
+                    .single()
+                    .id,
+            )
         }
 
     @Test
@@ -490,6 +496,12 @@ class HelpTest {
             }
             phone.pass()
             assertEquals(listOf("Fix the tests"), phone.chat.prompts.texts)
+            assertEquals(
+                "0e8c9e0b-2dcf-5750-96e5-166e1d702164",
+                phone.chat.prompts.items
+                    .single()
+                    .id,
+            )
             assertNull(screen.state.doing)
         }
 

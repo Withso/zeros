@@ -123,11 +123,11 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
     blobOid: async (rev, path) => regularTurnBlob(await git(["ls-tree", "-z", revision(rev), "--", `:(literal)${scope.relative(path)}`])),
     indexBlobOid: async path => oid((await git(["rev-parse", `:0:${scope.relative(path)}`]).catch(() => "")).trim()),
     canReset: async path => {
-      try {
-        const info = await lstat(scope.path(path));
-        if (identities?.has(`${info.dev}:${info.ino}`)) return false;
-        return info.isFile();
-      } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+      let info;
+      try { info = await lstat(scope.path(path)); }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+      if (!info.isFile()) throw new WorkspaceError("VALIDATION_FAILED", "This path is not a regular file.");
+      return !identities?.has(`${info.dev}:${info.ino}`);
     },
     diskBlobOid, readDiskText,
     showText: async (rev, path) => {

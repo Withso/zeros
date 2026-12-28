@@ -37,6 +37,7 @@ import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -179,7 +180,40 @@ class AgentSwitchTest {
     fun aStalledShareLeavesTheWordsSendable() = sharePhoto(stalled = true)
 
     @Test
-    fun aSharedPictureBelongsWithItsWordsEvenBeforeItHasAName() = sharePhoto(stalled = false)
+    fun aSharedPictureBelongsWithItsWordsEvenBeforeItHasAName() {
+        val move = CompletableDeferred<Unit>()
+        app.store.beforeDraftMove = { move.await() }
+        sharePhoto(stalled = false)
+        app.waitUntil { pictureReady() }
+        assertEquals(
+            original.id,
+            app.drafts.all.value.keys
+                .single()
+                .chatId,
+        )
+        move.complete(Unit)
+        assertMovedPicture()
+    }
+
+    @Test
+    fun theSharedPictureFinishesUploadingInTheNewChat() {
+        val answer = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        var finish: (() -> Unit)? = null
+        app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
+            if (frame.text("op") == "attachment.write") finish = { answer(frame) } else answer(frame)
+        }
+        sharePhoto(stalled = false)
+        app.waitUntil { finish != null && compose.onNodeWithText("zeros · New chat").isDisplayed() }
+        assertNotEquals(
+            original.id,
+            app.drafts.all.value.keys
+                .single()
+                .chatId,
+        )
+        assertFalse(pictureReady())
+        compose.runOnIdle { checkNotNull(finish).invoke() }
+        assertMovedPicture()
+    }
 
     private fun sharePhoto(stalled: Boolean) {
         val provider = OtherApp(compose.activity.cacheDir.resolve("picture"))
@@ -248,15 +282,24 @@ class AgentSwitchTest {
         } finally {
             release.countDown()
         }
-        app.waitUntil {
-            app.drafts.all.value.values
-                .any { it.tiles.singleOrNull()?.state is TileState.Ready }
-        }
+    }
+
+    private fun pictureReady() =
+        app.drafts.all.value.values
+            .singleOrNull()
+            ?.tiles
+            ?.singleOrNull()
+            ?.state is TileState.Ready
+
+    private fun assertMovedPicture() {
+        app.waitUntil { compose.onNodeWithText("zeros · New chat").isDisplayed() && pictureReady() }
         val (chat, message) =
             app.drafts.all.value.entries
                 .single()
         assertNotEquals(original.id, chat.chatId)
+        assertEquals("cursor", message.choice?.agent)
         assertEquals("Use this picture", message.words.text)
+        field.assertTextContains("Use this picture")
         assertEquals(1, app.cloud.frames.count { it.text("op") == "attachment.write" })
     }
 

@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import java.time.Clock
 
 /**
  * The app of a person who is signed in, with its real core and screens. Only the server, [cloud], and what the phone
@@ -45,6 +46,7 @@ internal class SamplePhone(
     disk: AccountStore? = null,
     savedQueue: SavedSends? = disk,
     resolver: ContentResolver = context.contentResolver,
+    clock: Clock = Clock.systemUTC(),
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
     private val account = AccountKey(config.environment, SampleAccount.ID)
@@ -64,6 +66,7 @@ internal class SamplePhone(
             sends = canSend,
             targetsStop = cloud.prompts.targetsStop,
             isOnline = cloud.online,
+            clock = clock,
             scope = scope,
         )
 

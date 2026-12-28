@@ -3652,12 +3652,13 @@ export class HostAdapter {
       };
       // A terminal ends when it would open in another way now.
       const opens = command.operation === "PTY_CREATE" && this.deps.access ? kind() : null;
-      const account = opens === "space" ? this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId : undefined;
+      const accountId = this.deps.access?.member(session.controllerId, target.repositoryId)?.accountId;
+      const account = opens === "space" ? accountId : undefined;
       // Without it the port would open the separated shell instead, which nothing limits.
       if (opens === "space" && !account) throw new HostFailure("access-changed");
       const result = await this.deps.port.terminal?.(native, target.repositoryId, {
         controllerId: session.controllerId, grantEpoch: session.grantEpoch, workspaceId, bindingGeneration: target.bindingGeneration,
-        ...(opens === "full" && { fullTerminal: true }), ...(account && { space: account }),
+        accountId, ...(opens === "full" && { fullTerminal: true }), ...(account && { space: account }),
       }, command, () => capability === "run-agent"
         ? this.loginTerminal(operation, params) && this.signInAllowed(session, target, workspaceId)
         : this.terminalAllowed(session, target, workspaceId) && (!opens || kind() === opens));

@@ -7241,12 +7241,12 @@ export class AgentGateway {
     }
   }
 
-  async cancel(agentId: string, sessionId: string): Promise<void> {
+  async cancel(agentId: string, sessionId: string, intent?: { foregroundPrompt: boolean }): Promise<void> {
     for (const prompt of this.promptCancellations.get(sessionId) ?? []) prompt.abort();
     this.sessionTools.cancel(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     const adapter = this.adapterForSession(sessionId, agentId);
-    await adapter.cancel({ sessionId });
+    await adapter.cancel({ sessionId, ...intent });
   }
 
   async stopBackgroundTask(
@@ -7985,7 +7985,9 @@ export class AgentGateway {
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
-      ...(this.hostPolicy ? { onHost: true as const } : {}),
+      ...(this.hostPolicy ? { onHost: true as const } : {
+        watchToolApprovals: (id: string, listener: (waiting: boolean) => void) => this.mcpApprovals.watch(id, listener),
+      }),
       ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),

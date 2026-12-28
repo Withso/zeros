@@ -43,6 +43,7 @@ nonisolated struct SessionSample: Sendable {
     /// `file.read App/Row.swift`. A frame that isn't an operation goes by its type, such as `AGENT_LOAD_SESSION`, and by
     /// type and task, such as `AGENT_BACKGROUND_TASK_OUTPUT task-tests`. Without an answer it gets none.
     var answers: [String: CloudJSONValue] = [:]
+    var uploads: FixtureAttachments?
     /// Messages you send as the chat opens. They wait while its agent works.
     var queued: [String] = []
     /// What each send in turn ends in; one past the last is accepted.
@@ -165,6 +166,7 @@ actor SessionSampleTransport: ShellTransport {
     private(set) var stopCount = 0
     private(set) var lastSentText: String?
     private var sends = 0
+    private var disconnected: CloudAgentID?
     private var epoch = 0
     private lazy var rows = sample.rows
     private var cancelled: (chat: ChatCacheKey, index: Int, row: [String: CloudJSONValue])?
@@ -297,7 +299,11 @@ actor SessionSampleTransport: ShellTransport {
         guard let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid") }
         do { try await hold(.send) } catch { return .lost }
         defer { sends += 1 }
-        if sample.sends.indices.contains(sends) { return sample.sends[sends] }
+        if sample.sends.indices.contains(sends) {
+            let outcome = sample.sends[sends]
+            if outcome == .refused(CloudSendOutcome.creatorLoginRequired) { disconnected = prompt.agentId }
+            return outcome
+        }
         guard let receipt: CloudPromptReceipt = try? answer([
             "workspaceId": .string(key.workspace.workspaceID), "chatId": .string(key.chatID),
             "userMessageId": .string(prompt.userMessageId), "sequence": .string(String(sent.count + 1)),
@@ -332,7 +338,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         try await hold(.agents)
-        return try await base.agentOptions(key)
+        return try await base.agentOptions(key, disconnected: isSample(key) ? disconnected : nil)
     }
 
     /// In a sample a person's id is the name.
@@ -411,6 +417,10 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
                   name: frame[name] ?? "", "outcome": question ? "answered" : "selected"])
         case "WORKSPACE_REQUEST":
             guard case .string(let op) = frame["op"] else { return }
+            if op == "attachment.write", let uploads = sample.uploads {
+                feed.yield(try await uploads.reply(frame))
+                return
+            }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
             if op == "messages.windowOlder", case .object(let params) = frame["params"],

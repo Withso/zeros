@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { ErrorNoticeUpdate } from "@zeros/protocol/agent-events";
+import { acpLimit, acpReason } from "../acp/failure";
 import { antigravityApiKeyDir } from "./launch";
 import { MCP_LOCAL_GATEWAY, mcpGatewayServerKey } from "../../../../../shared/mcp-tool-identity";
 
@@ -119,9 +120,13 @@ export function markAntigravityMcpCall(update: Record<string, unknown>, servers:
 // "\n⚠ agent executor error: building toolbox: …" or "\n⚠ INVALID_ARGUMENT (code 400): …".
 const NATIVE_FAILURE = /^\n?⚠ (agent executor error|failed to construct executor|([A-Z][A-Z_]+) \(code \d{3}\)):/;
 
-function mcpToolLabel(native: string): string {
+function mcpToolLabel(native?: string): string | undefined {
+  if (!native || !/^[\w.-]+$/.test(native)) return;
   const gateway = /^mcp_zeros-gateway_(.+?)__(.+)$/.exec(native);
-  return gateway ? `"${gateway[2]}" from ${gateway[1]!.replaceAll("_", " ")}` : `"${native.replace(/^mcp_/, "")}"`;
+  const tool = gateway?.[2] ?? native.replace(/^mcp_/, "");
+  const server = gateway?.[1]?.replaceAll("_", " ");
+  if (acpReason(tool) !== tool || (server && acpReason(server) !== server)) return;
+  return server ? `"${tool}" from ${server}` : `"${tool}"`;
 }
 
 /** The error notice for a native message that reports a turn agy could not start. */
@@ -131,14 +136,16 @@ export function antigravityFailureNotice(update: Record<string, unknown>): Error
   if (content?.type !== "text" || typeof content.text !== "string") return undefined;
   const match = NATIVE_FAILURE.exec(content.text);
   if (!match) return undefined;
-  const tool = /tool "([^"]+)"/.exec(content.text)?.[1];
-  const conflict = /tool name conflict: [^"]*"([^"]+)"/.exec(content.text)?.[1];
+  const tool = mcpToolLabel(/tool "([^"]+)"/.exec(content.text)?.[1]);
+  const conflict = mcpToolLabel(/tool name conflict: [^"]*"([^"]+)"/.exec(content.text)?.[1]);
+  const reason = acpReason(content.text.slice(match[0].length));
   const message = conflict
-    ? `Antigravity found two MCP tools named ${mcpToolLabel(conflict)}, so it stopped before replying. Turn one of them off in Settings → MCP.`
+    ? `Antigravity found two MCP tools named ${conflict}, so it stopped before replying. Turn one of them off in Settings → MCP.`
     : /building toolbox/.test(content.text) && tool
-      ? `Antigravity couldn't load the MCP tool ${mcpToolLabel(tool)}, so it stopped before replying. Turn that tool or its server off in Settings → MCP.`
+      ? `Antigravity couldn't load the MCP tool ${tool}, so it stopped before replying. Turn that tool or its server off in Settings → MCP.`
       : /function_declarations/.test(content.text)
         ? "Gemini rejected an MCP tool's description, so Antigravity stopped before replying. Turn recently added MCP tools off in Settings → MCP to find it."
-        : `Antigravity stopped before replying (${match[2] ?? match[1]}).`;
-  return { sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message, rawMessage: content.text.trim() };
+        : reason || `Antigravity stopped before replying (${match[2] ?? match[1]}).`;
+  return { sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message,
+    ...(acpLimit(reason, match[2]) && { failureKind: "rate-limited" }) };
 }

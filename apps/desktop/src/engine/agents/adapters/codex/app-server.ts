@@ -104,6 +104,7 @@ import type { AskForApproval as GenAskForApproval } from "./generated/v2/AskForA
 import type { UserInput as GenUserInput } from "./generated/v2/UserInput";
 import type { ThreadStartParams as GenThreadStartParams } from "./generated/v2/ThreadStartParams";
 import type { ThreadStartResponse as GenThreadStartResponse } from "./generated/v2/ThreadStartResponse";
+import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
 import type { ThreadResumeResponse as GenThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
 import type { TurnStartParams as GenTurnStartParams } from "./generated/v2/TurnStartParams";
 import type { ReviewStartParams as GenReviewStartParams } from "./generated/v2/ReviewStartParams";
@@ -355,6 +356,8 @@ export interface CodexAppServerBootOptions {
    *  spawn time. No mutation of `~/.codex/config.toml` — config is
    *  per-process only. */
   mcpServers?: readonly McpServerRegistration[];
+  onHost?: true;
+  watchToolApprovals?: (listener: (waiting: boolean) => void) => () => void;
   /** Server-initiated approval request received. Fired synchronously
    *  inside the JSON-RPC handler — the response is deferred until
    *  `respondToPermission(permissionId, response)` is called. If unset,
@@ -431,7 +434,7 @@ export interface CodexAppServerHandle {
    *  same conversation. `model` is the thread's resolved model when the
    *  server reports it (used as the collaboration-mode fallback). */
   resumeThread(
-    params: { threadId: string } & Partial<CodexThreadStartParams>,
+    params: ThreadResumeParams,
   ): Promise<{
     threadId: string;
     providerSessionId: string;
@@ -555,13 +558,7 @@ const OVERLOAD_RETRY_BASE_MS = 500;
 // fails a turn after a quiet app-server for the same 30-minute window used by
 // approval/question auto-cancel.
 const TURN_INACTIVITY_TIMEOUT_MS = PERMISSION_RESPONSE_TIMEOUT_MS;
-// Cap on how long we'll hold an in-flight approval waiting for the
-// renderer to respond. The renderer normally responds within seconds
-// — if it doesn't (window closed, IPC drop, runaway render loop),
-// the turn would otherwise stay parked indefinitely. Settling
-// with `cancel` releases the codex side promptly. Source of truth is
-// PERMISSION_RESPONSE_TIMEOUT_MS in shared/constants.ts so all
-// adapters share one cap.
+// Questions and approvals on another computer still have a deadline.
 const APPROVAL_TIMEOUT_MS = PERMISSION_RESPONSE_TIMEOUT_MS;
 
 /** Per-process Codex configuration. A ZSR child cannot access the host
@@ -773,18 +770,11 @@ export async function bootCodexAppServerRuntime(
   // denies (safe default — also the path the integration test relies on
   // since it doesn't wire an approval handler).
   //
-  // 2026-05-28: added APPROVAL_TIMEOUT_MS so the codex side isn't held
-  // open indefinitely when the renderer never responds (window closed,
-  // IPC drop, hung event loop). On timeout we settle the codex side with
-  // cancel, remove the pending entry, and fire onApprovalSettled so the
-  // adapter drops its twin entry instead of leaving one for a later
-  // respondToPermission to merely tolerate.
   interface PendingApprovalEntry {
     resolve: (response: unknown) => void;
     method: CodexApprovalMethod;
     rpcRequestId: string;
-    /** setTimeout handle so respondToPermission can clear it. */
-    timer: NodeJS.Timeout;
+    timer: NodeJS.Timeout | undefined;
   }
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   const pendingApprovalByRpcId = new Map<string, string>();
@@ -801,7 +791,7 @@ export async function bootCodexAppServerRuntime(
           resolve(defaultDenyResponse(method));
           return;
         }
-        const timer = setTimeout(() => {
+        const timer = opts.onHost ? setTimeout(() => {
           if (!pendingApprovals.has(permissionId)) return;
           pendingApprovals.delete(permissionId);
           pendingApprovalByRpcId.delete(rpcRequestId);
@@ -818,8 +808,8 @@ export async function bootCodexAppServerRuntime(
           // told otherwise — so a reload would re-present a card whose resolver
           // is already gone.
           opts.onApprovalSettled?.(permissionId);
-        }, APPROVAL_TIMEOUT_MS);
-        timer.unref?.();
+        }, APPROVAL_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         pendingApprovals.set(permissionId, {
           resolve,
           method,
@@ -827,9 +817,6 @@ export async function bootCodexAppServerRuntime(
           timer,
         });
         pendingApprovalByRpcId.set(rpcRequestId, permissionId);
-        // A blocking approval is healthy activity, but it can legitimately
-        // wait for the full approval timeout. Reset after arming that timer
-        // so the inactivity watchdog cannot beat the auto-cancel timer.
         touchActiveTurnActivity();
         opts.onApprovalRequest({
           permissionId, nativeRequestId: rpcRequestId,
@@ -897,6 +884,7 @@ export async function bootCodexAppServerRuntime(
         const timer = setTimeout(() => {
           if (!pendingUserInputs.has(questionId)) return;
           pendingUserInputs.delete(questionId);
+          if (!opts.onHost) touchActiveTurnActivity();
           pendingUserInputByRpcId.delete(rpcRequestId);
           console.warn(
             `[${logTag}] user-input ${questionId} (${method}) timed out after ${timeoutMs}ms — auto-cancelling`,
@@ -915,9 +903,7 @@ export async function bootCodexAppServerRuntime(
           cancelResponse,
         });
         pendingUserInputByRpcId.set(rpcRequestId, questionId);
-        // Same ordering as approvals: the question may sit open for the whole
-        // timeout, so reset the inactivity watchdog after the auto-cancel
-        // timer is armed.
+        // A blocking question has its own answer deadline.
         touchActiveTurnActivity();
         opts.onUserInputRequest({
           questionId,
@@ -982,6 +968,7 @@ export async function bootCodexAppServerRuntime(
       if (pending) {
         pendingApprovals.delete(permissionId);
         pendingApprovalByRpcId.delete(rpcRequestId);
+        if (!opts.onHost) touchActiveTurnActivity();
         clearTimeout(pending.timer);
         // The server has already retired this JSON-RPC request. Settle our
         // handler closure without sending a second, late response.
@@ -995,6 +982,7 @@ export async function bootCodexAppServerRuntime(
     const pending = pendingUserInputs.get(questionId);
     if (!pending) return;
     pendingUserInputs.delete(questionId);
+    if (!opts.onHost) touchActiveTurnActivity();
     pendingUserInputByRpcId.delete(rpcRequestId);
     clearTimeout(pending.timer);
     pending.resolve(JSON_RPC_NO_RESPONSE);
@@ -1156,7 +1144,7 @@ export async function bootCodexAppServerRuntime(
   const requestWithRetry = async <T>(
     method: string,
     params: unknown,
-    rpcOpts?: { timeoutMs?: number; onWritten?: () => void },
+    rpcOpts?: { timeoutMs?: number; onWritten?: () => void; oversizedResponseMessage?: string },
   ): Promise<T> => {
     let attempt = 0;
     let lastErr: unknown = null;
@@ -1165,11 +1153,10 @@ export async function bootCodexAppServerRuntime(
         return await client.request<T>(method, params, rpcOpts);
       } catch (err) {
         lastErr = err;
-        if (err instanceof JsonRpcRequestError && err.code === -32001 && method !== "turn/settings/update") {
-          // Settings are owned by one active turn; a transport-level retry
-          // cannot recheck its lifetime after this backoff. Let the adapter
-          // retain those selections for the next turn on any refusal.
-          // Server overloaded. Back off with jitter.
+        // A retry cannot recheck the active turn's lifetime or whether a
+        // conversation is still archived after backing off.
+        if (err instanceof JsonRpcRequestError && err.code === -32001 &&
+            method !== "turn/settings/update" && method !== "thread/unarchive") {
           const wait =
             OVERLOAD_RETRY_BASE_MS * 2 ** attempt +
             Math.floor(Math.random() * 250);
@@ -1262,13 +1249,16 @@ export async function bootCodexAppServerRuntime(
       const finalStatus = await new Promise<"completed" | "failed" | "cancelled">(
         (resolve) => {
           let timer: NodeJS.Timeout | null = null;
+          let waitingForTool = false;
           const cleanup = () => {
             if (timer) clearTimeout(timer);
             timer = null;
             turnActivityListeners.delete(touchActivity);
+            unwatch?.();
           };
           const arm = () => {
             if (timer) clearTimeout(timer);
+            if (!opts.onHost && (pendingApprovals.size || pendingUserInputs.size || waitingForTool)) return;
             timer = setTimeout(() => {
               if (turnWaiters.delete(turnId)) {
                 cleanup();
@@ -1282,6 +1272,10 @@ export async function bootCodexAppServerRuntime(
           };
           const touchActivity = () => arm();
           turnActivityListeners.add(touchActivity);
+          const unwatch = opts.watchToolApprovals?.(waiting => {
+            waitingForTool = waiting;
+            arm();
+          });
           arm();
           turnWaiters.set(turnId, {
             resolve: (status) => {
@@ -1328,6 +1322,7 @@ export async function bootCodexAppServerRuntime(
       const result = await requestWithRetry<GenThreadResumeResponse>(
         "thread/resume",
         params,
+        { oversizedResponseMessage: "Codex could not resume this conversation." },
       );
       return {
         threadId: result.thread.id,
@@ -1367,6 +1362,7 @@ export async function bootCodexAppServerRuntime(
       }
       pendingApprovals.delete(permissionId);
       pendingApprovalByRpcId.delete(pending.rpcRequestId);
+      if (!opts.onHost) touchActiveTurnActivity();
       clearTimeout(pending.timer);
       pending.resolve(response);
     },
@@ -1379,6 +1375,7 @@ export async function bootCodexAppServerRuntime(
       }
       pendingUserInputs.delete(questionId);
       pendingUserInputByRpcId.delete(pending.rpcRequestId);
+      if (!opts.onHost) touchActiveTurnActivity();
       clearTimeout(pending.timer);
       pending.resolve(response);
     },

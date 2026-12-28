@@ -1,3 +1,4 @@
+import { remoteTurnNoticeText } from "../../../shared/remote-turn-notice";
 import type { RemoteSender } from "@zeros/protocol/remote-authority";
 import { AGENT_HANDOVER_SERVER_LIMITS } from "@zeros/protocol/agent-handover-server";
 import type { HostSender } from "./prompt-queue";
@@ -301,6 +302,7 @@ export class HostTranscript {
     const rows = this.db.prepare(`SELECT seq, turn_id, kind, body, recorded_at, ${TAKEN_BACK} AS taken_back FROM host_transcript
       WHERE workspace_id = ? AND chat_id = ? AND turn_id = ? ORDER BY seq DESC`).iterate(input.workspaceId, input.chatId, input.turnId) as IterableIterator<Row & { taken_back: number }>;
     let stopReason: string | null = null, at = 0, early = false, bytes = 0, scanned = 0, whole = true;
+    let notice: string | null = null;
     const parts: string[] = [];
     // The parts before the last tool that split them, so that several tools in a row split them once.
     let split = 0;
@@ -316,6 +318,10 @@ export class HostTranscript {
       if (++scanned > 10_000 || bytes > ANSWER_READ_BYTES) {
         whole = false;
         break;
+      }
+      if (scanned === 1 && entry.kind === "update") {
+        notice = remoteTurnNoticeText(entry.turnId, entry.update);
+        if (notice !== null) continue;
       }
       const text = entry.kind === "text" ? entry.text : entry.kind === "update" ? remoteUpdateText(entry.update) : null;
       if (text !== null) {
@@ -336,7 +342,19 @@ export class HostTranscript {
       }
     }
     if (split && parts.length === split) parts.pop();
-    return stopReason === null ? null : { stopReason, answer: parts.reverse().join(""), whole, at };
+    let answer = parts.reverse().join("");
+    if (notice) {
+      // Reserve room for the reason before the handover cuts the answer to its first 64 KiB.
+      const suffix = answer ? "\n\n" + notice : notice;
+      const room = Math.max(0, AGENT_HANDOVER_SERVER_LIMITS.resultBytes - Buffer.byteLength(suffix));
+      if (Buffer.byteLength(answer) > room) {
+        const prefix = Buffer.alloc(room);
+        answer = prefix.toString("utf8", 0, prefix.write(answer));
+        whole = false;
+      }
+      answer += suffix;
+    }
+    return stopReason === null ? null : { stopReason, answer, whole, at };
   }
 
   /** What people and the agent said before this turn, the newest that `limit` messages hold, oldest first. `older`: there was more. */

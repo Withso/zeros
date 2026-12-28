@@ -42,6 +42,7 @@ class ZerosApp : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val transport by lazy { OkHttpTransport() }
     private val accounts by lazy { AccountStore(this) }
+    internal val delivery by lazy { DeliveryWork(this, accounts) }
 
     val session: AuthSession by lazy {
         AuthSession(
@@ -65,7 +66,7 @@ class ZerosApp : Application() {
         val home: AccountHome,
         fields: () -> SessionFields,
     ) {
-        /** Made on the main thread with the first session that is opened. */
+        /** Made on the main thread so queued files can resume even without a screen. */
         val fields: SessionFields by lazy(LazyThreadSafetyMode.NONE, fields)
     }
 
@@ -81,7 +82,9 @@ class ZerosApp : Application() {
                 } else {
                     supervisorScope {
                         val home = home(account, this + Dispatchers.Default.limitedParallelism(1))
-                        emit(Account(home) { fields(account, home.place, this + Dispatchers.Main.immediate) })
+                        val signedIn = Account(home) { fields(account, home.place, this + Dispatchers.Main.immediate) }
+                        launch(Dispatchers.Main) { signedIn.fields }
+                        emit(signedIn)
                         awaitCancellation()
                     }
                 }
@@ -99,7 +102,7 @@ class ZerosApp : Application() {
         accountPictures = pictures,
         saved = accounts,
         savedChats = accounts,
-        savedSends = accounts,
+        savedSends = delivery,
         sends = BuildConfig.SENDS,
         targetsStop = BuildConfig.TARGETED_STOP,
         isOnline = isOnline(this),

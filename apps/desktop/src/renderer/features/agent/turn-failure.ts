@@ -204,7 +204,8 @@ export function turnFailureForCard(input: {
   }
   const cleaned = failureLine(message) || "The provider could not complete the request.";
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
-  const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
+  const invalidKey = provider !== "opencode" && provider !== "antigravity" &&
+    /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
   const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
     (!cloud && provider === "claude" && raw.includes(BEDROCK_UNMAPPED_MODEL_MESSAGE)) ||
     /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);

@@ -33,16 +33,20 @@ import build.zeros.core.composer.PlanHints
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
+import build.zeros.core.composer.updated
+import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -283,6 +287,40 @@ public class Composers(
 
     private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut, imports)
 
+    /** Queue and field share the same uploader, even if no screen is open. */
+    public suspend fun upload(
+        address: WorkspaceAddress,
+        link: ComposerLink,
+        draft: Draft,
+    ): Draft? =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            drafts.restored()
+            val desk = desk(address, link, SuggestionPlace(address.organizationId, address.workspaceId))
+            val uploads = desk.uploads
+            val ids =
+                draft.tiles
+                    .filter { it.state !is TileState.Ready }
+                    .map { it.id }
+                    .toSet()
+            val owner = "queued:${ids.first()}"
+            val connected = launch { link.stayOpen() }
+            try {
+                // A previous launch may have completed the last write without saving the reply.
+                uploads.resume(owner, draft.tiles)
+                ids.forEach(uploads::retry)
+                val (state, tiles) =
+                    combine(link.link.state, uploads.states, ::Pair).first { (state, tiles) ->
+                        state == LinkState.Refused || state == LinkState.Asleep ||
+                            ids.all { tiles[it] is TileState.Ready } ||
+                            ids.any { tiles[it] == TileState.Failed || tiles[it]?.isFaulty == true }
+                    }
+                if (state == LinkState.Asleep) null else draft.updated(tiles)
+            } finally {
+                connected.cancel()
+                uploads.keep(owner, emptyList())
+            }
+        }
+
     private fun desk(
         address: WorkspaceAddress,
         link: ComposerLink,
@@ -291,7 +329,8 @@ public class Composers(
         open[address]?.let {
             // Another organization was open in between, so the old connection has ended.
             if (it.desk.link.link === link.link) return it.desk
-            it.scope.cancel()
+            it.scope.coroutineContext.job
+                .cancel()
         }
         val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         val desk = Desk(link, address, place, drafts, choices, intake, MessageRules, scope, clock)

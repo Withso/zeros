@@ -36,6 +36,11 @@ export function turnAdd(excluded: string[], raw: Buffer[]) {
   ]) };
 }
 
+/** Bound the whole turn across repositories. Above the limit rely on additions since the before-tree. */
+export function savedUntracked(names: string[]): string[] | undefined {
+  return names.length && names.length <= 2_000 ? names : undefined;
+}
+
 // The before-tree already includes small untracked files. Check those that
 // became tracked as well as additions since that tree, even after a restart.
 export function newlyTracked(tracked: string[], untracked: string[], additions: string): string[] {

@@ -1,3 +1,4 @@
+import { HOST_NOTICE_PREFIX } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
@@ -10,7 +11,7 @@ import { withoutOwnGitLogin } from "../agents/git-login";
 import { sameGitActor, type HostGitActor } from "./git-actor";
 import type { GitAuthor } from "./git-author";
 import type { HostGithubCommands } from "./github-commands";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, type Hash } from "node:crypto";
 import { claudeLibrary, ClaudeLibraryError } from "./claude-library";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
@@ -20,7 +21,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, LoadSessionResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason, UsageUpdateNotification,
 } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
@@ -130,8 +131,7 @@ export interface HostSessionGateway {
   newSession(agentId: string, opts: HostSessionOpen):
     Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   /** Resumes the provider's own session a binding names, as a new execution. */
-  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen):
-    Promise<{ executionId?: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
+  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen): Promise<LoadSessionResponse>;
   setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
   setModel(agentId: string, sessionId: string, model: string): Promise<void>;
   /** The session's model, mode, effort and speed together: one of them left out is turned off. */
@@ -272,8 +272,6 @@ export const HOST_OUTBOX_MAX = Object.freeze({ bytes: 4 * 1024 * 1024, updates: 
 const OUTGOING_OVERHEAD = 256;
 /** Tools whose last status a turn remembers. */
 const TOOL_STATUSES_MAX = 1024;
-/** A reply longer than this, in UTF-8 bytes, ends its turn. */
-export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
 export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
@@ -370,8 +368,7 @@ interface Turn {
   /** Seconds since the agent's last sign, and its steps that run now. */
   silent: number;
   steps: Set<string>;
-  bytes: number;
-  messages: Map<string, string>;
+  messages: Map<string, { length: number; hash: Hash }>;
   /** The tripwire's scan of reply and of thinking text, and the message each last held text belongs to. */
   scans: Record<TextKind, { stream: TripwireStream; key: Omit<TextPiece, "text"> } | undefined>;
   /** Set when the output matched a credential: nothing more of the turn is published, and its session ends. */
@@ -487,7 +484,11 @@ export class HostAgentSessions {
   private readonly sessions = new Map<string, OpenSession>();
   private readonly retiring = new Map<string, { provider: HostSessionProvider; sessionId: string; done?: Promise<void> }>();
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
-  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string }>();
+  private readonly routes = new Map<string, {
+    chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string;
+    /** A replacement thread is safe to resume only after it has received the earlier conversation. */
+    pendingReplay?: ProviderBinding;
+  }>();
   private readonly pending = new Map<string, Pending>();
   /** Every session since this host started whose commands may still run. A new start ends them all, so memory is enough. */
   private readonly marked = new Set<Marked>();
@@ -566,7 +567,7 @@ export class HostAgentSessions {
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
       mayActFreely: () => !!input.mayActFreely && authorized(input.mayActFreely), free: false, wasFree: false, answersItself: false,
       abort: new AbortController(), ended: Promise.resolve(), finished: false,
-      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), bytes: 0, messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
+      outbox: [], waiting: { bytes: 0, updates: 0 }, shown: new Map(), statuses: new Map(), silent: 0, steps: new Set(), messages: new Map(), scans: { agent_message_chunk: undefined, agent_thought_chunk: undefined }, tripped: false, overflowed: false,
     };
     this.turns.set(chatId, turn);
     for (const marked of this.marked) if (marked.chatId === chatId) marked.askedAt = Date.now();
@@ -952,12 +953,22 @@ export class HostAgentSessions {
         if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
         this.bySession.set(sessionId, turn);
         this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
-        const before = fresh ? this.chatSoFar(input) : "";
+        const route = this.routes.get(sessionId), replay = route?.pendingReplay;
+        const before = fresh || replay ? this.chatSoFar(input, !!replay) : "";
         const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
         // A provider that outlives its grace period settles after the turn has ended.
         prompt.catch(() => undefined);
         try {
           response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
+          // A binding reported while this prompt was running belongs to the next send.
+          if (replay && route?.pendingReplay === replay && this.routes.get(sessionId) === route &&
+              response && response.stopReason !== "cancelled" && allowed()) {
+            delete route.pendingReplay;
+            // The provider has already answered. A failed save leaves the
+            // previous binding in place for recovery after a host restart.
+            try { this.rebind(sessionId, replay); }
+            catch { this.log("Host could not save the replacement Codex binding."); }
+          }
           break;
         } catch (error) {
           const gone = error instanceof AgentFailureError && error.failure.kind === "session-expired";
@@ -985,17 +996,20 @@ export class HostAgentSessions {
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
       if (turn.free && !turn.tripped) await this.rest(turn);
+      let notice = turn.notice ?? (failed ? reason : undefined);
       if (turn.tripped) {
         // The provider's context holds what matched: the chat's next turn opens a new session.
         this.endSessionOf(turn);
-        this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_TRIPWIRE_TEXT });
+        notice = HOST_TRIPWIRE_TEXT;
       } else {
         this.releaseHeld(turn);
         this.flushAll(turn);
-        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
+        if (turn.overflowed) notice = HOST_OVERFLOW_TEXT;
       }
-      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
+      if (notice) this.publish(turn, { kind: "update", turnId: turn.turnId, update: {
+        sessionUpdate: "agent_message_chunk", messageId: HOST_NOTICE_PREFIX + turn.turnId, text: bounded(notice, TEXT_PIECE),
+      } });
+      const stopReason = notice || failed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
       if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
@@ -1062,11 +1076,12 @@ export class HostAgentSessions {
    * What was said before, for a session that knows nothing of it. A credential that the host holds, which a person may have
    * written there, isn't given to the agent again.
    */
-  private chatSoFar({ said }: HostSessionStart): string {
+  private chatSoFar({ said }: HostSessionStart, required: boolean): string {
     try {
       const { messages, older } = said?.() ?? { messages: [], older: false };
       return synthesizeReplayPrompt(messages.filter(message => !this.matches([message.text])), older).text;
     } catch (error) {
+      if (required) throw error;
       this.log(`Host chat not given to its new session: ${error instanceof Error ? error.name : "unknown"}`);
       return "";
     }
@@ -1450,6 +1465,7 @@ export class HostAgentSessions {
     let options: AgentSessionConfigOption[] | undefined;
     let fresh = false;
     let resumeFailed = false;
+    let resumedFresh = false;
     if (turn.abort.signal.aborted) opening.abort();
     turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
     if (marked) this.marked.add(marked);
@@ -1461,6 +1477,7 @@ export class HostAgentSessions {
           if (!loaded.executionId) throw new Error("The provider resumed no session.");
           sessionId = loaded.executionId;
           bound = loaded.providerBinding ?? binding;
+          resumedFresh = loaded.resumedFresh === true;
           modes = loaded.modes;
           options = loaded.configOptions;
         } catch (error) {
@@ -1485,7 +1502,7 @@ export class HostAgentSessions {
     } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
-    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
+    if (!created.includes(sessionId)) this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
     const offered = modes?.availableModes.map(mode => mode.id);
     const reported = model === "option" ? sessionModelOption(options) : null;
     if (reported) this.sessionModels.set(turn.provider, reported.listed);
@@ -1507,7 +1524,7 @@ export class HostAgentSessions {
     }
     // A binding that failed to load is the chat's no longer, whether or not the new session reports one.
     if (resumeFailed && binding) this.bindings?.clear(turn.chatId, turn.provider, binding);
-    if (bound) this.rebind(sessionId, bound);
+    if (bound) this.rebind(sessionId, bound, resumedFresh);
     this.sessions.set(turn.chatId, session);
     // The provider's own list decides too: a mode it doesn't offer this session ends in its ask mode.
     if (offered && !offered.includes(native)) {
@@ -1729,9 +1746,13 @@ export class HostAgentSessions {
   }
 
   /** Keeps the binding a session reported for its chat, unless the session's turn tripped the wire. */
-  private rebind(sessionId: string, binding: ProviderBinding): void {
+  private rebind(sessionId: string, binding: ProviderBinding, resumedFresh = false): void {
     const route = this.routes.get(sessionId);
     if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
+    if (route.provider === "codex" && (resumedFresh || route.pendingReplay)) {
+      route.pendingReplay = binding;
+      return;
+    }
     this.bindings?.set(route.chatId, route.provider, binding);
     const open = this.sessions.get(route.chatId);
     if (open?.sessionId === sessionId && open.models !== undefined) open.resumeId = binding.resumeId;
@@ -1792,7 +1813,7 @@ export class HostAgentSessions {
       if (preparing && !preparing.sessionId && !this.allowed(preparing)) return;
     }
     if (update.sessionUpdate === "provider_binding_update") {
-      this.rebind(sessionId, update.providerBinding);
+      this.rebind(sessionId, update.providerBinding, update.resumedFresh);
       return;
     }
     if (update.sessionUpdate === "provider_binding_detached") {
@@ -1892,22 +1913,23 @@ export class HostAgentSessions {
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {
     let text = chunk;
+    if (messageId?.startsWith(HOST_NOTICE_PREFIX)) messageId = createHash("sha256").update(messageId).digest("hex");
     if (messageId) {
       const key = `${kind}\0${messageId}`;
-      const before = turn.messages.get(key) ?? "";
-      if (mode === "replace") {
-        // Published text can't be taken back: only a replacement that extends it adds anything.
-        if (!text.startsWith(before)) return;
-        turn.messages.set(key, text);
-        text = text.slice(before.length);
-      } else turn.messages.set(key, before + text);
+      // Published text cannot be taken back. Check a replacement's prefix
+      // without retaining the reply. UTF-16 also preserves split surrogate pairs.
+      const before = turn.messages.get(key);
+      if (mode === "replace" && before) {
+        if (text.length <= before.length) return;
+        const prefix = createHash("sha256").update(text.slice(0, before.length), "utf16le");
+        if (!prefix.digest().equals(before.hash.copy().digest())) return;
+        // A substring could otherwise keep the entire replacement alive in the outbox.
+        text = Buffer.from(text.slice(before.length), "utf16le").toString("utf16le");
+      }
+      if (text) turn.messages.set(key, { length: (before?.length ?? 0) + text.length,
+        hash: (before?.hash ?? createHash("sha256")).update(text, "utf16le") });
     }
     if (!text) return;
-    turn.bytes += Buffer.byteLength(text, "utf8");
-    if (turn.bytes > HOST_REPLY_MAX_BYTES) {
-      turn.abort.abort();
-      return;
-    }
     if (kind === "agent_message_chunk" && !parentToolId) turn.replied = true;
     const key = { kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}) };
     if (!this.tripwire) this.buffer(turn, { ...key, text });

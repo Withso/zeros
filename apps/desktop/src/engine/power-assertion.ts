@@ -22,6 +22,7 @@ interface Deps {
 }
 
 const POLL_MS = 30_000;
+const START_TIMEOUT_MS = 10_000;
 const UNAVAILABLE = "This computer may go to sleep while Zeros runs.";
 
 // SetThreadExecutionState lasts as long as its thread, so one method sets it and waits.
@@ -80,28 +81,48 @@ export function holdPower(log: (line: string) => void = console.warn, deps: Deps
   return { release() {} };
 }
 
-function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () => void, input: "pipe" | "ignore" = "pipe"): PowerAssertion {
+function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () => void, input: "pipe" | "ignore" | "probe" = "pipe"): PowerAssertion {
   let child: ChildProcess;
   let done = false;
+  let starting: NodeJS.Timeout | undefined;
   const end = () => {
     if (done) return;
     done = true;
+    clearTimeout(starting);
     ended();
   };
-  try { child = spawn(file, args, { env, stdio: [input, "ignore", "ignore"], windowsHide: true }); } catch {
-    end();
-    return { release() {} };
+  try { child = spawn(file, args, { env, stdio: input === "probe" ? ["pipe", "pipe", "ignore"] : [input, "ignore", "ignore"], windowsHide: true }); } catch {
+    // Let the caller store the handle before reporting a failed start.
+    if (input === "probe") queueMicrotask(end);
+    else end();
+    return { release() { done = true; } };
   }
   child.once("error", end);
   child.once("exit", end);
   child.stdin?.on("error", () => { /* the helper already ended */ });
+  if (input === "probe" && child.stdout) {
+    // Only after taking the inhibitor can cat echo our byte.
+    starting = setTimeout(() => child.kill("SIGKILL"), START_TIMEOUT_MS).unref();
+    child.stdout.on("error", () => { /* the helper already ended */ });
+    child.stdout.once("data", data => {
+      if (data[0] === 10) {
+        clearTimeout(starting);
+        starting = undefined;
+      }
+    });
+    child.stdin?.write("\n");
+    (child.stdout as { unref?(): void }).unref?.();
+  }
   // Never the reason this process stays running.
   child.unref();
   (child.stdin as { unref?(): void } | null)?.unref?.();
   return {
     release() {
+      if (done) return;
       done = true;
-      if (child.stdin) child.stdin.end();
+      clearTimeout(starting);
+      if (starting) child.kill("SIGKILL");
+      else if (child.stdin) child.stdin.end();
       else child.kill();
     },
   };
@@ -153,25 +174,22 @@ function gnomeSuspend(deps: Deps) {
 function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
   const gnome = gnomeSuspend(deps);
   let held: PowerAssertion | undefined;
-  // Outside a login session logind lets a user block only idle sleep.
-  const kinds = ["sleep:idle", "idle"];
-  const take = () => {
-    held = hold(deps.inhibitor ?? "/usr/bin/systemd-inhibit",
-      [`--what=${kinds[0]}`, "--mode=block", "--who=Zeros", "--why=Serving this computer's projects", "cat"], { PATH: "/usr/bin:/bin" }, () => {
-        held = undefined;
-        kinds.shift();
-        if (kinds.length) return check();
-        log(UNAVAILABLE);
-      });
-  };
+  let warned = false;
   const check = () => {
     const plugged = onExternalPower(deps.supplies);
     gnome(plugged);
-    if (plugged && !held && kinds.length) take();
-    else if (!plugged && held) {
-      held.release();
+    if (!plugged) {
+      held?.release();
       held = undefined;
+      return;
     }
+    if (held) return;
+    held = hold(deps.inhibitor ?? "/usr/bin/systemd-inhibit",
+      ["--what=sleep", "--mode=block", "--who=Zeros", "--why=Serving this computer's projects", "cat"], { PATH: "/usr/bin:/bin" }, () => {
+        held = undefined;
+        if (!warned) log(UNAVAILABLE);
+        warned = true;
+      }, "probe");
   };
   const timer = setInterval(check, deps.pollMs ?? POLL_MS);
   timer.unref();
