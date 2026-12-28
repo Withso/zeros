@@ -4,11 +4,13 @@ import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -32,7 +34,13 @@ public sealed interface SuggestionList {
     /** The best one is the last: it stands lowest, closest to the thumb. */
     public data class Rows(
         val rows: List<Suggestion>,
+        /** The contents can change without the names changing. */
+        val filesRevision: Long = 0,
+        /** Matching requests from this branch stay on screen when the repository answers. */
+        val branchCount: Int = 0,
     ) : SuggestionList
+
+    public data object ConnectGithub : SuggestionList
 
     public data object NothingFound : SuggestionList
 
@@ -77,11 +85,14 @@ public class Suggestions(
         set(value) {
             if (field == value) return
             field = value
+            filesRevision++
             known.clear()
             files.forget()
             skills.forget()
-            pullRequests.forget()
+            branch.forget()
+            repository.forget()
             ask()
+            if (watching) preload()
         }
 
     /** The agent of this chat, whose commands and skills are listed. */
@@ -107,21 +118,60 @@ public class Suggestions(
     /** Files that some answer named, for a first list while the next answer is on its way. */
     private val known = LinkedHashMap<String, PathEntry>()
 
+    private var filesRevision = 0L
+    private var watching = false
+
+    public fun watchFiles(changes: Flow<Unit> = emptyFlow()) {
+        watching = true
+        scope.launch { source.state.collect { if (it == LinkState.Open) filesChanged() } }
+        scope.launch { changes.collect { filesChanged() } }
+    }
+
+    internal fun filesChanged() {
+        filesRevision++
+        files.forget()
+        known.clear()
+        preload()
+    }
+
+    private fun preload() {
+        if (source.state.value != LinkState.Open) return
+        val query =
+            typed
+                ?.takeIf { it.sign == Sign.At }
+                ?.query
+                .orEmpty()
+                .asPathQuery()
+        files.want(query)
+    }
+
+    private class Paths(
+        val entries: List<PathEntry>,
+        val isWhole: Boolean,
+    )
+
     private val files =
-        Answers<String, List<PathEntry>>(scope, clock, Duration.ofSeconds(2), { show() }) { query ->
-            val asked = place
-            asked.files(source, query).let { paths ->
-                val isWhole = paths.size < SuggestionPlace.MOST_PATHS
-                paths.entries().also { if (asked == place) learn(query, it, isWhole) }
-            }
+        Answers<String, Paths>(scope, clock, Duration.ofSeconds(2), ::received) { query ->
+            val paths = place.files(source, query)
+            Paths(paths.entries(), paths.size < SuggestionPlace.MOST_PATHS)
         }
+
+    private fun received(query: String) {
+        files[query].value?.let { learn(query, it.entries, it.isWhole) }
+        show()
+    }
+
     private val skills =
         Answers<String, List<SlashCommand>>(scope, clock, Duration.ofSeconds(10), { show() }) {
             place.skills(source, it)
         }
-    private val pullRequests =
-        Answers<Unit, List<PullRequestAnswer>>(scope, clock, Duration.ofSeconds(30), { show() }) {
-            place.pullRequests(source)
+    private val repository =
+        Answers<Unit, Pulls>(scope, clock, Duration.ofSeconds(30), { show() }) {
+            place.repositoryPulls(source)
+        }
+    private val branch =
+        Answers<Unit, Pulls>(scope, clock, Duration.ofSeconds(30), { show() }) {
+            place.branchPulls(source)
         }
 
     init {
@@ -151,7 +201,7 @@ public class Suggestions(
         }
     }
 
-    /** After every change of the words or the cursor. Nothing is asked before this opens a list. */
+    /** After every change of the words or the cursor. The first files can already be here. */
     public fun follow(edited: EditedWords) {
         val now =
             edited.words
@@ -180,11 +230,21 @@ public class Suggestions(
 
     public fun tryAgain(): Unit = ask()
 
+    private fun leaveFiles() {
+        files.leave()
+        if (watching && files[""].value == null) preload()
+    }
+
+    private fun askForPulls() {
+        branch.want(Unit)
+        repository.want(Unit)
+    }
+
     private fun ask() {
         val typed = typed
         when {
-            typed == null -> files.leave()
-            typed.sign == Sign.Hash -> pullRequests.want(Unit)
+            typed == null -> leaveFiles()
+            typed.sign == Sign.Hash -> askForPulls()
             source.state.value == LinkState.Asleep -> Unit
             typed.sign == Sign.At -> files.want(typed.query.asPathQuery())
             agent.isNotEmpty() -> skills.want(agent)
@@ -216,7 +276,7 @@ public class Suggestions(
         when (typed.sign) {
             Sign.At -> {
                 val answer = files[typed.query.asPathQuery()]
-                val entries = answer.value ?: known.values
+                val entries = answer.value?.entries ?: known.values
                 rows(entries.ranked(typed.query).take(MOST_FILES).map { it.row(typed.query) }, answer)
             }
 
@@ -234,17 +294,27 @@ public class Suggestions(
             }
 
             Sign.Hash -> {
-                val answer = pullRequests[Unit]
-                rows(
-                    answer.value
-                        .orEmpty()
-                        .mapNotNull { it.row(typed.query) }
-                        .take(MOST_PULL_REQUESTS),
-                    answer,
-                    false,
-                )
+                pullRows(typed.query)
             }
         }
+
+    private fun pullRows(query: String): SuggestionList {
+        val here = branch[Unit]
+        val open = repository[Unit]
+        val first = here.value ?: Pulls(emptyList())
+        val matches = first.withRepository(open.value).mapNotNull { it.row(query) }
+        if (matches.isNotEmpty()) {
+            val numbers = first.items.mapTo(mutableSetOf()) { it.number }
+            val count = matches.count { it.pill.number in numbers }
+            return SuggestionList.Rows(matches.asReversed(), branchCount = count)
+        }
+        return when {
+            first.disconnected || open.value?.disconnected == true -> SuggestionList.ConnectGithub
+            here.hasFailed || open.hasFailed -> SuggestionList.Unreachable
+            here.value == null || open.value == null -> SuggestionList.Loading
+            else -> SuggestionList.NothingFound
+        }
+    }
 
     private fun rows(
         best: List<Suggestion>,
@@ -252,11 +322,34 @@ public class Suggestions(
         needsWorkspace: Boolean = true,
     ): SuggestionList =
         when {
-            best.isNotEmpty() -> SuggestionList.Rows(best.asReversed())
-            needsWorkspace && source.state.value == LinkState.Asleep -> SuggestionList.Asleep
-            answer.hasFailed -> SuggestionList.Unreachable
-            answer.value != null -> SuggestionList.NothingFound
-            else -> SuggestionList.Loading
+            best.isNotEmpty() -> {
+                SuggestionList.Rows(
+                    best.asReversed(),
+                    if (typed?.sign ==
+                        Sign.At
+                    ) {
+                        filesRevision
+                    } else {
+                        0
+                    },
+                )
+            }
+
+            needsWorkspace && source.state.value == LinkState.Asleep -> {
+                SuggestionList.Asleep
+            }
+
+            answer.hasFailed -> {
+                SuggestionList.Unreachable
+            }
+
+            answer.value != null -> {
+                SuggestionList.NothingFound
+            }
+
+            else -> {
+                SuggestionList.Loading
+            }
         }
 
     private fun learn(
@@ -275,7 +368,6 @@ public class Suggestions(
 
     private companion object {
         const val MOST_FILES = 8
-        const val MOST_PULL_REQUESTS = 10
         const val MOST_KNOWN = 2048
 
         /** Commands are known without asking. */

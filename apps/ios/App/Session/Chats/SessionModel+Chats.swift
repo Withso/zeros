@@ -27,7 +27,9 @@ extension SessionModel {
     /// the server knows of it, unless it is closed.
     var openChats: [WorkspaceChat] {
         let listed = workspaces.chats(in: workspace)
-        return isListed ? listed : [listedChat] + listed
+        let waiting = workspaces.waitingChats(in: workspace).filter { $0 != key.chatID }
+            .map { WorkspaceChat(id: $0, title: String(localized: "New chat")) }
+        return (isListed ? [] : [listedChat]) + waiting + listed
     }
 
     var closedChats: [WorkspaceChat] { workspaces.chats(in: workspace, closed: true) }

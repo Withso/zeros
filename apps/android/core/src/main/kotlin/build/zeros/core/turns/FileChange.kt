@@ -10,20 +10,24 @@ internal class FileChange(
     /** All of them, with the lines around. Empty if the agent didn't say what it changed. */
     lines: List<ChangedLine>,
     counted: Step.Result.Lines? = null,
+    isCut: Boolean = false,
 ) {
-    /** Null if nobody knows. */
-    val size: Step.Result.Lines? =
+    private val recorded = lines.countChanges()
+    private val incomplete = counted != null && (counted.added > recorded.added || counted.removed > recorded.removed)
+    val size: Step.Result.Lines? = if (lines.isEmpty() || incomplete) counted else recorded
+    val box: Box.Change? =
         if (lines.isEmpty()) {
-            counted
+            null
         } else {
-            Step.Result.Lines(
-                added = lines.count { it.kind == ChangedLine.Kind.Added },
-                removed = lines.count { it.kind == ChangedLine.Kind.Removed },
-            )
+            Box.Change(path, lines.withLessAround().bounded(), lines, size ?: recorded, incomplete || isCut)
         }
-
-    val box: Box.Change? = if (lines.isEmpty()) null else Box.Change(path, lines.withLessAround().bounded())
 }
+
+internal fun List<ChangedLine>.countChanges(): Step.Result.Lines =
+    Step.Result.Lines(
+        added = count { it.kind == ChangedLine.Kind.Added },
+        removed = count { it.kind == ChangedLine.Kind.Removed },
+    )
 
 /** One for each file. Each agent says it in its own way, and the first way with the real places in the file wins. */
 internal fun Entry.Call.fileChanges(): List<FileChange> {
@@ -32,7 +36,10 @@ internal fun Entry.Call.fileChanges(): List<FileChange> {
     val isWrite = written != null || title.startsWith("Writing ")
     val kind = if (isWrite) Step.Kind.Write else Step.Kind.Edit
 
-    fun change(lines: List<ChangedLine>) = listOf(FileChange(path, kind, lines, reportedSize()))
+    val isCut =
+        rawOutput.fields?.get("truncated").flag == true || rawOutput.resultValue()?.get("truncated").flag == true
+
+    fun change(lines: List<ChangedLine>) = listOf(FileChange(path, kind, lines, reportedSize(), isCut))
 
     val patch = rawOutput.fields?.patchLines()
     if (!patch.isNullOrEmpty()) return change(patch)
@@ -66,16 +73,32 @@ internal fun List<Step>.asOneChange(): Step {
     val last = last()
     val sizes = mapNotNull { it.result as? Step.Result.Lines }
     val changes = flatMap { it.boxes }.filterIsInstance<Box.Change>()
-    val lines = changes.map { it.lines }.joined().bounded()
+    val unshown = filter { step -> step.boxes.none { it is Box.Change } }.mapNotNull { it.result as? Step.Result.Lines }
+    val change =
+        changes.firstOrNull()?.let {
+            val recorded = changes.map { it.recorded }.joined()
+            it.copy(
+                lines = changes.map { it.lines }.joined().bounded(),
+                recorded = recorded,
+                size = (changes.map { it.size } + unshown).total(),
+                isCut = changes.any { it.isCut } || unshown.isNotEmpty(),
+            )
+        }
     return first().copy(
         state = last.state,
         endedAt = last.endedAt,
-        result =
-            if (sizes.isEmpty()) null else Step.Result.Lines(sizes.sumOf { it.added }, sizes.sumOf { it.removed }),
-        boxes =
-            listOfNotNull(changes.firstOrNull()?.copy(lines = lines)) + last.boxes.filter { it !is Box.Change },
+        result = sizes.takeIf { it.isNotEmpty() }?.total(),
+        boxes = listOfNotNull(change) + last.boxes.filter { it !is Box.Change },
     )
 }
+
+private fun List<Step.Result.Lines>.total(): Step.Result.Lines =
+    Step.Result.Lines(
+        sumOf {
+            it.added
+        },
+        sumOf { it.removed },
+    )
 
 /** The file that a call is about. */
 internal fun Entry.Call.path(): String? = input.words("file_path", "path", "filePath", "target_file", "targetFile")

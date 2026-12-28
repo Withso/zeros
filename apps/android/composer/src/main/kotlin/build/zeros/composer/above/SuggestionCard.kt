@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -21,10 +22,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -46,6 +52,7 @@ import build.zeros.composer.ComposerActions
 import build.zeros.composer.R
 import build.zeros.composer.field.FileKind
 import build.zeros.composer.field.FileSign
+import build.zeros.composer.field.size
 import build.zeros.core.composer.CommandTab
 import build.zeros.core.composer.Lettered
 import build.zeros.core.composer.Sign
@@ -58,6 +65,7 @@ import build.zeros.design.ZerosCard
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosSmallButton
 import build.zeros.design.ZerosType
+import kotlinx.coroutines.flow.collectLatest
 
 /** The best row is the lowest, closest to the thumb. The list grows upwards and scrolls when it is long. */
 @Composable
@@ -68,13 +76,22 @@ internal fun SuggestionCard(
 ) {
     ZerosCard(modifier, padding = 1.dp) {
         menu.tab?.let { Tabs(it, actions::show) }
+        val sleep = sleepingWorkspace()?.takeUnless { menu.typed.sign == Sign.Hash }
+        if (sleep != null) {
+            SleepingLine(sleep)
+            if (menu.list !is SuggestionList.Rows) return@ZerosCard
+        }
         when (val list = menu.list) {
             is SuggestionList.Rows -> {
-                Rows(list.rows, actions::pick)
+                Rows(list, actions, menu.typed.query.contains('/'))
             }
 
             SuggestionList.Loading -> {
                 Loading()
+            }
+
+            SuggestionList.ConnectGithub -> {
+                Line(stringResource(R.string.composer_list_connect_github))
             }
 
             SuggestionList.NothingFound -> {
@@ -113,25 +130,54 @@ internal fun SuggestionCard(
 
 @Composable
 private fun Rows(
-    rows: List<Suggestion>,
-    onPick: (Suggestion) -> Unit,
+    list: SuggestionList.Rows,
+    actions: ComposerActions,
+    insideFolder: Boolean,
 ) {
     val most = LocalWindowInfo.current.containerDpSize.height * MOST_HEIGHT
+    val state = rememberLazyListState()
+    val rows = list.rows
+    val branchFirst = list.branchCount > 0
+    val shown =
+        if (branchFirst) {
+            val count = list.branchCount
+            rows.takeLast(count) + rows.dropLast(count).asReversed()
+        } else {
+            rows.asReversed()
+        }
+    val sizes = remember(list, actions) { mutableStateMapOf<String, Long>() }
+    LaunchedEffect(list, actions, insideFolder) {
+        val files = rows.asReversed()
+        if (!insideFolder || files.none { it is Suggestion.File }) return@LaunchedEffect
+        snapshotFlow {
+            state.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                (files.getOrNull(item.index) as? Suggestion.File)?.path
+            }
+        }.collectLatest { visible ->
+            val missing = visible.filterNot(sizes::containsKey)
+            if (missing.isNotEmpty()) sizes.putAll(actions.sizes(missing))
+        }
+    }
     LazyColumn(
         Modifier
             .fillMaxWidth()
             .heightIn(max = most)
             .padding(vertical = 4.dp)
             .semantics { collectionInfo = CollectionInfo(rows.size, 1) },
-        reverseLayout = true,
+        state = state,
+        reverseLayout = !branchFirst,
     ) {
-        itemsIndexed(rows.asReversed()) { index, row -> SuggestionRow(row, isBest = index == 0) { onPick(row) } }
+        itemsIndexed(shown) { _, row ->
+            val size = (row as? Suggestion.File)?.let { sizes[it.path] }
+            SuggestionRow(row, size, isBest = row == rows.last()) { actions.pick(row) }
+        }
     }
 }
 
 @Composable
 private fun SuggestionRow(
     row: Suggestion,
+    size: Long?,
     isBest: Boolean,
     onPick: () -> Unit,
 ) {
@@ -153,9 +199,9 @@ private fun SuggestionRow(
         Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
             Text(
                 row.title.bold,
-                Modifier.alignByBaseline(),
+                Modifier.alignByBaseline().then(if (size != null) Modifier.weight(1f, fill = false) else Modifier),
                 ZerosColors.fg1,
-                overflow = TextOverflow.Ellipsis,
+                overflow = if (size != null) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
                 maxLines = 1,
                 style = NAME,
             )
@@ -165,6 +211,15 @@ private fun SuggestionRow(
                 } else {
                     row.detail.bold
                 }
+            if (size != null && detail.isEmpty()) {
+                Text(
+                    LocalResources.current.size(size),
+                    Modifier.alignByBaseline(),
+                    ZerosColors.fg3,
+                    maxLines = 1,
+                    style = DETAIL,
+                )
+            }
             if (detail.isNotEmpty()) {
                 Text(
                     detail,

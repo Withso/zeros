@@ -53,7 +53,8 @@ class LinkAskTest {
             phone.open()
             val request = phone.machine.socket.request
             assertEquals(
-                "interaction-result-v1, context-compact-v1, merge-preview-v1, setup-rerun-v1",
+                "interaction-result-v1, context-compact-v1, merge-preview-v1, setup-rerun-v1, " +
+                    "file-sizes-v1, mcp-form-fields-v1, cut-revision-v1, attachment-resume-v1",
                 request.headers["X-Zeros-Client-Features"],
             )
             request.onProtocol?.invoke("zeros.cloud.v2")

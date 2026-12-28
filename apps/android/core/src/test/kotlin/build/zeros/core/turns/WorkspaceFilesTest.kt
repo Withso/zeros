@@ -93,6 +93,7 @@ class WorkspaceFilesTest {
         reader {
             val answers =
                 mapOf(
+                    """{"kind":"too-large","bytes":3000000,"media":{"version":"v1"}}""" to FileAnswer.Foreign,
                     picture(9) to FileAnswer.Foreign,
                     picture(25_000_001) to FileAnswer.TooLarge,
                     """{"kind":"binary","path":"a.zip","bytes":9}""" to FileAnswer.Foreign,

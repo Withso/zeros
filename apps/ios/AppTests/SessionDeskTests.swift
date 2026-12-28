@@ -646,6 +646,45 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func approvingAPlanLeavesTheWaitingMessageAndItsFileAlone() async throws {
+        let screen = try await codex(), shown = try plan(screen), composer = screen.store.composer
+        screen.desk.hooks.clear = { composer.clear() }
+        let file = ComposerItem(id: "photo", kind: .photo, name: "photo.png", detail: "4 bytes",
+                                mimeType: "image/png", size: 4, file: "photo", state: .uploading(sent: 2))
+        composer.show(ComposerText("With the photo"), [file])
+        composer.send { content in try await screen.sender.send(content, options: SendOptions(agent: .codex)) }
+        screen.desk.approveFromField(shown)
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == SessionPlan.goAhead)
+        #expect(composer.isLeaving && composer.text.copied == "With the photo" && composer.items == [file])
+    }
+
+    @Test(arguments: [true, false])
+    func aLiveAnswerOrWithdrawalRetiresThePlanBeforeHistoryCatchesUp(answered: Bool) async throws {
+        let screen = try await codex(), chat = SessionChat()
+        screen.desk.chat = chat
+        defer { withExtendedLifetime(chat) {} }
+        let shown = try plan(screen)
+        let rows = answered ? codexPlan + [.said("Approved elsewhere", id: "mac"), .agent("Done")]
+            : [codexPlan[0], .codexPlan("p1", "Withdrawn", more: #","retracted":true"#)]
+        let messages = rows.map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind),
+                                   "payload": .string(row.payload), "createdAt": 1])
+        }
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messages": .array(messages), "messageFeed": ["epoch": "run", "sequence": 4],
+        ])))
+        chat.newest = SessionNewestRows(window: live, isHeard: true)
+        #expect(screen.desk.front == nil)
+        screen.store.composer.text = ComposerText("Keep me")
+        screen.desk.hooks.clear = { [weak screen] in screen?.store.composer.clear() }
+        screen.desk.approveFromField(shown)
+        screen.desk.answer(shown, .approve)
+        await sessionSettle()
+        #expect(screen.store.composer.text.copied == "Keep me")
+        #expect(await server.accepted.isEmpty)
+    }
+
     @Test func editingARefusedGoAheadCannotApproveThePlan() async throws {
         let screen = try await codex()
         await server.refuseNext(503, "agent_credentials_unavailable")
@@ -1338,6 +1377,69 @@ import ZerosCore
 
     // MARK: Which cards
 
+    @Test(arguments: [false, true]) func stoppingFromHomeLooksPastTheLastFinishedTurn(historyFails: Bool) async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.store.isVisible = false
+        await server.append(.said("Now on the Mac", id: "next"))
+        await screen.store.noticed(revision: 2)
+        if historyFails { await server.failNextHistory() }
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+        if !historyFails { #expect(screen.sender.queue.stopTarget?.id == "next") }
+    }
+
+    @Test func stoppingInTheChatUsesTheOpeningAlreadyOnScreen() async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let model = SessionModel(store: screen.store, scope: scope)
+        let rows = [done, .said("Already on screen", id: "next")].map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
+                                   "payload": .string(row.payload)])
+        }
+        let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+        model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
+            .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
+        screen.store.isVisible = true
+        screen.sender.live = .working
+        let showing = Task { await model.chat.follow(model) }
+        defer { showing.cancel() }
+        try await sessionWait { model.chat.page?.items.contains { $0.id == "next" } == true }
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.queue.stopTarget?.id == "next")
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+    }
+
+    @Test func aCompletedOpeningBeatsTheWorkingIndicatorAtTheTap() async throws {
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 0)
+        #expect(screen.said == ["Already finished"])
+        #expect(!screen.sender.isStopping && screen.sender.queue.stops == nil)
+    }
+
+    @Test func aLaterSummarySettlesTheStopOnce() async throws {
+        let steer = SessionTestRow.said("Also run tests", id: "more", more: #","steeredTurnId":"yours""#)
+        let screen = try await screen([.said("Read the issue"), steer])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let snapshot = try SessionTestRow.snapshot([done, steer])
+        screen.store.transcript.retain(TranscriptPage(read: ChatCacheRead(key: screen.store.key, generation: UUID(), snapshot: snapshot)))
+        await screen.sender.chatRead()
+        await screen.sender.chatRead()
+        #expect(screen.said == ["Already finished"])
+        #expect(screen.sender.queue.stops?.isEmpty != false)
+    }
+
     @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         screen.sender.live = .working
@@ -1443,11 +1545,108 @@ import ZerosCore
         #expect(await server.log == ["post one", "post one"])
     }
 
+    @Test func aRetiredModelCardCanOutliveItsAgent() async throws {
+        let screen = try await screen([.failed("Fix login"), .notice("model-unavailable")])
+        let onlyCodex = try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        {"workspaceId":"\#(screen.desk.key.workspaceID)","agents":[
+         {"id":"codex","name":"Codex","available":true,"defaultModel":"gpt","models":[{"id":"gpt","label":"GPT","effortLevels":[]}]}],
+         "permissionModes":[{"id":"plan","label":"Plan"}],"defaultPermissionMode":"plan"}
+        """#.utf8))
+        let list = try #require(screen.workspaces.agentOptions(screen.desk.key))
+        list.retain(.options(onlyCodex))
+        #expect(screen.desk.offers.agents.map(\.id) == ["codex"])
+        let failed = screen.desk.models(for: try trouble(screen))
+        #expect(failed.startsChat && failed.offers.agents.map(\.id) == ["codex"])
+        var retries = 0
+        screen.desk.hooks.retryInNewChat = { content, options in
+            #expect(content.bubble?.retryText == "Fix login" && options.agent == .codex)
+            retries += 1
+            return true
+        }
+        failed.choose("gpt", "codex")
+        failed.choose("gpt", "codex")
+        try await sessionWait { !screen.desk.acting }
+        #expect(retries == 1)
+        try await screen.sender.send("Keep this", options: SendOptions(model: "retired"))
+        await screen.sender.posting?.value
+        let entry = try #require(screen.sender.queue.entries.first)
+        screen.sender.choices = nil
+        let menu = try #require(screen.desk.replacement(for: entry.id))
+        #expect(menu.startsChat && menu.offers.agents.map(\.id) == ["codex"])
+        var moves = 0
+        screen.desk.hooks.moveToNewChat = { id, content, options in
+            #expect(id == entry.id && content.text == "Keep this" && options.agent == .codex)
+            moves += 1
+        }
+        menu.choose("gpt", "codex")
+        menu.choose("gpt", "codex")
+        await sessionSettle()
+        #expect(moves == 1)
+    }
+
+    @Test func aSecondMessageDoesNotTakeAModelFromASummaryWithoutAnAgent() async throws {
+        // The summary names Opus but no agent. Our first post pins Codex before the summary catches up.
+        let screen = try await screen(agent: "")
+        try await screen.sender.send("one", options: SendOptions(agent: .codex, model: "gpt"))
+        await screen.sender.posting?.value
+        let read = screen.workspaces.agentOptions(screen.store.key.workspace)?.value
+        let next = try #require(screen.store.sendOptions(read))
+        #expect(next.agent == .codex && next.model == "gpt")
+        #expect(screen.store.sendOptions(nil) == SendOptions(agent: .codex))
+
+        let id = try await screen.sender.send(SendContent(text: "two"), options: next)
+        await screen.sender.posting?.value
+        await screen.sender.sendNow(id)
+        #expect(await server.accepted.map(\.said) == ["one", "two"])
+        #expect(screen.desk.queue == nil)
+    }
+
+    @Test func anUnreadListPostsTheManualChoiceOnce() async throws {
+        let screen = try await screen()
+        screen.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
+        await server.failReads(true)
+        let options = try #require(screen.store.sendOptions(nil))
+        try await screen.sender.send("Keep this choice", options: options)
+        await screen.sender.posting?.value
+        #expect(await server.log == ["post Keep this choice"])
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.model == "retired" && sent.permissionMode == .plan)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aMissingModelWaitsForOneChoiceBeforeTheFirstPost() async throws {
+        let screen = try await screen()
+        let file = PromptAttachment(id: UUID().uuidString.lowercased(), name: "rows.txt", content: .text("Keep me"))
+        screen.sender.live = .working
+        let content = SendContent(text: "Check these", attachments: [file])
+        let id = try await screen.sender.send(content, options: SendOptions(agent: .claude, model: "retired", permissionMode: .plan))
+        await screen.sender.posting?.value
+        screen.sender.live = nil
+        await screen.sender.drain()
+        try await sessionWait { screen.desk.queue?.action != nil || screen.sender.queue.delivered != nil }
+        #expect(await server.log.isEmpty)
+        let menu = try #require(screen.desk.replacement(for: id))
+        #expect(menu.offers.agents.map(\.id) == ["claude"])
+        #expect(screen.desk.messages.first?.attachments == ["rows.txt"])
+        for _ in 0..<2 { menu.choose("sonnet", "claude") }
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await screen.sender.drain()
+        #expect(await server.log.count == 1)
+        let sent = try #require(await server.accepted.first)
+        #expect(sent.userMessageId == id)
+        #expect(sent.agentId == .claude && sent.model == "sonnet" && sent.permissionMode == .plan)
+        let recovered = PromptAttachment.recover(sent)
+        #expect(recovered.text == content.text)
+        #expect(recovered.attachments.map(\.name) == [file.name])
+        #expect(recovered.attachments.map(\.content) == [file.content])
+    }
+
     @Test(.timeLimit(.minutes(1))) func anotherAgentTakesTheMessageOnceYouChoseIt() async throws {
         let screen = try await screen(agent: "")
+        await server.failReads(true)
         await server.refuseNext(503, "agent_credentials_unavailable")
         try await screen.sender.send("one", options: SendOptions(agent: .cursor))
         try await sessionWait { screen.desk.queue?.wait == .refused("agent_credentials_unavailable") }
+        await server.failReads(false)
         #expect(screen.desk.why == "Cursor isn’t set up")
         guard case .chooseAgent? = screen.desk.queue?.action else { Issue.record("No choice of agent"); return }
         let action = try #require(screen.desk.queue?.action)
@@ -1459,6 +1658,25 @@ import ZerosCore
         try await sessionWait { await server.accepted.count == 1 }
         await sessionSettle()
         #expect(await server.accepted.map(\.agentId) == [.codex])
+    }
+
+    @Test func aRefusedFirstMessageCanChangeAgentsAfterReopening() async throws {
+        let screen = try await screen(agent: "")
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        let id = try await screen.sender.send(SendContent(text: "Keep me"), options: SendOptions(agent: .claude))
+        await screen.sender.posting?.value
+
+        let chat = ChatStore(key: screen.store.key, cache: screen.journal, transport: server, metadata: { _ in nil })
+        await chat.sender.load()
+        let desk = SessionDesk(store: chat, workspaces: screen.workspaces, requests: server)
+        let action = try #require(desk.queue?.action)
+        try #require(action == .chooseAgent(id))
+        desk.pick("gpt", of: "codex")
+        desk.act(action)
+        try await sessionWait { chat.sender.newest == id }
+        #expect(await server.accepted.map(\.agentId) == [.codex])
+        #expect(chat.savedAgent == "codex")
+        #expect(desk.offers.agents.map(\.id) == ["codex"])
     }
 
     @Test(.timeLimit(.minutes(1))) func theRowsOfTheQueueDoWhatTheySay() async throws {
@@ -1721,7 +1939,9 @@ actor SessionTestServer {
         return try decode(["epoch": "0", "items": Array(items), "nextAfter": NSNull(), "queueRevision": 1])
     }
 
+    private(set) var stopAttempts = 0
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        stopAttempts += 1
         if losesStop { losesStop = false; throw URLError(.timedOut) }
         return .epochAdvanced
     }
@@ -1738,7 +1958,8 @@ actor SessionTestServer {
     }
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
-        try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
+        if readsFail { throw URLError(.notConnectedToInternet) }
+        return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[
             {"id":"opus","label":"Claude Opus 5.5","effortLevels":[]},{"id":"sonnet","label":"Claude Sonnet 5.5","effortLevels":[]}]},
@@ -1764,10 +1985,13 @@ actor SessionTestServer {
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
     }
 
+    private var historyFails = false
+    func failNextHistory() { historyFails = true }
     private(set) var historyHold: AsyncStream<Void>?
     func holdNextHistory(until signal: AsyncStream<Void>) { historyHold = signal }
 
     func since(_ key: ChatCacheKey, revision from: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if historyFails { historyFails = false; throw URLError(.timedOut) }
         let answer: CloudHistoryReply<CloudMessageDeltaResult> = try decode(["result": [
             "resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
             "rows": try messages((first + from - 1)..<rows.count),
@@ -1831,6 +2055,9 @@ actor SessionTestJournal: AppCache {
     func read(_ key: ChatCacheKey) async throws -> ChatCacheRead { try await base.read(key) }
     func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit {
         try await self.base.commit(next, replacing: base)
+    }
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) async throws {
+        try await base.eraseTranscripts(ids, in: workspace)
     }
     func purge(_ scope: ChatCacheKey.Workspace) async throws { try await base.purge(scope) }
     func activate(_ scope: ChatCacheKey.Workspace) async throws { try await base.activate(scope) }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Answer
+import build.zeros.core.asks.Form
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.Question
 import build.zeros.core.asks.WaitingAsk
@@ -22,10 +23,11 @@ import kotlinx.coroutines.flow.flowOf
 /** What a person has open and half done above the message field of one session. It lives as long as that is kept. */
 @Stable
 public class AboveState(
+    saved: (Form) -> Map<String, String> = { emptyMap() },
     giveBack: (String) -> Unit = {},
 ) {
     public val menu: AboveMenu = AboveMenu()
-    public val drafts: AskDrafts = AskDrafts(giveBack)
+    public val drafts: AskDrafts = AskDrafts(saved, giveBack)
 
     /** The list of the messages that wait. */
     public var isQueueOpen: Boolean by mutableStateOf(false)

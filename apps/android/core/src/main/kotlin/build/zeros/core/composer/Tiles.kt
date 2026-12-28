@@ -47,9 +47,22 @@ public val Draft.sendState: SendState
 /** In their order, behind the ones that are there. A tile that is there already is not added again. */
 public fun Draft.add(added: List<Tile>): Added {
     val ids = tiles.mapTo(mutableSetOf()) { it.id }
-    val new = added.filter { ids.add(it.id) }
-    val room = maxOf(AttachmentPolicy.MAX_COUNT - tiles.size, 0)
-    return Added(copy(tiles = tiles + new.take(room).map { it.checked() }), leftOut = maxOf(new.size - room, 0))
+    val all = (tiles + added.filter { ids.add(it.id) }.map { it.checked() }).uniqueChats()
+    val kept = all.take(AttachmentPolicy.MAX_COUNT)
+    return Added(copy(tiles = kept), leftOut = all.size - kept.size)
+}
+
+/** Keep the first position and tile id, but take the most recent name of the same conversation. */
+internal fun List<Tile>.uniqueChats(): List<Tile> {
+    if (none { it.content is TileContent.Chat }) return this
+    val positions = mutableMapOf<Pair<String, String>, Int>()
+    return buildList {
+        for (tile in this@uniqueChats) {
+            val chat = tile.content as? TileContent.Chat
+            val index = chat?.let { positions.getOrPut(it.workspaceId to it.chatId) { size } }
+            if (index == null || index == size) add(tile) else this[index] = this[index].copy(content = tile.content)
+        }
+    }
 }
 
 public fun Draft.add(vararg added: Tile): Added = add(added.asList())
@@ -83,9 +96,14 @@ public fun Draft.withComment(tile: Tile): Added {
     return Added(replace(earlier.id, listOf(earlier.copy(content = comment))), 0)
 }
 
+private fun TileContent.Chat.matches(other: TileContent): Boolean =
+    other is TileContent.Chat && workspaceId == other.workspaceId && chatId == other.chatId
+
 /** Takes back a [remove]. */
 public fun Draft.putBack(taken: Placed): Draft {
     if (tiles.size >= AttachmentPolicy.MAX_COUNT || find(taken.tile.id) != null) return this
+    val chat = taken.tile.content as? TileContent.Chat
+    if (chat != null && tiles.any { chat.matches(it.content) }) return this
     val comment = taken.tile.content as? TileContent.Comment
     if (comment != null && tiles.any { comment.matches(it.content) }) return this
     return copy(tiles = tiles.toMutableList().apply { add(minOf(taken.index, size), taken.tile) })
@@ -102,7 +120,7 @@ public fun Draft.move(
 }
 
 public fun Draft.send(): Sent {
-    val (faulty, good) = tiles.partition { it.state.isFaulty }
+    val (faulty, good) = tiles.uniqueChats().partition { it.state.isFaulty }
     return Sent(message = copy(tiles = good), rest = Draft(tiles = faulty))
 }
 

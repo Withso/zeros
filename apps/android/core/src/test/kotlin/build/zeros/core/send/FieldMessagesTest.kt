@@ -44,6 +44,18 @@ class FieldMessagesTest {
     }
 
     @Test
+    fun aSavedQueueBeforeSpeedAndGuardsStillOpens() {
+        val head = """{"order":["one"],"isPaused":false,"stop":null,"stoppedTurns":[],"readFrom":0}"""
+        val row = """{"id":"one","content":{"text":"Keep this"},"options":{"agent":"claude"},"createdAt":1}"""
+        val queue = SavedSendQueue(head, mapOf("one" to row)).queue()
+        assertFalse(queue.isPaused)
+        assertEquals(
+            QueuedMessage("one", MessageContent("Keep this"), SendOptions(AgentId.Claude), 1),
+            queue.messages.single(),
+        )
+    }
+
+    @Test
     fun `a file waiting on the phone survives the saved queue with its quote`() =
         runTest {
             val pending = draft(picture.copy(state = TileState.Waiting), quote)

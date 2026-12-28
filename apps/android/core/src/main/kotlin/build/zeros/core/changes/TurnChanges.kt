@@ -3,6 +3,8 @@ package build.zeros.core.changes
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.known
+import build.zeros.core.turns.Box
+import build.zeros.core.turns.ChangedLine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -58,4 +60,30 @@ private enum class TurnStatus {
 
     @SerialName("cancelled")
     Cancelled,
+}
+
+/** A step is a historical patch. The current checkout may already contain another edit to this file. */
+public fun Box.Change.content(): FileContent.Lines {
+    val rows = FileRows(maxRows = recorded.size, maxColumns = Int.MAX_VALUE)
+    for ((index, line) in recorded.withIndex()) {
+        val kind =
+            when (line.kind) {
+                ChangedLine.Kind.Added -> LineKind.Added
+                ChangedLine.Kind.Removed -> LineKind.Removed
+                ChangedLine.Kind.Same -> LineKind.Same
+                ChangedLine.Kind.Gap -> null
+            }
+        if (kind == null) {
+            val before = recorded.getOrNull(index - 1)?.number
+            val after = recorded.getOrNull(index + 1)?.number
+            if (before == null || after == null) {
+                rows.add(FileRow.Gap(0))
+            } else if (after - before > 1) {
+                rows.add(FileRow.Gap(after - before - 1))
+            }
+        } else {
+            rows.line(kind, line.number ?: 0, line.text, 0, line.text.length)
+        }
+    }
+    return rows.content(isCut)
 }

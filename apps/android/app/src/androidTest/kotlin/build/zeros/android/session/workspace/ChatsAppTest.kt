@@ -23,7 +23,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleChanges
 import build.zeros.android.cloud.SampleChat
+import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleRequest
 import build.zeros.android.cloud.SampleWorkspace
@@ -160,6 +162,41 @@ class ChatsAppTest {
     // Looking.
 
     @Test
+    fun sessionExtrasFindsWorkThatFinishedWhileTheAppWasClosed() {
+        open()
+        openMenu()
+        tap(snapshots.title)
+        waitForChat(snapshots.title)
+        openMenu()
+        tap(rows.title)
+        waitForChat(rows.title)
+        compose.mainClock.advanceTimeBy(5_000)
+        app.resetPhone {
+            app.cloud.say(snapshots, SampleMessages.person("Test the changes"), SampleMessages.agent("Tests passed"))
+            app.cloud.git.endTurn(snapshots, SampleChanges.redesign)
+            app.cloud.say(snapshots, SampleMessages.person("later", turn = "cancelled"))
+        }
+        waitForHome()
+        enter()
+        compose.mainClock.advanceTimeBy(5_000)
+        openMenu()
+        val state =
+            compose
+                .onNode(
+                    hasText(snapshots.title) and isRow,
+                ).fetchSemanticsNode()
+                .config
+                .getOrNull(StateDescription)
+        assertEquals("Done", state)
+        Screenshots.save(compose.pictureWithDialogs(), "session-137")
+        tap(snapshots.title)
+        waitForChat(snapshots.title)
+        waitFor("Tests passed")
+        openMenu()
+        waitForState(snapshots, "On screen")
+    }
+
+    @Test
     fun theTitleLeadsToAnotherChatAndBack() {
         open()
         openMenu()
@@ -244,6 +281,55 @@ class ChatsAppTest {
     // Changing.
 
     @Test
+    fun aSuggestedTitleCannotReplaceANameFromAnotherDevice() {
+        val route = "POST /v1/cloud-v2/workspaces/{id}/chats/{id}/edit"
+        val edit = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request ->
+            workspace.chats.single { it.id == request.ids[1] }.title = "From another device"
+            edit(request)
+        }
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        send("Look at the loader")
+        app.waitUntil { edits.isNotEmpty() }
+        assertEquals("true", edits.single().body["onlyIfUntitled"].toString())
+        waitForChat("From another device")
+        assertEquals(1, edits.size)
+    }
+
+    @Test
+    fun anOlderServerIsReadAgainBeforeNamingTheChat() {
+        app.cloud.chats.supportsTitleGuard = false
+        val route = "POST /v1/cloud-v2/workspaces/{id}/chats/{id}/edit"
+        val edit = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { request ->
+            workspace.chats.single { it.id == request.ids[1] }.title = "Already named"
+            edit(request)
+        }
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        send("Look at the loader")
+        waitForChat("Already named")
+        assertEquals("true", edits.single().body["onlyIfUntitled"].toString())
+    }
+
+    @Test
+    fun anOlderServerCanStillNameANewChat() {
+        app.cloud.chats.supportsTitleGuard = false
+        open()
+        tapMore("New chat")
+        waitForChat("New chat")
+        send("Look at the loader")
+        app.waitUntil { edits.isNotEmpty() }
+        assertEquals("true", edits.first().body["onlyIfUntitled"].toString())
+        app.waitUntil { edits.size == 2 }
+        assertEquals(false, "onlyIfUntitled" in edits.last().body)
+        waitForChat("Loader on both phones")
+    }
+
+    @Test
     fun aNewNameStandsEverywhereAndStays() {
         open()
         tapMore("Rename")
@@ -252,6 +338,7 @@ class ChatsAppTest {
         tap("Save")
         waitForChat("Rows that move")
         app.waitUntil { rows.title == "Rows that move" }
+        assertEquals(false, "onlyIfUntitled" in edits.single().body)
         assertEquals("Rows that move", menu().first())
         compose.pressBack()
         waitForHome()

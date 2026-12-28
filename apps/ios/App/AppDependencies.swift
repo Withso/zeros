@@ -425,6 +425,7 @@ final class OrganizationStores {
         }
         let bridges = chats.bridges
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
+        chats.savedQueue = { [weak workspaces] in workspaces?.savedQueue($0) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         chats.mayAllow = { [weak self] chat in
             guard let self, organization() != nil, authorizes(.chat(chat)) else { return false }
@@ -432,6 +433,15 @@ final class OrganizationStores {
         }
         workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
         workspaces.chatEnded = { [weak chats] in chats?.allowances.forget($0) }
+        chats.chatMissing = { [weak workspaces] in workspaces?.chatMissing($0) }
+        workspaces.chatsDeleted = { [weak self] workspace, ids, list in
+            guard let self else { return }
+            let recovery = self.chats.deleted(ids, in: workspace, list: list)
+            self.changeAccess {
+                try? await $0.eraseTranscripts(ids, in: workspace)
+                await recovery.value
+            }
+        }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.
         workspaces.accessConfirmed = { [weak self] workspace in await self?.changeAccess { try await $0.activate(workspace) }.value }

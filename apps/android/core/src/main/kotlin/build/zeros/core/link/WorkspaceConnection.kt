@@ -140,6 +140,9 @@ public class WorkspaceConnection internal constructor(
         retries.update { it + 1 }
     }
 
+    /** Wait before a final history check. Never wait for a new connection after that check. */
+    internal suspend fun <T> withSocket(work: suspend (LinkSocket) -> T): T = needing { here { work(opened()) } }
+
     override suspend fun ask(
         type: String,
         fields: JsonObject,

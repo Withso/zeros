@@ -32,6 +32,7 @@ import build.zeros.core.rooms.RoomState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.QueuedMessage
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
@@ -128,7 +129,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
+    val above: AboveState = AboveState(desk::written) { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -184,7 +185,13 @@ internal class OpenSession(
             },
         stop = stop,
         agent = room?.agentId,
-        last = room?.last ?: desk.sender.state.value.pendingChoice,
+        last =
+            room?.last?.copy(
+                speed =
+                    desk.sender.state.value
+                        .confirmedSpeed(room.recordedSpeed, room.recordedAt),
+            ) ?: desk.sender.state.value.pendingChoice,
+        speedSoFar = speedSoFar,
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
@@ -217,6 +224,13 @@ internal class OpenSession(
         }
     }
 
+    override val speedSoFar: PromptSpeed?
+        get() {
+            val room = rooms.state.value.room(chat.chatId)
+            return desk.sender.state.value
+                .speedSoFar(room?.recordedSpeed, room?.recordedAt)
+        }
+
     override val asked: String? get() = above.seen
 
     override fun delivery(
@@ -225,6 +239,10 @@ internal class OpenSession(
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
         val stopNumber = desk.sender.state.value.stopNumber
+        val reopen =
+            rooms.state.value
+                .room(chat.chatId)
+                ?.isClosed == true
         val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
@@ -243,7 +261,13 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest, stopNumber))
+                    isSent(
+                        content,
+                        target,
+                        unavailable = unavailable,
+                        submitted = SubmittedDraft(rest, stopNumber),
+                        reopen = reopen,
+                    )
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.
@@ -251,11 +275,11 @@ internal class OpenSession(
         }
     }
 
-    val revision: Long get() =
-        home.chats
-            .open(workspaceId, chat.chatId)
-            .state.value.transcript
-            ?.revision ?: -1
+    fun editing(draft: Draft): Draft {
+        val transcript = home.chats.open(workspaceId, chat.chatId).displayed
+        val expected = transcript?.let(desk.sender::editingHistory)
+        return draft.copy(expectedRevision = transcript?.revision ?: -1, expectedHistory = expected)
+    }
 
     /** Says the message [id] of the session in other words. The session goes on from there. */
     suspend fun sayAgain(
@@ -269,7 +293,7 @@ internal class OpenSession(
         val accepted =
             unlessLeft(false) {
                 isSent(
-                    message.message(checkoutPath()),
+                    desk.sender.preparedEdit(message).message(checkoutPath()),
                     target,
                     replaces = id,
                     submitted = SubmittedDraft(rest),
@@ -287,7 +311,7 @@ internal class OpenSession(
      */
     suspend fun give(job: AgentJob): Boolean {
         val options = options() ?: return false
-        val id = job.messageId ?: return hand(job.message, options) is SendResult.Saved
+        val id = job.messageId ?: return desk.sender.send(job.message, options) is SendResult.Saved
         // A tap on Send can still be waiting for files, or saving that message to this queue.
         composers.awaitUploads(chat)
         composers.drafts.awaitSubmission(chat)
@@ -318,9 +342,18 @@ internal class OpenSession(
         replaces: String? = null,
         unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
+        reopen: Boolean = false,
     ): Boolean {
         if (options == null) return false
-        val result = hand(content, options, replaces, unavailable, submitted)
+        val result =
+            desk.sender.send(
+                content,
+                options,
+                replaces = replaces,
+                unavailable = unavailable,
+                submitted = submitted,
+                reopen = reopen,
+            )
         if (result is SendResult.Saved || result == SendResult.Empty) {
             above.isNotSaved = false
             return true
@@ -328,21 +361,6 @@ internal class OpenSession(
         // The card of the messages says when no more can wait.
         if (result == SendResult.NotSaved) above.isNotSaved = true
         return false
-    }
-
-    /**
-     * Writing in a closed session opens it again. Here that shows at once, and the message is saved at once too. It goes
-     * when the server has opened the session.
-     */
-    private suspend fun hand(
-        content: MessageContent,
-        options: SendOptions,
-        replaces: String? = null,
-        unavailable: Boolean = false,
-        submitted: SubmittedDraft? = null,
-    ): SendResult {
-        if (home.sends) scope.launch { rooms.reopen(chat.chatId) }
-        return desk.sender.send(content, options, replaces = replaces, unavailable = unavailable, submitted = submitted)
     }
 
     /** The words of a message that waits, changed in the field. */
@@ -355,7 +373,8 @@ internal class OpenSession(
     ): Boolean {
         val result =
             unlessLeft(SendResult.NotSaved) {
-                desk.sender.saveEdit(message.message(checkoutPath()), options, id, SubmittedDraft(rest))
+                val content = desk.sender.preparedEdit(message).message(checkoutPath())
+                desk.sender.saveEdit(content, options, id, SubmittedDraft(rest))
             }
         if (result is SendResult.Saved) return true
         val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
@@ -395,7 +414,7 @@ internal class OpenSession(
             val isSent =
                 unlessLeft(false) {
                     val start = options(newChat = true) ?: return@unlessLeft false
-                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess)
+                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess, speed = null)
                     val sender = home.desk(workspaceId, id).sender
                     sender.send(message.message(checkoutPath()), options) is SendResult.Saved
                 }
@@ -502,7 +521,7 @@ internal class OpenSession(
         next: ChatAddress,
         choice: AgentChoice?,
     ) {
-        if (choice != null) composers.begin(next, choice)
+        if (choice != null) composers.begin(next, choice.copy(speed = null))
         if (home.currentWorkspace(workspaceId)?.state?.known != WorkspaceState.Creating) composers.pick(next)
         rooms.start(next.chatId)
     }

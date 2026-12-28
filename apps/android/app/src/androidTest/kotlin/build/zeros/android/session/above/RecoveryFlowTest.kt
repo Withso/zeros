@@ -22,9 +22,11 @@ import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
@@ -194,6 +196,16 @@ class RecoveryFlowTest : AboveFlow() {
         assertEquals("Continue", prompts.single().shown)
     }
 
+    private fun failedTurn(text: String): SampleMessage {
+        val turn = SampleMessages.person(text, "start", "failed")
+        return SampleMessage(turn.id, turn.kind) { at ->
+            val body = turn.payload(at)
+            val summary = body.getValue("turnSummary").jsonObject
+            val run = buildJsonObject { put("speed", "off") }
+            JsonObject(body + ("turnSummary" to JsonObject(summary + ("run" to run))))
+        }
+    }
+
     private fun limit(openChat: Boolean = true) {
         val failed = SampleMessages.failure("start", "rate-limited")
         val reset = System.currentTimeMillis() + 60_000L
@@ -201,7 +213,7 @@ class RecoveryFlowTest : AboveFlow() {
             SampleMessage(failed.id, failed.kind) {
                 JsonObject(failed.payload(it) + ("limitResetsAt" to JsonPrimitive(reset)))
             }
-        app.cloud.say(chat, SampleMessages.person("Resume later", "start", "failed"), limit)
+        app.cloud.say(chat, failedTurn("Resume later"), limit)
         if (openChat) open()
         waitFor(hasText("Usage limit reached"))
     }
@@ -224,6 +236,7 @@ class RecoveryFlowTest : AboveFlow() {
             waitFor(hasText(workspace.name))
         }
 
+        chat.speed = "fast"
         restart()
         limit()
         waitFor(hasText("Continue then"))
@@ -239,6 +252,7 @@ class RecoveryFlowTest : AboveFlow() {
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Resume later", prompts.single().text)
         assertEquals(AUTOMATIC_ID, prompts.single().id)
+        assertEquals(JsonPrimitive("fast"), prompts.single().body["speed"])
         restart()
         compose.mainClock.advanceTimeBy(65_000)
         assertEquals(1, prompts.size)
@@ -349,12 +363,15 @@ class RecoveryFlowTest : AboveFlow() {
     }
 
     private fun compact(succeeds: Boolean) {
+        workspace.fields["following"] = JsonNull
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
         val failed = SampleMessages.failure("start", null)
         val long =
             SampleMessage(failed.id, failed.kind) {
                 JsonObject(failed.payload(it) + ("code" to JsonPrimitive("contextWindowExceeded")))
             }
-        app.cloud.say(chat, SampleMessages.person("Make room", "start", "failed"), long)
+        app.cloud.say(chat, failedTurn("Make room"), long)
         open()
         waitFor(hasText("This chat is too long"))
         compose.onNodeWithText("Compact").assertIsDisplayed()
@@ -375,6 +392,15 @@ class RecoveryFlowTest : AboveFlow() {
             }
         app.cloud.answers["AGENT_COMPACT"] = { app.cloud.say(chat, tool) }
         press("Compact")
+    }
+
+    @Test
+    fun afterCompactUsesTheCurrentSpeed() {
+        chat.speed = "fast"
+        compact(succeeds = true)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(JsonPrimitive("fast"), prompts.single().body["speed"])
+        assertEquals(AUTOMATIC_ID, prompts.single().id)
     }
 
     @Test

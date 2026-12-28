@@ -83,6 +83,7 @@ import build.zeros.core.turns.Group
 import build.zeros.core.turns.Helpers
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.core.turns.plain
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosLoader
 import build.zeros.design.ZerosQuiet
@@ -296,7 +297,11 @@ private fun LazyListScope.lines(
             }
         }
     }
-    val pale = state.changing?.let(chat::place) ?: -1
+    val pale =
+        state.changing?.let { id ->
+            val first = chat.page.items.firstOrNull() as? Asked
+            if (first?.original?.id == id) 0 else chat.place(id)
+        } ?: -1
     items(
         count = chat.size - start,
         key = { chat.lines[start + it].key },
@@ -340,7 +345,7 @@ private fun Line(
                 onMenu =
                     { finger: Offset, bubble: LayoutCoordinates ->
                         val edge = bubble.boundsInRoot()
-                        held.open(OpenMenu(line.key, item, item.text, null, finger, edge.right))
+                        held.open(OpenMenu(line.key, item, item.plain, null, finger, edge.right))
                     }.takeIf { item.hasMenu(parts.canChange) },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )

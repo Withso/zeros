@@ -13,11 +13,13 @@ import kotlinx.serialization.Serializable
 internal class EditRequest(
     val title: String? = null,
     val archived: Boolean? = null,
+    val onlyIfUntitled: Boolean? = null,
 )
 
 @Serializable
 internal class EditReply(
     val chat: Edited,
+    val applied: Boolean? = null,
 ) {
     @Serializable
     class Edited(
@@ -31,7 +33,7 @@ internal class EditReply(
 internal suspend fun CloudClient.edit(
     chat: ChatAddress,
     request: EditRequest,
-): EditReply.Edited {
+): EditReply {
     val path = "chats/${encoded(chat.chatId)}/edit"
     val edited =
         post(
@@ -40,8 +42,8 @@ internal suspend fun CloudClient.edit(
             WireJson.encodeToString(request),
             EditReply.serializer(),
             feature = if (request.archived == true) "chat-closed-at-v1" else null,
-        ).chat
-    if (edited.id != chat.chatId) throw CloudFailure(CloudFailure.Reason.Unreadable)
+        )
+    if (edited.chat.id != chat.chatId) throw CloudFailure(CloudFailure.Reason.Unreadable)
     return edited
 }
 

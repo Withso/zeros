@@ -209,6 +209,10 @@ public class AccountHome(
                 savedSends = savedSends,
                 sends = sends,
                 isOnline = hasNetwork,
+                isLive =
+                    combine(hasNetwork, live.isAway, live.updating) { online, away, updating ->
+                        online && !away && !updating
+                    }.distinctUntilChanged(),
                 isCloudOff =
                     organizations.map { all ->
                         all.find { it.id == organization.id }?.workspaceCapabilities?.cloud == false

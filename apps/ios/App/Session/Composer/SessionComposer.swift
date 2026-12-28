@@ -275,7 +275,9 @@ struct SessionComposer: View {
 
     private func sendButton(_ side: CGFloat) -> some View {
         ComposerSendButton(face: composer.isLeaving ? .leaving : savesTheChange ? .change : .send,
-                           isOn: composer.isLeaving || model.canSendMessage, side: side) { model.send() }
+                           isOn: composer.isLeaving || model.canSendMessage, side: side) {
+            if composer.isLeaving { composer.stopWaiting() } else { model.send() }
+        }
     }
 
     private func takePhoto() {

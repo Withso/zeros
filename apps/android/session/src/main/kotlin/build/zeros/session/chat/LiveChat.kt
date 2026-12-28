@@ -18,6 +18,7 @@ import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Transcript
 import build.zeros.core.link.WorkspaceLink
+import build.zeros.core.send.SentNames
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.AgentNow
 import build.zeros.core.turns.Asked
@@ -61,6 +62,7 @@ public data class ChatFacts(
     val unknownWriter: Author? = null,
     /** Messages of this phone that the chat doesn't have yet. */
     val outgoing: List<Asked> = emptyList(),
+    val sentNames: Map<String, SentNames> = emptyMap(),
     /** The message that the first of them is said instead of. That one and all after it are gone. */
     val replaced: String? = null,
     /** The pull requests of the workspace that were merged. */
@@ -182,6 +184,7 @@ private class Pages {
                 authors = facts.authors,
                 unknownWriter = facts.unknownWriter,
                 sentIds = sentIds,
+                sentNames = facts.sentNames,
                 background = now.background,
                 merges = facts.merges,
                 stopped = facts.stopped,
@@ -251,7 +254,11 @@ private class Pages {
 /** Without the message [id] and all after it. */
 private fun ChatPage.before(id: String?): ChatPage {
     if (id == null) return this
-    val place = items.indexOfFirst { it.id == id || (it is Turning && it.promptId == id) }
+    val place =
+        items.indexOfFirst {
+            it.id == id || (it is Asked && it.original?.id == id) ||
+                (it is Turning && it.promptId == id)
+        }
     return if (place < 0) this else copy(items = items.take(place))
 }
 

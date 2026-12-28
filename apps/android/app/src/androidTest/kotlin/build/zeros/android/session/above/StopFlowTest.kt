@@ -17,7 +17,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
+import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.SavedSends
+import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -407,6 +411,70 @@ class TargetStopFlowTest : StopFlowTest() {
     }
 
     @Test
+    fun typingWhileTheQueueReturnsAnEditKeepsTheNewDraftInFront() {
+        val saving = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = app.sends
+        app.queue =
+            object : SavedSends by store {
+                override suspend fun save(
+                    account: AccountKey,
+                    chat: ChatAddress,
+                    change: SendQueueChange,
+                ): Boolean {
+                    if (change.head?.contains("\"editing\"") == true) {
+                        saving.complete(Unit)
+                        release.await()
+                    }
+                    return store.save(account, chat, change)
+                }
+            }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        refuseGuard()
+        app.waitUntil { saving.isCompleted }
+        write("Another thought")
+        release.complete(Unit)
+        compose.mainClock.advanceTimeBy(1000)
+        field.assertTextContains("Another thought")
+        press("Edit")
+        field.assertTextContains("Keep my correction")
+    }
+
+    private fun refuseGuard() {
+        workspace.supportsCutRevision = true
+        begin()
+        val initial = prompts.single()
+        waitFor(hasText(initial.text))
+        compose.onNodeWithText(initial.text).performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Keep my correction")
+        app.cloud.operations["messages.truncateFrom"] = { _, params ->
+            assertEquals(true, "expectedHistory" in params)
+            throw SampleRefusal(409, "CHAT_HISTORY_CHANGED")
+        }
+        press("Send")
+        waitFor(hasText("Chat changed since editing began"))
+    }
+
+    @Test
+    fun aGuardRefusalLeavesTheAgentRunningAndReturnsOneEdit() {
+        refuseGuard()
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+        assertEquals(0, stops.size)
+        assertEquals("accepted", prompts.single().state)
+        field.assertTextContains("Keep my correction")
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Chat changed since editing began"))
+        field.assertTextContains("Keep my correction")
+        assertEquals(1, app.cloud.frames.count { it.text("op") == "messages.truncateFrom" })
+        assertEquals(0, stops.size)
+    }
+
+    @Test
     fun aNewerTurnRefusesTheEditBeforeAnyCut() {
         begin()
         val initial = prompts.single()
@@ -432,12 +500,16 @@ class TargetStopFlowTest : StopFlowTest() {
         assertEquals("accepted", prompts.last().state)
         assertEquals(2, prompts.size)
         assertEquals(false, app.cloud.frames.any { it.text("op") == "messages.truncateFrom" })
-        val draft = "Keep my correction\nAnd my next thought"
+        val draft = "And my next thought"
+        waitFor(hasText("Chat changed since editing began"))
         field.assertTextContains(draft)
         app.resetPhone()
         waitFor(hasText(workspace.name))
         open()
+        waitFor(hasText("Chat changed since editing began"))
         field.assertTextContains(draft)
+        press("Edit")
+        field.assertTextContains("Keep my correction")
         assertEquals(1, stops.size)
         assertEquals(2, prompts.size)
     }

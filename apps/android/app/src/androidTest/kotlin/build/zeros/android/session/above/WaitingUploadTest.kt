@@ -187,7 +187,14 @@ class WaitingUploadTest : AboveFlow() {
     @Test
     fun noBytesLeaveAfterARemoteStopAndRestart() = stoppedBeforeUpload(true)
 
-    private fun stoppedBeforeUpload(restart: Boolean) {
+    @Test
+    fun noBytesLeaveAfterTheVisibleTurnStopsWithNoCount() = stoppedBeforeUpload(false, missed = true)
+
+    private fun stoppedBeforeUpload(
+        restart: Boolean,
+        missed: Boolean = false,
+    ) {
+        val restore = if (missed) missFirstRead() else null
         var bytes = 0
         val write = app.cloud.operations.getValue("attachment.write")
         app.cloud.operations["attachment.write"] = { workspace, args ->
@@ -209,13 +216,14 @@ class WaitingUploadTest : AboveFlow() {
             open()
         }
         compose.runOnIdle {
-            receipt("mac", "Mac", "accepted")
+            restore?.invoke()
+            if (!missed) receipt("mac", "Mac", "accepted")
             app.cloud.prompts.stop(chat)
             app.cloud.isOnline = true
         }
-        waitFor(hasText("Paused after Stop"))
         tick()
         assertEquals(0, bytes)
+        waitFor(hasText("Paused after Stop"))
         assertEquals(listOf("Mac"), texts)
         press("Resume")
         app.waitUntil { prompts.size == 2 }

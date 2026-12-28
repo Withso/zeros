@@ -89,6 +89,7 @@ nonisolated struct SessionPageBuilder {
 
     private mutating func read(_ scope: Scope, into feed: inout SessionFeed) -> SessionLive? {
         var todos = SessionTodoRecord()
+        var switches = SessionLineReader.Switches()
         var live: SessionLive?
         for stretch in scope.stretches {
             let isWorking = scope.isWorking && stretch == scope.stretches.last
@@ -96,6 +97,10 @@ nonisolated struct SessionPageBuilder {
             let shown = Set(stretch.rows.filter { memory.shown(scope.rows[$0]) != nil })
             var place = Place(stretch: stretch, isWorking: isWorking,
                               answers: SessionAnswers(scope.rows, in: stretch.rows, isOver: isOver, shown: shown))
+            if !scope.isHelper, let line = switches.line(for: stretch, answer: place.answers.last,
+                                                       turn: stretch.turn.flatMap({ page.turns[$0] }), in: rows) {
+                feed.add(.line(line))
+            }
             // While a card waits for you the agent writes nothing: its last words are whole.
             if !isOver, scope.isHelper || !inputs.waitsForYou, let last = stretch.rows.last, isWritten(scope.rows[last]) { place.writing = last }
             for index in stretch.rows { read(scope.rows[index], at: index, of: scope, &place, &todos, into: &feed) }

@@ -23,6 +23,17 @@ internal fun List<String>.entries(): List<PathEntry> {
 /** The best ones first, in the order of the Mac. */
 internal fun Iterable<PathEntry>.ranked(query: String): List<PathMatch> {
     val asked = query.asPathQuery()
+    // A slash opens one level. The folder itself stays nearest the keyboard.
+    if (asked.endsWith('/') && any { it.isFolder && it.path.equals(asked.dropLast(1), true) }) {
+        val folder = asked.dropLast(1)
+        return filter { it.path.equals(folder, true) || it.path.substringBeforeLast('/', "").equals(folder, true) }
+            .mapNotNull { it.match(asked) }
+            .sortedWith(
+                compareBy<PathMatch> { it.score }
+                    .thenByDescending { it.entry.isFolder }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.entry.path },
+            )
+    }
     // After a space only a name that has this space still counts.
     val spaced = query.lowercase().removePrefix("./").takeIf { query.lastOrNull()?.isWhitespace() == true }
     return filter { spaced == null || it.match(spaced) != null }.mapNotNull { it.match(asked) }.sortedWith(bestFirst)

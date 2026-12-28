@@ -28,7 +28,7 @@ internal val TileContent.isFilm: Boolean
 /** From 0 to 100 while it is on its way. */
 internal val Tile.percent: Int?
     get() {
-        val sent = (state as? TileState.Uploading)?.sent ?: return null
+        val sent = (state as? TileState.Uploading)?.takeUnless { it.checking }?.sent ?: return null
         return if (size > 0) (sent * 100 / size).toInt().coerceIn(0, 100) else 0
     }
 
@@ -151,7 +151,7 @@ private val String.oneLine: String
     get() = trim().replace(spaces, " ").take(MOST_LETTERS)
 
 /** As people count: a thousand bytes are one KB. */
-internal fun Resources.size(bytes: Long): String {
+public fun Resources.size(bytes: Long): String {
     val tenths = (bytes / (MEGABYTE / 10.0)).roundToInt()
     return when {
         bytes < 1_000 -> {

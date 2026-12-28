@@ -102,8 +102,8 @@ internal fun AddChatSheet(
         },
     ) {
         item { SearchField(search) }
-        for (group in chats.groups) {
-            item(key = "group ${group.name}") {
+        for ((index, group) in chats.groups.withIndex()) {
+            item(key = "group $index ${group.name}") {
                 Text(
                     group.name,
                     Modifier.padding(vertical = 8.dp).semantics { heading() },
@@ -111,7 +111,7 @@ internal fun AddChatSheet(
                     style = ZerosType.smallLabel,
                 )
             }
-            items(group.chats, key = { it.content.chatId }) { chat ->
+            items(group.chats, key = { "${it.content.workspaceId}/${it.content.chatId}" }) { chat ->
                 val isChosen = chat.content in chosen
                 ChatRow(chat, isChosen) { chosen = if (isChosen) chosen - chat.content else chosen + chat.content }
             }

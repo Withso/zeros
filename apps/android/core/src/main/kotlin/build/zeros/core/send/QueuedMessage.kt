@@ -3,8 +3,10 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** What one message says. The composer makes it, and gets it back as it was when the message is changed. */
 @Serializable
@@ -23,6 +25,8 @@ public data class MessageContent(
 ) {
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }
+
+    internal val sentNames: SentNames? by lazy { names(inHistory = true) }
 
     /** Without the content, which is the person's. */
     override fun toString(): String = "message with ${parts.size} parts"
@@ -67,6 +71,7 @@ public enum class SendProblem {
     /** What it said before it was changed had arrived after all. */
     EarlierVersionArrived,
     HistoryChanged,
+    FastUnavailable,
     Refused,
 }
 
@@ -91,6 +96,8 @@ public data class QueuedMessage(
     val replaces: String? = null,
     /** They have left it. */
     internal val hasReplaced: Boolean = false,
+    /** Saved before dispatch. An unanswered cut must be repeated with exactly this guard. */
+    internal val frozenCut: CutHistory? = null,
     /** The exact request, once one may have arrived. Each try sends the same bytes, so the server takes it at most once. */
     internal val body: String? = null,
     /** It was changed after that, so what the server has under this ID can be the version before. */
@@ -124,10 +131,11 @@ public data class QueuedMessage(
     internal val observedThrough: Long? = null,
     /** A mirrored opening can identify the last seen sequence even if the first prompt read failed. */
     internal val observedTurn: String? = null,
+    /** A cancellation of this same turn may have been visible before Send. */
+    internal val observedStopped: Boolean = false,
+    /** Only an explicit Send in an already closed chat may reopen it, never a restored queue. */
+    @Transient internal val reopen: Boolean = false,
 ) {
-    /** An exact Stop refused the edit. It can only come back as a new draft. */
-    public val returnsEdit: Boolean get() = problem == SendProblem.HistoryChanged && replaces == null
-
     @Serializable
     public enum class State {
         /** The server doesn't have it. */

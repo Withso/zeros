@@ -64,7 +64,7 @@ internal fun AgentButton(
         onClick = { state.over = if (agent.unavailable != null) Over.Agent(AgentPage.Agents) else Over.Agent() },
         modifier = Modifier.zerosMenuButton(state.agentMenu),
         end = {
-            if (agent.isFast == true) {
+            if (agent.choice?.speed?.isOn == true || agent.isFast == true) {
                 Icon(
                     painterResource(R.drawable.ic_composer_fast),
                     stringResource(R.string.composer_fast),

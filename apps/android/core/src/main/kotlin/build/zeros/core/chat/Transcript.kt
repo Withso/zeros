@@ -9,8 +9,18 @@ public data class Transcript(
     /** What began the turn that [messages] starts in the middle of. */
     val opening: TurnOpening?,
     val historyState: HistoryState?,
+    val userRevision: Long? = null,
 ) {
     val isComplete: Boolean get() = messages.size == messageCount
+
+    /** A message sent into a running turn does not replace its opening. */
+    internal fun latestOpening(): Message? = openings().firstOrNull()
+
+    internal fun openings(): Sequence<Message> =
+        sequence {
+            yieldAll(messages.asReversed().asSequence().filter { it.beginsTurn })
+            opening?.let { yield(Message(0, it.id, it.kind, it.payload, it.createdAt)) }
+        }
 
     /** Where [messages] begins in the session. */
     internal val first: Int get() = messageCount - messages.size

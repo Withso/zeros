@@ -1,5 +1,7 @@
 package build.zeros.core.turns
 
+import build.zeros.core.changes.FileRow
+import build.zeros.core.changes.content
 import build.zeros.core.turns.ChangedLine.Kind.Added
 import build.zeros.core.turns.ChangedLine.Kind.Gap
 import build.zeros.core.turns.ChangedLine.Kind.Removed
@@ -19,6 +21,45 @@ import kotlin.test.assertTrue
 /** The payloads have the form of `tool-edit.test.ts` on the Mac and of the tests of the adapters. */
 class FileChangeTest {
     private fun Step.change(): Box.Change = assertIs<Box.Change>(boxes.single())
+
+    @Test
+    fun `opening a change keeps the lines and columns outside its preview`() {
+        val last = "x".repeat(2300) + "end"
+        val lines = List(2001) { ChangedLine(it + 1, if (it == 2000) last else "line", Added) }
+        val change = FileChange("file", Kind.Edit, lines)
+        val box = requireNotNull(change.box)
+        assertEquals(Gap, box.lines.last().kind)
+        val shown = box.content()
+        assertEquals(last, assertIs<FileRow.Line>(shown.rows.last()).text)
+        assertEquals(2001, shown.rows.size)
+        assertEquals(false, shown.isCut)
+    }
+
+    @Test
+    fun `an already recorded edit is not cut a second time at the workspace read limit`() {
+        val last = "x".repeat(10001)
+        val lines = List(20001) { ChangedLine(it + 1, if (it == 20000) last else "a", Added) }
+        val content = requireNotNull(FileChange("path", Kind.Edit, lines).box).content()
+        assertEquals(lines.size, content.rows.size)
+        assertEquals(last, assertIs<FileRow.Line>(content.rows.last()).text)
+        assertEquals(false, content.isCut)
+    }
+
+    @Test
+    fun `a partial patch keeps reported totals and marks the end`() {
+        val edit =
+            step(
+                "edit",
+                "Editing foo.ts",
+                """
+            {"rawInput":{"path":"foo.ts"},
+            "rawOutput":{"value":{"linesAdded":55,"linesRemoved":2,
+            "diffString":"@@ -1,2 +1,55 @@\n-old\n+new"}}}
+            """,
+            )
+        assertEquals(Lines(55, 2), edit.result)
+        assertTrue(edit.change().content().isCut)
+    }
 
     private fun gap() = ChangedLine(null, "", Gap)
 
@@ -346,5 +387,6 @@ class FileChangeTest {
             one.change().lines.map { it.kind },
         )
         assertTrue(one.change().lines.none { it.kind == Same })
+        assertEquals(Lines(4, 3), one.change().size, "Open wide includes the recorded edit still in progress")
     }
 }

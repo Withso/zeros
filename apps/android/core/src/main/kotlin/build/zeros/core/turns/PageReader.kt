@@ -36,7 +36,8 @@ internal class PageReader {
             }
             items += merges.before(turn)
             val progress = turn.progress(if (turn === turns.last()) state.isWorking else false)
-            val feed = FeedReader(page, turn.rows, progress).read(turn.begunAt)
+            val original = if (turn === turns.first()) opening?.entry as? Entry.Person else null
+            val feed = FeedReader(page, turn.rows, progress, opening = original).read(turn.begunAt)
             explicit =
                 feed.items.asReversed().firstNotNullOfOrNull { item ->
                     (item as? Turning)?.what?.takeIf { it is Turning.Change.ToModel || it is Turning.Change.ToAgent }

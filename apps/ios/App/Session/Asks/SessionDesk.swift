@@ -21,6 +21,9 @@ final class SessionDesk {
         var edit: @MainActor (CloudPromptRequest) -> Void = { _ in }
         /// Opens a new chat of this workspace with this message sent in it. Nil where none can be started.
         var newChat: (@MainActor (SendContent, SendOptions) -> Void)?
+        var retryInNewChat: (@MainActor (SendContent, SendOptions) async -> Bool)?
+        var sendEdit: @MainActor (AgentChoice) -> Void = { _ in }
+        var moveToNewChat: (@MainActor (String, SendContent, SendOptions) async -> Void)?
         /// Opens a web page.
         var open: @MainActor (URL) -> Void = { _ in }
         /// Puts the keyboard away and shows the cards whole, whatever stands in the field.
@@ -52,6 +55,7 @@ final class SessionDesk {
         // Older phones kept rejections and handoffs together. Keep them closed without assigning a decision.
         closed = Set((settings ?? .standard).stringArray(forKey: "session.closedPlans") ?? [])
         store.sender.pausesAfterError = true
+        store.sender.sayStop = { [weak self] in self?.hooks.say(SessionStopNotice($0).text) }
         // The chat may be left before the workspace has taken the answer; its words still have to go.
         store.asks.says = { [weak store, weak workspaces, weak self] text in
             guard let store else { return }
@@ -69,13 +73,14 @@ final class SessionDesk {
     var asks: LiveAskConnection { store.asks }
     /// The words in the field.
     var words: String { store.composer.text.sent }
+    var planNote: String { store.composer.isLeaving ? "" : words }
 
     // MARK: The chat around it
 
     /// The same rights as the message field, including the chat and the seat.
     var canAct: Bool { hooks.canWrite?() ?? workspaces.canStartSession(in: key) }
 
-    private var snapshot: TranscriptSnapshot? { store.transcript.value?.read.snapshot }
+    private var snapshot: TranscriptSnapshot? { read().snapshot }
 
     private var agentOptions: CloudAgentOptions? {
         if case .options(let options) = workspaces.agentOptions(key)?.value { return options }
@@ -94,7 +99,7 @@ final class SessionDesk {
     var listening: String? {
         guard canAct, let agent = store.savedAgent else { return nil }
         let running = sender.shownLive == .working || sender.shownLive == .waiting
-        return running || store.transcript.value?.asksQuestion == true || trouble?.kind == .tooLong ? agent : nil
+        return running || read().asksQuestion || trouble?.kind == .tooLong ? agent : nil
     }
 
     /// The server took a message of yours that the chat doesn't show yet: what stands last in it is of an older turn.
@@ -240,8 +245,8 @@ final class SessionDesk {
 
     /// A plan that waits though its turn is over.
     private var setAside: Plan? {
-        guard !isBehind, let page = store.transcript.value, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
-        if let plan = page.parkedPlan {
+        guard !isBehind, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
+        if let plan = read().parkedPlan {
             guard let review = plan.reviewID, !sender.queue.entries.contains(where: { $0.state == .waiting }) else { return nil }
             return Plan(plan: SessionPlan(markdown: plan.text), source: .parked(review))
         }
@@ -308,6 +313,13 @@ final class SessionDesk {
     }
 
     // MARK: A plan's answer
+
+    func approveFromField(_ plan: Plan) {
+        guard front == .plan(plan) else { return }
+        let note = planNote
+        if !store.composer.isLeaving { hooks.clear() }
+        answer(plan, .approve, note: note)
+    }
 
     /// `note`: words from the field that go along with a yes.
     func answer(_ plan: Plan, _ answer: SessionPlanAnswer, note: String? = nil) {
@@ -384,7 +396,7 @@ final class SessionDesk {
     }
 
     private func choice(of options: CloudAgentOptions) -> AgentChoice? {
-        options.choice(preferring: store.picked ?? store.lastRun, keepingAgent: store.savedAgent)
+        options.requested(store.picked ?? store.lastRun, keeping: store.savedAgent)
     }
 
     /// Hands the plan to a new chat; nil where none can be started.
@@ -438,7 +450,7 @@ final class SessionDesk {
 
     /// Send asks this first. True means the words were the answer to the card above, and the field can be cleared; false
     /// means they are an ordinary message. `files`: what goes with them, which no answer can carry; it follows right behind.
-    func take(_ text: String, files: SendContent? = nil) -> Bool {
+    func take(_ text: String, files: SendContent? = nil, fileOptions: SendOptions? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, answering != nil else { return false }
         switch front {
@@ -462,16 +474,15 @@ final class SessionDesk {
             answer(plan, .reject, note: text)
         case .page, .approval, nil: return false
         }
-        if let files { follow(files) }
+        if let files { follow(files, with: fileOptions ?? options ?? SendOptions(continuing: store.metadata)) }
         return true
     }
 
-    private func follow(_ files: SendContent) {
-        let options = options ?? SendOptions(continuing: store.metadata)
+    private func follow(_ files: SendContent, with options: SendOptions) {
         Task {
             // The card keeps them until they are sent.
             do { try await sender.send(files, options: options, joins: true, waits: true) } catch {
-                couldNotSave(inField: false) { [weak self] in self?.follow(files) }
+                couldNotSave(inField: false) { [weak self] in self?.follow(files, with: options) }
             }
         }
     }
@@ -494,7 +505,13 @@ final class SessionDesk {
 
     // MARK: What went wrong
 
+    /// The original turn and files stay in place while a sent edit needs a choice.
+    var blockedEdit: SendOptions?
+
     var trouble: SessionTrouble? {
+        if let blockedEdit {
+            return SessionTrouble(id: "edit-choice", kind: .modelUnavailable(modelName(blockedEdit.model)))
+        }
         if let unsaved, unsaved.sends == nil || unsaved.sends == sender.sends { return SessionTrouble(id: "not-saved", kind: .notSaved) }
         let busy = sender.atWork || sender.submitting || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
             || SendQueueFace.waitingForWorkspace(sender.queue, surroundings) != nil
@@ -526,24 +543,52 @@ final class SessionDesk {
             let lostWork: String?
         }
 
-        let revision: Int?
-        let count: Int
-        let written: (id: String, markdown: String)?
+        let history: TranscriptSnapshot?
+        let newest: SessionNewestRows
+        let cut: String?
+        let snapshot: TranscriptSnapshot?
+        lazy var written = SessionPlan.written(in: snapshot)
         var trouble: (asked: Asked, found: SessionTrouble?)?
 
-        init(_ snapshot: TranscriptSnapshot?) {
-            revision = snapshot?.revision
-            count = snapshot?.rows.count ?? 0
-            written = SessionPlan.written(in: snapshot)
+        init(_ history: TranscriptSnapshot?, newest: SessionNewestRows, cut: String?) {
+            self.history = history
+            self.newest = newest
+            self.cut = cut
+            // The page inputs themselves ask the desk about plans. Join just the rows here.
+            snapshot = history.map { SessionPageSource(history: $0, newest: newest, cut: cut, inputs: SessionPageInputs()).snapshot }
         }
+
+        /// Only the last turn can still be asking. Stop at its opening instead of decoding the whole chat.
+        private lazy var lastTurn: [TranscriptEntry] = {
+            guard let snapshot else { return [] }
+            var entries: [TranscriptEntry] = []
+            for index in snapshot.rows.keys.sorted(by: >) {
+                guard let row = snapshot.rows[index] else { continue }
+                let entry = TranscriptEntry(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)
+                if entry.parent == nil {
+                    if entry.isUser { break }
+                    entries.append(entry)
+                }
+                if snapshot.turnOpenings[index] != nil { break }
+            }
+            return entries.reversed()
+        }()
+
+        lazy var parkedPlan = TranscriptPage.parkedPlan(lastTurn)
+        lazy var asksQuestion = TranscriptPage.asksQuestion(lastTurn)
     }
 
     @ObservationIgnored private var seen: Seen?
 
     private func read() -> Seen {
-        let snapshot = snapshot
-        if let seen, seen.revision == snapshot?.revision, seen.count == snapshot?.rows.count ?? 0 { return seen }
-        let fresh = Seen(snapshot)
+        let history = store.transcript.value?.read.snapshot ?? store.openingRows
+        let newest = chat?.newest ?? SessionNewestRows(), cut = chat?.change.cut
+        if let seen, seen.history == history, seen.newest == newest, seen.cut == cut { return seen }
+        let fresh = Seen(history, newest: newest, cut: cut)
+        if let page = store.transcript.value, page.read.snapshot == fresh.snapshot {
+            fresh.parkedPlan = page.parkedPlan
+            fresh.asksQuestion = page.asksQuestion
+        }
         seen = fresh
         return fresh
     }
@@ -627,7 +672,8 @@ final class SessionDesk {
     @ObservationIgnored weak var chat: SessionChat?
 
     /// Sends the turn's message once more, or tells the agent to go on with it when it had begun.
-    private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil) async throws {
+    private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil,
+                      newChat: SendOptions? = nil) async throws {
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
         let end = sender.queue.lastEnd
@@ -636,19 +682,57 @@ final class SessionDesk {
         guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
               sender.queue.lastEnd == end else { return }
         try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments,
-                                  options: options ?? SendOptions(continuing: store.metadata), at: time)
+                                  options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
+                                  newChat: newChat == nil ? nil : hooks.retryInNewChat)
+        if newChat != nil { close(current) }
     }
 
     // MARK: Another agent or model
 
     /// What the next message may run with: the models of the chat's agent, or of every agent while it has none.
     var offers: SessionOffers {
-        let agents = (agentOptions?.offeredAgents ?? []).filter { store.savedAgent == nil || $0.id == store.savedAgent }
+        offers(agentOptions, keeping: store.savedAgent)
+    }
+
+    private func offers(_ options: CloudAgentOptions?, keeping saved: String?) -> SessionOffers {
+        let available = options?.offeredAgents ?? []
+        let agents = available.contains { $0.id == saved } ? available.filter { $0.id == saved } : available
         return SessionOffers(agents: agents.map { agent in
             SessionOffers.Agent(id: agent.id, name: agentName(agent.id), models: agent.models.map {
                 SessionOffers.Model(id: $0.id, name: AgentNames.model($0.label, agentName: agent.name))
             })
         })
+    }
+
+    /// Both kinds of card use the current list. A saved refusal describes what was missing at the time.
+    private func picker(_ list: CloudAgentOptions?, for agent: String?, effort: String?, mode: String?, excluding missing: String? = nil,
+                        choose: @escaping (AgentChoice, Bool) -> Void) -> SessionModelChoice {
+        let offered = offers(list, keeping: agent)
+        let startsChat = store.savedAgent != nil && !offered.agents.contains { $0.id == self.store.savedAgent }
+        let choices = startsChat ? offered : offered.without(missing)
+        return SessionModelChoice(offers: choices, startsChat: startsChat) { model, agent in
+            guard choices.agents.contains(where: { $0.id == agent && $0.models.contains(where: { $0.id == model }) }),
+                  let choice = list?.choice(preferring: AgentChoice(agent: agent, model: model, effort: effort,
+                                                                   permissionMode: mode ?? "")) else { return }
+            choose(choice, startsChat)
+        } read: { self.readOffers() }
+    }
+
+    func models(for trouble: SessionTrouble) -> SessionModelChoice {
+        let list = blockedEdit == nil ? agentOptions : sender.choices ?? agentOptions
+        let original = blockedEdit ?? options
+        return picker(list, for: store.savedAgent, effort: original?.effort, mode: original?.permissionMode?.rawValue,
+                      excluding: trouble.missingModel) { choice, startsChat in
+            guard !self.acting, self.trouble == trouble else { return }
+            if self.blockedEdit != nil {
+                self.hooks.sendEdit(choice)
+            } else if startsChat, let options = SendOptions(choice), self.hooks.retryInNewChat != nil {
+                self.perform { try await self.goOn(from: trouble, newChat: options) }
+            } else if !startsChat {
+                self.store.picked = choice
+                self.act(.chooseModel, on: trouble)
+            }
+        }
     }
 
     /// Runs the next messages with this model, in the mode and with the effort of now where it has them.
@@ -660,7 +744,12 @@ final class SessionDesk {
     }
 
     /// Reads what the workspace offers once more.
-    func readOffers() { Task { await workspaces.loadAgentOptions(key) } }
+    func readOffers() {
+        Task {
+            await workspaces.loadAgentOptions(key, again: true)
+            if let options = agentOptions { sender.choices = options }
+        }
+    }
 
     // MARK: Messages that wait
 
@@ -672,9 +761,36 @@ final class SessionDesk {
     var why: String? {
         guard case .refused(let reason)? = queue?.wait else { return nil }
         let row = workspaces.document(key), entry = sender.queue.entries.first { $0.id == queue?.first }
-        let agent = entry.flatMap { try? JSONDecoder().decode(CloudPromptRequest.self, from: $0.body) }?.agentId.rawValue
-        return SessionTrouble.refusal(reason, agent: agent.map(agentName), creator: nil,
+        let request = entry.flatMap { try? JSONDecoder().decode(CloudPromptRequest.self, from: $0.body) }
+        if reason == ChatSendQueue.missingModel, let model = request?.model {
+            return String(localized: "\(AgentNames.model(id: model)) isn’t available")
+        }
+        let code = reason == ChatSendQueue.missingAgent ? "agent_credentials_unavailable" : reason
+        let agent = request?.agentId.rawValue
+        return SessionTrouble.refusal(code, agent: agent.map(agentName), creator: nil,
                                       mine: row?.creatorUserId == key.account.accountID)
+    }
+
+    func replacement(for id: String) -> SessionModelChoice? {
+        guard let entry = sender.queue.entries.first(where: { $0.id == id }),
+              entry.reason == ChatSendQueue.missingAgent || entry.reason == ChatSendQueue.missingModel,
+              let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
+        return picker(sender.choices ?? agentOptions, for: request.agentId.rawValue, effort: request.effort,
+                      mode: request.permissionMode?.rawValue) { pick, startsChat in
+            guard self.starting == nil, self.sender.queue.entries.contains(entry), let options = SendOptions(pick) else { return }
+            self.starting = id
+            Task {
+                defer { self.starting = nil }
+                guard self.sender.queue.entries.contains(entry) else { return }
+                if startsChat {
+                    let content = SendContent(text: entry.text, prompt: request.prompt, bubble: request.bubble, names: entry.attachments)
+                    await self.hooks.moveToNewChat?(id, content, options)
+                } else {
+                    self.store.picked = pick
+                    await self.sender.retry(id, with: options)
+                }
+            }
+        }
     }
 
     /// The card's button is at work.
@@ -734,12 +850,7 @@ final class SessionDesk {
         return sender.canStop && canAct
     }
 
-    func stop() {
-        Task {
-            await sender.stopTurn()
-            if let note = sender.stopNote { hooks.say(SessionStopNotice(note).text) }
-        }
-    }
+    func stop() { Task { await sender.stopTurn() } }
 
     func checkStop() { Task { await sender.checkStop() } }
 }

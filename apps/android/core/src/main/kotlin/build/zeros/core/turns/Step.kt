@@ -116,6 +116,10 @@ public sealed interface Box {
     public data class Change(
         val path: String?,
         val lines: List<ChangedLine>,
+        /** The preview above leaves out long lines and distant context. Open wide reads this patch. */
+        val recorded: List<ChangedLine> = lines,
+        val size: Step.Result.Lines = recorded.countChanges(),
+        val isCut: Boolean = false,
     ) : Box
 
     /** Words, for example a thought or a message in between. */

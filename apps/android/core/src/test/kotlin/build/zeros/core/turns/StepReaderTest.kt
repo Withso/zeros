@@ -31,6 +31,31 @@ class StepReaderTest {
     ) = """{"rawInput":$input,"rawOutput":${JsonPrimitive(answer)},"content":${text(answer)}}"""
 
     // Commands
+    @Test
+    fun `permission survives command output and cannot be inferred from it`() {
+        fun command(
+            permission: String?,
+            status: String,
+        ): Step {
+            val row =
+                SavedRows
+                    .message(
+                        """{"id":"row-1","kind":"tool","toolCallId":"call","toolKind":"execute","title":"Running ls",
+                "status":"$status","createdAt":$START,"rawInput":{"command":"ls"},"rawOutput":"files"}""",
+                    ).copy(permission = permission?.let { SavedRows.json("""{"state":"$it"}""") })
+            return assertNotNull(assertIs<Entry.Call>(entryOf(row)).toStep(true))
+        }
+        for (status in listOf("completed", "failed", "in_progress")) {
+            val allowed = command("allowed", status)
+            assertEquals(Result.Reply(Result.How.Allowed), allowed.result)
+            assertEquals(Kind.Approval, allowed.kind)
+            assertEquals("ls", allowed.subject)
+            assertEquals(command(null, status).boxes, allowed.boxes)
+            assertNull(command(null, status).result)
+            assertNull(command("waiting", status).result)
+        }
+        assertEquals(Result.Reply(Result.How.Denied), command("denied", "failed").result)
+    }
 
     @Test
     fun `a command that says what it does has that as its name`() {

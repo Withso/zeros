@@ -22,7 +22,7 @@ final class SessionTimelineExtras {
     static func reason(_ model: SessionModel) -> SessionStopLines.Reason {
         let queue = model.store.sender.queue, page = model.chat.page, isLive = page?.live != nil
         return SessionStopLines.Reason(revision: isLive ? 0 : model.store.transcript.value?.read.snapshot?.revision ?? 0,
-                                       items: isLive ? 0 : page?.items.count ?? 0, stops: queue.stops ?? [],
+                                       items: isLive ? 0 : page?.items.count ?? 0, stops: model.store.sender.visibleStops,
                                        elsewhere: Set(queue.stopsElsewhere ?? []), taken: SessionOutgoing.taken(model).map(\.id))
     }
 

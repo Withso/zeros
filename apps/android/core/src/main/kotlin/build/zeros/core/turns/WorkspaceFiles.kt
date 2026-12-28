@@ -118,6 +118,16 @@ public class WorkspaceFiles(
                 if (text == null) FileAnswer.Failed else FileAnswer.Words(text, size ?: text.utf8Size)
             }
 
+            "too-large" -> {
+                if (size != null && size <= LARGEST &&
+                    file["media"].fields != null
+                ) {
+                    FileAnswer.Foreign
+                } else {
+                    FileAnswer.TooLarge
+                }
+            }
+
             "image", "video", "binary" -> {
                 if (size != null &&
                     size > LARGEST

@@ -107,6 +107,11 @@ private class Head(
     val handoff: Handoff? = null,
     val localRetry: LocalRetry? = null,
     val finishedIds: Set<String> = emptySet(),
+    val sentNames: Map<String, String> = emptyMap(),
+    val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
+    val lastAcceptedSpeed: PromptSpeed? = null,
+    val acceptedAt: Long? = null,
+    val pausedCount: String? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -129,6 +134,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         // The order can only lack a message if both were saved by different versions.
         messages = (head.order + messages.keys).distinct().mapNotNull { readable[it] },
         isPaused = head.isPaused,
+        pausedCount = head.pausedCount,
         stop = head.stop,
         stoppedTurns = head.stoppedTurns,
         readFrom = head.readFrom,
@@ -137,6 +143,14 @@ internal fun SavedSendQueue.queue(): SendQueue {
         handoff = head.handoff,
         localRetry = head.localRetry,
         finishedIds = head.finishedIds,
+        sentNames =
+            head.sentNames
+                .mapNotNull { (id, value) ->
+                    decoded(SentNames.serializer(), value)?.let { id to it }
+                }.toMap(),
+        finishedSpeeds = head.finishedSpeeds,
+        lastAcceptedSpeed = head.lastAcceptedSpeed,
+        acceptedAt = head.acceptedAt,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -170,7 +184,24 @@ internal fun SendQueue.changeFrom(
 ): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry, finishedIds)
+    val head =
+        Head(
+            order,
+            isPaused,
+            stop,
+            stoppedTurns,
+            readFrom,
+            goesOn,
+            editing,
+            handoff,
+            localRetry,
+            finishedIds,
+            sentNames.mapValues { it.value.encoded },
+            finishedSpeeds,
+            lastAcceptedSpeed,
+            acceptedAt,
+            pausedCount,
+        )
     return SendQueueChange(
         schedule = needsDelivery && !last.needsDelivery,
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },

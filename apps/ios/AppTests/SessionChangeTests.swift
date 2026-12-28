@@ -5,10 +5,33 @@ import ZerosCore
 
 /// A message that the agent has already is changed: the workspace takes it and what followed away, once.
 @MainActor struct SessionChangeTests {
+    @Test func changingOnlyModeAfterReopeningKeepsTheQueuedModel() async throws {
+        var model = try await open([:], live: .working)
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let sender = model.store.sender
+        let original = "claude-opus-5-5"
+        let id = try await sender.send(SendContent(text: "First"), options: SendOptions(model: original))
+        let field = AgentChoice(agent: "claude", model: "claude-sonnet-5-5", permissionMode: "bypass")
+        model.store.picked = field
+        model.edit(queued: id, try #require(sender.edit(id)))
+        try await sessionWait { model.composer.text.sent == "First" }
+
+        model = SessionModel(store: model.store, scope: model.scope)
+        #expect(model.agentMenu?.now.model == original)
+        model.choose(.mode("plan"))
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        let entry = try #require(sender.queue.entries.first { $0.id == id })
+        let saved = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
+        #expect(saved.agentId == .claude && saved.model == original && saved.permissionMode == .plan)
+        #expect(model.store.picked == field)
+    }
+
     private func open(_ answers: [String: CloudJSONValue], live: AccountStreamLiveState = .idle, sends: [CloudSendOutcome] = [],
-                      cache: GRDBChatCache? = nil) async throws -> SessionModel {
+                      cache: GRDBChatCache? = nil, failing: Set<SessionSample.Read> = []) async throws -> SessionModel {
         var sample = SessionSample(messages: SessionSample.finished)
         sample.live = live
+        sample.failing = failing
         sample.answers = answers
         sample.sends = sends
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
@@ -142,6 +165,93 @@ import ZerosCore
         model.say(SessionNotice(id: "undo-change", words: ""))
         model.changeTurned(.none)
         #expect(model.said == nil)
+    }
+
+    @Test func anUnreadListKeepsTheSentEditInTheField() async throws {
+        let model = try await open(["turns.reset": Self.reset], failing: [.agents])
+        model.edit(.sent(id: "yours"), text: "Keep this edit")
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.chat.change.begun == nil && model.chat.change.cut == nil)
+        #expect(model.changesSent && model.composer.text.sent == "Keep this edit")
+        #expect(model.composer.note == .words("Couldn’t change this message. Try again."))
+        #expect(model.desk.blockedEdit == nil && model.canSendMessage)
+        #expect(model.store.sender.sends == 0)
+    }
+
+    @Test func changingModeKeepsTheEditsNewAgentAndLeavesTheOriginalAlone() async throws {
+        let old = try await open(["turns.reset": Self.reset])
+        var opened: ChatCacheKey?
+        let model = SessionModel(store: old.store, scope: old.scope, select: { opened = $0 })
+        await model.workspaces.loadAgentOptions(model.workspace)
+        model.edit(.sent(id: "yours"), text: "Send elsewhere")
+        model.choose(.agent("codex"))
+        #expect(model.agentMenu?.now.agent == "codex")
+        model.choose(.mode("plan"))
+        #expect(model.agentMenu?.now.model == "gpt-5.5" && model.agentMenu?.isPlan == true)
+        #expect(model.sendOptions?.agent == .codex && model.sendOptions?.permissionMode == .plan)
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.chat.change.begun == nil && model.store.sender.sends == 0)
+        let next = try #require(opened)
+        #expect(next != model.key && model.scope.chats.store(for: next)?.sender.sends == 1)
+    }
+
+    @Test func aRetiredModelAsksBeforeResettingAnEdit() async throws {
+        let model = try await open(["turns.reset": ["resetId": "undo"]])
+        await model.workspaces.loadAgentOptions(model.workspace)
+        model.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
+        model.edit(.sent(id: "yours"), text: "Changed words")
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        #expect(model.chat.change.begun == nil && model.chat.change.cut == nil)
+        #expect(model.composer.text.sent == "Changed words" && model.desk.trouble?.missingModel != nil)
+    }
+
+    @Test func editingWordsKeepsTheQueuedChoiceAndLeavesTheNextPickAlone() async throws {
+        let model = try await open([:], live: .working)
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "First"), options: SendOptions(model: "retired"))
+        let next = AgentChoice(agent: "claude", model: "claude-sonnet-5-5", permissionMode: "plan")
+        model.store.picked = next
+        model.edit(queued: id, try #require(sender.edit(id)))
+        try await sessionWait { model.composer.text.sent == "First" }
+        #expect(model.agentMenu?.now.model == "retired")
+        model.composer.insert(ComposerText(" again"))
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        let changed = try #require(sender.edit(id))
+        #expect(changed.model == "retired" && PromptAttachment.recover(changed).text == "First again" && model.store.picked == next)
+    }
+
+    @Test func aFirstMessageWaitingForAChoiceSurvivesRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let first = try await open([:], cache: cache)
+        let key = try #require(first.workspaces.startSession(in: first.workspace))
+        let chat = try #require(first.scope.chats.store(for: key))
+        try await chat.sender.send("Keep me", options: SendOptions(model: "retired"))
+        await chat.sender.posting?.value
+        #expect(first.openChats.contains { $0.id == key.chatID })
+        let again = try await open([:], cache: cache)
+        await again.scope.chats.resumeSaved()
+        #expect(again.openChats.contains { $0.id == key.chatID })
+        #expect(again.workspaces.isStarted(key))
+        let restored = try #require(again.scope.chats.store(for: key))
+        let entry = try #require(restored.sender.queue.entries.first)
+        #expect(entry.text == "Keep me")
+        await restored.sender.retry(entry.id, with: SendOptions(model: "claude-sonnet-5-5"))
+        await restored.sender.posting?.value
+        await restored.summaryLookup?.value
+        // The list is still the old one even after the server took the message.
+        #expect(restored.sender.queue.entries.isEmpty && restored.metadata == nil)
+        #expect(again.scope.authorizes(.chat(key)))
+        #expect(again.openChats.contains { $0.id == key.chatID })
+        let list = try #require(again.workspaces.sessions(in: key.workspace))
+        let gone = #"{"chats":[],"chatDeletions":["\#(key.chatID)"]}"#
+        list.retain(try JSONDecoder().decode(CloudChatListResult.self, from: Data(gone.utf8)))
+        #expect(!again.scope.authorizes(.chat(key)))
+        #expect(!again.openChats.contains { $0.id == key.chatID })
     }
 
     @Test func nothingIsTakenAwayForAMessageThatCantGo() async throws {

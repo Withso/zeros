@@ -64,6 +64,7 @@ public class DraftMove internal constructor(
         return draft.copy(
             revision = null,
             expectedRevision = null,
+            expectedHistory = null,
             handoff = history?.copy(choice = draft.choice ?: history.choice),
         )
     }
@@ -234,10 +235,10 @@ public class Drafts(
         store(address, rest, enqueue)
     }
 
-    /** Commit the field and the queue together. Include typing during the write when returning an edit. */
+    /** Delete and Undo must commit the field and the queue before either change is confirmed. */
     internal suspend fun exchange(
         chat: ChatAddress,
-        rest: (Draft) -> Draft,
+        rest: Draft,
         commit: suspend (String?) -> Boolean,
     ): Draft? =
         scope
@@ -246,9 +247,9 @@ public class Drafts(
                 val address = chat.lowercase()
                 val before = get(address)
                 val stored =
-                    store(address, rest(before)) { text ->
+                    store(address, rest) { text ->
                         if (!commit(text)) return@store false
-                        show(all.value + (address to rest(get(address))))
+                        show(all.value + (address to rest))
                         true
                     }
                 before.takeIf { stored.await() }

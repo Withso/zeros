@@ -248,8 +248,12 @@ private fun WordRows(
 }
 
 /** It goes again with all its files, so they have to be in the workspace. */
-private val Asked.canGoAgain: Boolean
-    get() = canChange && author == null && !isOnItsWay && attachments.all { it.path != null }
+internal val Asked.canGoAgain: Boolean
+    get() {
+        val request = original ?: this
+        return request.canChange && request.author == null && !request.isOnItsWay &&
+            request.attachments.all { it.path != null }
+    }
 
 /** Without words there is nothing to copy, to select or to share. */
 internal fun Asked.hasMenu(canChange: Boolean): Boolean = text.isNotBlank() || (canChange && canGoAgain)

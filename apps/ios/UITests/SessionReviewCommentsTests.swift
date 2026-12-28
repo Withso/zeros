@@ -1,0 +1,136 @@
+import XCTest
+
+final class SessionReviewCommentsTests: SessionAsksCase {
+    override func setUp() { continueAfterFailure = false }
+
+    @MainActor private func comments(_ arguments: String...) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-review-comments"] + arguments
+        app.launch()
+        let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15))
+        press(home)
+        XCTAssertTrue(app.buttons["More"].firstMatch.waitForExistence(timeout: 15))
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Pull request"].firstMatch)
+        if arguments.contains("-fixture-review-retry") {
+            press(app.buttons["Try again"].firstMatch)
+        }
+        XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
+        expand(app)
+        return app
+    }
+
+    @MainActor private func expand(_ app: XCUIApplication) {
+        // Drag by the title all the way up. A short swipe can leave the last comment below the half sheet.
+        let corner = app.coordinate(withNormalizedOffset: .zero), middle = app.frame.width / 2
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        corner.withOffset(CGVector(dx: middle, dy: close.frame.midY))
+            .press(forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: middle, dy: 40)))
+    }
+
+    @MainActor func testAddThreadFromMenuAndPageThenOpenTheTileAndSend() {
+        let app = comments()
+        let first = element(app, "review-github:T1")
+        XCTAssertTrue(first.waitForExistence(timeout: 8), "The checks arrived but the review thread is missing")
+        XCTAssertTrue(first.label.contains("ActivityLead.swift, line 42"))
+        XCTAssertTrue(first.label.contains("2 replies"))
+        XCTAssertTrue(first.label.contains("from Easing"))
+        XCTAssertFalse(first.label.contains("<!--"))
+        XCTAssertTrue(element(app, "review-comment:5").waitForExistence(timeout: 5))
+        XCTAssertFalse(element(app, "review-github:done").exists)
+        shoot(app, "session-155-comments", settled: first)
+        hold(first)
+        XCTAssertTrue(app.buttons["Copy"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Open on GitHub"].firstMatch.exists)
+        shoot(app, "session-156-comment-menu")
+        press(app.buttons["Add to chat"].firstMatch)
+        press(first)
+        let title = app.navigationBars["ActivityLead.swift"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "it is 40 ms slower").waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        shoot(app, "session-157-replies")
+        press(app.buttons["Add to chat"].firstMatch)
+        press(title.buttons.element(boundBy: 0))
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        press(app.buttons["Close"].firstMatch)
+
+        let tiles = app.descendants(matching: .any).matching(identifier: "composer-tile")
+        let tile = tiles.firstMatch
+        XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
+        XCTAssertEqual(tiles.count, 1)
+        XCTAssertTrue(tile.label.hasPrefix("Maya: use the shared timing"))
+        press(tile)
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        press(app.buttons["Close"].firstMatch)
+        type("can you fix this one?", into: app.textViews["composer-text"])
+        shoot(app, "composer-23-review-comment", settled: tile)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(words(app, "can you fix this one?").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testUploadKeepsCodeInsideListsAndQuotesAndDropsHiddenNotes() {
+        let app = comments("-fixture-review-fences")
+        let first = element(app, "review-github:T1")
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        hold(first)
+        press(app.buttons["Add to chat"].firstMatch)
+        press(app.buttons["Close"].firstMatch)
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(tile.waitForExistence(timeout: 10))
+        type("check these examples", into: app.textViews["composer-text"])
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(tile.waitForNonExistence(timeout: 10), "The upload lost literal code or included hidden notes")
+        XCTAssertTrue(words(app, "check these examples").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testRetryBringsCommentsWithTheChecks() {
+        let app = comments("-fixture-review-retry")
+        XCTAssertTrue(element(app, "review-github:T1").waitForExistence(timeout: 8))
+    }
+
+    @MainActor func testTileKeepsTheReplyThatWillBeSent() {
+        let app = comments("-fixture-review-edit")
+        let first = element(app, "review-github:T1")
+        hold(first)
+        press(app.buttons["Add to chat"].firstMatch)
+        press(app.buttons["Close"].firstMatch)
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(eventually(15) { tile.exists && tile.value as? String == "ActivityLead.swift, line 42" })
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Pull request"].firstMatch)
+        XCTAssertTrue(words(app, "Build, passed").waitForExistence(timeout: 10))
+        expand(app)
+        press(first)
+        XCTAssertTrue(words(app, "Changed on GitHub").waitForExistence(timeout: 5))
+        press(app.navigationBars["ActivityLead.swift"].buttons.element(boundBy: 0))
+        press(app.buttons["Close"].firstMatch)
+        press(tile)
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Changed on GitHub").exists)
+    }
+
+    @MainActor func testViewOnlyCanReadButCannotAdd() {
+        let app = comments("-fixture-view-only")
+        let first = element(app, "review-github:T1")
+        hold(first)
+        let copy = app.buttons["Copy"].firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Add to chat"].exists)
+        press(copy)
+        press(first)
+        XCTAssertTrue(words(app, "yes, the Mac has the same").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Add to chat"].exists)
+    }
+
+    @MainActor func testReviewWithNoFileSurvivesMissingThreads() {
+        let app = comments("-fixture-threads-unavailable")
+        press(element(app, "review-review:8"))
+        XCTAssertTrue(app.navigationBars["Comment"].waitForExistence(timeout: 5))
+        XCTAssertTrue(words(app, "Keep the timing consistent").waitForExistence(timeout: 5))
+    }
+}

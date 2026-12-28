@@ -23,6 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -168,6 +170,8 @@ public fun HomeScreens(
     }
 
     // The person came from another app. As long as they stay, a swipe back leads there again.
+    // A shortcut can reopen the same workspace while a tile has taken the person elsewhere.
+    var arrival by rememberSaveable { mutableIntStateOf(0) }
     var isVisit by remember { mutableStateOf(false) }
     val back = {
         isInSettings = false
@@ -180,8 +184,9 @@ public fun HomeScreens(
             viewMenu = null
             showsOrganizations = false
             isInSettings = false
+            isVisit = opened == null
+            arrival++
             opened = Opened(address.organizationId, address.workspaceId)
-            isVisit = true
             currentActions.open(address.workspaceId)
         }
     }
@@ -213,7 +218,9 @@ public fun HomeScreens(
                     }
 
                     shown is Opened -> {
-                        kept.SaveableStateProvider(shown.id) { workspace?.invoke(shown.id, back) }
+                        kept.SaveableStateProvider(shown.id) {
+                            key(arrival) { workspace?.invoke(shown.id, back) }
+                        }
                     }
 
                     place is HomePlace.Inside -> {

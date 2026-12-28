@@ -72,6 +72,11 @@ class SuggestionsTest {
             return read(answer)
         }
 
+        override suspend fun openPulls(
+            organizationId: String,
+            repository: String,
+        ): JsonObject = error("No repository")
+
         override suspend fun askGithub(body: JsonObject): JsonElement {
             asked += "$body"
             return read(pullRequests)
@@ -109,6 +114,25 @@ class SuggestionsTest {
         val titles: List<String> get() = rows.map { it.title.text }
         val rows: List<Suggestion> get() = assertIs<SuggestionList.Rows>(list).rows
     }
+
+    @Test
+    fun `preloading waits for a running workspace and discards an older answer after a change`() =
+        runTest {
+            val phone = Phone(this)
+            phone.state.value = LinkState.Asleep
+            phone.lists.watchFiles()
+            runCurrent()
+            assertTrue(phone.asked.isEmpty())
+            phone.state.value = LinkState.Open
+            runCurrent()
+            assertEquals(1, phone.asked.size)
+            phone.lists.filesChanged()
+            phone.answer(filesAnswer("old.md"))
+            assertEquals(SuggestionList.Loading, phone.type("@"))
+            phone.answer(filesAnswer("new.md"))
+            assertEquals(listOf("new.md"), phone.titles)
+            assertEquals(2, phone.asked.size)
+        }
 
     private fun filesAnswer(vararg paths: String) = """{"files":[${paths.joinToString { "\"$it\"" }}]}"""
 
@@ -358,7 +382,7 @@ class SuggestionsTest {
             phone.type("compare it with @docs/")
 
             assertEquals(
-                listOf("docs/pictures/one.png", "docs/menu-rules.md", "docs/run-order.md", "docs/pictures/", "docs/"),
+                listOf("docs/run-order.md", "docs/menu-rules.md", "docs/pictures/", "docs/"),
                 phone.titles,
             )
             assertEquals(
@@ -369,10 +393,10 @@ class SuggestionsTest {
 
             val words = Words("compare it with @docs/")
             val typed = checkNotNull(phone.lists.menu.value).typed
-            val further = words.pick(phone.rows[3], typed).edited
+            val further = words.pick(phone.rows[2], typed).edited
             assertEquals("compare it with @docs/pictures/", further.words.text)
             assertEquals(further.words.text.length, further.start)
-            val whole = words.pick(phone.rows[4], typed).edited
+            val whole = words.pick(phone.rows[3], typed).edited
             assertEquals(Pill.Folder("docs"), whole.words.pillAt(16))
             assertEquals("compare it with `docs/` ", whole.words.written)
         }
@@ -505,6 +529,16 @@ class SuggestionsTest {
             // Only the whole name puts the chat away at once.
             assertNull(tap("/cle").act)
             assertEquals(CommandAct.Clear, tap("/clear").act)
+        }
+
+    @Test
+    fun `a broad search leaves all matching requests within reach`() =
+        runTest {
+            val phone = Phone(this)
+            val items = (1..50).joinToString { """{"number":$it,"title":"Item $it","url":"https://example.com/$it"}""" }
+            phone.pullRequests = """{"result":[$items]}"""
+            phone.type("#item")
+            assertEquals(50, phone.titles.size)
         }
 
     @Test

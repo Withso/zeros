@@ -29,7 +29,7 @@ struct SessionQueueCard: SessionDockCard {
     }
 
     private func agents(_ face: SendQueueFace) -> SessionModelChoice? {
-        guard case .chooseAgent? = face.action, let action = face.action else { return nil }
-        return SessionModelChoice(desk) { desk.act(action) }
+        guard case .chooseAgent(let id)? = face.action, let action = face.action else { return nil }
+        return desk.replacement(for: id) ?? SessionModelChoice(desk) { desk.act(action) }
     }
 }

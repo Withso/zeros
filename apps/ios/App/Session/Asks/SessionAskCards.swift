@@ -134,10 +134,8 @@ private struct SessionAskPlan: View {
 
     var body: some View {
         if form == .small, desk.mayFold {
-            SessionPlanSmall(plan: plan.plan, hasWords: !desk.words.isEmpty) {
-                let note = desk.words
-                desk.hooks.clear()
-                desk.answer(plan, .approve, note: note)
+            SessionPlanSmall(plan: plan.plan, hasWords: !desk.planNote.isEmpty) {
+                desk.approveFromField(plan)
             }
             .sessionAnswering(desk.state)
             .transition(.sessionCard)

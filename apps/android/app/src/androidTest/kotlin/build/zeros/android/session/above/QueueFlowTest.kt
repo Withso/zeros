@@ -99,6 +99,71 @@ class QueueFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aStopOfTheVisibleTurnCountsWhenTheFirstReadFailed() {
+        val restore = missFirstRead()
+        offline()
+        compose.runOnIdle {
+            restore()
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aStopWithoutAMatchingReceiptStillPauses() {
+        val restore = missFirstRead(visible = false)
+        offline()
+        compose.runOnIdle {
+            restore()
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aStopAlreadyShownBeforeSendDoesNotPauseAgain() {
+        val restore = missFirstRead(stopped = true)
+        offline()
+        compose.runOnIdle {
+            restore()
+            app.cloud.isOnline = true
+        }
+        stays("Mac", "A")
+    }
+
+    @Test
+    fun aSecondStopAfterRestartAndOfflineResumeStillPauses() {
+        offline()
+        compose.runOnIdle {
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        waitFor(hasText("Paused after Stop"))
+        compose.runOnIdle { app.cloud.isOnline = false }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        compose.runOnIdle {
+            receipt("second", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac", "Mac")
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        app.waitUntil { prompts.size == 3 }
+        stays("Mac", "Mac", "A")
+    }
+
+    @Test
     fun aSecondStopAfterAnOfflineResumeStillPauses() {
         offline()
         compose.runOnIdle {

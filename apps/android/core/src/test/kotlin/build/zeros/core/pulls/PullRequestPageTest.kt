@@ -82,6 +82,21 @@ class PullRequestPageTest {
         }
 
     @Test
+    fun aChatReadsOnlyThePullUntilItFindsTheMerge() =
+        runTest {
+            val page = github.page(backgroundScope)
+            page.refreshMerge()
+            assertEquals(mapOf("gh.prGet" to 1), github.news())
+            assertEquals(PullRequestStanding.Open, page.pull.standing)
+            github.pull = FakeGithub.pull(""""state":"merged","mergedAt":1234""")
+            page.refreshMerge()
+            assertEquals(PullRequestStanding.Merged, page.pull.standing)
+            assertEquals(mapOf("gh.prGet" to 1), github.news())
+            page.refreshMerge()
+            assertEquals(nothing, github.news())
+        }
+
+    @Test
     fun `everything is read and shown`() =
         runTest {
             github.checks = checks(check("tests"), check("lint", seconds = 9))

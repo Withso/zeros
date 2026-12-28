@@ -15,9 +15,10 @@ internal fun ChatPage.has(opened: Opened): Boolean =
         Opened.Kind.Helper -> helper(opened.id) != null
         Opened.Kind.Task -> task(opened.id) != null
         Opened.Kind.Plan -> plan(opened.id) != null
+        Opened.Kind.Change -> step(opened.id)?.boxes?.getOrNull(opened.number) is Box.Change
         Opened.Kind.Wide -> wide(opened.id).size > opened.number
         Opened.Kind.Photos -> pictures(opened.id).size > opened.number
-        Opened.Kind.Messages, Opened.Kind.Photo, Opened.Kind.File, Opened.Kind.Ask -> true
+        Opened.Kind.Messages, Opened.Kind.Photo, Opened.Kind.DraftFile, Opened.Kind.File, Opened.Kind.Ask -> true
     }
 
 /** The tables, the code and the charts in a message or in the words of a step. */

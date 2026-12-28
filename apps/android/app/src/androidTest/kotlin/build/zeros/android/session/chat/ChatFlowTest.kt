@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -81,6 +82,125 @@ class ChatFlowTest {
                 .asAndroidBitmap(),
             "session-$name",
         )
+    }
+
+    @Test
+    fun joinedSleepingTaskSurvivesAColdStart() {
+        open(SampleMessages.runningTask())
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("pnpm dev")
+        app.cloud.sleep(workspace)
+        waitFor("The workspace is asleep")
+        app.resetPhone()
+        waitFor(workspace.name)
+        compose.onNodeWithText(workspace.name).performClick()
+        waitFor(LAST)
+        compose.mainClock.advanceTimeBy(5_000)
+        text("The workspace is asleep").assertIsDisplayed()
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun joinedWideChangeCountsTheWholeStep() {
+        val lines = Array(2001) { "+line $it" }
+        lines[lines.lastIndex] = "+" + "x".repeat(2300) + "end"
+        open(
+            SampleMessages.person("Write the lines"),
+            SampleMessages.editing("Long.kt", 1, *lines),
+            SampleMessages.agent("Done"),
+        )
+        waitFor("Edited 1 file")
+        text("Edited 1 file").performClick()
+        waitFor("Edited Long.kt")
+        text("Edited Long.kt").performClick()
+        waitFor("Change")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("Long.kt")
+        text("+2001").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2000)
+        text("xxxend").assertExists()
+    }
+
+    @Test
+    fun joinedWidePartialStepNamesTheReportedCountsAndTheCut() {
+        open(SampleMessages.person("Update the file"), SampleMessages.partialEdit(), SampleMessages.agent("Done"))
+        waitFor("Edited 1 file")
+        text("Edited 1 file").performClick()
+        waitFor("Edited Partial.kt")
+        text("Edited Partial.kt").performClick()
+        waitFor("Change")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("Partial.kt")
+        text("+55 −2").assertIsDisplayed()
+        text("Too large to show the rest").assertIsDisplayed()
+    }
+
+    @Test
+    fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
+        open()
+        text("Edited 2 files").performClick()
+        waitFor("Edited ActivityLead.swift")
+        text("Edited ActivityLead.swift").performClick()
+        waitFor("Change")
+        save("033")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("ActivityLead.swift")
+        text("style: on ? .stream : .agent,").assertIsDisplayed()
+        text("1 of 2 · +6 −2").assertIsDisplayed()
+        text("38 lines without a change").assertIsDisplayed()
+        text("a.seed == b.seed && a.on == b.on").assertIsDisplayed()
+        save("110")
+        compose.onNodeWithContentDescription("The next file").assertIsDisplayed().performClick()
+        text("PuzzleGlyph.swift").assertIsDisplayed()
+        compose.onNodeWithContentDescription("The file before").performClick()
+        text("ActivityLead.swift").assertIsDisplayed()
+        compose.pressBack()
+        waitFor("Edited ActivityLead.swift")
+        text("style: on ? .stream : .agent,").assertIsDisplayed()
+    }
+
+    @Test
+    fun sessionExtrasStartFromBackgroundWorkSendsNothing() {
+        open()
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("pnpm dev")
+        app.cloud.sleep(workspace)
+        waitFor("Asleep")
+        compose.waitForIdle()
+        text("The workspace is asleep").assertIsDisplayed()
+        save("151-tasks")
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        app.cloud.wake(workspace)
+        waitUntilGone("The workspace is asleep")
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
+    fun sessionExtrasAWorkspaceCanSleepWhileReadingTaskOutput() {
+        open()
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready in 612 ms")))
+        waitFor("pnpm dev")
+        text("pnpm dev").performClick()
+        waitFor("ready in 612 ms")
+        app.cloud.sleep(workspace)
+        waitFor("The workspace is asleep")
+        text("Stop this task").assertDoesNotExist()
+        text("ready in 612 ms").assertIsDisplayed()
+        save("151-output")
+        compose.mainClock.advanceTimeBy(5_000)
+        app.cloud.background(chat, emptyList())
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+        app.cloud.wake(workspace)
+        compose.mainClock.advanceTimeBy(5_000)
+        text("ready in 612 ms").assertIsDisplayed()
     }
 
     @Test

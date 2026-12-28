@@ -3,6 +3,7 @@ package build.zeros.core.changes
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
+import build.zeros.core.chat.Transcript
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.MergeRecord
@@ -16,9 +17,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 public data class ChangesState(
     val comparison: Comparison,
@@ -39,6 +42,9 @@ public data class ChangesState(
     val isAskingForPullRequest: Boolean = false,
     /** Why the last job was not written. */
     val refusal: PullRequestRefusal? = null,
+    /** Published together with the list so copying its branch never reads a newer workspace. */
+    val checkout: Checkout? = null,
+    val pullRequestUrl: String? = null,
 )
 
 /** One changed file with its lines. */
@@ -68,9 +74,9 @@ public class WorkspaceChanges(
     /** An agent works in this workspace, so what it changes isn't finished. */
     private val isWorking: StateFlow<Boolean>,
     /** What the repository tells an agent that creates a pull request, if anything. */
-    private val instructions: suspend () -> String?,
+    private val instructions: suspend (String) -> String?,
     private val scope: CoroutineScope,
-    parsing: CoroutineContext = Dispatchers.Default,
+    private val parsing: CoroutineContext = Dispatchers.Default,
 ) {
     private data class FileKey(
         val comparison: Comparison,
@@ -83,11 +89,31 @@ public class WorkspaceChanges(
         val revision: Int,
     )
 
-    private val git = WorkspaceGit(computer, workspace.value.id, parsing)
-    private val job = PullRequestJob(workspace, git, client)
+    /** A review can belong to another checkout. More and the transcript always open the primary one. */
+    private var selected: String? = null
+    private val currentWorkspace: Workspace
+        get() = selectedWorkspace(workspace.value)
+
+    private fun selectedWorkspace(all: Workspace): Workspace {
+        val name = selected ?: return all
+        if (name.equals(all.repository, ignoreCase = true)) return all
+        val one = all.repositories?.find { it.repository.equals(name, ignoreCase = true) } ?: return all
+        return all.copy(repository = one.repository, checkoutPath = one.checkoutPath, github = one.github)
+    }
+
+    private val git =
+        WorkspaceGit(
+            WorkspaceComputer { name, fields ->
+                computer.ask(name, fields.inRepository(currentWorkspace.mainRepository))
+            },
+            workspace.value.id,
+            parsing,
+        )
+    private val job = PullRequestJob(::currentWorkspace, git, client)
 
     private var isOpen = false
     private var turn: TurnChanges? = null
+    private var followsLatest = true
     private var comparison = Comparison.WholeBranch
 
     private val lists = mutableMapOf<Comparison, ChangedFiles>()
@@ -104,6 +130,9 @@ public class WorkspaceChanges(
 
     /** The open file as the list named it last. */
     private var file: ChangedFile? = null
+
+    /** The reader and its arrows stay on their original turn while the list behind them moves on. */
+    private var fileTurn: TurnChanges? = null
     private val contents = LinkedHashMap<FileKey, ReadContent>()
     private var fileFailure: CloudFailure? = null
     private var readingFile: Job? = null
@@ -112,15 +141,57 @@ public class WorkspaceChanges(
     private var askedFile: FileKey? = null
 
     /** What the last read was about. */
-    private var checkout = workspace.value
+    private var checkout = currentWorkspace.checkout
     private val baseBranch get() = checkout.baseBranch
     private var generation = 0L
 
-    private fun sameCheckout(): Boolean {
-        val current = workspace.value
-        return checkout.repository == current.repository && checkout.checkoutPath == current.checkoutPath &&
-            checkout.branch == current.branch && checkout.baseBranch == current.baseBranch
+    private suspend fun freshCheckout(): Checkout? {
+        val owner = workspace.value
+        return try {
+            selectedWorkspace(client.workspace(owner.organizationId, owner.id)).checkout
+        } catch (_: CloudFailure) {
+            null
+        }
     }
+
+    private fun stillShowing(expected: Checkout): Boolean =
+        expected.branch.isNotBlank() && checkout == expected && sameCheckout()
+
+    /** A checkout notification can arrive well before the home list has its updated report. */
+    private suspend fun verified(
+        expected: Checkout,
+        began: Int,
+    ): Boolean {
+        if (began != revision || !stillShowing(expected)) return false
+        val fresh = freshCheckout()
+        return began == revision && stillShowing(expected) && fresh == expected
+    }
+
+    /** Copying the displayed name needs no connection. Only a known change overrides it. */
+    private suspend fun canCopy(expected: Checkout): Boolean {
+        if (!stillShowing(expected)) return false
+        val fresh = withTimeoutOrNull(COPY_WAIT) { freshCheckout() }
+        return stillShowing(expected) && (fresh == null || fresh == expected)
+    }
+
+    public suspend fun copyBranch(
+        expected: Checkout,
+        copy: (String) -> Unit,
+    ): Unit =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (canCopy(expected)) {
+                if (refusal == PullRequestRefusal.NotVerified) {
+                    refusal = null
+                    publish()
+                }
+                copy(expected.branch)
+            } else {
+                refusal = PullRequestRefusal.NotVerified
+                publish()
+            }
+        }
+
+    private fun sameCheckout(): Boolean = checkout == currentWorkspace.checkout
 
     private var wasAwake = false
 
@@ -142,8 +213,8 @@ public class WorkspaceChanges(
     }
 
     private fun currentMerge(): AfterMerge? {
-        val current = workspace.value
-        val review = current.mainPullRequest ?: return null
+        val current = currentWorkspace.checkout
+        val review = currentWorkspace.mainPullRequest ?: return null
         val number = review.number ?: return null
         val record = records.find { it.number == number && it.repository.equals(current.repository, ignoreCase = true) }
         if (review.state != "merged" && record == null) return null
@@ -177,18 +248,55 @@ public class WorkspaceChanges(
     public fun open(
         turn: TurnChanges? = null,
         comparison: Comparison = if (turn == null) Comparison.WholeBranch else Comparison.ThisTurn,
+        repository: String? = null,
     ): Unit =
         here {
+            if (selected != repository) {
+                selected = repository
+                isOpen = false
+                surroundingsChanged()
+            }
+            followsLatest = turn == null
             this.turn = turn
             isOpen = true
             refusal = null
             show(comparison.takeIf { it in comparisons } ?: comparisons.firstOrNull() ?: comparison)
         }
 
+    /** An explicit turn tapped in the transcript always wins over the latest one. */
+    public suspend fun latest(
+        chatId: String,
+        transcript: Transcript,
+    ): Unit =
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (!followsLatest) return@withContext
+            val latest =
+                withContext(parsing) {
+                    transcript.latestOpening()?.let { turnChanges(chatId, it.id, it.payload) }
+                }
+            if (!followsLatest || turn == latest) return@withContext
+            turn = latest
+            if (comparison == Comparison.ThisTurn && fileTurn != null) {
+                if (latest == null) {
+                    comparison = Comparison.WholeBranch
+                    read(restarts = true)
+                }
+                publish()
+            } else if (comparison == Comparison.ThisTurn) {
+                show(if (latest == null) Comparison.WholeBranch else Comparison.ThisTurn)
+            } else {
+                publish()
+            }
+        }
+
     /** The page is on screen again as it was left, because the phone was turned for example. */
-    public fun reopen(): Unit =
+    public fun reopen(repository: String? = null): Unit =
         here {
             if (isOpen) return@here
+            if (selected != repository) {
+                selected = repository
+                surroundingsChanged()
+            }
             isOpen = true
             read(restarts = true)
             readFile()
@@ -211,6 +319,7 @@ public class WorkspaceChanges(
 
     public fun openFile(file: ChangedFile): Unit =
         here {
+            if (this.file == null) fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
             this.file = file
             fileFailure = null
             readFile()
@@ -221,6 +330,7 @@ public class WorkspaceChanges(
     public fun closeFile(): Unit =
         here {
             file = null
+            fileTurn = null
             readingFile?.cancel()
             publish()
         }
@@ -267,17 +377,28 @@ public class WorkspaceChanges(
      * Writes what the agent is to do so that there is a pull request, and lets [give] send it to a session, which is
      * false if none took it. When there can be no job now, the state says why.
      */
-    public suspend fun createPullRequest(give: suspend (AgentJob) -> Boolean): Unit =
+    public suspend fun createPullRequest(
+        expected: Checkout = checkout,
+        give: suspend (AgentJob) -> Boolean,
+    ): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) {
-            if (isAsking || !mutableState.value.offersPullRequest) return@withContext
+            if (isAsking) return@withContext
+            if (expected != checkout || expected.branch.isBlank() || !sameCheckout()) {
+                refusal = PullRequestRefusal.NotVerified
+                publish()
+                return@withContext
+            }
+            if (!mutableState.value.offersPullRequest) return@withContext
             isAsking = true
             refusal = null
             publish()
             try {
                 val began = generation
+                val verifiedRevision = revision
+                val repository = checkout.repository
                 val result =
-                    job.write(instructions) {
-                        began == generation && sameCheckout() && mayOffer(hasChanges)
+                    job.write({ instructions(repository) }) {
+                        began == generation && verifiedRevision == revision && sameCheckout() && mayOffer(hasChanges)
                     }
                 refusal = result.refusal
                 val request = result.job ?: return@withContext
@@ -287,12 +408,19 @@ public class WorkspaceChanges(
                     try {
                         if (merged == null) git.hasChanges() else git.hasWorkAfter(merged.head, baseBranch)
                     } catch (_: CloudFailure) {
-                        refusal = PullRequestRefusal.NotVerified
+                        if (began == generation && sameCheckout()) refusal = PullRequestRefusal.NotVerified
                         return@withContext
                     }
-                if (began != generation || !sameCheckout()) return@withContext
+                if (began != generation || !sameCheckout()) {
+                    refusal = PullRequestRefusal.NotVerified
+                    return@withContext
+                }
                 if (merged == null) hasChanges = fresh else hasNewWork = fresh
                 if (!fresh || !mayOffer(hasChanges)) return@withContext
+                if (!verified(expected, verifiedRevision) || began != generation || !mayOffer(hasChanges)) {
+                    refusal = PullRequestRefusal.NotVerified
+                    return@withContext
+                }
                 mutableOutcome.value = JobOutcome(give(request), createsPullRequest = true)
             } finally {
                 isAsking = false
@@ -333,11 +461,14 @@ public class WorkspaceChanges(
             )
 
     private val hasGit: Boolean
-        get() = sleep.state.value != Wakefulness.Closed && workspace.value.capabilities.git
+        get() =
+            sleep.state.value != Wakefulness.Closed && workspace.value.capabilities.git &&
+                (selected == null || currentWorkspace.repository.equals(selected, ignoreCase = true))
 
     private fun show(comparison: Comparison) {
         this.comparison = comparison
         file = null
+        fileTurn = null
         // It is read again now, so nobody knows yet that it fails.
         failures -= comparison
         publish()
@@ -355,13 +486,20 @@ public class WorkspaceChanges(
             hasChanges = null
         }
         afterMerge = merge
-        checkout = workspace.value
+        val next = currentWorkspace.checkout
         wasAwake = isAwake
         if (!same) {
+            // A new target changes the lines of the same file. Another checkout can have a different file there.
+            if (fileTurn == null) {
+                file = if (checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
+            }
+            fileFailure = null
+            if (refusal != PullRequestRefusal.NotVerified) refusal = null
             lists.clear()
             failures.clear()
             contents.clear()
         }
+        checkout = next
         if (comparison !in comparisons) comparisons.firstOrNull()?.let { comparison = it }
         publish()
         if (isSame) return
@@ -437,9 +575,13 @@ public class WorkspaceChanges(
     ) {
         lists[asked] = files
         if (asked == Comparison.WholeBranch) hasChanges = files.files.isNotEmpty()
-        file = file?.let { open -> files.files.find { it.path == open.path } ?: open }
+        if (fileTurn == null) {
+            file = file?.let { open -> files.files.find { it.path == open.path } ?: open.withoutCounts() }
+        }
         publish()
     }
+
+    private fun ChangedFile.withoutCounts() = copy(additions = null, deletions = null)
 
     private fun readFile() {
         val key = file?.let(::key)
@@ -450,14 +592,14 @@ public class WorkspaceChanges(
         if (key == null) return
         val known = contents[key]
         // A turn that ended stays as it is.
-        val isNew = known != null && (known.revision == revision || comparison == Comparison.ThisTurn)
+        val isNew = known != null && (known.revision == revision || key.comparison == Comparison.ThisTurn)
         if (!isAwake || isNew) return
         askedFile = key
         val began = revision
         val next =
             scope.launch {
                 try {
-                    val content = git.content(file, comparison, baseBranch, turn)
+                    val content = git.content(file, key.comparison, baseBranch, fileTurn)
                     contents -= key
                     contents[key] = ReadContent(content, began)
                     if (contents.size > MAX_CONTENTS) contents -= contents.keys.first()
@@ -476,8 +618,12 @@ public class WorkspaceChanges(
     }
 
     private fun key(file: ChangedFile): FileKey {
-        val turnId = if (comparison == Comparison.ThisTurn) turn?.turnId else null
-        return FileKey(comparison, turnId, file.path)
+        val pinned = fileTurn
+        return if (pinned == null) {
+            FileKey(comparison, null, file.path)
+        } else {
+            FileKey(Comparison.ThisTurn, pinned.turnId, file.path)
+        }
     }
 
     private fun mayOffer(hasChanges: Boolean?): Boolean =
@@ -487,7 +633,7 @@ public class WorkspaceChanges(
             isWorking = isWorking.value,
             canUsePullRequests = workspace.value.capabilities.githubPullRequests == 1,
             number =
-                workspace.value.mainPullRequest
+                currentWorkspace.mainPullRequest
                     ?.number
                     .takeUnless { afterMerge != null && hasNewWork },
             hasChanges = if (afterMerge != null) hasNewWork else hasChanges,
@@ -507,10 +653,12 @@ public class WorkspaceChanges(
             isLoading = comparison != Comparison.ThisTurn && reading?.isActive == true,
             failure = failures[comparison],
             opensFiles = hasGit,
-            file = file?.let { open(it, files?.files.orEmpty()) },
+            file = file?.let { open(it, (fileTurn?.files ?: files)?.files.orEmpty()) },
             offersPullRequest = mayOffer(hasChanges),
             isAskingForPullRequest = isAsking,
             refusal = refusal,
+            checkout = checkout,
+            pullRequestUrl = currentWorkspace.mainPullRequest?.url,
         )
     }
 
@@ -533,6 +681,7 @@ public class WorkspaceChanges(
     private companion object {
         /** An agent that writes many files causes one change after the other. */
         val PAUSE: Duration = 500.milliseconds
+        val COPY_WAIT: Duration = 1.seconds
         const val MAX_CONTENTS = 8
     }
 }

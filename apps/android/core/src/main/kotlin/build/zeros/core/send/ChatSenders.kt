@@ -9,6 +9,7 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.link.CutRequest
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.TroubleFacts
@@ -41,7 +42,12 @@ public class ChatSenders internal constructor(
     private val saved: SavedSends,
     private val files: MessageFiles,
     /** Takes a message of a session and all after it out of it, and ends what runs there. Throws [CloudFailure]. */
-    private val takeOut: suspend (ChatAddress, messageId: String) -> Unit,
+    private val takeOut: suspend (
+        ChatAddress,
+        messageId: String,
+        history: CutRequest,
+        check: suspend (guarded: Boolean) -> Boolean,
+    ) -> Boolean,
     private val sends: Boolean,
     private val chats: Chats,
     private val isOnline: StateFlow<Boolean>,
@@ -149,7 +155,6 @@ public class ChatSenders internal constructor(
                         .open(workspaceId, address.chatId)
                         .state.value.transcript
                         ?.let(TurnRecord::latest)
-                        ?.id
                 },
                 refreshChat = { chats.open(address.workspace.workspaceId, address.chatId).refresh() },
             )
@@ -162,7 +167,7 @@ public class ChatSenders internal constructor(
                 saved = lasting,
                 signs = signs,
                 files = files,
-                takeOut = { takeOut(address, it) },
+                takeOut = { id, history, check -> takeOut(address, id, history, check) },
                 sends = sends,
                 scope = scope,
                 clock = clock,
@@ -174,8 +179,7 @@ public class ChatSenders internal constructor(
                 .map { state ->
                     val waiting =
                         state.rows.filter {
-                            it.message.isHere &&
-                                (it.message.problem == SendProblem.SessionDeleted || it.message.returnsEdit)
+                            it.message.isHere && it.message.problem == SendProblem.SessionDeleted
                         }
                     val next = waiting.find { it.message.id == state.editing } ?: waiting.firstOrNull()
                     state.isUnsent to next?.message

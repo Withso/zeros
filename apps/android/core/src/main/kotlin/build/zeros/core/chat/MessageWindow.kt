@@ -44,6 +44,7 @@ internal class MessageWindow(
     val feed: MessageFeed,
     val historyState: HistoryState?,
     val limit: Int,
+    val userRevision: Long? = null,
 ) {
     val size: Long get() = rows.sumOf { it.payload.length.toLong() } + (opening?.payload?.length ?: 0)
 
@@ -55,6 +56,7 @@ internal class MessageWindow(
 @Serializable
 private class WindowReply(
     val messageFeed: MessageFeed,
+    val userRevision: Long? = null,
     val historyState: HistoryState?,
     val messages: List<WindowRow>?,
     val turnOpening: WindowRow?,
@@ -83,7 +85,7 @@ private class WindowReply(
             ) {
                 return null
             }
-            return MessageWindow(messages, turnOpening, feed, historyState, limit)
+            return MessageWindow(messages, turnOpening, feed, historyState, limit, userRevision)
         }
         if (previous.feed.epoch != feed.epoch || previous.feed.sequence > feed.sequence ||
             historyState != previous.historyState
@@ -101,7 +103,7 @@ private class WindowReply(
         val rows = ids.map { known[it] ?: return null }
         if (turnOpening != null && turnOpening.id != turnOpeningId) return null
         val opening = turnOpeningId?.let { turnOpening ?: known[it] ?: return null }
-        return MessageWindow(rows, opening, feed, historyState, limit)
+        return MessageWindow(rows, opening, feed, historyState, limit, userRevision)
     }
 }
 

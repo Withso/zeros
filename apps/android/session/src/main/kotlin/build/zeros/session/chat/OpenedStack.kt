@@ -32,6 +32,7 @@ internal data class Opened(
 
         /** A table or code of a message or a step, alone on the screen. */
         Wide,
+        Change,
 
         /** The pictures of a message or a step. */
         Photos,
@@ -39,6 +40,7 @@ internal data class Opened(
         /** The picture in a file of the workspace. */
         Photo(isFile = true),
         File(isFile = true),
+        DraftFile(isFile = true),
 
         /** The plan or the changes of what the agent asks. */
         Ask(isFile = true),

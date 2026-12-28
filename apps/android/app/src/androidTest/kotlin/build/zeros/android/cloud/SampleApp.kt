@@ -92,15 +92,32 @@ internal class SampleApp(
     private var active = lazy { newPhone() }
     private val phone get() = active.value
 
+    /** Restore the activity's saved pages with a new account scope, as after process death. */
+    fun restorePhone(restoration: StateRestorationTester) {
+        restart(restoration) {}
+    }
+
     /** Only the server and the saved records survive an ended process. */
-    fun resetPhone() {
+    fun resetPhone(
+        restore: StateRestorationTester? = null,
+        whileClosed: () -> Unit = {},
+    ) {
+        restart(restore, whileClosed)
+    }
+
+    private fun restart(
+        restoration: StateRestorationTester?,
+        whileClosed: () -> Unit,
+    ) {
         compose.runOnIdle {
             scope.cancel()
+            whileClosed()
             account = lazy { newScope() }
             active = lazy { newPhone() }
-            generation++
+            if (restoration == null) generation++
             phone.start()
         }
+        restoration?.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
     }
 

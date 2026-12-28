@@ -4,12 +4,14 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
+import build.zeros.core.chat.messageFiles
 import build.zeros.core.known
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PromptAttachment
 import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.transcripts.handoff
 import build.zeros.core.transcripts.retryHandoff
@@ -73,17 +75,13 @@ internal class SentBefore(
                     )
                 }
             val attachments =
-                if (inline.isEmpty()) {
-                    named
-                } else {
-                    named.orEmpty() +
-                        inline.filterNot { file ->
-                            named.orEmpty().any {
-                                (it.diskPath != null && it.diskPath == file.diskPath) ||
-                                    (it.attachmentId != null && it.attachmentId == file.attachmentId)
-                            }
-                        }
-                }
+                messageFiles(
+                    named.orEmpty(),
+                    inline,
+                    PromptAttachment::attachmentId,
+                    PromptAttachment::diskPath,
+                    PromptAttachment::name,
+                ).ifEmpty { null }
             val files = attachments.orEmpty().map { it.reference ?: return null }
             if (hasFiles && files.isEmpty()) return null
             val bubble =
@@ -110,7 +108,14 @@ internal class SentBefore(
             val turn = fields?.part("turnSummary") ?: return null
             val agent = turn.value<AgentId>("agentId")?.known ?: return null
             val run = turn.part("run")
-            return SendOptions(agent, run?.text("model")?.ifBlank { null }, run?.text("effort")?.ifBlank { null })
+            return SendOptions(
+                agent,
+                run?.text("model")?.ifBlank {
+                    null
+                },
+                run?.text("effort")?.ifBlank { null },
+                speed = PromptSpeed.recorded(run?.text("speed")),
+            )
         }
 
     private inline fun <reified T> read(name: String): T? =

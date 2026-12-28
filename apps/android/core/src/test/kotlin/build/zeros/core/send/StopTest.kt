@@ -86,7 +86,7 @@ class StopTest {
         }
 
     @Test
-    fun `a refused cut survives a restart as words with no permission to cut`() =
+    fun `a refused cut survives a restart as one held edit`() =
         working { phone ->
             phone.targeted = true
             val opening = Message(0, "m1", "text", """{"role":"user"}""", 0)
@@ -108,8 +108,9 @@ class StopTest {
                 phone.state.rows
                     .single { it.message.id == id }
                     .message
-            assertTrue(message.returnsEdit)
-            assertNull(message.replaces)
+            assertEquals(SendProblem.HistoryChanged, message.problem)
+            assertEquals(QueuedMessage.State.NotSent, message.state)
+            assertEquals(opening.id, message.replaces)
             assertEquals("keep this", message.content.text)
             assertEquals(1, stopped)
         }

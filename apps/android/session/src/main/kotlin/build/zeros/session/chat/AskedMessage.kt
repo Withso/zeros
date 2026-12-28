@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,10 +53,14 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.composer.field.sentPills
+import build.zeros.core.composer.label
 import build.zeros.core.markdown.Target
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.Author
+import build.zeros.core.turns.NamedPart
+import build.zeros.core.turns.plain
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
@@ -85,8 +90,16 @@ internal fun AskedMessage(
     Column(
         modifier
             .fillMaxWidth()
-            .padding(start = if (isLargeText()) 24.dp else 48.dp)
-            .alpha(if (asked.isOnItsWay) ON_ITS_WAY else 1f),
+            .padding(
+                start =
+                    if (asked.attachments.size > 1) {
+                        12.dp
+                    } else if (isLargeText()) {
+                        24.dp
+                    } else {
+                        48.dp
+                    },
+            ).alpha(if (asked.isOnItsWay) ON_ITS_WAY else 1f),
         Arrangement.spacedBy(6.dp),
         Alignment.End,
     ) {
@@ -116,20 +129,22 @@ internal fun AskedMessage(
                 } else {
                     Modifier.sharesSelection(selection, onShare)
                 }
-            Bubble(asked.text, isHeld, selection, onFold, onWeb, ground.then(state))
+            Bubble(asked, isHeld, selection, onFold, onWeb, ground.then(state))
         }
     }
 }
 
 @Composable
 private fun Bubble(
-    text: String,
+    asked: Asked,
     isHeld: Boolean,
     selection: SelectionState?,
     onFold: (isFolded: Boolean) -> Unit,
     onWeb: (String) -> Unit,
     modifier: Modifier,
 ) {
+    val text = if (selection == null) asked.text else asked.plain
+    val names = if (selection == null) asked.names else emptyList()
     val isLarge = isLargeText()
     val style = if (isLarge) LargeStyle else OwnStyle
     var isUnfolded by rememberSaveable { mutableStateOf(false) }
@@ -145,7 +160,7 @@ private fun Bubble(
             .padding(horizontal = if (isLarge) 16.dp else 14.dp, vertical = if (isLarge) 10.dp else 9.dp),
     ) {
         if (text.length < SHORT && text.count { it == '\n' } < FOLD) {
-            Words(text, style, selection, onWeb)
+            Words(text, names, style, selection, onWeb)
             return@Box
         }
         BoxWithConstraints {
@@ -158,15 +173,9 @@ private fun Bubble(
                 }
             Column {
                 if (isLong && isFolded) {
-                    Text(
-                        linked(text.take(SEEN), onWeb),
-                        Modifier.fadesOut(),
-                        ZerosColors.fg1,
-                        maxLines = FOLD,
-                        style = style,
-                    )
+                    DrawWords(text.take(SEEN), names, style, onWeb, FOLD, Modifier.fadesOut())
                 } else {
-                    Words(text, style, selection, onWeb)
+                    Words(text, names, style, selection, onWeb)
                 }
                 if (isLong) {
                     FoldButton(isFolded) {
@@ -182,6 +191,7 @@ private fun Bubble(
 @Composable
 private fun Words(
     text: String,
+    names: List<NamedPart>,
     style: TextStyle,
     selection: SelectionState?,
     onWeb: (String) -> Unit,
@@ -189,13 +199,17 @@ private fun Words(
     val words = @Composable {
         // Far more than anybody types. The phone would need seconds for all of it, and Copy takes all.
         val shown = if (text.length > LONGEST) text.take(LONGEST) + "…" else text
-        Text(
-            if (selection == null) linked(shown, onWeb) else AnnotatedString(shown.withShortWords()),
-            color = ZerosColors.fg1,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = MOST_LINES,
-            style = style,
-        )
+        if (selection == null) {
+            DrawWords(shown, names, style, onWeb, MOST_LINES)
+        } else {
+            Text(
+                AnnotatedString(shown.withShortWords()),
+                color = ZerosColors.fg1,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = MOST_LINES,
+                style = style,
+            )
+        }
     }
     if (selection == null) {
         words()
@@ -207,20 +221,58 @@ private fun Words(
 private val WEB = Regex("""(?i)\bhttps?://[^\s<>"']+""")
 
 @Composable
-private fun linked(
+private fun DrawWords(
+    text: String,
+    names: List<NamedPart>,
+    style: TextStyle,
+    onWeb: (String) -> Unit,
+    lines: Int,
+    modifier: Modifier = Modifier,
+) {
+    val visible = remember(text, names) { names.takeWhile { it.end <= text.length } }
+    val shown =
+        remember(text, visible, onWeb) {
+            buildAnnotatedString {
+                var start = 0
+                for (name in visible) {
+                    appendLinked(text.substring(start, name.start), onWeb)
+                    appendInlineContent(
+                        name.start.toString(),
+                        name.pill.label.ifEmpty { text.substring(name.start, name.end) },
+                    )
+                    start = name.end
+                }
+                appendLinked(text.substring(start), onWeb)
+            }
+        }
+    if (visible.isEmpty()) {
+        Text(shown, modifier, ZerosColors.fg1, overflow = TextOverflow.Ellipsis, maxLines = lines, style = style)
+    } else {
+        BoxWithConstraints(modifier) {
+            Text(
+                shown,
+                color = ZerosColors.fg1,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = lines,
+                style = style,
+                inlineContent = sentPills(visible, maxWidth, style.lineHeight),
+            )
+        }
+    }
+}
+
+private fun AnnotatedString.Builder.appendLinked(
     text: String,
     onWeb: (String) -> Unit,
-) = remember(text, onWeb) {
-    buildAnnotatedString {
-        var start = 0
-        for (match in WEB.findAll(text)) {
-            val url = match.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}')
-            append(text.substring(start, match.range.first).withShortWords())
-            withLink(link(Target.Web(url)) { onWeb(url) }) { append(url.withShortWords()) }
-            start = match.range.first + url.length
-        }
-        append(text.substring(start).withShortWords())
+) {
+    var start = 0
+    for (match in WEB.findAll(text)) {
+        val url = match.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}')
+        append(text.substring(start, match.range.first).withShortWords())
+        withLink(link(Target.Web(url)) { onWeb(url) }) { append(url.withShortWords()) }
+        start = match.range.first + url.length
     }
+    append(text.substring(start).withShortWords())
 }
 
 @Composable

@@ -12,6 +12,7 @@ import build.zeros.core.rooms.RoomPhone.Companion.ADDRESS
 import build.zeros.core.rooms.RoomPhone.Companion.NOW
 import build.zeros.core.rooms.RoomPhone.Companion.ago
 import build.zeros.core.rooms.RoomPhone.Companion.phone
+import build.zeros.core.send.PromptSpeed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import java.time.Instant
@@ -106,6 +107,8 @@ class WorkspaceRoomsTest {
             // As a workspace stores full access, and a model that has no efforts.
             ran("full access") { it.copy(agentId = "claude", model = "haiku", effort = "", permissionMode = "danger") }
             ran("some") { it.copy(agentId = "newer", model = "one") }
+            ran("standard") { it.copy(agentId = "claude", model = "opus", fast = false) }
+            ran("future") { it.copy(agentId = "codex", model = "other", speed = "future", fast = true) }
             ran("no model") { it.copy(agentId = "claude", effort = "high", permissionMode = "plan") }
             ran("no agent") { it.copy(model = "opus", effort = "high", permissionMode = "plan") }
         }) { phone ->
@@ -113,6 +116,8 @@ class WorkspaceRoomsTest {
                 assertEquals(AgentChoice("claude", "opus", "high", "plan"), phone.room("all").last)
                 assertEquals(AgentChoice("claude", "haiku", null, "bypass"), phone.room("full access").last)
                 assertEquals(AgentChoice("newer", "one", null, "bypass"), phone.room("some").last)
+                assertEquals(PromptSpeed.Off, phone.room("standard").recordedSpeed)
+                assertEquals(PromptSpeed.Inherited, phone.room("future").last?.speed)
                 assertNull(phone.room("no model").last)
                 assertNull(phone.room("no agent").last)
             }

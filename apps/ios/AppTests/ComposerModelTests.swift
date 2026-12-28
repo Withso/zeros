@@ -49,6 +49,51 @@ import ZerosCore
 
     // MARK: Kept
 
+    @Test func equalQuotesKeepTheirOwnAnswersAfterRelaunch() async throws {
+        let first = model()
+        await first.load()
+        first.addQuote("same", answer: "earlier")
+        first.addQuote("same", answer: "later")
+        first.addQuote("old")
+        await until("All three quotes have files") { first.items.count == 3 && first.items.allSatisfy { $0.file != nil } }
+        await first.settled()
+        let second = model()
+        await second.load()
+        #expect(second.items.map { $0.quotedAnswer(in: "chat") } == ["earlier", "later", nil])
+        #expect(second.items.allSatisfy { $0.quotedAnswer(in: "other") == nil })
+    }
+
+    @Test func queuedEqualQuotesStillOpenTheirOwnAnswers() async throws {
+        let first = model()
+        await first.load()
+        for answer in ["early", "late"] { first.addQuote("same", answer: answer) }
+        await until("both quotes are ready") { first.items.count == 2 && first.items.allSatisfy { $0.file != nil } }
+        var items = first.items
+        for index in items.indices {
+            let path = AttachmentPolicy.path(id: items[index].id, name: items[index].name)
+            items[index].state = .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let sent = ComposerMessage(ComposerText("fix both"), items: items)
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "queued", agentId: .claude,
+                                         prompt: sent.prompt, startedAt: 0, bubble: sent.bubble)
+        let queued = QueuedSend(try CloudPendingSend(request), id: "queued", text: "fix both",
+                                attachments: items.map(\.name), createdAt: .now)
+        first.clear()
+        await first.settled()
+        var queue = ChatSendQueue()
+        queue.enqueue(queued)
+        let kept = await ChatRegistry.sourceIDs(queue)
+        #expect(kept == Set(items.map(\.id)))
+        try await files.sweep(key().workspace.account, keeping: kept, before: .distantFuture)
+        // An evicted preview must not disable navigation to the answer.
+        try await files.delete(items[0].id, in: key())
+        let edited = model()
+        await edited.beginEditing(try JSONDecoder().decode(CloudPromptRequest.self, from: queued.plainBody))
+        #expect(edited.items.map(\.id) == items.map(\.id))
+        #expect(edited.items.map { $0.quotedAnswer(in: "chat") } == ["early", "late"])
+        #expect(edited.items.allSatisfy { $0.canOpen && $0.quotedAnswer(in: "other") == nil })
+    }
+
     @Test func wordsPillsAndTilesAreThereAgain() async throws {
         let first = model()
         await first.load()
@@ -155,6 +200,258 @@ import ZerosCore
 
     // MARK: Sending
 
+    private func writing(cache: GRDBChatCache = .inMemory()) async throws -> SessionModel {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: FixtureTransport(), cache: cache,
+                                       isPersonal: false, now: Date.init)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        await scope.workspaces.openWorkspace(workspace)
+        await scope.workspaces.loadAgentOptions(workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: "chat-1")))
+        store.sender.live = .working
+        await store.sender.load()
+        return SessionModel(store: store, scope: scope)
+    }
+
+    @Test func sendKeepsWhatWasThereWhenTappedWhileAFileUploads() async throws {
+        let session = try await writing(), store = session.store, composer = store.composer
+        composer.show(ComposerText("one"), [item("one", .uploading(sent: 2))])
+        store.sender.preamble = .saved("First context\n")
+        let picked = try #require(session.sendOptions)
+        session.send()
+        try #require(composer.isLeaving && store.sender.queue.entries.isEmpty)
+
+        composer.text = ComposerText("one more")
+        #expect(composer.hold(item("two", .preparing)))
+        composer.place(item("two", .uploaded(path: "a/two.png", absolutePath: "/w/a/two.png")))
+        session.choose(.model("claude-sonnet-5-5"))
+        session.choose(.mode("plan"))
+        session.choose(.effort("high"))
+        store.sender.preamble = .saved("Later context\n")
+        composer.place(item("one"))
+        await until("queued") { !composer.isLeaving }
+        let sent = try #require(store.sender.queue.entries.first)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: sent.body)
+        #expect(sent.text == "one")
+        #expect(sent.attachments == ["one.png"])
+        #expect(request.agentId == picked.agent)
+        #expect(request.model == picked.model)
+        #expect(request.permissionMode == picked.permissionMode)
+        #expect(request.effort == picked.effort)
+        #expect(request.bubble?.retryText?.hasPrefix("First context\n") == true)
+        #expect(composer.text == ComposerText(" more") && composer.items.map(\.id) == ["two"])
+        #expect(store.sender.preamble == .saved("Later context\n"))
+        session.send()
+        await until("both queued") { !composer.isLeaving }
+        #expect(store.sender.queue.entries.map(\.text) == ["one", "more"])
+        let next = try #require(store.sender.queue.entries.last)
+        let second = try JSONDecoder().decode(CloudPromptRequest.self, from: next.body)
+        #expect(next.attachments == ["two.png"] && second.model == "claude-sonnet-5-5" && second.effort == "high")
+        #expect(second.permissionMode == .plan && second.bubble?.retryText?.hasPrefix("Later context\n") == true)
+    }
+
+    @Test func anotherAgentStartsAnotherChatDuringTheFirstUpload() async throws {
+        let first = try await writing()
+        var selected: ChatCacheKey?
+        let model = SessionModel(store: first.store, scope: first.scope, select: { selected = $0 })
+        model.composer.show(ComposerText("first"), [item("one", .preparing)])
+        model.send()
+        #expect(model.store.savedAgent == "claude")
+        model.choose(.agent("codex"))
+        let other = try #require(selected)
+        #expect(other != model.key && model.scope.chats.store(for: other)?.picked?.agent == "codex")
+        model.composer.place(item("one"))
+        await until("queued") { !model.composer.isLeaving }
+        #expect(model.sendOptions?.agent == .claude)
+        let firstRequest = try #require(model.store.sender.queue.entries.first)
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: firstRequest.body).agentId == .claude)
+    }
+
+    @Test func anUploadResumesInTheSameQueueAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let session = try await writing(cache: cache), composer = session.composer
+        await composer.load()
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.show(ComposerText("send me"), [item("one", .uploading(sent: 2))])
+        session.choose(.mode("plan"))
+        session.store.sender.preamble = .saved("Saved context\n")
+        session.send()
+        await composer.settled()
+        let next = try await writing(cache: cache)
+        await next.composer.load()
+        try #require(next.composer.isLeaving)
+        next.composer.place(item("one"))
+        await until("sent once") { !next.composer.isLeaving }
+        #expect(next.store.sender.queue.entries.map(\.text) == ["send me"])
+        let sent = try #require(next.store.sender.queue.entries.first)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: sent.body)
+        #expect(request.permissionMode == .plan && request.bubble?.retryText?.hasPrefix("Saved context\n") == true)
+        #expect(sent.attachments == ["one.png"])
+    }
+
+    @Test func relaunchHoldsTheOriginalUntilItsEditFinishes() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let session = try await writing(cache: cache), sender = session.store.sender, composer = session.composer
+        await composer.load()
+        try await sender.send("original", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        let original = try #require(sender.edit(id))
+        composer.text = ComposerText("unsent")
+        session.edit(queued: id, original)
+        await until("editing") { composer.text.copied == "original" }
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.show(ComposerText("changed"), [item("one", .uploading(sent: 2))])
+        session.send()
+        await composer.settled()
+        let next = try await writing(cache: cache), restored = next.store.sender
+        try #require(restored.editing == id && next.composer.isLeaving)
+        #expect(next.editing?.message == .queued(id: id))
+        #expect(next.composer.text.copied == "changed" && next.composer.items.map(\.id) == ["one"])
+        next.composer.place(item("one"))
+        await until("changed") { !next.composer.isLeaving }
+        #expect(restored.queue.entries.map(\.id) == [id] && restored.queue.entries.first?.text == "changed")
+        #expect(restored.queue.entries.first?.attachments == ["one.png"])
+        #expect(next.composer.text.copied == "unsent" && next.editing == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func anInterruptedEditStaysHeldUntilSavedOrDiscarded(remove: Bool) async throws {
+        let cache = GRDBChatCache.inMemory()
+        let first = try await writing(cache: cache), sender = first.store.sender, composer = first.composer
+        await composer.load()
+        try await sender.send("original", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        composer.text = ComposerText("unsent")
+        first.edit(queued: id, try #require(sender.edit(id)))
+        await until("editing") { composer.text.copied == "original" }
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: first.key)
+        composer.show(ComposerText("changed"), [item("one", .uploading(sent: 2))])
+        first.send()
+        try #require(composer.isLeaving)
+        if remove { composer.remove("one") } else { composer.place(item("one", .failed)) }
+        await until("stopped") { !composer.isLeaving }
+        await composer.settled()
+
+        let next = try await writing(cache: cache)
+        try #require(next.store.sender.editing == id && next.editing?.message == .queued(id: id))
+        #expect(!next.composer.isLeaving && next.composer.text.copied == "changed")
+        #expect(remove ? next.composer.items.isEmpty : next.composer.hasFailed)
+        next.composer.text = ComposerText("changed again")
+        await next.composer.settled()
+
+        let last = try await writing(cache: cache)
+        try #require(last.store.sender.editing == id && last.composer.text.copied == "changed again")
+        if remove { last.send() } else { last.stopEditing() }
+        await until("released") { last.store.sender.editing == nil && !last.composer.isLeaving }
+        await last.composer.settled()
+        #expect(last.composer.text.copied == "unsent")
+        let queue = try await cache.sendQueue(first.key)
+        #expect(queue.upload == nil && queue.entries.first?.id == id)
+        #expect(queue.entries.first?.text == (remove ? "changed again" : "original"))
+    }
+
+    @Test func aRestoredUploadWakesTheWorkspaceBeforeTheScreenOpens() async throws {
+        let bridge = WorkspaceBridge { throw CloudRefusal(status: 409, code: "cloud_workspace_not_running") }
+        let composer = ComposerModel(key: key(), files: files, bridge: bridge)
+        try await files.write(Data([1, 2, 3, 4]), as: "one", in: key())
+        let upload = WaitingUpload(target: .message, text: ComposerText("look"), items: [item("one", .waiting)],
+                                   agent: .claude, model: nil, effort: nil, permissionMode: nil, preamble: nil)
+        var starts = 0
+        composer.wake = { starts += 1 }
+        await composer.recover(upload, editing: false)
+        #expect(starts == 0)
+        composer.send(upload: upload) { try self.post.take($0) }
+        await until("the restored send wakes the workspace") { starts == 1 }
+        #expect(composer.isLeaving && post.sent.isEmpty)
+        composer.invalidate()
+        await bridge.close()
+    }
+
+    @Test func returnWhileUploadingNeitherCancelsNorPassesTheFirstMessage() async throws {
+        let session = try await writing(), composer = session.composer, sender = session.store.sender
+        composer.show(ComposerText("one"), [item("one", .preparing)])
+        session.send()
+        composer.text = ComposerText("one two")
+        session.send()
+        #expect(composer.isLeaving && sender.queue.entries.isEmpty)
+        composer.place(item("one"))
+        await until("first queued") { !composer.isLeaving }
+        #expect(sender.queue.entries.map(\.text) == ["one"] && composer.text.copied == " two")
+        session.send()
+        await until("next queued") { !composer.isLeaving }
+        #expect(sender.queue.entries.map(\.text) == ["one", "two"])
+    }
+
+    @Test func leavingTheChatDoesNotLoseASendOrPickUpLaterContext() async throws {
+        var screen: SessionModel? = try await writing()
+        let store = try #require(screen?.store)
+        store.composer.show(ComposerText("first"), [item("one", .preparing)])
+        screen?.send()
+        screen = nil
+        store.sender.preamble = .saved("For later\n")
+        store.composer.place(item("one"))
+        await until("sent in its own chat") { !store.composer.isLeaving }
+        let entry = try #require(store.sender.queue.entries.first)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
+        #expect(entry.text == "first" && request.bubble?.retryText?.contains("For later") != true)
+        #expect(store.sender.preamble == .saved("For later\n"))
+    }
+
+    @Test func anotherPhoneChoosingADifferentAgentLeavesTheDraftHere() async throws {
+        let session = try await writing(), composer = session.composer
+        await session.workspaces.loadSessions(in: session.workspace)
+        composer.show(ComposerText("one"), [item("one", .preparing)])
+        try #require(session.sendOptions?.agent == .claude)
+        session.send()
+        let chats = #"{"chats":[{"id":"chat-1","agentId":"codex"}],"chatDeletions":[]}"#
+        session.workspaces.sessions(in: session.workspace)?.retain(try JSONDecoder().decode(CloudChatListResult.self, from: Data(chats.utf8)))
+        try #require(session.store.savedAgent == "codex")
+        composer.place(item("one"))
+        await until("stopped") { !composer.isLeaving }
+        #expect(session.store.sender.queue.entries.isEmpty)
+        #expect(composer.text.copied == "one" && composer.items.count == 1)
+    }
+
+    @Test func anEditKeepsItsPlaceAndLeavesLaterWordsWithTheDraft() async throws {
+        let session = try await writing(), sender = session.store.sender, composer = session.composer
+        try await sender.send("before", options: SendOptions())
+        try await sender.send("original", options: SendOptions())
+        try await sender.send("after", options: SendOptions())
+        let id = try #require(sender.queue.entries.first { $0.text == "original" }?.id)
+        let original = try #require(sender.edit(id))
+        composer.text = ComposerText("draft")
+        session.edit(queued: id, original)
+        await until("editing") { composer.text.copied == "original" }
+        composer.show(ComposerText("changed"), [item("one", .preparing)])
+        session.send()
+        session.choose(.agent("codex"))
+        let reopened = SessionModel(store: session.store, scope: session.scope)
+        composer.text = ComposerText("changed later")
+        #expect(composer.hold(item("two")))
+        composer.place(item("one"))
+        await until("saved") { !composer.isLeaving }
+        #expect(sender.queue.entries.map(\.text) == ["before", "changed", "after"])
+        let edit = try #require(sender.queue.entries.first { $0.id == id })
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: edit.body)
+        #expect(edit.attachments == ["one.png"] && request.agentId == .claude)
+        #expect(session.editing == nil && composer.text.copied == "draft later" && composer.items.map(\.id) == ["two"])
+        #expect(reopened.editing == nil)
+        reopened.send()
+        await until("a new message") { !composer.isLeaving }
+        #expect(sender.queue.entries.map(\.text) == ["before", "changed", "after", "draft later"])
+    }
+
+    @Test func laterTilesCannotDelayOrReorderASend() async {
+        let model = model()
+        model.show(ComposerText("look"), [item("one", .preparing), item("two")])
+        model.send { try self.post.take($0) }
+        model.move("two", to: 0)
+        #expect(model.hold(item("later", .failed)))
+        model.place(item("one"))
+        await until("first ready") { !model.isLeaving }
+        #expect(post.sent.first?.names == ["one.png", "two.png"] && model.items.map(\.id) == ["later"])
+    }
+
     @Test func aMessageGoesAndLeavesTheFieldEmpty() async {
         let model = model()
         await model.load()
@@ -234,21 +531,36 @@ import ZerosCore
         #expect(model.isLeaving && post.sent.isEmpty)
         model.send { try self.post.take($0) }
         #expect(!model.isLeaving)
-        // Taking the missing one away lets the message go.
+        // Removing one of its files must not send a different message.
         model.send { try self.post.take($0) }
         model.remove("one")
-        await until("it went without it") { self.post.sent.count == 1 && !model.isLeaving }
-        #expect(post.sent.first?.names == [])
+        await until("stopped") { !model.isLeaving }
+        #expect(post.sent.isEmpty && model.text.copied == "look")
     }
 
-    @Test func aFileThatCannotGoDoesNotKeepTheMessage() async {
+    @Test(arguments: [ComposerItem.State.notFound, .failed])
+    func aFileThatFailsAfterSendKeepsTheMessageHere(_ failure: ComposerItem.State) async {
         let model = model()
         model.show(ComposerText("look"), [item("one", .preparing)])
         model.send { try self.post.take($0) }
         #expect(model.isLeaving && post.sent.isEmpty)
-        model.place(item("one", .notFound))
-        await until("it went without it") { self.post.sent.count == 1 && !model.isLeaving }
-        #expect(post.sent.first?.names == [] && model.items.map(\.id) == ["one"])
+        model.place(item("one", failure))
+        await until("stopped") { !model.isLeaving }
+        #expect(post.sent.isEmpty && model.text.copied == "look" && model.items.map(\.id) == ["one"])
+    }
+
+    @Test func restartingDuringAnUploadRestoresADraftWithoutSendingIt() async throws {
+        let first = model()
+        await first.load()
+        try await files.write(Data([1, 2, 3, 4]), as: "one", in: first.key)
+        first.show(ComposerText("look"), [item("one", .uploading(sent: 2))])
+        first.send { try self.post.take($0) }
+        await first.settled()
+        first.invalidate()
+        let next = model()
+        await next.load()
+        #expect(next.text.copied == "look" && next.items.map(\.id) == ["one"])
+        #expect(!next.isLeaving && post.sent.isEmpty)
     }
 
     @Test func aFailedFileHoldsTheMessageBack() {

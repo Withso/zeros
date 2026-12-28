@@ -316,7 +316,7 @@ private class TroubleRules(
         if (room?.state == Compaction.State.Running && workspace?.isAtRest != true) return null
         if (room?.state == Compaction.State.Done) return stoppedWorking(turn.id)
         // Only where several people can write does the server say who may.
-        val isAlone = workspace != null && workspace.canExecute == null
+        val isAlone = workspace != null && workspace.canExecute == null && workspace.following == null
         val supported = turn.agent?.known.let { it == AgentId.Claude || it == AgentId.Codex }
         val canCompact = isAlone && (facts.canCompact ?: supported)
         val failed = turn.roomFailed

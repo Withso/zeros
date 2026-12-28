@@ -48,8 +48,11 @@ public sealed interface FileRow {
 
 public enum class LineKind { Same, Added, Removed }
 
-/** Collects rows until there are more than a phone can show. */
-internal class FileRows {
+/** Limit workspace reads. A patch already recorded in a step has its own bounds. */
+internal class FileRows(
+    private val maxRows: Int = MAX_ROWS,
+    private val maxColumns: Int = MAX_COLUMNS,
+) {
     private val rows = mutableListOf<FileRow>()
     private var columns = 0
     var isFull = false
@@ -70,10 +73,10 @@ internal class FileRows {
     }
 
     fun add(row: FileRow) {
-        if (rows.size < MAX_ROWS) rows += row else isFull = true
+        if (rows.size < maxRows) rows += row else isFull = true
     }
 
-    fun content(): FileContent.Lines = FileContent.Lines(rows, columns, isFull)
+    fun content(isCut: Boolean = false): FileContent.Lines = FileContent.Lines(rows, columns, isFull || isCut)
 
     /** One line as it is drawn: with spaces for tabs and for what would break it, and cut if it is endless. */
     private fun shown(
@@ -83,8 +86,8 @@ internal class FileRows {
     ): String {
         // The end of a line in files from Windows.
         val last = if (end > start && source[end - 1] == '\r') end - 1 else end
-        val isLong = last - start > MAX_COLUMNS
-        val stop = if (isLong) start + MAX_COLUMNS else last
+        val isLong = last - start > maxColumns
+        val stop = if (isLong) start + maxColumns else last
         return buildString(stop - start) {
             for (index in start until stop) {
                 when (val letter = source[index]) {

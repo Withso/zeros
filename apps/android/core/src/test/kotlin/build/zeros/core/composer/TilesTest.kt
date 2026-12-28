@@ -16,6 +16,21 @@ class TilesTest {
     private val chat = Tile("chat", TileContent.Chat("workspace", "chat-2", "Easing on the desktop"))
 
     @Test
+    fun `the same chat has one tile in its first position with the last title`() {
+        val content = chat.content as TileContent.Chat
+        val renamed = Tile("second", content.copy(title = "New title"))
+        val elsewhere = Tile("third", content.copy(workspaceId = "other"))
+        val draft =
+            Draft()
+                .add(chat, page)
+                .draft
+                .add(renamed, elsewhere)
+                .draft
+        assertEquals(listOf(chat.id, page.id, elsewhere.id), draft.tiles.map { it.id })
+        assertEquals(renamed.content, draft.tiles.first().content)
+    }
+
+    @Test
     fun `tiles keep their order, and each says at once what is wrong with it`() {
         val large = file("holiday-film.mov", size = 500_000_001)
         val (draft, leftOut) = Draft().add(listOf(large, film, zip, chat))

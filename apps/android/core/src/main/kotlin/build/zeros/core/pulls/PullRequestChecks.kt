@@ -130,7 +130,8 @@ internal class CheckTally(
 
     /** Those that the branch doesn't require can't stop a merge. */
     val isRequiredFailed: Boolean = failures.any { it.required == true }
-    val areFailuresOptional: Boolean = failed > 0 && failures.count { it.required == false } == failed
+    val onlyOptionalChecksRemain: Boolean =
+        isComplete && outcomes.all { (check, outcome) -> outcome == CheckOutcome.Passed || check.required == false }
     val isRequiredOpen: Boolean = requiredRunning > 0 || requiredWaiting > 0
 
     /** Only for how often to look: what is only expected can take hours to start. */

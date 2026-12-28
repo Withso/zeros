@@ -50,10 +50,13 @@ struct SessionOpener: View {
     private var next: Next? {
         guard let list = workspaces.sessions(in: key), let chats = list.value?.chats else { return nil }
         let last = scope.chats.lastShown(in: key)
+        let pending = workspaces.waitingChats(in: key)
         let waiting = workspaces.hasSavedSessions(in: key) && last != nil ? [] : scope.chats.waiting(in: key)
+        if let last, pending.contains(last), waiting.isEmpty { return .chat(last) }
         if let id = SessionOpening.chat(of: chats, waiting: waiting, last: last) {
             return .chat(id)
         }
+        if let first = pending.first { return .chat(first) }
         return list.loading || workspaces.hasSavedSessions(in: key) ? nil : .first
     }
 

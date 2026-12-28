@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -185,6 +186,62 @@ class PullsAppTest {
     }
 
     @Test
+    fun joinedBackToChatChecksForAnExternalMerge() {
+        open()
+        waitFor(BOX)
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        pull.merge()
+        compose.pressBack()
+        waitForSession()
+        compose.mainClock.advanceTimeBy(5_000)
+        text(LINE).assertIsDisplayed()
+        text("Merged").assertIsDisplayed()
+    }
+
+    @Test
+    fun changesFromASecondReviewUseThatRepositoryAndTarget() {
+        val other = "example/tools"
+        val second = SamplePull(413, running, "Tools review", changedFiles = 5, repository = other)
+        second.baseBranch = "release"
+        github.open(running, second)
+        val diff = app.cloud.operations.getValue("git.diff")
+        var request: JsonObject? = null
+        app.cloud.operations["git.diff"] = { workspace, parameters ->
+            request = parameters
+            diff(workspace, parameters)
+        }
+        val restoration = StateRestorationTester(compose)
+        app.start(restoration)
+        waitForHome()
+        tap(running.name)
+        waitForSession()
+        openPage("#413 · Open")
+        waitFor("run-stream into release")
+        tap("5 files changed")
+        waitFor("ActivityLead.swift")
+        assertEquals(other, request?.text("repository"))
+        assertEquals("release", request?.text("base"))
+        text("This turn").assertIsDisplayed()
+        save("session-109-second")
+        request = null
+        app.restorePhone(restoration)
+        waitFor("ActivityLead.swift")
+        assertEquals(other, request?.text("repository"))
+        text("This turn").assertIsDisplayed()
+        compose.pressBack()
+        waitFor("run-stream into release")
+        compose.pressBack()
+        waitForSession()
+        button("More").performClick()
+        waitFor("Changes, 5")
+        assertEquals(running.repository, request?.text("repository"))
+        assertEquals("main", request?.text("base"))
+    }
+
+    @Test
     fun chatReviewDoesNotFollowAReplacedNumber() {
         val url = "https://github.com/${running.repository}/pull/412"
         val pages = mutableListOf<String?>()
@@ -309,6 +366,21 @@ class PullsAppTest {
         waitFor("Conflicts with main")
         letTimePass()
         text("File0.swift and more files were changed on both sides.").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatReviewKeepsMergeWhileOnlyAnOptionalCheckRuns() {
+        becomeReady()
+        pull.optional = setOf(SamplePull.SIMULATOR)
+        pull.start(SamplePull.SIMULATOR)
+        open()
+        openPage()
+        waitFor("4 of 5")
+        text("Merge").assertIsEnabled()
+        save("session-113-running")
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
     }
 
     @Test
@@ -826,6 +898,49 @@ class PullsAppTest {
         val messages = listOf(question) + edits + commands + SampleMessages.agent(answer)
         chat.store(messages, at = Instant.now().minusSeconds(600))
         app.cloud.git.endTurn(chat, SampleChanges.redesign)
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheAppReturnsWithoutPolling() {
+        open()
+        waitFor(BOX)
+        val first = count("gh.prGet")
+        letTimePass(180)
+        assertEquals(first, count("gh.prGet"))
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        pull.merge()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-foreground")
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheChatReturns() {
+        open()
+        waitFor(BOX)
+        compose.pressBack()
+        waitForHome()
+        pull.merge()
+        tap(running.name)
+        waitForSession()
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-chat")
+    }
+
+    @Test
+    fun githubMergeAppearsWhenTheStreamReturns() {
+        open()
+        waitFor(BOX)
+        app.cloud.isOnline = false
+        letTimePass()
+        pull.merge()
+        app.cloud.isOnline = true
+        letTimePass()
+        waitFor(LINE)
+        waitFor("Merged")
+        save("session-115-reconnect")
     }
 
     @Test

@@ -97,6 +97,7 @@ internal class SampleWorkspace(
 
     var feed = SampleFeed()
     var historyReplacement = true
+    var supportsCutRevision = false
 
     val creatorId: String get() = if (isViewOnly) SampleAccount.COLLEAGUE else SampleAccount.ID
 
@@ -210,6 +211,7 @@ internal class SampleChat(
     val agentId: String = "claude",
     private val sideOf: String? = null,
 ) {
+    var speed: String? = null
     val senders = mutableMapOf<String, String?>()
     private val current = mutableListOf<SampleRow>()
     private var rows = listOf<SampleRow>()
@@ -217,6 +219,8 @@ internal class SampleChat(
     private var resetAt = 0L
     private var replacedAt = 0L
     private var cuts = 0L
+    var userRevision = 0L
+        private set
     private var before: Int? = null
     private val history get() =
         buildJsonObject {
@@ -280,17 +284,37 @@ internal class SampleChat(
         next: Long,
     ) {
         sequence = next
+        var rewritten = false
         for (message in messages) {
             val place = current.indexOfFirst { it.message.id == message.id }
             val old = current.getOrNull(place)
             val time = old?.createdAt ?: at.toEpochMilli()
             val changed = old?.let { maxOf(it.updatedAt + 1, at.toEpochMilli()) }
             val row = SampleRow(message, time, revision + 1, sequence, changed)
+            if (old != null && row.isFromPerson && old.userText != row.userText) rewritten = true
             if (place < 0) current += row else current[place] = row
         }
+        if (rewritten) userRevision++
     }
 
     val lastQuestion: SampleMessage get() = current.last { it.isFromPerson }.message
+
+    fun checkCut(
+        id: String,
+        expected: JsonObject,
+        sequence: Int,
+    ): Boolean {
+        if (current.none { it.message.id == id }) return false
+        val anchor = current.indexOfFirst { it.message.id == expected.text("lastMsgId") }
+        if (expected["revision"] != history["revision"] || anchor < 0 ||
+            current.drop(anchor + 1).any { it.isFromPerson } ||
+            (expected["userRevision"] ?: JsonPrimitive(0)) != JsonPrimitive(userRevision) ||
+            (expected["sequence"] ?: JsonPrimitive("0")) != JsonPrimitive(sequence.toString())
+        ) {
+            throw SampleRefusal(409, "CHAT_HISTORY_CHANGED")
+        }
+        return true
+    }
 
     fun takeOut(
         id: String,
@@ -327,7 +351,8 @@ internal class SampleChat(
             put("permissionMode", "bypass")
             put("lastModeId", JsonNull)
             put("prePlanModeId", JsonNull)
-            put("fast", false)
+            put("fast", speed == "fast")
+            speed?.let { put("speed", it) }
             putJsonArray("additionalDirectories") {}
             put("title", title)
             put("createdAt", startedAt.toEpochMilli())
@@ -347,6 +372,7 @@ internal class SampleChat(
             put("agentId", agentId)
             put("title", title)
             if (agentId == "claude") put("model", "claude-opus-5-6")
+            speed?.let { put("speed", it) }
             put("effort", "high")
             put("permissionMode", "bypass")
             put("createdAt", startedAt.toEpochMilli())
@@ -376,8 +402,9 @@ internal class SampleChat(
             put("fromIndex", start)
             put("toIndex", end)
             putRows(start until end)
-            val opening = rows.take(start).indexOfLast { it.isFromPerson }
-            if (start < end && opening >= 0 && !rows[start].isFromPerson) put("turnOpening", rows[opening].stored)
+            val earlier = rows.take(start)
+            val opening = earlier.lastOrNull { it.beginsTurn } ?: earlier.lastOrNull { it.isFromPerson }
+            if (start < end && opening != null && !rows[start].beginsTurn) put("turnOpening", opening.stored)
         }
     }
 

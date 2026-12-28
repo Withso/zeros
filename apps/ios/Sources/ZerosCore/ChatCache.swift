@@ -97,6 +97,9 @@ public protocol ChatCache: Sendable {
     /// Publish all fields or none. On a race, return the current cursor to reconcile; never retry a purged generation.
     func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit
 
+    /// Erase only these histories and fence outstanding reads. Queued messages and drafts stay.
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) async throws
+
     /// Both purges must fence outstanding reads, including those that had no cached rows yet. A workspace purge also
     /// rejects its reads and queue saves until `activate` confirms access to that workspace again.
     func purge(_ scope: ChatCacheKey.Workspace) async throws

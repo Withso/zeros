@@ -1,8 +1,12 @@
 package build.zeros.core
 
 import build.zeros.core.trouble.LostWork
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encoding.Decoder
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -146,9 +150,15 @@ public data class WorkspacePullRequest(
     @SerialName("prState") val state: String?,
     @SerialName("prUrl") val url: String?,
     @SerialName("prTitle") val title: String? = null,
+    @Serializable(with = ReportedBranch::class)
     val branch: String? = null,
     val baseBranch: String? = null,
 )
+
+/** Absence uses the original checkout. An explicit null means detached HEAD, even after saving with explicitNulls off. */
+private object ReportedBranch : KSerializer<String?> by String.serializer().nullable {
+    override fun deserialize(decoder: Decoder): String = String.serializer().nullable.deserialize(decoder) ?: ""
+}
 
 /** Where the first repository lies in a workspace with several. The agent starts one folder above it there. */
 public val Workspace.sharedCheckoutPath: String?

@@ -108,12 +108,13 @@ public fun ChatScreens(
     ask: @Composable (id: String, onClose: () -> Unit) -> Unit = { _, _ -> },
     /** What stands below the name of a file while the workspace sleeps, as "zeros · Asleep". */
     asleepLine: String? = null,
+    draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit = { _, _ -> },
     /** What the page of a file shows while the workspace sleeps. */
     asleep: @Composable () -> Unit,
     screen: @Composable () -> Unit,
 ): Unit =
     key(chat.id) {
-        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, screen)
+        Screens(chat, chat.page, title, modifier, ask, asleepLine, asleep, draftFile, screen)
         val messages = chat.state as? ChatContentState.Messages
         ChatMenu(chat.held, chat, messages?.canBranch == true, messages?.canChange == true)
         Notice(chat)
@@ -128,6 +129,7 @@ private fun Screens(
     ask: @Composable (id: String, onClose: () -> Unit) -> Unit,
     asleepLine: String?,
     asleep: @Composable () -> Unit,
+    draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit,
     screen: @Composable () -> Unit,
 ) {
     val stack = chat.stack
@@ -157,7 +159,7 @@ private fun Screens(
                     if (opened == MESSAGES) {
                         screen()
                     } else {
-                        OpenedPage(opened, page, chat, title, ask, asleep, asleepLine)
+                        OpenedPage(opened, page, chat, title, ask, asleep, asleepLine, draftFile)
                     }
                 }
                 val close: () -> Unit = { if (sheet != null) stack.close(sheet) }
@@ -209,6 +211,7 @@ private fun rememberStepLook(chat: OpenedChat): StepLook {
     val pictures = chat.pictures
     return remember(chat, pictures) {
         StepLook(
+            openChange = { step, number -> chat.open(Opened.Kind.Change, step, number) },
             words = { step, blocks -> Answer(step, blocks, chat) },
             picture = { step, picture ->
                 val seen = picture.asSeen()

@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.send.QueuedMessage.State
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
+import java.time.Instant
 
 /** A Stop that left this phone, until its answer is here. */
 @Serializable
@@ -50,6 +51,8 @@ public data class SendQueue internal constructor(
     internal val localRetry: LocalRetry? = null,
     /** After a Stop everything waits for the person. */
     public val isPaused: Boolean = false,
+    /** An offline Resume after a restart still has to notice the next Stop. */
+    internal val pausedCount: String? = null,
     internal val stop: PendingStop? = null,
     /** The turns that this phone stopped, the last ones. */
     public val stoppedTurns: List<String> = emptyList(),
@@ -57,6 +60,10 @@ public data class SendQueue internal constructor(
     internal val readFrom: Long = 0,
     /** Once a turn ends, its id still identifies this phone as the writer. */
     internal val finishedIds: Set<String> = emptySet(),
+    internal val sentNames: Map<String, SentNames> = emptyMap(),
+    internal val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
+    internal val lastAcceptedSpeed: PromptSpeed? = null,
+    internal val acceptedAt: Long? = null,
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -67,6 +74,13 @@ public data class SendQueue internal constructor(
     /** The worker can echo the message before the receipt reaches the phone. */
     internal val sentIds: Set<String>
         get() = if (messages.isEmpty()) finishedIds else finishedIds + messages.filterNot { it.isHere }.map { it.id }
+
+    internal val sentSpeeds: Map<String, PromptSpeed>
+        get() {
+            val active = messages.filter { !it.isHere && it.planReview == null && it.options.speed != null }
+            if (active.isEmpty()) return finishedSpeeds
+            return finishedSpeeds + active.associate { it.id to checkNotNull(it.options.speed) }
+        }
 
     internal val delivered: List<QueuedMessage> get() = messages.filter { it.state == State.Delivered }
 
@@ -149,7 +163,16 @@ public data class SendQueue internal constructor(
     internal fun notSent(
         message: QueuedMessage,
         posted: Posted.Refused,
-    ): SendQueue = changed(message.id) { message.failed(posted.problem).copy(agent = posted.agent) }
+    ): SendQueue =
+        changed(message.id) {
+            val problem =
+                if (posted.problem == SendProblem.FastUnavailable && message.options.speed != PromptSpeed.Fast) {
+                    SendProblem.Refused
+                } else {
+                    posted.problem
+                }
+            message.failed(problem).copy(agent = posted.agent)
+        }
 
     /** Sending, uncertain and delivered messages still belong to the server's receipt check. */
     internal fun afterDeletion(): SendQueue {
@@ -197,7 +220,18 @@ public data class SendQueue internal constructor(
                 continueTurn = null,
             )
         val (before, after) = (messages - message).partition { it.state == State.Delivered }
-        val queue = copy(messages = before + delivered + after)
+        // A plan answer carries no speed and doesn't change the chat's choice.
+        val queue =
+            copy(
+                messages = before + delivered + after,
+                lastAcceptedSpeed = if (message.planReview == null) message.options.speed else lastAcceptedSpeed,
+                acceptedAt =
+                    if (message.planReview != null) {
+                        acceptedAt
+                    } else {
+                        receipt.acceptedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: at
+                    },
+            )
         return if (message.isStopped && !delivered.hasSlipped) queue.withStoppedTurns(listOf(id)) else queue
     }
 
@@ -226,6 +260,7 @@ public data class SendQueue internal constructor(
                 problem = null,
                 agent = null,
                 body = null,
+                frozenCut = null,
                 hasEarlierVersion = it.hasEarlierVersion || it.body != null,
                 earlierIds = emptyList(),
             )
@@ -244,6 +279,10 @@ public data class SendQueue internal constructor(
         begun(begun).let { queue ->
             queue.copy(messages = queue.messages.map { if (it.state == State.Delivered) it.copy(isCut = true) else it })
         }
+
+    internal fun opened(id: String): SendQueue = changed(id) { it.copy(reopen = false) }
+
+    internal fun freeze(message: QueuedMessage): SendQueue = changed(message.id) { message }
 
     /** What [id] is said instead of has left the session, which waits for these words now, unless someone stopped it. */
     internal fun replaced(id: String): SendQueue =
@@ -291,7 +330,14 @@ public data class SendQueue internal constructor(
             if (problem == null) again else again.failed(problem)
         }.copy(isPaused = isPaused || goesOn == false)
 
-    internal fun finished(id: String): SendQueue = without(id).copy(finishedIds = finishedIds + id)
+    internal fun finished(id: String): SendQueue {
+        val speed = get(id)?.takeIf { it.planReview == null }?.options?.speed
+        return without(id).copy(
+            finishedIds = finishedIds + id,
+            sentNames = sentNames.keeping(id, get(id)?.content?.sentNames),
+            finishedSpeeds = if (speed == null) finishedSpeeds else finishedSpeeds + (id to speed),
+        )
+    }
 
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })
@@ -371,12 +417,15 @@ public data class SendQueue internal constructor(
             refreshWake = read,
             observedThrough = null,
             observedTurn = null,
+            observedStopped = false,
+            reopen = false,
         )
     }
 
     internal fun checked(
         count: String?,
         last: String?,
+        acknowledged: String? = null,
     ): SendQueue =
         copy(
             messages =
@@ -384,7 +433,13 @@ public data class SendQueue internal constructor(
                     if (it.state != State.Waiting || it.stopCount != null || it.body != null) {
                         it
                     } else {
-                        it.copy(stopCount = count, lastStop = it.lastStop ?: last, refreshWake = false)
+                        it.copy(
+                            stopCount = count,
+                            lastStop = it.lastStop ?: last,
+                            refreshWake = false,
+                            observedTurn = acknowledged ?: it.observedTurn,
+                            observedStopped = acknowledged != null || it.observedStopped,
+                        )
                     }
                 },
         )

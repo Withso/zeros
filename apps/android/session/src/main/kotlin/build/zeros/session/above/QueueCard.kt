@@ -143,7 +143,7 @@ private fun FilledCard(
     // While you write, only what you have to know takes a second line.
     val isLow = isTyping && !isOpen && !isFull && first.reason.rank > WaitReason.Paused.rank
     // A button that comes, and a list that opens under a finger, are not what that finger was on its way to.
-    val key = listOf(only?.message?.id, first.reason.help, isOpen)
+    val key = listOf(only?.message?.id, first.help(state.editing), isOpen)
     CardSurface(key, Modifier, "$count, $reason", liftsRows = true) {
         Box(Modifier.animateContentSize(tween(FOLD))) {
             if (only != null) {
@@ -158,7 +158,14 @@ private fun FilledCard(
                     }
                 }
                 val words = only.message.content.words()
-                if (isLow) LowLine(words, content = end) else ReasonLine(words, reason, only, actions, content = end)
+                if (isLow) {
+                    LowLine(
+                        words,
+                        content = end,
+                    )
+                } else {
+                    ReasonLine(words, reason, only, actions, state.editing, content = end)
+                }
             } else {
                 val label = stringResource(if (isOpen) R.string.above_queue_fold else R.string.above_queue_open)
                 val tap = Modifier.clickable(onClickLabel = label, role = Role.Button) { onOpen(!isOpen) }
@@ -169,7 +176,7 @@ private fun FilledCard(
                 } else if (isOpen && !isFull && first.reason.isInRow) {
                     LowLine(count, tap, isWrong = first.reason.isWrong, content = arrow)
                 } else {
-                    ReasonLine(count, reason, first, actions, tap, arrow)
+                    ReasonLine(count, reason, first, actions, state.editing, tap, arrow)
                 }
             }
         }
@@ -195,10 +202,11 @@ private fun ReasonLine(
     /** The message that the reason and the button are about. */
     row: QueueRow,
     actions: QueueActions,
+    editing: String?,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val help = row.reason.help
+    val help = row.help(editing)
     CardLine(
         title = title,
         modifier = modifier,
@@ -296,6 +304,8 @@ internal enum class QueueHelp(
     Edit(R.string.above_queue_edit),
 }
 
+internal fun QueueRow.help(editing: String?): QueueHelp? = reason.help.takeUnless { message.id == editing }
+
 internal val WaitReason.help: QueueHelp?
     get() =
         when (this) {
@@ -314,7 +324,7 @@ private val SendProblem.help: QueueHelp?
     get() =
         when (this) {
             SendProblem.NotReceived, SendProblem.NotDelivered, SendProblem.WorkspaceDidNotStart,
-            SendProblem.FilesFailed, SendProblem.Refused,
+            SendProblem.FilesFailed, SendProblem.Refused, SendProblem.FastUnavailable,
             -> QueueHelp.TryAgain
 
             SendProblem.EarlierVersionArrived -> QueueHelp.SendAnyway
@@ -387,12 +397,16 @@ internal fun QueueActions.choices(
 
 // ---- words
 
-/** Archiving hides the editor but keeps the draft for when the workspace returns. */
+/** An archive or a changed history still explains why the words did not go. */
 private val SendState.shownRows: List<QueueRow>
     get() =
         rows.map { row ->
-            val archived = (row.reason as? WaitReason.Problem)?.problem == SendProblem.Archived
-            if (row.message.id == editing && !archived) row.copy(reason = WaitReason.Editing) else row
+            val problem = (row.reason as? WaitReason.Problem)?.problem
+            if (row.message.id != editing || problem == SendProblem.Archived || problem == SendProblem.HistoryChanged) {
+                row
+            } else {
+                row.copy(reason = WaitReason.Editing)
+            }
         }
 
 /** What "Send now" was said to goes before the first. */
@@ -476,6 +490,10 @@ private fun WaitReason.Problem.words(
 ): String {
     val agent = agentName(agent?.let { ServerValue.Known(it) })
     return when (problem) {
+        SendProblem.FastUnavailable -> {
+            stringResource(R.string.above_queue_fast_unavailable)
+        }
+
         SendProblem.NotReceived, SendProblem.Refused -> {
             stringResource(if (one) R.string.above_queue_not_sent_one else R.string.above_queue_not_sent)
         }

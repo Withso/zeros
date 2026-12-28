@@ -148,6 +148,22 @@ public enum class PromptSpeed {
 
     @SerialName("fast")
     Fast,
+
+    /** The chat uses a speed that this phone can turn off but cannot request. */
+    Inherited,
+    ;
+
+    public val isOn: Boolean get() = this != Off
+
+    public companion object {
+        internal fun recorded(value: String?): PromptSpeed? =
+            when (value) {
+                null, "" -> null
+                "fast" -> Fast
+                "off" -> Off
+                else -> Inherited
+            }
+    }
 }
 
 /** What a message runs with. Null leaves it to the server. */
@@ -205,6 +221,7 @@ internal data class PromptBody(
     val startedAt: Long,
     val bubble: PromptBubble?,
     val expectedStopCount: String? = null,
+    val speed: PromptSpeed? = null,
 )
 
 @Serializable
