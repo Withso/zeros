@@ -97,6 +97,7 @@ public data class Workspace(
     val checkoutPath: String? = null,
     /** Only this person sees it, though it belongs to an organization. Null where it isn't private. */
     val privateOwnerUserId: String? = null,
+    val personStoppedAt: String? = null,
 ) {
     /** Null for a placement this version doesn't know: such a workspace is listed, but never opened or sent to. */
     public val address: WorkspaceAddress?

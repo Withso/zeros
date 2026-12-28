@@ -221,6 +221,11 @@
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
     },
     {
+      "id": "desktop-loopback-url",
+      "include": ["apps/desktop/shared/loopback-url.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-check-run-log",
       "include": ["apps/desktop/shared/check-run-log.ts"],
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
@@ -230,7 +235,8 @@
       "include": [
         "apps/desktop/shared/remote-attachment-contract.ts",
         "apps/desktop/shared/remote-checkout-contract.ts",
-        "apps/desktop/shared/remote-terminal-contract.ts"
+        "apps/desktop/shared/remote-terminal-contract.ts",
+        "apps/desktop/shared/remote-turn-notice.ts"
       ],
       "lanes": ["desktop-engine", "electron", "desktop-renderer"]
     },

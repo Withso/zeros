@@ -6071,7 +6071,12 @@ export class ZerosEngine {
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
           this.stoppingLocalPlans.add(msg.sessionId);
           try {
-            await this.agents.cancel(msg.agentId, msg.sessionId);
+            const prompt = this.activePromptContexts.get(msg.sessionId);
+            if (prompt?.agentId === "claude" && !prompt.adapterSettled) {
+              await this.agents.cancel(msg.agentId, msg.sessionId, { foregroundPrompt: true });
+            } else {
+              await this.agents.cancel(msg.agentId, msg.sessionId);
+            }
             this.sessionUpdateBatcher.flush(msg.sessionId);
             this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId, pending);
           } finally {
@@ -6341,9 +6346,13 @@ export class ZerosEngine {
               }));
 
             const settlements = await Promise.all(
-              executions.map(({ executionId }) =>
-                this.cancelLiveAgentSessions([executionId]),
-              ),
+              executions.map(async ({ executionId, agentId }) => {
+                const settled = await this.cancelLiveAgentSessions([executionId]);
+                // Claude settles surviving shell records during disposal. Keep
+                // their exact transcript route until its final updates arrive.
+                if (agentId === "claude") await this.agents.endSession(agentId, executionId);
+                return settled;
+              }),
             );
             for (const [index, execution] of executions.entries()) {
               const { executionId, conversationId } = execution;
@@ -6385,7 +6394,7 @@ export class ZerosEngine {
               }
             }
             await Promise.all(
-              executions.map(({ agentId, executionId }) =>
+              executions.filter(({ agentId }) => agentId !== "claude").map(({ agentId, executionId }) =>
                 this.agents.endSession(agentId, executionId),
               ),
             );

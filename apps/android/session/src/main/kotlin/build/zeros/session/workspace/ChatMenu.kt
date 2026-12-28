@@ -136,6 +136,7 @@ private fun Rows(
     ZerosMenuItem(
         stringResource(R.string.workspace_chat_in_between),
         { close(actions.onToggleInBetween) },
+        icon = R.drawable.ic_chat_said,
         role = ZerosMenuRole.Switch(actions.showsInBetween),
     )
 

@@ -1,7 +1,18 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { act, createElement as h, Fragment } from "react";
+import { createRoot } from "react-dom/client";
+import { WorkbenchTabFrame } from "../../shell/workbench/tab-status";
+import { MarkdownPreview } from "../../shell/workbench/tabs/markdown-preview";
+import { ReviewDescriptionMarkdown } from "../../shell/workbench/tabs/review-description-markdown";
+import { ReviewMarkdown } from "../../features/code-review/review-suggestion";
+import { ReviewCommentPreviewDialog } from "../../features/code-review/review-comment-preview";
+import { ToolMarkdownResource } from "../../features/agent/renderers/tool-markdown-resource";
+import * as hosts from "../bridge/remote-host-bridge";
+import { registerWorkspaceLinks, WorkspaceLinkFolder } from "../workspace-link-origin";
+import { toast } from "../../shared/ui/primitives/elements/toast";
 import { externalLinkActivation, installExternalLinkRouter } from "../external-links";
 
 let opened: string[] = [];
@@ -155,6 +166,165 @@ describe("app link router", () => {
     uninstall?.();
     uninstall = null;
     press(link("https://zeros.build/", { target: "_blank" }).anchor);
+    expect(opened).toEqual([]);
+  });
+});
+
+describe("workspace links in tabs and transcripts", () => {
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const remote = cloud.replace("cloud:", "remote:");
+
+  beforeEach(() => {
+    vi.spyOn(toast, "info").mockImplementation(() => "notice");
+    vi.spyOn(toast, "isShown").mockReturnValue(true);
+    vi.spyOn(hosts, "activeRemoteHostBridge").mockReturnValue(null);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const body = "[Preview](http://localhost:5173/)";
+  it.each([cloud, remote])("routes README, review description and comment links from %s", async folder => {
+    install();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const render = (owner: string) => act(() => root.render(h(WorkbenchTabFrame, {
+      tab: { type: "files", id: "readme", title: "README" }, folder: owner, active: true,
+      children: h(Fragment, null,
+        h(MarkdownPreview, { markdown: body, path: "README.md" }),
+        h(ReviewDescriptionMarkdown, { body }),
+        h(ReviewMarkdown, { body })),
+    })));
+    try {
+      await render(folder);
+      const links = container.querySelectorAll("a");
+      expect(links).toHaveLength(3);
+      for (const anchor of links) press(anchor);
+      expect(opened).toEqual([]);
+      expect(toast.info).toHaveBeenCalledTimes(3);
+      await render("/local");
+      press(container.querySelector("a")!);
+      expect(opened).toEqual(["http://localhost:5173/"]);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+
+  it.each(["report", "comment"])("keeps the workspace in a %s dialog outside the tab", async kind => {
+    install();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(h(WorkbenchTabFrame, {
+        tab: { type: "chat", id: "chat", title: "Chat" }, folder: kind === "report" ? "/local" : cloud, active: true,
+        children: kind === "report"
+          ? h(WorkspaceLinkFolder.Provider, { value: cloud },
+            h(ToolMarkdownResource, { label: "Report", text: body, active: true }))
+          : h(ReviewCommentPreviewDialog, {
+            reference: { kind: "pr-comment", key: "test", prNumber: 1, body, title: "Comment",
+              author: { name: "Reviewer", avatarUrl: null, bot: false }, createdAt: 0, url: null },
+            open: true, onOpenChange: vi.fn(),
+          }),
+      })));
+      if (kind === "report") await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Preview Report"]')!.click());
+      const anchor = document.querySelector('[role="dialog"] a')!;
+      expect(anchor).toBeTruthy();
+      expect(container.contains(anchor)).toBe(false);
+      press(anchor, { type: "auxclick", button: 1 });
+      expect(opened).toEqual([]);
+      expect(toast.info).toHaveBeenCalledWith("localhost:5173 runs on the cloud machine", expect.anything());
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+
+  it.each([cloud, remote])("stops normal, modified, and middle clicks in %s before any fallback", (folder) => {
+    install(true);
+    const { anchor, label } = link("http://127.0.0.1:5173/path?query#fragment", { target: "_blank" });
+    registerWorkspaceLinks(anchor, folder);
+    const fallback = vi.fn();
+    anchor.addEventListener("click", fallback);
+    press(label);
+    press(label, { metaKey: true });
+    press(label, { type: "auxclick", button: 1 });
+    expect(fallback).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+    expect(toast.info).toHaveBeenCalledTimes(3);
+    expect(toast.info).toHaveBeenCalledWith(
+      `127.0.0.1:5173 runs on ${folder === cloud ? "the cloud machine" : "another computer"}`,
+      expect.objectContaining({ id: "notice" }),
+    );
+  });
+
+  it("starts a new message when the last one is already leaving the screen", () => {
+    install();
+    const { anchor } = link("http://localhost:5173/");
+    registerWorkspaceLinks(anchor, cloud);
+    press(anchor);
+    vi.mocked(toast.isShown).mockReturnValue(false);
+    press(anchor);
+    expect(vi.mocked(toast.info).mock.lastCall?.[1]?.id).toBeUndefined();
+  });
+
+  it("uses the chat surface for a notice inside saved cloud history", () => {
+    install();
+    const chat = document.createElement("div");
+    const { anchor, label } = link("http://localhost", { target: "_blank" });
+    document.body.append(chat);
+    chat.append(anchor);
+    registerWorkspaceLinks(chat, cloud);
+    press(label);
+    expect(opened).toEqual([]);
+    expect(toast.info).toHaveBeenCalledWith("localhost runs on the cloud machine",
+      expect.objectContaining({ description: "Previews aren’t available in cloud workspaces yet" }));
+  });
+
+  it("uses the originating workspace when Open link is chosen after a switch", () => {
+    let choose!: (url: string) => void;
+    vi.stubGlobal("__ZEROS_NATIVE__", { on: (name: string, handler: typeof choose) => {
+      if (name === "open-loopback-link") choose = handler;
+      return () => {};
+    } });
+    install();
+    const { anchor, label } = link("http://localhost:5173/");
+    for (const folder of [cloud, "/local", cloud]) {
+      registerWorkspaceLinks(anchor, folder);
+      label.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+      registerWorkspaceLinks(anchor, "/somewhere-else");
+      choose(anchor.href);
+    }
+    expect(opened).toEqual([anchor.href]);
+    expect(toast.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps sign-in links and local, unknown and this Mac’s shared destinations opening", () => {
+    install();
+    vi.mocked(hosts.activeRemoteHostBridge).mockReturnValue({ host: () => ({ carrier: "local" }) } as unknown as hosts.RemoteHostBridge);
+    const { anchor } = link("http://localhost/", { target: "_blank" });
+    for (const folder of ["/synced", "/org/local", undefined, remote]) {
+      registerWorkspaceLinks(anchor, folder);
+      press(anchor);
+    }
+    registerWorkspaceLinks(anchor, cloud);
+    anchor.href = "https://example.org/login?redirect=http://localhost:5173";
+    press(anchor);
+    expect(opened).toEqual([...Array(4).fill("http://localhost/"), anchor.href]);
+    expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it.each(["localhost", "LocalHost:80", "0.0.0.0:5173", "app.localhost:8080", "[::1]:5173"])("names only %s and the originating computer", (address) => {
+    install();
+    const host = vi.fn(() => ({ name: "studio-linux", carrier: "ssh" }));
+    vi.mocked(hosts.activeRemoteHostBridge).mockReturnValue({ host } as unknown as hosts.RemoteHostBridge);
+    const { anchor } = link(`http://${address}/private?query`, { target: "_blank" });
+    registerWorkspaceLinks(anchor, remote);
+    press(anchor);
+    expect(host).toHaveBeenCalledWith("11111111-1111-4111-8111-111111111111");
+    expect(toast.info).toHaveBeenCalledWith(`${address} runs on studio-linux`,
+      expect.objectContaining({ description: "Previews aren’t available on other computers yet" }));
     expect(opened).toEqual([]);
   });
 });

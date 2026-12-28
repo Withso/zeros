@@ -27,6 +27,8 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.URLEncoder
 import java.time.Duration
@@ -43,6 +45,7 @@ public class CloudFailure internal constructor(
     public val code: String? = null,
     /** The same in words for the person, from a workspace. It can name what is theirs, so it is no part of [message]. */
     public val explanation: String? = null,
+    internal val mayHaveArrived: Boolean = false,
 ) : Exception(listOfNotNull(reason.name, status, code).joinToString(" ")) {
     public enum class Reason {
         /** No answer, or one that only says "not now". It proves nothing, so what was read before stays. */
@@ -109,10 +112,31 @@ public class CloudClient internal constructor(
     internal suspend fun start(
         workspaceId: String,
         isRecovery: Boolean,
+        chatId: String? = null,
+        stopCount: String? = null,
     ): Workspace {
+        if (stopCount != null) {
+            val action = if (isRecovery) "recover" else "start"
+            val body =
+                buildJsonObject {
+                    put("chatId", checkNotNull(chatId))
+                    put("expectedStopCount", stopCount)
+                }
+            val url = "$workspaces/${encoded(workspaceId)}/$action"
+            val started = post(url, body.toString(), WorkspaceResponse.serializer(), null, WAKE).workspace
+            if (!started.id.equals(workspaceId, true)) throw CloudFailure(CloudFailure.Reason.Unreadable)
+            // A restart would overrule a concurrent Stop.
+            return started
+        }
         val started = change(workspaceId, if (isRecovery) "recover" else "start")
         // A start does nothing to a machine that is just being stopped. Only a restart waits for that and goes on.
-        return if (started.state.known == WorkspaceState.Stopping) change(workspaceId, "restart") else started
+        return if (chatId == null &&
+            started.state.known == WorkspaceState.Stopping
+        ) {
+            change(workspaceId, "restart")
+        } else {
+            started
+        }
     }
 
     /** Stops its machine, and with it an agent at work, and puts it into the archive. */
@@ -209,10 +233,14 @@ public class CloudClient internal constructor(
         chat: ChatAddress,
         messageId: String,
         body: String,
+        stopCount: String? = null,
+        lastStop: String? = null,
     ): Posted =
         try {
-            val headers = JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-speed-v1")
-            val reply = send(HttpRequest("POST", prompts(chat.workspace), headers, body.encodeToByteArray()))
+            val features = "${HEADERS[FEATURES]}, prompt-speed-v1"
+            val headers = JSON + (FEATURES to if (stopCount == null) features else "$features, $WAKE")
+            val url = prompts(chat.workspace) + (lastStop?.let { "?lastStop=${encoded(it)}" } ?: "")
+            val reply = send(HttpRequest("POST", url, headers, body.encodeToByteArray()))
             val receipt = WireJson.decodeFromString<PromptReply>(reply.body.decodeToString()).receipt
             // Any other one says nothing about this message.
             val isIts = receipt.chatId == chat.chatId && receipt.userMessageId == messageId
@@ -229,10 +257,11 @@ public class CloudClient internal constructor(
         after: Long,
         limit: Int = 100,
         identifyStopper: Boolean = false,
+        readWake: Boolean = false,
     ): PromptList {
         val query = "chatId=${encoded(chat.chatId)}&after=$after&limit=$limit&includePayload=false"
         val features = if (identifyStopper) "$PROMPT_ENDS, prompt-stopper-v1, model-overload-v1" else PROMPT_ENDS
-        val headers = HEADERS + (FEATURES to features)
+        val headers = HEADERS + (FEATURES to if (readWake) "$features, $WAKE" else features)
         return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
     }
 
@@ -381,14 +410,15 @@ public class CloudClient internal constructor(
             throw CloudFailure(reason, answer.status, answer.code)
         } catch (_: ReplyTooLong) {
             throw CloudFailure(CloudFailure.Reason.Unreadable, code = CloudFailure.TOO_LONG)
-        } catch (_: IOException) {
-            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        } catch (failure: IOException) {
+            throw CloudFailure(CloudFailure.Reason.Unreachable, mayHaveArrived = Posted.of(failure) == Posted.Lost)
         } catch (_: IllegalArgumentException) {
             throw CloudFailure(CloudFailure.Reason.Unreadable)
         }
 
     private companion object {
         const val NOT_FOUND = 404
+        const val WAKE = "prompt-wake-v1"
         const val FEATURES = "X-Zeros-Client-Features"
 
         /** Without the first, the server leaves out what others share. The second allows titles in every script. */

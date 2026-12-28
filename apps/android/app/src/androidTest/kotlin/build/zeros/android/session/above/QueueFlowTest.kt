@@ -10,10 +10,13 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.core.WorkspaceState
+import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.core.trouble.TurnRecord
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 /** What a person can do with the messages that wait, up to what reaches the server. */
 @RunWith(AndroidJUnit4::class)
@@ -42,6 +45,192 @@ class QueueFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(20_000)
         compose.waitForIdle()
         assertEquals(words.toList(), said)
+    }
+
+    @Test
+    fun takingBackAnAcceptedMessageWhileStartingSendsOnlyTheReplacement() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        send("Original")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for the workspace"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Replacement")
+        press("Save")
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertEquals(listOf("Replacement"), prompts.filter { it.state != "cancelled" }.map { it.text })
+    }
+
+    private fun offline() {
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("A")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+    }
+
+    @Test
+    fun aStopAfterTheLastSeenTurnCountsWhenTheFirstStatusReadFailed() {
+        val path = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val list = app.cloud.routes.getValue(path)
+        app.cloud.routes[path] = { throw IOException() }
+        offline()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val transcript =
+            checkNotNull(
+                home.chats
+                    .open(workspace.id, chat.id)
+                    .state.value.transcript,
+            )
+        val turn = checkNotNull(TurnRecord.latest(transcript))
+        compose.runOnIdle {
+            app.cloud.routes[path] = list
+            receipt(turn.id, "Earlier", "completed")
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Earlier", "Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aStopOfTheVisibleTurnCountsWhenTheFirstReadFailed() {
+        val restore = missFirstRead()
+        offline()
+        compose.runOnIdle {
+            restore()
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aStopWithoutAMatchingReceiptStillPauses() {
+        val restore = missFirstRead(visible = false)
+        offline()
+        compose.runOnIdle {
+            restore()
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aStopAlreadyShownBeforeSendDoesNotPauseAgain() {
+        val restore = missFirstRead(stopped = true)
+        offline()
+        compose.runOnIdle {
+            restore()
+            app.cloud.isOnline = true
+        }
+        stays("Mac", "A")
+    }
+
+    @Test
+    fun aSecondStopAfterRestartAndOfflineResumeStillPauses() {
+        offline()
+        compose.runOnIdle {
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        waitFor(hasText("Paused after Stop"))
+        compose.runOnIdle { app.cloud.isOnline = false }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        compose.runOnIdle {
+            receipt("second", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Mac", "Mac")
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        app.waitUntil { prompts.size == 3 }
+        stays("Mac", "Mac", "A")
+    }
+
+    @Test
+    fun aSecondStopAfterAnOfflineResumeStillPauses() {
+        offline()
+        compose.runOnIdle {
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        waitFor(hasText("Paused after Stop"))
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Resume")
+        compose.runOnIdle {
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays()
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        app.waitUntil { prompts.size == 1 }
+    }
+
+    @Test
+    fun aCloseAfterTheFirstOfTwoOfflineMessagesPausesTheSecond() {
+        offline()
+        send("B")
+        app.closeKeyboard()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 && chat.state == LiveState.Working }
+        compose.runOnIdle {
+            chat.isArchived = true
+            app.cloud.status(chat, LiveState.Idle)
+        }
+        stays("A")
+        assertEquals(true, chat.isArchived)
+    }
+
+    @Test
+    fun aServerWithoutTheStopCountStillTakesTheMessage() {
+        app.cloud.prompts.supportsWake = false
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Older server")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 }
+        stays("Older server")
+    }
+
+    @Test
+    fun anotherStopAfterTheFirstWakeNeedsResume() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("First")
+        send("Next")
+        app.closeKeyboard()
+        waitFor(hasText("2 queued messages"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 }
+        waitFor(hasText("Waiting for the workspace"))
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        app.waitUntil { asleep.chats.first().state == LiveState.Working }
+        compose.runOnIdle { app.cloud.sleep(asleep) }
+        waitFor(hasText("Paused after Stop"))
+        stays("First")
+        press("Resume")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf("First", "Next"), said)
     }
 
     @Test

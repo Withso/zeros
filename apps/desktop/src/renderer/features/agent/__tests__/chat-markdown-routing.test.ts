@@ -2,6 +2,7 @@
 import { act, createElement as h, type SyntheticEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { toast } from "../../../shared/ui/primitives/elements/toast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
 import { formatReply } from "../chat-selection";
@@ -35,6 +36,22 @@ afterEach(() => {
 });
 
 describe("sanitized chat prose", () => {
+  it.each(["http://[::1]:5173/", "http://[::1]", "https://[::1]:80/path?q=1&b=2"])(
+    "keeps the IPv6 host in bare and labeled Markdown links to %s", (url) => {
+      const prose = `Try ${url}. [Preview](${url}) or \`${url}\``;
+      for (const html of [
+        renderMarkdown(prose),
+        renderMarkdownSegments(prose).map(part => part.type === "html" ? part.html : "").join(""),
+      ]) {
+        const node = document.createElement("div");
+        node.innerHTML = html;
+        expect([...node.querySelectorAll("a")].map(a => [a.textContent, a.getAttribute("href")]))
+          .toEqual([[url, url], ["Preview", url]]);
+        expect(node.querySelector("code")?.textContent).toBe(url);
+      }
+    },
+  );
+
   it.each([local, cloud])("scopes image sources and anchors in %s", (cwd) => {
     const html = renderMarkdown(`<details open><summary><img src="./nested.png" alt="nested" onerror="bad()"></summary>
 <img src="file://${local}/sample.png" alt="local-file">
@@ -153,8 +170,9 @@ describe("Markdown link activation", () => {
     }
   });
 
-  it.each([local, cloud])("consumes localhost links in a quoted reply without attachments in %s", async (cwd) => {
+  it.each([local, cloud, cloud.replace("cloud:", "remote:")])("consumes localhost links in a quoted reply without attachments in %s", async (cwd) => {
     const url = "http://localhost:3000/demo";
+    const info = vi.spyOn(toast, "info").mockImplementation(() => "notice");
     const previewRequested = vi.fn();
     function QuotedReply() {
       const openChatPreview = useOpenChatPreviewInWorkbench();
@@ -189,7 +207,9 @@ describe("Markdown link activation", () => {
       link.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
       expect(previewRequested).toHaveBeenCalledExactlyOnceWith(url);
+      expect(info).toHaveBeenCalledTimes(cwd === local ? 0 : 1);
     } finally {
+      info.mockRestore();
       await act(() => root.unmount());
       vi.unstubAllGlobals();
     }

@@ -23,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
@@ -85,6 +86,21 @@ class AccountHomeTest {
     private val App.accountReads get() = server.requests.count { it.startsWith(FakeServer.ME) }
 
     private val App.reads get() = server.requests.filter { it.startsWith(FakeServer.LIST) }
+
+    @Test
+    fun deliveryNeverSelectsAnotherOrganizationOrOpensTwoSenders() =
+        app("One", "Two") { app ->
+            app.home.deliver("Two") { other ->
+                assertEquals("One", app.place.name)
+                app.home.enter("Two")
+                runCurrent()
+                assertSame(other, assertIs<AccountPlace.Inside>(app.place).home)
+            }
+            app.home.deliver("One") { assertEquals("Two", app.place.name) }
+            app.home.deliver("Unknown") { error("Not a member") }
+            app.start()
+            assertEquals("Two", app.place.name)
+        }
 
     @Test
     fun `the app opens in the organization it was left in`() =
@@ -188,6 +204,21 @@ class AccountHomeTest {
             assertTrue(app.home.checkAgain())
             runCurrent()
             assertTrue(desk.state.value.isCloudOff)
+        }
+
+    @Test
+    fun deliveryAndTheActivityShareOneConnection() =
+        app("One") { app ->
+            val activity = backgroundScope.launch { app.home.stayLive() }
+            val delivery = backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            activity.cancel()
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            delivery.cancel()
+            runCurrent()
+            assertEquals(0, app.streams.events.count { it.isOpen })
         }
 
     @Test
