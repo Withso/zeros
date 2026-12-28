@@ -1,7 +1,7 @@
 // A stateful Boat for tests. It encodes only what we rely on Boat for; each
 // assumption is listed in BOAT_FAKE_ASSUMPTIONS and nothing here talks to Boat.
 import { createHash } from "node:crypto";
-import { boatLabels, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
+import { boatLabels, cleanMachineEnabled, type CleanMachinePolicy, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
 import { BoatBootPendingError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
 import { CloudProviderError } from "../provider-error.js";
 import { READY_COPY_SECRET_PATHS } from "../ready-copies.js";
@@ -112,7 +112,7 @@ export class FakeBoat implements CloudV2Compute {
   /** Names other deployments or people saved on the same account: listed, never this deployment's. */
   readonly foreignSnapshots = new Set<string>();
 
-  constructor(public clock: () => number = () => Date.now(), public cleanMachines = false) {}
+  constructor(public clock: () => number = () => Date.now(), public cleanMachines: CleanMachinePolicy = false) {}
 
   /** The next call of `op` acts, then loses its reply. */
   loseNextReply(op: "create" | "fork" | "stop" | "delete"): void { this.lose.add(op); }
@@ -157,7 +157,8 @@ export class FakeBoat implements CloudV2Compute {
       throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 400 });
     }
     const files = new Map(input.from ? this.snapshots.get(input.from) ?? [] : []);
-    const id = this.make(input.key, { noEnv: this.cleanMachines, keepFiles: this.cleanMachines && Boolean(input.from),
+    const noEnv = cleanMachineEnabled(this.cleanMachines, input);
+    const id = this.make(input.key, { noEnv, keepFiles: noEnv && Boolean(input.from),
       labels: boatLabels(input, "alpha", input.key), name: input.name, env: { ...input.env }, files, from: input.from ?? null, source: null });
     return this.replied("create", { sandboxId: id });
   }
@@ -168,8 +169,9 @@ export class FakeBoat implements CloudV2Compute {
     if (known) return this.replied("fork", { sandboxId: known });
     const source = this.live(sourceId);
     if (source.state !== "archived") throw new BoatForkRefusedError();
-    const noEnv = this.cleanMachines || source.noEnv;
-    const id = this.make(input.key, { noEnv, keepFiles: this.cleanMachines, labels: boatLabels(input, "alpha", input.key),
+    const keepFiles = cleanMachineEnabled(this.cleanMachines, input);
+    const noEnv = keepFiles || source.noEnv;
+    const id = this.make(input.key, { noEnv, keepFiles, labels: boatLabels(input, "alpha", input.key),
       name: `${source.name} fork`, env: noEnv ? {} : { ...source.env }, files: new Map(source.archive ?? source.files), from: null, source: sourceId,
       worker: { enabled: source.worker.enabled, active: source.worker.enabled }, leaseUntil: this.clock() + input.ttlSeconds * 1000 });
     return this.replied("fork", { sandboxId: id });

@@ -61,7 +61,7 @@ async function main(): Promise<void> {
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
     const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }), undefined, undefined,
-      { channel: config.deploymentChannel, cleanMachines: v2.cleanMachines === true, unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
+      { channel: config.deploymentChannel, cleanMachines: v2.cleanMachines ?? false, unclaimed: id => cloudV2SandboxUnclaimed(pool, id) });
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
       bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
       runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,
