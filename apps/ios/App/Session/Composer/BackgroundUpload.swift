@@ -6,17 +6,17 @@ import ZerosCore
 @MainActor final class BackgroundUpload: AttachmentActivity {
     private let id: String
     private var batch: AttachmentProgress
-    private let expire: @Sendable () async -> Void
+    private let expire: @MainActor @Sendable (Bool) async -> Void
     private var task: BGContinuedProcessingTask?
     private var finished = false
 
-    private init(id: String, batch: AttachmentProgress, expire: @escaping @Sendable () async -> Void) {
+    private init(id: String, batch: AttachmentProgress, expire: @escaping @MainActor @Sendable (Bool) async -> Void) {
         self.id = id
         self.batch = batch
         self.expire = expire
     }
 
-    static func begin(_ batch: AttachmentProgress, expire: @escaping @Sendable () async -> Void) -> BackgroundUpload? {
+    static func begin(_ batch: AttachmentProgress, expire: @escaping @MainActor @Sendable (Bool) async -> Void) -> BackgroundUpload? {
         guard UIApplication.shared.applicationState == .active, let bundle = Bundle.main.bundleIdentifier else { return nil }
         let id = bundle + ".upload." + UUID().uuidString
         let upload = BackgroundUpload(id: id, batch: batch, expire: expire)
@@ -45,7 +45,7 @@ import ZerosCore
             Task { @MainActor [weak self] in
                 guard let self, !finished else { return }
                 finish(false)
-                await expire()
+                await expire(UIApplication.shared.applicationState == .active)
             }
         }
         progress(batch)

@@ -54,7 +54,7 @@ public actor AttachmentUploads {
     private let files: AttachmentFiles
     private let request: @Sendable (_ op: String, _ params: [String: CloudJSONValue],
                                  _ timeout: Duration) async throws -> CloudJSONValue
-    private let begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)?
+    private let begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable (Bool) async -> Void) -> (any AttachmentActivity)?)?
     private let updated: @Sendable (AttachmentUpdate) async -> Void
     private let now: @Sendable () -> ContinuousClock.Instant
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -109,7 +109,7 @@ public actor AttachmentUploads {
                                      _ timeout: Duration) async throws -> CloudJSONValue,
                 now: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable () async -> Void) -> (any AttachmentActivity)?)? = nil,
+                begin: (@MainActor @Sendable (AttachmentProgress, @escaping @Sendable (Bool) async -> Void) -> (any AttachmentActivity)?)? = nil,
                 updated: @escaping @Sendable (AttachmentUpdate) async -> Void) {
         self.chat = chat
         self.files = files
@@ -150,18 +150,21 @@ public actor AttachmentUploads {
     /// Until a send is accepted, the same task also covers the wait for its receipt.
     public func sending(_ ids: Set<String>, userInitiated: Bool = false) async {
         sending = ids
+        if userInitiated { suspended = false }
         await updateActivity(starting: userInitiated)
         start()
     }
 
     /// Try again, for one that failed.
     public func retry(_ id: String) async {
-        guard let job = job(id), job.state == .failed else { return }
-        job.tries = 0
-        job.mayBeSaved = true
-        job.places.insert(0)
-        job.state = .waiting
-        tell(job)
+        if let job = job(id), job.state == .failed {
+            job.tries = 0
+            job.mayBeSaved = true
+            job.places.insert(0)
+            job.state = .waiting
+            tell(job)
+        } else if !suspended { return }
+        suspended = false
         await updateActivity(starting: true)
         start()
     }
@@ -192,10 +195,12 @@ public actor AttachmentUploads {
         start()
     }
 
-    private func expire(_ id: UUID) async {
+    private func expire(_ id: UUID, active: Bool) async {
         guard activityID == id else { return }
-        suspended = true
-        for job in jobs where !job.cancelled { job.task?.cancel() }
+        if !active {
+            suspended = true
+            for job in jobs where !job.cancelled { job.task?.cancel() }
+        }
         await finishActivity(false)
     }
 
@@ -222,7 +227,7 @@ public actor AttachmentUploads {
             let id = UUID()
             activityID = id
             let first = progress(of: pending)
-            let granted = await begin(first) { [weak self] in await self?.expire(id) }
+            let granted = await begin(first) { [weak self] active in await self?.expire(id, active: active) }
             guard activityID == id else {
                 await granted?.finish(false)
                 return

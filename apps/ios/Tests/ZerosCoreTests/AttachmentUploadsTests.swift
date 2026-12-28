@@ -266,11 +266,11 @@ struct AttachmentUploadsTests {
     }
 
     @MainActor private final class Transfer: AttachmentActivity {
-        var expire: (@Sendable () async -> Void)?
+        var expire: (@Sendable (Bool) async -> Void)?
         var reported: [Int] = []
         var batches: [AttachmentProgress] = []
         var starts = 0
-        var foreground = true
+        var foreground = false
         var finished: [Bool] = []
         var probes = 0
         var offsets: [Int] = []
@@ -306,7 +306,7 @@ struct AttachmentUploadsTests {
                 throw AttachmentRequestError.refused(code: "ATTACHMENT_INVALID",
                     message: "An attachment already exists at this path. Resolve it before uploading again.")
             }
-            await expire?()
+            await expire?(foreground)
             return saved
         }
 
@@ -327,7 +327,7 @@ struct AttachmentUploadsTests {
             offsets.append(Int(offset))
             received += piece.count
             if received == mebibyte {
-                await expire?()
+                await expire?(foreground)
                 return ["pending": true, "bytes": .integer(Int64(received))]
             }
             return ["bytes": .integer(Int64(received)), "relativePath": "file.bin", "absolutePath": "/work/file.bin"]
@@ -336,6 +336,7 @@ struct AttachmentUploadsTests {
 
     @MainActor @Test func threeFilesShareOneTaskThroughSleepAndAcceptance() async throws {
         let bench = Bench(), transfer = Transfer()
+        transfer.foreground = true
         let files = try await bench.items("one", "two", "three", data: bytes(mebibyte + 3))
         await bench.workspace.leave(.asleep)
         let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { op, params, _ in

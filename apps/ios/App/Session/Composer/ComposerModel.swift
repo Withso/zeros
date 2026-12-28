@@ -75,9 +75,9 @@ final class ComposerModel {
             }
         },
         begin: { [weak self] batch, expire in
-            BackgroundUpload.begin(batch) { [weak self] in
-                await self?.pauseUploads()
-                await expire()
+            BackgroundUpload.begin(batch) { [weak self] active in
+                self?.uploadTaskEnded(active: active)
+                await expire(active)
             }
         },
         updated: { [weak self] in await self?.take($0) })
@@ -409,7 +409,7 @@ final class ComposerModel {
     @ObservationIgnored private(set) var uploadsPaused = false
     @ObservationIgnored private var sendingFiles = Set<String>()
 
-    private func pauseUploads() { uploadsPaused = true }
+    func uploadTaskEnded(active: Bool) { uploadsPaused = !active }
 
     func foreground() async {
         uploadsPaused = false
@@ -421,12 +421,20 @@ final class ComposerModel {
         for row in sender?.queue.entries ?? [] where row.state != .notSent && row.fileFailure == nil {
             if let upload = row.upload { ids.formUnion(upload.items.map(\.id)) }
         }
-        guard ids != sendingFiles || (userInitiated && !ids.isEmpty) else { return }
+        guard ids != sendingFiles || userInitiated else { return }
+        if userInitiated { uploadsPaused = false }
         sendingFiles = ids
         Task { await uploads.sending(ids, userInitiated: userInitiated) }
     }
 
-    func retry(_ id: String) { Task { await uploads.retry(id) } }
+    func retry(_ id: String) {
+        let wasPaused = uploadsPaused
+        uploadsPaused = false
+        Task {
+            await uploads.retry(id)
+            if wasPaused { await sender?.drain() }
+        }
+    }
 
     /// Right behind one, such as a video's pictures.
     func add(_ new: [ComposerItem], behind id: String) {
