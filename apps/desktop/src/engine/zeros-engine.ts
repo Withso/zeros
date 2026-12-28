@@ -370,7 +370,7 @@ import {
   deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
-import { cleanTurnRun, observedFiles, type SkippedFile, type TurnRunInfo } from "@zeros/protocol/turns";
+import { cleanTurnRun, observedFiles, savedUntracked, type SkippedFile, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -8282,7 +8282,7 @@ export class ZerosEngine {
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
-      const beforeUntracked: string[] = [];
+      const untracked: string[] = [];
       const skippedFiles: SkippedFile[] = [];
       if (isGit) {
         // A warm already hashing this checkout finishes sooner than a fresh
@@ -8296,8 +8296,8 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          beforeUntracked.length = skippedFiles.length = 0;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { largeFiles: skippedFiles, beforeUntracked });
+          untracked.length = skippedFiles.length = 0;
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { largeFiles: skippedFiles, beforeUntracked: untracked });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8307,6 +8307,7 @@ export class ZerosEngine {
         return null;
       }
       if (isGit && !pre) skippedFiles.push({ path: "" });
+      const beforeUntracked = savedUntracked(untracked);
       startTurnRow({
         chatId,
         turnId,
@@ -8330,7 +8331,7 @@ export class ZerosEngine {
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
         startedAt,
-        pre, skippedFiles, beforeUntracked,
+        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
         isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);

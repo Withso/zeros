@@ -68,6 +68,25 @@ describe("cloud recorded turn changes", () => {
     expect(await git("show", pre + ":�")).toBe("literal");
   });
 
+  it("drops an oversized untracked list and still checks staged additions against the before-copy", async () => {
+    const { root, store, begin, finish, tool, git } = await setup();
+    for (let i = 0; i < 2_000; i += 50) {
+      await Promise.all(Array.from({ length: 50 }, (_, j) => writeFile(join(root, `file-${i + j}`), "")));
+    }
+    await begin("chat", "limit");
+    expect(store.storedTurn("chat", "limit")?.beforeUntracked).toHaveLength(2_000);
+    await finish("chat", "limit");
+    await writeFile(join(root, "one-more"), "");
+    await begin();
+    expect(store.storedTurn("chat", "opening")?.beforeUntracked?.length).toBeUndefined();
+    await writeFile(join(root, "new.mov"), "");
+    await truncate(join(root, "new.mov"), 50_000_001);
+    await git("add", "new.mov");
+    await tool("chat", "edit", "edit", { path: "new.mov" });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "new.mov", tooLarge: true }]);
+  });
+
   it("skips a file that grows past the limit and is staged in the same turn", async () => {
     const { root, store, git, begin, tool, finish } = await setup();
     const movie = join(root, "clip.mov");

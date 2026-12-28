@@ -108,4 +108,4 @@ export function snapshotObstacle(stderr: string): string | undefined {
   if (!path || /[\\\0\uFFFD]/.test(path) || path.split("/").some(part => !part || part === ".." || part === "." || part.toLowerCase() === ".git")) return;
   return path;
 }
-export { turnListing, newlyTracked, turnAdd, checkTurnFiles, observedFiles, resettableSpan, skippedIdentities, resetCount, TURN_FILE_LIMIT, type SkippedFile } from "./turn-copies";
+export { turnListing, savedUntracked, newlyTracked, turnAdd, checkTurnFiles, observedFiles, resettableSpan, skippedIdentities, resetCount, TURN_FILE_LIMIT, type SkippedFile } from "./turn-copies";

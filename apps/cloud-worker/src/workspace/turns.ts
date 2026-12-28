@@ -7,7 +7,7 @@ import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { authoredPathsFromMessages, commitShasFromMessages } from "@zeros/protocol/turn-attribution";
 import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "@zeros/protocol/turns";
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
-import { skippedIdentities, resetCount, turnListing, newlyTracked, turnAdd, checkTurnFiles, observedFiles, type SkippedFile, applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, turnListing, savedUntracked, newlyTracked, turnAdd, checkTurnFiles, observedFiles, type SkippedFile, applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { InboxEntry, SessionStore, StoredTurn } from "../sessions/session-store";
 import { boundedInteger, commandRunner, type CommandOptions, type CommandRunner } from "./commands";
@@ -209,7 +209,7 @@ export class TurnService {
       onCheckpoint?.();
       return;
     }
-    const beforeUntracked: string[] = [];
+    const untracked: string[] = [];
     const skippedFiles: SkippedFile[] = [];
     let refresh: Promise<void> | undefined, preSnapshot: string | null;
     // Keep the old checkpoint current while any refresh observed during
@@ -217,11 +217,12 @@ export class TurnService {
     do {
       refresh = backgroundRefresh?.();
       if (refresh) await refresh;
-      beforeUntracked.length = skippedFiles.length = 0;
-      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre", skippedFiles, beforeUntracked);
+      untracked.length = skippedFiles.length = 0;
+      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre", skippedFiles, untracked);
     } while (refresh !== backgroundRefresh?.());
     onCheckpoint?.();
-    await this.store.saveTurn({ ...(beforeUntracked.length ? { beforeUntracked } : {}),
+    const beforeUntracked = savedUntracked(untracked);
+    await this.store.saveTurn({ ...(beforeUntracked ? { beforeUntracked } : {}),
       ...(skippedFiles.length ? { skippedFiles } : {}), chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
       folder: this.scope.root, agentId, ord: this.store.turnRecords(chatId).length + 1,
       summary: (entry.bubble?.displayText ?? entry.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(" ")).slice(0, 500),
