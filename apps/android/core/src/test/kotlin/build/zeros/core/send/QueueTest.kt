@@ -698,6 +698,9 @@ class QueueTest {
             assertEquals(listOf("hello: Archived"), phone.card)
             phone.workspace.value = before
             phone.wait(1.seconds)
+            assertEquals(emptyList(), phone.server.asked)
+            phone.tap { resume() }
+            phone.wait(1.seconds)
             assertEquals(listOf("hello"), phone.server.texts)
         }
 

@@ -178,7 +178,12 @@ internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<Outgo
     val rows = mutableListOf<QueueRow>()
     val outgoing = mutableListOf<OutgoingMessage>()
     for (message in messages) {
-        val reason = reason(message, message.id == next, facts)
+        val reason =
+            when {
+                message.state == State.Delivered && (message.hasBegun || message.id in facts.inChat) -> null
+                facts.isArchived -> WaitReason.Problem(SendProblem.Archived, null)
+                else -> reason(message, message.id == next, facts)
+            }
         when {
             reason != null -> {
                 rows += QueueRow(message, reason, isOnServer = message.state == State.Delivered)
@@ -220,7 +225,6 @@ private fun SendQueue.reason(
         State.Delivered -> {
             val wasAwake = message.receipt?.isAwake == true
             when {
-                message.hasBegun || message.id in facts.inChat -> null
                 facts.hasNotStarted -> WaitReason.Problem(SendProblem.WorkspaceDidNotStart, null)
                 facts.isAwake ?: wasAwake -> null
                 facts.live == LiveState.Working || facts.live == LiveState.Waiting -> null
@@ -237,16 +241,11 @@ private fun SendQueue.reason(
         }
 
         State.NotSent -> {
-            if (facts.isArchived) {
-                WaitReason.Problem(SendProblem.Archived, null)
-            } else {
-                WaitReason.Problem(message.problem ?: SendProblem.Refused, message.agent)
-            }
+            WaitReason.Problem(message.problem ?: SendProblem.Refused, message.agent)
         }
 
         State.Waiting -> {
             when {
-                facts.isArchived -> WaitReason.Problem(SendProblem.Archived, null)
                 message.id == editing -> WaitReason.Editing
                 isPaused && !message.isFirst && !message.joinsTurn -> WaitReason.Paused
                 facts.waits != null -> facts.waits

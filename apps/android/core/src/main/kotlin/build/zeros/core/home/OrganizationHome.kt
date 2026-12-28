@@ -164,6 +164,7 @@ public class OrganizationHome internal constructor(
     public suspend fun start(workspaceId: String) {
         withContext(scope.coroutineContext.minusKey(Job)) {
             val workspace = lists.state.value.find(workspaceId) ?: return@withContext
+            if (workspace.archivedAt != null) return@withContext
             client.start(workspace)
             lists.changed(workspaceId)
         }

@@ -449,6 +449,8 @@ class SendingTest {
             assertEquals(emptyList(), phone.server.asked)
             phone.workspace.value = phone.workspace.value?.copy(archivedAt = null)
             phone.wait(1.seconds)
+            assertEquals(emptyList(), phone.server.asked)
+            phone.tap { resume() }
             assertEquals(listOf("hello"), phone.server.texts)
         }
 
@@ -472,6 +474,20 @@ class SendingTest {
             assertEquals(emptyList(), phone.bubbles)
             phone.end("hello")
             assertEquals(listOf("hello", "later"), phone.server.texts)
+        }
+
+    @Test
+    fun `a stale retry cannot start an archived workspace`() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            val id = phone.type("hello")
+            phone.live(LiveState.Queued)
+            phone.become(WorkspaceState.Failed)
+            assertEquals(listOf("hello: WorkspaceDidNotStart"), phone.card)
+            phone.workspace.value = phone.workspace.value?.copy(archivedAt = "2026-01-02T00:00:00.000Z")
+            phone.tap { retry(id) }
+            assertEquals(listOf("post hello"), phone.server.asked)
+            assertEquals(listOf("hello: Archived"), phone.card)
         }
 
     @Test

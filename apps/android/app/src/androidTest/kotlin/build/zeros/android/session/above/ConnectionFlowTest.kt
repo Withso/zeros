@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class ConnectionFlowTest : AboveFlow() {
@@ -94,6 +95,7 @@ class ConnectionFlowTest : AboveFlow() {
         app.closeKeyboard()
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithText(UPDATE).assertDoesNotExist()
+        compose.onNodeWithText("Waiting for Zeros").assertDoesNotExist()
         compose.mainClock.advanceTimeBy(6_000)
         compose.onNodeWithText(UPDATE).assertIsDisplayed()
         compose.onNodeWithText("Waiting for Zeros").assertIsDisplayed()
@@ -102,6 +104,88 @@ class ConnectionFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(60_000)
         compose.onNodeWithText(UPDATE).assertDoesNotExist()
         assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun archivedStart() {
+        val w = app.cloud.asleep
+        open(w)
+        send("Wake")
+        app.closeKeyboard()
+        app.waitUntil { w.state == WorkspaceState.Starting }
+        val before = app.cloud.requests.count { it.path.endsWith("/start") }
+        app.cloud.routes[POST.replace("POST", "GET")] = { throw IOException() }
+        compose.runOnIdle {
+            w.fields["archivedAt"] = JsonPrimitive("2026-01-01T00:00:00Z")
+            app.cloud.change(w, WorkspaceState.Stopped)
+        }
+        waitFor(hasText("Archived"))
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        compose.onNodeWithText("Workspace archived").assertIsDisplayed()
+        assertEquals(before, app.cloud.requests.count { it.path.endsWith("/start") })
+        save("096-archived-start")
+    }
+
+    @Test
+    fun restoredWaitsForResume() {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Wait for me")
+        app.closeKeyboard()
+        compose.runOnIdle {
+            workspace.fields["archivedAt"] = JsonPrimitive("2026-01-01T00:00:00Z")
+            app.cloud.change(workspace, WorkspaceState.Stopped)
+        }
+        waitFor(hasText("Workspace archived"))
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.runOnIdle {
+            workspace.fields.remove("archivedAt")
+            app.cloud.change(workspace, WorkspaceState.Running)
+        }
+        compose.mainClock.advanceTimeBy(30_000)
+        assertEquals(1, prompts.size)
+        assertEquals(0, app.cloud.requests.count { it.path.endsWith("/start") })
+        press("Resume")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals("Wait for me", prompts.last().text)
+    }
+
+    @Test
+    fun briefMaintenanceNeverLabelsTheQueue() {
+        open()
+        val post = app.cloud.routes.getValue(POST)
+        app.cloud.routes[POST] = {
+            app.cloud.routes[POST] = post
+            throw SampleRefusal(503, "maintenance", "Service is temporarily unavailable")
+        }
+        send("Try once")
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("Waiting for Zeros").assertDoesNotExist()
+        compose.onNodeWithText(UPDATE).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(10_000)
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun locallyTooLargeCanBeEdited() {
+        open()
+        send("a ".repeat(135_000))
+        app.closeKeyboard()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(0, app.cloud.requests.count { it.route == POST })
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("096-local")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Short")
+        press("Save")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Short", prompts.single().text)
     }
 
     @Test

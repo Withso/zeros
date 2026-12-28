@@ -138,7 +138,9 @@ private fun DeskState.showConnection(
     val server = lasting && (link == Connection.Updating || send.isUpdating)
     val updating = account != Connection.Offline && (account == Connection.Updating || server)
     if (!lasting && account == Connection.Live) {
-        return if (send.isUpdating) copy(send = send.copy(isUpdating = false)) else this
+        if (!send.isUpdating) return this
+        val rows = send.rows.map { if (it.reason == WaitReason.Update) it.copy(reason = WaitReason.Nothing) else it }
+        return copy(send = send.copy(rows = rows, isUpdating = false))
     }
     val wait = if (updating) WaitReason.Update else WaitReason.Connection
     val rows =

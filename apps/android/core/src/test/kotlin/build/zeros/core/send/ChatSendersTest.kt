@@ -246,6 +246,9 @@ class ChatSendersTest {
             phone.workspaces[0] = WORKSPACE
             phone.home.notice(LiveNotice.WorkspaceChanged(HomePhone.ORGANIZATION, ID))
             wait(1.minutes)
+            assertEquals(emptyList(), phone.prompts.asked)
+            tap(phone) { resume() }
+            wait(1.minutes)
             assertEquals(listOf("one"), phone.prompts.texts)
         }
 

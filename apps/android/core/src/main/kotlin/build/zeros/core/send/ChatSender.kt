@@ -188,8 +188,9 @@ public class ChatSender internal constructor(
             }
         }
         scope.launch {
-            signs.workspace.collect {
+            signs.workspace.collect { workspace ->
                 isArchived = false
+                if (workspace?.archivedAt != null) pause()
                 look()
             }
         }
@@ -206,6 +207,8 @@ public class ChatSender internal constructor(
         id: String = newId(),
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
+        /** A message from the field can be shortened in the queue. */
+        keepTooLarge: Boolean = false,
     ): SendResult =
         here {
             val message =
@@ -217,11 +220,16 @@ public class ChatSender internal constructor(
                     planReview = planReview,
                     replaces = replaces,
                 )
+            val tooLarge = message.isTooLarge
             when {
                 content.isEmpty -> return@here SendResult.Empty
-                message.isTooLarge -> return@here SendResult.TooLarge
+                tooLarge && !keepTooLarge -> return@here SendResult.TooLarge
                 queue[id] != null -> return@here SendResult.Saved(id)
                 queue.isFull && place == SendPlace.Last -> return@here SendResult.TooMany
+            }
+            if (tooLarge) {
+                val refused = message.copy(state = State.NotSent, problem = SendProblem.TooLarge)
+                return@here if (change { it.with(refused, place) }) SendResult.Saved(id) else SendResult.NotSaved
             }
             stopNotice = null
             if (stop == StopState.Failed) stop = StopState.Idle
@@ -388,10 +396,14 @@ public class ChatSender internal constructor(
     public suspend fun retry(id: String) {
         here {
             val message = queue[id] ?: return@here
+            if (archived) return@here
             val stopsBefore = stops
-            release()
             val needsStart = message.state == State.Delivered || message.problem == SendProblem.WorkspaceDidNotStart
-            if (needsStart && start() != null) return@here
+            if (needsStart) {
+                if (availableWorkspace(message) == null || queue[id] != message || stopsBefore != stops) return@here
+                if (start() != null) return@here
+            }
+            release()
             // A Stop after the tap counts more.
             change { it.retried(id, isAlone = it.isPaused && stops == stopsBefore) }
         }
@@ -527,7 +539,9 @@ public class ChatSender internal constructor(
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
-            val next = change(queue).without(cleared)
+            val changed = change(queue).without(cleared)
+            // A send can return to the queue while its workspace is archived.
+            val next = if (archived && changed.waiting.isNotEmpty()) changed.shut() else changed
             if (hasEnded) return@withLock false
             val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
             if (isSaved) kept = next
@@ -555,7 +569,6 @@ public class ChatSender internal constructor(
         val waits = queue.delivered.filter { !it.hasBegun }
         val workspace = signs.workspace.value
         val state = workspace?.state?.known
-        val archived = isArchived || workspace?.archivedAt != null
         // Keep the notice through the next attempt, until its answer is known.
         val updating =
             hold == Hold.Update && !archived &&
@@ -644,21 +657,28 @@ public class ChatSender internal constructor(
             it.join()
             return look()
         }
-        if (isArchived) return
-        val workspace = signs.workspace.value ?: askedWorkspace(message) ?: return
-        // Sending would bring it back from the archive.
-        if (workspace.archivedAt != null) {
-            isArchived = signs.workspace.value == null
-            return publish()
-        }
-        if (isHeld) return
+        val workspace = availableWorkspace(message) ?: return
+        if (isHeld || queue.next(isBusy) != message) return
         try {
             // That took a while, so something else can be next.
             if (signs.open()) return look()
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
+        if (archived || isHeld || queue.next(isBusy) != message) return
         if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
+    }
+
+    private val archived: Boolean get() = isArchived || signs.workspace.value?.archivedAt != null
+
+    /** Sending or starting would bring the workspace back from the archive. */
+    private suspend fun availableWorkspace(message: QueuedMessage): Workspace? {
+        if (archived) return null
+        val workspace = signs.workspace.value ?: askedWorkspace(message) ?: return null
+        if (workspace.archivedAt == null) return workspace.takeUnless { archived }
+        isArchived = signs.workspace.value == null
+        pause()
+        return null
     }
 
     /** One that isn't in the lists can be archived. */
@@ -669,7 +689,7 @@ public class ChatSender internal constructor(
             if (failure.reason ==
                 CloudFailure.Reason.Refused
             ) {
-                fail(message, SendProblem.NoAccess)
+                if (message.isHere) fail(message, SendProblem.NoAccess)
             } else {
                 hold(failure.hold)
             }
@@ -702,7 +722,7 @@ public class ChatSender internal constructor(
         }
         if (queue[message.id]?.state != State.Sending) return
         // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
-        if (stops != stopsBefore || isHeld || signs.workspace.value?.archivedAt != null) {
+        if (stops != stopsBefore || isHeld || archived) {
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
