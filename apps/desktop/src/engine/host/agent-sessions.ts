@@ -1272,6 +1272,13 @@ export class HostAgentSessions {
     turn.waiting.updates += updates - entry.updates;
     entry.size = size;
     entry.updates = updates;
+    // Release the gathering delay while there is still room for a burst. The shared
+    // message and byte buckets still decide when this turn can actually send.
+    if (turn.readyAt !== undefined && turn.readyAt > Date.now() &&
+      (turn.waiting.bytes >= HOST_OUTBOX_MAX.bytes / 4 || turn.waiting.updates >= HOST_OUTBOX_MAX.updates / 4)) {
+      turn.readyAt = Date.now();
+      this.schedule();
+    }
     if ((turn.waiting.bytes <= HOST_OUTBOX_MAX.bytes && turn.waiting.updates <= HOST_OUTBOX_MAX.updates) || turn.overflowed) return;
     console.error(`Host agent turn stopped: ${turn.waiting.bytes} bytes in ${turn.waiting.updates} updates were waiting to be delivered`);
     turn.overflowed = true;
