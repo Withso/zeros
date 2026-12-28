@@ -90,6 +90,8 @@ export interface ResetUndo {
   interactionResults?: Record<string, InteractionRecord>;
   turns: StoredTurn[];
   cutRevision?: number;
+  expectedHistory?: ExpectedHistory;
+  transcriptOnly?: true;
   continuation?: number;
 }
 export interface SessionData {
@@ -118,6 +120,7 @@ export interface SessionData {
   parkedPlan?: Extract<SavedInteraction, { kind: "permission" }>;
   resets?: ResetUndo[];
   historyRevision?: number;
+  userRevision?: number;
   historyBeforeEpoch?: string;
   continuation?: number;
   /** chat-edit-v1: the newest control-plane edit applied to this chat. */
@@ -272,7 +275,7 @@ function lastVisibleMessageAt(session: SessionData): number {
 
 function foldTranscript(previous: AgentMessage[], notification: SessionNotification) {
   const folded = applyUpdate(previous, notification);
-  if (folded === previous) return { messages: previous, rows: [] };
+  if (folded === previous) return { messages: previous, rows: [], userChanged: false };
   const unchanged = new Set<AgentMessage>();
   const damagedIds = new Set<string>();
   for (const message of previous) {
@@ -280,18 +283,29 @@ function foldTranscript(previous: AgentMessage[], notification: SessionNotificat
     if (message.kind === "unknown") damagedIds.add(message.id);
   }
   const rows: CloudV2MessageRow[] = [];
+  let userChanged = false;
   const messages = folded.filter(message => {
     if (unchanged.has(message)) return true;
     // A replay can append a new row using a damaged row's existing id.
     if (message.kind === "unknown" || damagedIds.has(message.id)) return false;
+    if (message.kind === "text" && message.role === "user" && changedUserText(previous.find(old => old.id === message.id), message))
+      userChanged = true;
     rows.push(persisted(message));
     return true;
   });
-  return { messages, rows };
+  return { messages, rows, userChanged };
+}
+
+// Compare only the person's words. Replayed turn summaries and provider status
+// can rewrite the same payload without changing anything the person wrote.
+function changedUserText(previous: AgentMessage | undefined, next: AgentMessage): boolean {
+  return !!previous && next.kind === "text" && next.role === "user" &&
+    (previous.kind !== "text" || previous.role !== "user" || previous.text !== next.text);
 }
 
 function recordNotification(draft: SessionData, notification: SessionNotification): void {
-  const { messages, rows } = foldTranscript(draft.messages, notification);
+  const { messages, rows, userChanged } = foldTranscript(draft.messages, notification);
+  if (userChanged) draft.userRevision = (draft.userRevision ?? 0) + 1;
   draft.messages = messages;
   upsertRows(draft.rows, rows);
 }
@@ -484,14 +498,18 @@ const stubKey = (chatId: string, position: { epoch: string; after: number }, msg
 export const ExpectedHistorySchema = z.object({
   revision: z.number().int().nonnegative(),
   lastMsgId: CloudV2MessageRowSchema.shape.msgId,
+  userRevision: z.number().int().nonnegative().default(0),
+  sequence: CloudV2PromptCounterSchema.default("0"),
 }).strict();
-type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
+export type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
+export type CutGuard = { fromMsgId: string; expected: ExpectedHistory };
 
 function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
   const index = chat.rows.findIndex(row => row.msgId === fromMsgId);
   // An absent target is already gone, including a retry after a lost reply.
   // Replacements advance the revision. Appends change the tail, streaming in place does neither.
-  if (index >= 0 && expected && ((chat.historyRevision ?? 0) !== expected.revision || chat.rows.at(-1)?.msgId !== expected.lastMsgId))
+  if (index >= 0 && expected && ((chat.historyRevision ?? 0) !== expected.revision ||
+      (chat.userRevision ?? 0) !== expected.userRevision || chat.rows.at(-1)?.msgId !== expected.lastMsgId))
     throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
   return index;
 }
@@ -547,6 +565,7 @@ export class SessionStore {
             typeof row.payload !== "string" || !Number.isSafeInteger(row.createdAt) || row.createdAt < 0) ||
           (value.executionId !== undefined && typeof value.executionId !== "string") ||
           (value.deliveryEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.deliveryEpoch).success) ||
+          (value.userRevision !== undefined && (!Number.isSafeInteger(value.userRevision) || value.userRevision < 0)) ||
           (value.historyRevision !== undefined && (!Number.isSafeInteger(value.historyRevision) || value.historyRevision < 0)) ||
           (value.historyBeforeEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.historyBeforeEpoch).success) ||
           (value.continuation !== undefined && (!Number.isSafeInteger(value.continuation) || value.continuation < 0)) ||
@@ -598,6 +617,7 @@ export class SessionStore {
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */
   running(chatId: string): boolean { return !!this.sessions.get(chatId)?.inbox.some(entry => entry.state === "running"); }
+  userRevision(chatId: string): number { return this.sessions.get(chatId)?.userRevision ?? 0; }
   historyRevision(chatId: string): number { return this.sessions.get(chatId)?.historyRevision ?? 0; }
   historyState(chatId: string): CloudV2HistoryState {
     const value = this.sessions.get(chatId);
@@ -655,9 +675,17 @@ export class SessionStore {
     return undefined;
   }
 
-  async saveReset(chatId: string, reset: ResetUndo, fromMsgId?: string): Promise<number> {
-    return this.change(chatId, draft => {
-      const removed = fromMsgId === undefined ? 0 : this.cut(draft, fromMsgId, reset);
+  previousReset(chatId: string, fromMsgId: string, expected: ExpectedHistory, transcriptOnly: boolean): ResetUndo | undefined {
+    return this.sessions.get(chatId)?.resets?.find(reset => reset.rows[0]?.msgId === fromMsgId &&
+      !!reset.transcriptOnly === transcriptOnly && JSON.stringify(reset.expectedHistory) === JSON.stringify(expected));
+  }
+
+  async saveReset(chatId: string, reset: ResetUndo, fromMsgId?: string, applyFiles?: () => Promise<void>): Promise<number> {
+    return this.change(chatId, async draft => {
+      // Keep the guard and the file operation under the same chat lock as the cut.
+      const removed = fromMsgId === undefined ? 0 : this.cut(draft, fromMsgId, reset, reset.expectedHistory);
+      if (reset.expectedHistory && !removed) throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
+      await applyFiles?.();
       draft.resets = [...(draft.resets ?? []), reset].slice(-5);
       return removed;
     });
@@ -668,6 +696,18 @@ export class SessionStore {
     const chat = this.sessions.get(chatId);
     if (!chat?.chat) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable.");
     return cutIndex(chat, fromMsgId, expected) >= 0;
+  }
+
+  // Wait for already admitted writes. New sends wait outside the chat mutation.
+  prepareCut(chatId: string, { fromMsgId, expected }: CutGuard): Promise<boolean> {
+    return this.serialize(chatId, () => {
+      if (!this.checkCut(chatId, fromMsgId, expected)) return false;
+      const chat = this.sessions.get(chatId)!;
+      if (chat.inbox.some(entry => entry.state === "queued" &&
+          (!entry.outbox || BigInt(entry.outbox.sequence) > BigInt(expected.sequence))))
+        throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
+      return true;
+    });
   }
 
   async truncateMessages(chatId: string, fromMsgId: string, expected?: ExpectedHistory): Promise<number> {
@@ -1148,6 +1188,8 @@ export class SessionStore {
       });
       upsertRows(draft.rows, canonicalRows);
       const incoming = new Map(transcript(canonicalRows).map((message) => [message.id, message]));
+      if ([...incoming.values()].some(message => changedUserText(current.get(message.id), message)))
+        draft.userRevision = (draft.userRevision ?? 0) + 1;
       draft.messages = draft.rows.flatMap((row) => {
         const message = incoming.get(row.msgId) ?? current.get(row.msgId);
         return message ? [message] : [];
@@ -1260,14 +1302,16 @@ export class SessionStore {
         if (dismissal(saved) && saved?.kind === "tool") notification = { ...notification,
           update: { ...update, status: "failed", rawOutput: saved.rawOutput } };
       }
-      const { messages: folded, rows: changed } = foldTranscript(previous, notification);
+      const { messages: folded, rows: changed, userChanged } = foldTranscript(previous, notification);
       if (!changed.length) return;
       // Keep immutable message objects and row payload strings shared. A token
       // must not clone or JSON-encode all earlier turns in a long conversation.
       const rows = current.rows.slice();
       upsertRows(rows, changed);
       const continuation = (current.continuation ?? 0) + (changed.some(row => !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
-      this.sessions.set(chatId, { ...current, continuation, messages: folded, rows });
+      const next = { ...current, continuation, messages: folded, rows };
+      if (userChanged) next.userRevision = (current.userRevision ?? 0) + 1;
+      this.sessions.set(chatId, next);
       this.recordMessageChange(chatId, changed.map(row => row.msgId), false);
       this.dirty.add(chatId);
       if (!this.timers.has(chatId)) {

@@ -2,7 +2,7 @@
 // shared protocol is imported by the worker; Local remains a separate runtime.
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import { ExpectedHistorySchema, type SessionStore, type WindowCursor } from "../sessions/session-store";
+import { ExpectedHistorySchema, type CutGuard, type ResetUndo, type SessionStore, type WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,7 @@ export const UNSUPPORTED_CHAT_OPS = [
 
 export interface ChatMutationOptions {
   historyReplacement?: () => boolean;
-  mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>) => Promise<T>;
+  mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>, guard?: CutGuard) => Promise<T>;
   switchIdleAgent?: (chatId: string, action: () => Promise<boolean>) => Promise<boolean>;
   files?: <T>(action: () => Promise<T>) => Promise<T>;
 }
@@ -24,9 +24,16 @@ export class ChatService {
   constructor(private readonly store: SessionStore, private readonly scope: WorkspaceScope, private readonly closeChat: (chatId: string) => Promise<void>,
     private readonly turns = new TurnService(store, scope), private readonly mutations: ChatMutationOptions = {}) {}
 
-  private mutate<T>(chatId: string, resetContext: boolean, action: () => Promise<T>): Promise<T> {
+  private guard(params: Record<string, unknown>, fromMsgId: string): CutGuard | undefined {
+    if (params.expectedHistory === undefined) return;
+    const expected = ExpectedHistorySchema.safeParse(params.expectedHistory);
+    if (!expected.success) throw new WorkspaceError("VALIDATION_FAILED", "Invalid expected chat history.");
+    return { fromMsgId, expected: expected.data };
+  }
+
+  private mutate<T>(chatId: string, resetContext: boolean, action: () => Promise<T>, guard?: CutGuard): Promise<T> {
     if (resetContext && !this.mutations.historyReplacement?.()) return unsupported();
-    if (this.mutations.mutate) return this.mutations.mutate(chatId, resetContext, action);
+    if (this.mutations.mutate) return this.mutations.mutate(chatId, resetContext, action, guard);
     return this.closeChat(chatId).then(action);
   }
 
@@ -44,6 +51,14 @@ export class ChatService {
         if (!["filesAndTranscript", "filesOnly", "transcriptOnly"].includes(String(mode)))
           throw new WorkspaceError("VALIDATION_FAILED", "Invalid turn reset mode.");
         const truncate = mode !== "filesOnly";
+        const guard = this.guard(params, turnId);
+        if (guard && !truncate) throw new WorkspaceError("VALIDATION_FAILED", "A history check requires a transcript reset.");
+        if (guard && !this.store.checkCut(id, turnId, guard.expected)) {
+          const saved = this.store.previousReset(id, turnId, guard.expected, mode === "transcriptOnly");
+          if (!saved) throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
+          return { applied: [], conflicts: [], skipped: [], resetId: saved.resetId, resetPaths: saved.paths, truncated: 0,
+            preResetSnapshot: saved.snapshot, postResetSnapshot: saved.postSnapshot };
+        }
         return this.mutate(id, truncate, async () => {
           const turn = this.store.turnRecord(id, turnId);
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId))
@@ -52,15 +67,24 @@ export class ChatService {
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
             const resetUuid = randomUUID();
-            const result = mode === "transcriptOnly" ? { applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null }
-              : await this.turns.reset(id, resetUuid, span);
             const resetId = `reset-${resetUuid}`;
-            const truncated = await this.store.saveReset(id, { resetId, snapshot: result.preResetSnapshot,
-              postSnapshot: result.postResetSnapshot, paths: resetPaths, rows: [], turns: [] }, truncate ? turnId : undefined);
+            let result: Awaited<ReturnType<TurnService["reset"]>> = {
+              applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null };
+            const reset: ResetUndo = {
+              resetId, snapshot: null, postSnapshot: null, paths: resetPaths, rows: [], turns: [],
+              ...(guard ? { expectedHistory: guard.expected, ...(mode === "transcriptOnly" ? { transcriptOnly: true } : {}) } : {}) };
+            const apply = async () => {
+              if (mode === "transcriptOnly") return;
+              result = await this.turns.reset(id, resetUuid, span);
+              reset.snapshot = result.preResetSnapshot;
+              reset.postSnapshot = result.postResetSnapshot;
+            };
+            if (!guard) await apply();
+            const truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined);
             await this.turns.prune(id).catch(() => {});
             return { ...result, resetId, resetPaths, truncated };
           });
-        });
+        }, guard);
       }
       case "turns.undoReset": {
         const resetId = reqString(params, "resetId"), saved = this.store.resetRecord(resetId);
@@ -77,14 +101,13 @@ export class ChatService {
       }
       case "messages.truncateFrom": {
         const id = chatId(), from = reqString(params, "fromMsgId");
-        const expected = ExpectedHistorySchema.optional().safeParse(params.expectedHistory);
-        if (!expected.success) throw new WorkspaceError("VALIDATION_FAILED", "Invalid expected chat history.");
-        if (expected.data && !this.store.checkCut(id, from, expected.data)) return { removed: 0 };
+        const guard = this.guard(params, from);
+        if (guard && !this.store.checkCut(id, from, guard.expected)) return { removed: 0 };
         return this.mutate(id, true, async () => {
-          const removed = await this.store.truncateMessages(id, from, expected.data);
+          const removed = await this.store.truncateMessages(id, from, guard?.expected);
           await this.turns.prune(id).catch(() => {});
           return { removed };
-        });
+        }, guard);
       }
       case "chats.list": return { ...this.store.list(), chatFeed: this.store.chatFeed() };
       case "chats.changes": {
@@ -118,7 +141,7 @@ export class ChatService {
       case "messages.window": {
         const id = chatId(), before = number("before"), maxBytes = this.partBytes(params);
         const extra = { ...(this.mutations.historyReplacement?.() ? {
-          historyState: this.store.historyState(id), ...(client?.cutRevision ? { cutRevision: true } : {}),
+          historyState: this.store.historyState(id), ...(client?.cutRevision ? { cutRevision: true, userRevision: this.store.userRevision(id) } : {}),
         } : {}),
           // The latest window holds every transcript change up to this number; messages.changes continues from it.
           ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
@@ -142,7 +165,8 @@ export class ChatService {
         if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
         // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
         return { ...this.store.messageChangesSince(id, epoch, after, number("limit"), this.partBytes(params)),
-          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id),
+            ...(client?.cutRevision ? { userRevision: this.store.userRevision(id) } : {}) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {

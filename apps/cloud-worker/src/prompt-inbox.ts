@@ -13,6 +13,7 @@ import type { PromptOperation, PromptRequest } from "./transport";
 import { WorkspaceError } from "./workspace/scope";
 import { equalJitter } from "./retry-jitter";
 
+const cutReply = CloudV2PromptStopReplySchema.extend({ historyChanged: z.literal(true).optional() });
 const ack = z.object({ state: CloudV2PromptStateSchema }).strict();
 const begin = ack.extend({ dispatch: z.boolean() });
 const terminal = (entry: InboxEntry) => entry.state !== "queued" && entry.state !== "running";
@@ -51,8 +52,11 @@ export class PromptInbox {
   constructor(private readonly store: SessionStore, private readonly agents: Agents, private readonly request: PromptRequest,
     /** chat-edit-v1: acknowledged in history with the chat's row, never on the pull. */
     private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void) {
-    agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId), async (chatId, throughEpoch, byPerson) => {
-      const reply = CloudV2PromptStopReplySchema.parse(await this.call("stop", { chatId, throughEpoch, ...(byPerson ? { byPerson } : {}) }));
+    agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId), async (chatId, throughEpoch, byPerson, expectedSequence) => {
+      const result = await this.call("stop", { chatId, throughEpoch, ...(byPerson ? { byPerson } : {}),
+        ...(expectedSequence !== undefined ? { expectedSequence } : {}) });
+      const reply = cutReply.parse(result);
+      if (reply.historyChanged) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
       if (reply.chatId !== chatId) throw new Error("Invalid conversation Stop receipt.");
       return reply.epoch;
     });

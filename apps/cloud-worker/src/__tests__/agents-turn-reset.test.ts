@@ -48,6 +48,29 @@ it.each(["messages.truncateFrom", "turns.reset"])("checks accepted sends before 
   expect(result).toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
 });
 
+it("passes the last observed sequence to Stop and lets a later delivery survive a guarded cut", async () => {
+  const f = await setup(), hold = gate(), entered = gate();
+  const stops: unknown[] = [];
+  new PromptInbox(f.store, f.agents, async (_op, body) => {
+    stops.push(body);
+    entered.release();
+    await hold.promise;
+    return { chatId: "chat", epoch: "1" };
+  });
+  const params = { chatId: "chat", fromMsgId: "first", expectedHistory: { revision: 0, lastMsgId: "first", sequence: "1" } };
+  const cut = f.chats.handle("messages.truncateFrom", params);
+  await entered.promise;
+  const later = f.agents.receiveOutbox(delivery(f.scope.workspace.id, "next"));
+  try {
+    expect(f.drivers[0].disposed).toBe(false);
+    expect(stops).toEqual([{ chatId: "chat", throughEpoch: "0", expectedSequence: "1" }]);
+  } finally { hold.release(); }
+  await expect(cut).resolves.toEqual({ removed: 1 });
+  await expect(later).resolves.toMatchObject({ state: "queued" });
+  await expect(f.chats.handle("messages.truncateFrom", params)).resolves.toEqual({ removed: 0 });
+  expect(stops).toHaveLength(1);
+});
+
 it("keeps an unseen local queued send and its running predecessor", async () => {
   const f = await setup();
   await f.store.enqueue("chat", { requestId: "next", userMessageId: "next", prompt: [{ type: "text", text: "Next" }], startedAt: 4 });

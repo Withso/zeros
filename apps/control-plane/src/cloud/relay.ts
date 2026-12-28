@@ -1023,7 +1023,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (!client || room.revoked || room.worker !== worker) return;
     // A queued request can land on a different worker from the one that served the window.
     const cut = frame as { type?: string; op?: string; params?: { expectedHistory?: unknown }; id?: unknown } | null;
-    if (cut?.type === "WORKSPACE_REQUEST" && cut.op === "messages.truncateFrom" &&
+    if (cut?.type === "WORKSPACE_REQUEST" && (cut.op === "messages.truncateFrom" || cut.op === "turns.reset") &&
         cut.params?.expectedHistory !== undefined && !workerSupportsCutRevision(worker)) {
       if (typeof cut.id === "string" && cut.id.length <= 256)
         send(client.ws, { type: "WORKSPACE_ERROR", source: "engine", id: randomUUID(), timestamp: Date.now(),

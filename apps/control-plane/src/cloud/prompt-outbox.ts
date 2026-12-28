@@ -488,9 +488,16 @@ export class CloudV2PromptOutbox {
   }
 
   /** `byPerson`: the person's Stop reached the machine; it also stops chats by itself. */
-  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string }, byPerson = false): Promise<{ chatId: string; epoch: string }> {
+  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string; expectedSequence?: string | undefined }, byPerson = false) {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId);
+      // The same workspace lock serializes submit and Stop. Include accepted prompts
+      // even before the worker has received a delivery or published a chat row.
+      if (input.expectedSequence !== undefined) {
+        const chat = await this.ensureChat(tx, workspace.id, input.chatId);
+        if (input.expectedSequence !== chat.next_sequence)
+          return { chatId: input.chatId, epoch: chat.epoch, historyChanged: true };
+      }
       return this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch, byPerson ? "user" : null);
     });
   }
