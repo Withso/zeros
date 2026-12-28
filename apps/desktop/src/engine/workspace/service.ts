@@ -3413,10 +3413,28 @@ export class WorkspaceService {
 
       case "project.removalWorkspaces": {
         const repoRoot = reqStr(params, "repoRoot");
-        const workspaces = await repositoryRemovalWorkspaces(repoRoot);
+        const workspaces = await repositoryRemovalWorkspaces(repoRoot, optStr(params, "registeredRoot"));
         if (!workspaces) return { workspaces: [], entryOnly: true };
         const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
-        return { workspaces, aliases };
+        // The live sidebar index omits archived rows. Protect their saved
+        // folders too, even when they are descendants of a removed checkout.
+        const ids = new Set(workspaces.map(ws => ws.id));
+        const retainedRoots = new Set<string>(), retainedChatIds: string[] = [];
+        const roots = new Set([repoRoot, ...workspaces.map(ws => ws.path)].map(WorkspaceService.normalizeFolder));
+        const overlaps = (folder: string) => {
+          for (let path = WorkspaceService.normalizeFolder(folder); path.startsWith("/"); path = path.slice(0, path.lastIndexOf("/")))
+            if (roots.has(path)) return true;
+          return false;
+        };
+        const owners = openZerosDb().prepare<[], { id: string; path: string; chat: string | null; folder: string | null }>(
+          "SELECT w.id, w.path, c.id AS chat, c.folder FROM workspaces w LEFT JOIN chats c ON c.workspace_id = w.id",
+        );
+        for (const row of owners.iterate()) {
+          if (ids.has(row.id)) continue;
+          if (overlaps(row.path)) retainedRoots.add(row.path);
+          if (row.chat && row.folder && overlaps(row.folder)) retainedChatIds.push(row.chat);
+        }
+        return { workspaces, aliases, retainedRoots: [...retainedRoots], retainedChatIds };
       }
       case "project.removalChanges": {
         const ws = await verifyRemovalOwner(reqStr(params, "workspaceId"), reqStr(params, "repoRoot"));
@@ -5899,6 +5917,8 @@ export class WorkspaceService {
             includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
             expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
+            registeredRoot: fromRepository ? optStr(params, "registeredRoot") : undefined,
+            expectedUncommitted: params.expectedUncommitted === null ? null : optNum(params, "expectedUncommitted"),
           },
           async () => {
             // Same single-flight + ownership rule as archive.

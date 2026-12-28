@@ -21,7 +21,7 @@ import path from "node:path";
 import { lstatSync } from "node:fs";
 import { archiveContext, bringContextBack } from "../files/archived-contexts";
 import { changedSubmodules } from "./git-programs";
-import { allChangesFloor } from "./diff";
+import { allChangesFloor, removalChangeCount } from "./diff";
 import { submodulesWithOwnCommits } from "./submodule-commits";
 import { unseenSubmodules } from "./submodules";
 import { writeGitTemporaryFile } from "./git-temporary";
@@ -126,7 +126,7 @@ import {
   restoreWorkspaceSettings,
   deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
-import { isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
+import { registeredRemovalRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
 import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
 import {
   detectRemoteDefaultBranch,
@@ -5012,11 +5012,13 @@ async function restoreWorkspaceInner(
 
 /** A saved name can now be a symlink to a different registered checkout.
  * Such a removal may hide the saved entry only. */
-async function removalRoot(repoRoot: string): Promise<string | null> {
+async function removalRoot(repoRoot: string, registeredRoot?: string): Promise<string | null> {
   if (!path.isAbsolute(repoRoot)) return null;
   const root = await canonicalExistingPath(repoRoot);
+  if (normalizePathForCompare(registeredRemovalRoot(repoRoot)) !== root ||
+      (registeredRoot && normalizePathForCompare(registeredRoot) !== root)) return null;
   for (const other of listKnownRepoRoots()) {
-    if (normalizePathForCompare(other) !== normalizePathForCompare(repoRoot) &&
+    if (normalizePathForCompare(other) !== root &&
         await canonicalExistingPath(other) === root) return null;
   }
   return root;
@@ -5038,8 +5040,8 @@ async function removalPointerMatches(ws: Workspace, root: string): Promise<boole
   }
 }
 
-export async function repositoryRemovalWorkspaces(repoRoot: string): Promise<Workspace[] | null> {
-  const root = await removalRoot(repoRoot);
+export async function repositoryRemovalWorkspaces(repoRoot: string, registeredRoot?: string): Promise<Workspace[] | null> {
+  const root = await removalRoot(repoRoot, registeredRoot);
   if (!root) return null;
   const rows = listWorkspaces().filter(row =>
     row.placement !== "cloud" && path.isAbsolute(row.repoRoot));
@@ -5051,13 +5053,24 @@ export async function repositoryRemovalWorkspaces(repoRoot: string): Promise<Wor
   return (await Promise.all(owned.map(ws => removalPointerMatches(ws, root)))).every(Boolean) ? owned : null;
 }
 
-export async function verifyRemovalOwner(workspaceId: string, repoRoot: string): Promise<Workspace> {
+export async function verifyRemovalOwner(workspaceId: string, repoRoot: string, registeredRoot?: string): Promise<Workspace> {
   const ws = getWorkspace(workspaceId);
-  const root = await removalRoot(repoRoot);
+  const root = await removalRoot(repoRoot, registeredRoot);
   if (!root || ws.placement === "cloud" || !path.isAbsolute(ws.repoRoot) ||
       await canonicalExistingPath(ws.repoRoot) !== root || !(await removalPointerMatches(ws, root))) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "The workspace belongs to another repository." });
   }
+  return ws;
+}
+
+/** Check before stopping processes and again after they flush their files,
+ * before recording deletion intent that would survive a restart. */
+async function verifyRepositoryDeletion(opts: DeleteOptions): Promise<Workspace> {
+  if (opts.expectedRepoRoot === undefined) return getWorkspace(opts.workspaceId);
+  const ws = await verifyRemovalOwner(opts.workspaceId, opts.expectedRepoRoot, opts.registeredRoot);
+  const count = await removalChangeCount(ws).catch(() => null);
+  if (count === null ? opts.expectedUncommitted !== null : count > (opts.expectedUncommitted ?? 0))
+    throw new GitError({ code: "VALIDATION_FAILED", message: "The workspace changed during removal." });
   return ws;
 }
 
@@ -5084,7 +5097,7 @@ export function deleteWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "delete", async () => {
     const startedAt = Date.now();
     const reaperStartedAt = Date.now();
-    if (opts.expectedRepoRoot !== undefined) await verifyRemovalOwner(opts.workspaceId, opts.expectedRepoRoot);
+    if (opts.expectedRepoRoot !== undefined) await verifyRepositoryDeletion(opts);
     await beforeMutation?.();
     const reaperMs = Date.now() - reaperStartedAt;
     await deleteWorkspaceInner(opts, beforeCheckoutEviction);
@@ -5207,8 +5220,7 @@ async function deleteWorkspaceInner(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
 ): Promise<void> {
-  const ws = opts.expectedRepoRoot === undefined ? getWorkspace(opts.workspaceId)
-    : await verifyRemovalOwner(opts.workspaceId, opts.expectedRepoRoot);
+  const ws = await verifyRepositoryDeletion(opts);
   const repoRoot = ws.repoRoot;
   let stagedWorktree: PreparedDirectoryEviction | null = null;
   let journal = getWorkspaceLifecycle(ws.id);

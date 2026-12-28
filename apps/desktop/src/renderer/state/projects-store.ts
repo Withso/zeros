@@ -81,6 +81,8 @@ export interface Project {
   originUrl: string | null;
   /** Absent in legacy caches and older engines; native origin writes use CAS. */
   originRevision?: number;
+  /** The engine's original real folder when this entry was added through a link. */
+  registeredRoot?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
@@ -217,9 +219,16 @@ function pushUpsert(p: Project): void {
     originUrl: p.originUrl,
     ...(p.originRevision === undefined ? {} : { originRevision: p.originRevision }),
   }).then(native => {
-    if (native && getActiveBridge() === bridge && applyNativeProjectOrigin(p, revision, native)) {
-      for (const listener of nativeOriginListeners) listener();
-    }
+    if (!native || getActiveBridge() !== bridge) return;
+    const root = normalizeProjectRoot(native.repoRoot);
+    if (root !== p.repoRoot) {
+      const projects = loadStoredProjects();
+      const saved = projects.find(row => row.id === p.id && row.repoRoot === p.repoRoot);
+      if (!saved || saved.registeredRoot || revision !== projectGitRevision(p.id)) return;
+      saved.registeredRoot = root;
+      saveProjects(projects);
+    } else if (!applyNativeProjectOrigin(p, revision, native)) return;
+    for (const listener of nativeOriginListeners) listener();
   }).catch(() => {});
 }
 
@@ -322,7 +331,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
     await bridgeProjectBulkUpsert(
       bridge,
       projects.map((p) => ({
-        repoRoot: p.repoRoot,
+        repoRoot: p.registeredRoot ?? p.repoRoot,
         repoSlug: p.repoSlug,
         name: p.name,
         originUrl: p.originUrl,
@@ -529,7 +538,7 @@ export function removeProject(projectId: string): void {
   forgetSidebarRepositoryFilter(projectId);
   createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  pushRemove(target.repoRoot);
+  pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────

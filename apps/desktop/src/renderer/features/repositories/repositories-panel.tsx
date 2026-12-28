@@ -1796,10 +1796,10 @@ function OpenRemovalDialog({ project, onOpenChange }: {
   const inspect = useCallback((publish: (value: RemovalPreview) => void) => inspectRemoval(
     { repoRoot, repoSlug },
     [...(peekWorkspacesFor(repoSlug) ?? []), ...peekArchivedWorkspaces()],
-    () => repositoryRemovalWorkspaces(repoRoot),
+    () => repositoryRemovalWorkspaces(repoRoot, project.registeredRoot),
     id => repositoryRemovalChanges(repoRoot, id),
     publish,
-  ), [repoRoot, repoSlug]);
+  ), [repoRoot, repoSlug, project.registeredRoot]);
   useEffect(() => {
     if (plainFolder || cloud || isRemoteDestinationValue(repoRoot)) return;
     stopCheck.current = inspect(value => {
@@ -1845,14 +1845,15 @@ function OpenRemovalDialog({ project, onOpenChange }: {
       }
       // A new workspace, a larger count or a newly unreadable checkout needs
       // confirmation with the new warning visible.
-      const increased = fresh.workspaces.find(({ id }) => {
-        const before = preview.counts.get(id), now = fresh.counts.get(id);
-        return before === undefined || (now == null ? before !== null : now > (before ?? 0));
-      });
-      if (increased) {
-        setPreview({ ...fresh, workspaces: [increased, ...fresh.workspaces.filter(ws => ws !== increased)] });
-        return;
-      }
+      const needsConfirmation = (next: RemovalPreview) => {
+        const increased = next.workspaces.find(({ id }) => {
+          const before = preview.counts.get(id), now = next.counts.get(id);
+          return before === undefined || (now == null ? before !== null : now > (before ?? 0));
+        });
+        if (increased) setPreview({ ...next, workspaces: [increased, ...next.workspaces.filter(ws => ws !== increased)] });
+        return !!increased;
+      };
+      if (needsConfirmation(fresh)) return;
       setBusy(true);
       const workspaces = cloud
         ? (await workspaceList({ repoSlug: project.repoSlug, includeDesign: true })).filter(row => isCloudWorkspace(row.id))
@@ -1869,10 +1870,11 @@ function OpenRemovalDialog({ project, onOpenChange }: {
       ]);
       const ids = new Set(workspaces.map(ws => ws.id));
       const removedFolderRoots = [...removedFolders];
-      const retainedRoots = removedFolderRoots.filter(folder => {
+      const retainedRoots = [...(fresh.retainedRoots ?? []), ...removedFolderRoots.filter(folder => {
         const liveId = liveWorkspaceIdForFolder(folder);
         return liveId && !ids.has(liveId);
-      });
+      })];
+      const retainedChats = new Set(fresh.retainedChatIds);
       const folderBelongsToRemovedRepo = (folder: string) =>
         folderIsOwnedByProject(
           folder,
@@ -1882,7 +1884,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
           retainedRoots,
         );
       if (
-        activeFolderAtStart &&
+        activeFolderAtStart && (!activeChatId || !retainedChats.has(activeChatId)) &&
         folderBelongsToRemovedRepo(activeFolderAtStart)
       ) {
         const remaining = projects.filter((p) => p.id !== project.id);
@@ -1908,14 +1910,42 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         }
       }
 
+      const deletedChats = new Set<string>();
+      const deleteChats = (roots: string[]) => {
+        for (const chat of chats) {
+          if (retainedChats.has(chat.id) || deletedChats.has(chat.id) ||
+              !folderIsOwnedByProject(chat.folder, project.id, projects, roots, retainedRoots)) continue;
+          deletedChats.add(chat.id);
+          dispatch({ type: "DELETE_CHAT", id: chat.id });
+          void dbDeleteChat(chat.id).catch(() => {});
+        }
+        if (deletedChats.size && deletedChats.size === chats.length) {
+          setSetting(CHATS_BACKUP_KEY, []);
+          setSetting(CHATS_TOMBSTONE_KEY, true);
+        }
+      };
       for (const ws of workspaces) {
         if (isLocalMainWorkspace(ws.id)) continue;
         if (!current()) return onOpenChange(false);
-        await workspaceDelete({
-          workspaceId: ws.id, includeBranch: false,
-          ...(!cloud ? { expectedRepoRoot: project.repoRoot } : {}),
-        });
+        try {
+          await workspaceDelete({
+            workspaceId: ws.id, includeBranch: false,
+            ...(!cloud ? { expectedRepoRoot: project.repoRoot, registeredRoot: project.registeredRoot,
+              expectedUncommitted: preview.counts.get(ws.id) ?? null } : {}),
+          });
+        } catch (error) {
+          if (!cloud && current()) {
+            setBusy(false);
+            const next = await recheck();
+            if (!next || !current()) return;
+            setPreview(next);
+            if (!next.failed && needsConfirmation(next)) return;
+          }
+          throw error;
+        }
+        if (!current()) return onOpenChange(false);
         commitWorkspaceDeleted(ws);
+        deleteChats([ws.path]);
         forgetWorkspaceVisibility(ws.id);
         if (!cloud && !retainedRoots.includes(ws.path)) forgetAdoptedWorktree(ws.path);
       }
@@ -1928,27 +1958,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         forgetSectionWorkspaces(main);
       }
 
-      // 4. Delete this repo's chats — from the renderer store, the engine DB,
-      //    and the localStorage cache. The user expects a removed repo's data
-      //    gone, not left dormant. repoChatIds = chats whose folder is the repo
-      //    root (local-main) or one of the deleted worktree paths.
-      const repoChatIds = new Set(
-        chats
-          .filter((c) => folderBelongsToRemovedRepo(c.folder))
-          .map((c) => c.id),
-      );
-      for (const id of repoChatIds) {
-        dispatch({ type: "DELETE_CHAT", id }); // renderer store + LS primary
-        void dbDeleteChat(id).catch(() => {}); // engine row + sync tombstone
-      }
-      // If that removed EVERY chat, suppress the localStorage backup + SQLite
-      // recovery NOW (don't wait for the 5s tombstone debounce) so a reload
-      // can't resurrect them. No-op when chats remain — the persist effect
-      // keeps the backup correct in that case.
-      if (repoChatIds.size > 0 && chats.every((c) => repoChatIds.has(c.id))) {
-        setSetting(CHATS_BACKUP_KEY, []);
-        setSetting(CHATS_TOMBSTONE_KEY, true);
-      }
+      deleteChats(removedFolderRoots);
 
       // 5. Close the dialog before removing its target from the retained deck.
       onOpenChange(false);
