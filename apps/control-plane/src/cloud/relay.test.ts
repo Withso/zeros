@@ -2543,6 +2543,30 @@ describe("cloud v2 relay", () => {
     }
   });
 
+  it.each([false, true])("protects a guarded cut on the connected worker (cut-revision-v1=%s)", async supported => {
+    if (supported) workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: cut-revision-v1"));
+    const w = await worker();
+    const legacy = nextMessage(w);
+    await app(false, "cut-revision-v10");
+    expect(await legacy).toEqual({ t: "open", clientId: expect.any(String) });
+    const opening = nextMessage(w);
+    const a = await app(false, "other, cut-revision-v1");
+    const open = await opening;
+    expect(open).toEqual({ t: "open", clientId: expect.any(String), ...(supported ? { cutRevision: true } : {}) });
+    const frames: unknown[] = [], replies: unknown[] = [];
+    w.on("message", data => frames.push(JSON.parse(String(data))));
+    a.on("message", data => replies.push(JSON.parse(String(data))));
+    const params = { chatId: "a", fromMsgId: "one" };
+    const request = { type: "WORKSPACE_REQUEST", id: "cut", op: "messages.truncateFrom",
+      params: { ...params, expectedHistory: { revision: 0, lastMsgId: "two" } } };
+    a.send(JSON.stringify(request));
+    a.send(JSON.stringify({ ...request, id: "legacy", params }));
+    await vi.waitFor(() => expect(frames).toContainEqual({ t: "frame", clientId: open.clientId, frame: { ...request, id: "legacy", params } }));
+    expect(frames).toHaveLength(supported ? 2 : 1);
+    if (supported) expect(frames[0]).toMatchObject({ frame: request });
+    else expect(replies[0]).toMatchObject({ type: "WORKSPACE_ERROR", requestId: "cut", code: "CLOUD_V2_UNSUPPORTED" });
+  });
+
   it("negotiates setup and merge preview together without adding preview to the worker open frame", async () => {
     const features = "setup-rerun-v1, merge-preview-v1, file-sizes-v1";
     workerServer.on("headers", headers => headers.push("X-Zeros-Worker-Features: " + features));
