@@ -288,11 +288,12 @@ export interface HostEnginePort {
   /** The chat's next turn starts a new session of its agent. False while one works. */
   forgetSession?(chatId: string): boolean;
   steerTurn?(chatId: string, turnId: string, prompt: string, authorize: () => boolean): Promise<HostSteerOutcome>;
+  viewsChanged?(): void;
   /**
    * Starts the provider only when `authorize`, which must not run Git, still
    * holds after the chat's ownership lookup. False: refused, nothing started.
    */
-  startTurn(input: { /** What was said in the chat before this turn. */ said?: HostSessionStart["said"]; canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
+  startTurn(input: { streamView?: HostSessionStart["streamView"]; /** What was said in the chat before this turn. */ said?: HostSessionStart["said"]; canReadWorkspace?: (workspaceId: string) => boolean; dispatch?: () => boolean; /** Whether one more turn may start here now. */ room?: () => boolean; gitActor?: HostGitActor | null; gitAuthor?: GitAuthor; sender?: HostSender; choice?: HostPromptChoice; /** It fails rather than run on another model than `choice` names. */ exactModel?: boolean; scope?: RemotePrincipal & { repositoryId: string }; nativeWorkspaceId: string; chatId: string; turnId: string; prompt: string; authorize: () => boolean; mayRunCommand?: () => boolean; mayActFreely?: () => boolean; approvals?: TurnApprovals }): Promise<boolean>;
   stopTurns?(): Promise<void>;
   /** At the start: locks the workspaces' worktrees that aren't yet, so that Git keeps them. */
   keepCheckouts?(): Promise<void>;
@@ -432,7 +433,7 @@ export type HostAgentEvent =
   /** The provider asks for its one controlled edit; the adapter decides through writeFixtureFile. */
   | { kind: "edit"; turnId: string; providerRequestId: string; path: string }
   /** A provider session's activity, as a version 4 controller sees it. */
-  | { kind: "update"; turnId: string; update: RemoteAgentUpdate }
+  | { kind: "update"; turnId: string; update: RemoteAgentUpdate; replayUnits?: number }
   /** Its person lets it act without asking from here on, so what it asked before is allowed. */
   | { kind: "freed"; turnId: string }
   /** The host itself saved another mode, model or setting for the turn's chat. */
@@ -462,6 +463,8 @@ export type RemoteHostEvent =
  * the grant epoch of the request that started it.
  */
 export interface HostEventRouting {
+  /** Host-only replay accounting. Never part of the transcript or the wire event. */
+  replayUnits?: number;
   workspaceId: string;
   bindingGeneration: number;
   turnGrantEpoch: number;
@@ -557,6 +560,7 @@ export interface HostAdapterDeps {
   noteMissing?: (controllerId: string, consent: "full-terminal" | "untracked-files") => void;
   /** Receives every event before any grant filtering; the transport filters with remoteEventVisible. */
   publish?: (scope: RemoteEventScope, event: RemoteHostEvent, routing: HostEventRouting) => void;
+  streamView?: (scope: RemoteEventScope, workspaceId: string, chatId: string) => import("./agent-sessions").StreamView;
   /** Whether an open app of somebody who `may` answer shows several questions at once; null while none is open. */
   showsQuestions?: (may: (session: RemotePrincipal) => boolean) => boolean | null;
   /** Zeros' own updates, where an updater manages this installation. */
@@ -1051,6 +1055,10 @@ export class HostAdapter {
   private visibleBinding(session: RemotePrincipal, id: string, archived = false): RemoteWorkspaceBinding | undefined {
     const binding = this.trustedBinding(id, archived);
     return binding && this.permits(session, binding.repositoryId, "read", binding) ? binding : undefined;
+  }
+
+  viewsChanged(): void {
+    this.deps.port.viewsChanged?.();
   }
 
   eventAllowed(session: RemotePrincipal, scope: RemoteEventScope, workspaceId: string): boolean {
@@ -1611,6 +1619,7 @@ export class HostAdapter {
       hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: turn.repositoryId, kind, turnOwnerId: turn.sender.controllerId,
     });
     const routing: HostEventRouting = {
+      ...(event.kind === "update" && event.replayUnits && { replayUnits: event.replayUnits }),
       workspaceId: turn.workspaceId, bindingGeneration: turn.bindingGeneration, turnGrantEpoch: turn.grantEpoch,
     };
     // Held while the turn's start is in flight: a failed start publishes nothing.
@@ -3943,6 +3952,9 @@ export class HostAdapter {
         started = await this.deps.port.startTurn({
           scope: { ...session, repositoryId: target.repositoryId },
           nativeWorkspaceId: native, chatId, turnId, prompt: this.deps.attachments?.told(prompt, { operationId }) ?? prompt, choice: admitted?.choice, exactModel: !!admitted && this.origins(admitted.sender.operationId).some(id => this.deps.handovers?.sentTo(chatId, id)), sender, gitActor, gitAuthor: listedGitAuthor(this.deps.access, session.controllerId, target.repositoryId),
+          streamView: () => this.deps.streamView?.({
+            hostId: this.deps.hostId, profileId: this.deps.profileId, repositoryId: target.repositoryId, kind: "transcript",
+          }, workspaceId, chatId) ?? "standard",
           room: () => this.room(sender, turnId),
           said: () => this.deps.transcript?.said?.({ workspaceId, bindingGeneration: target.bindingGeneration, chatId, turnId, limit: SAID_BEFORE }) ?? { messages: [], older: false },
           dispatch: dispatch && (() => dispatch(() => {

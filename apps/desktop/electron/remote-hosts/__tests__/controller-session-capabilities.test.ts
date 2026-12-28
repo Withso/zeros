@@ -631,3 +631,74 @@ it("streams a different chat per device and renders all five exactly as recorded
     expect(rendered.flatMap(m => m.kind === "text" && m.role === "agent" ? [m.text] : []).join("")).toBe(recorded);
   }
 });
+
+it("keeps the original cadence for an older viewer alongside a focused one", async () => {
+  const { h, connect } = await setup();
+  const session = await connect({ announce: APP_SESSION_CAPABILITIES, focus: () => [] });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID();
+  await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  expect(view()).toBe("hidden");
+  await session.focus([{ workspaceId, chatId }]);
+  expect(view()).toBe("visible");
+  const other = await testController(socketCarrier(() => h.socketPath));
+  await pairWithHarness(h, other, { web: AGENT });
+  const older = await other.controller.connect(HOST, {});
+  if (!older.ok) throw new Error("second device refused");
+  sessions.push(older.session);
+  expect(view()).toBe("standard");
+  await session.focus([]);
+  expect(view()).toBe("standard");
+});
+
+it("gathers while nobody is connected and restores the original cadence and complete history for an older app", async () => {
+  const { h, connect } = await setup();
+  const session = await connect();
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID(), dest = workspaceDestination(workspaceId);
+  await session.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await session.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  expect(view()).toBe("standard");
+  session.close();
+  await session.ended;
+  await expect.poll(view).toBe("hidden");
+  h.port.emit({ kind: "text", turnId, text: "while away" });
+  const back = await connect();
+  expect(view()).toBe("standard");
+  h.port.emit({ kind: "text", turnId, text: " and back" });
+  h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+  const window = await back.read("messages.window", dest, { chatId });
+  const { entries } = window.result as { entries: { kind: string; text: string }[] };
+  expect(entries.filter(e => e.kind === "text").map(e => e.text).join("")).toBe("while away and back");
+});
+
+it.each([
+  [256, 0, false, "replayed"], [257, 0, false, "resynced"],
+  [3, 102, false, "replayed"], [4, 102, false, "resynced"],
+  [4, 102, true, "replayed"],
+] as const)("resumes %i ordinary and %i gathered updates with selection %s as %s", async (ordinary, gathered, selected, mode) => {
+  const { h, connect } = await setup();
+  const first = await connect({ announce: APP_SESSION_CAPABILITIES });
+  const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = workspaceDestination(workspaceId), chatId = crypto.randomUUID();
+  await first.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  first.close();
+  await first.ended;
+  for (let i = 0; i < ordinary; i++) h.port.emit({ kind: "text", turnId, text: "a" });
+  for (let i = 0; i < gathered; i++) h.port.emit({ kind: "update", turnId, replayUnits: 10,
+    update: { sessionUpdate: "agent_message_chunk", text: "b" } });
+  h.port.open.set("ask", { turnId, kind: "question" });
+  h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "Which?" });
+  const events: RemoteHostEventView[] = [];
+  const back = await connect({ announce: APP_SESSION_CAPABILITIES, focus: () => selected ? [{ workspaceId, chatId }] : null,
+    onEvent: event => events.push(event) });
+  expect(back.mode).toBe(mode);
+  if (mode === "resynced") expect(back.snapshot?.requests).toMatchObject([{ kind: "question", prompt: "Which?" }]);
+  else if (selected) expect(events.map(e => e.kind)).toEqual(["deferred", "question"]);
+  else expect(events).toHaveLength(ordinary + gathered + 1);
+  h.port.emit({ kind: "text", turnId, text: "live" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("text");
+});
