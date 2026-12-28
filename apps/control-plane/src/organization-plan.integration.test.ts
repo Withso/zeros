@@ -1,0 +1,125 @@
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { withSystemTx, withUserTx, type Tx } from "./db.js";
+import { organizationPlan, organizationPlans } from "./organization-plan.js";
+import { PLAN_IDS } from "./plan-ids.js";
+import { resetMigratedTestDatabase } from "./test-database.js";
+
+it("rejects unknown plan words instead of falling back to account Pro", async () => {
+  const org = randomUUID();
+  const tx = { query: async () => ({ rows: [{ org_id: org, plan: "other" }] }) } as unknown as Tx;
+  await expect(organizationPlan(tx, org)).rejects.toThrow(/unknown organization plan/i);
+});
+
+const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+database("organization plans", () => {
+  let pool: pg.Pool;
+  const member = randomUUID(), actor = randomUUID(), org = randomUUID(), other = randomUUID();
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 3 }); });
+  afterAll(() => pool.end());
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    await pool.query("INSERT INTO users(id,email) SELECT id,id::text||'@example.test' FROM unnest($1::uuid[]) u(id)", [[member, actor]]);
+    await pool.query(`INSERT INTO organizations(id,slug,name,created_by)
+      SELECT id,'org-'||id::text,'Example',$1 FROM unnest($2::uuid[]) o(id)`, [member, [org, other]]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [org, member]);
+  });
+
+  async function change(sql: string, values: unknown[]) {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT set_config('app.user_id',$1,true), set_config('app.organization_plan_reason','Test assignment',true)", [actor]);
+      await client.query(sql, values);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+  const assign = (plan: string) => change("INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)", [org, plan]);
+  const read = () => withSystemTx(pool, tx => organizationPlan(tx, org));
+
+  it("uses account Pro without a row and reads every explicit plan", async () => {
+    expect(await read()).toEqual({ basis: "account_pro" });
+    await expect(assign("other")).rejects.toMatchObject({ code: "22P02" });
+    for (const plan of PLAN_IDS) {
+      await change(`INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)
+        ON CONFLICT(org_id) DO UPDATE SET plan=excluded.plan`, [org, plan]);
+      expect(await read()).toEqual({ basis: "given", plan });
+    }
+    await withSystemTx(pool, async tx => {
+      const spy = vi.spyOn(tx, "query");
+      try {
+        expect(await organizationPlans(tx, [other, org])).toEqual(new Map([
+          [other, { basis: "account_pro" }], [org, { basis: "given", plan: "internal" }],
+        ]));
+        expect(spy).toHaveBeenCalledTimes(1);
+      } finally { spy.mockRestore(); }
+    });
+  });
+
+  it("records each assignment, change and removal once, including the old expiry", async () => {
+    await expect(pool.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'pro')", [org])).rejects.toThrow(/actor required/);
+    await assign("pro");
+    await change("UPDATE organization_plans SET valid_until=now()+interval '1 day' WHERE org_id=$1", [org]);
+    expect((await pool.query("SELECT revision::int FROM organization_plans")).rows).toEqual([{ revision: 2 }]);
+    await change("DELETE FROM organization_plans WHERE org_id=$1", [org]);
+    expect(await read()).toEqual({ basis: "account_pro" });
+    expect((await pool.query(`SELECT previous_plan,next_plan,previous_valid_until,next_valid_until
+      FROM organization_plan_changes ORDER BY id`)).rows).toEqual([
+      { previous_plan: null, next_plan: "pro", previous_valid_until: null, next_valid_until: null },
+      { previous_plan: "pro", next_plan: "pro", previous_valid_until: null, next_valid_until: expect.any(Date) },
+      { previous_plan: "pro", next_plan: null, previous_valid_until: expect.any(Date), next_valid_until: null },
+    ]);
+  });
+
+  it("includes valid_from and excludes valid_until", async () => {
+    await change(`INSERT INTO organization_plans(org_id,plan,valid_from,valid_until)
+      VALUES($1,'lite',now()+interval '1 day',now()+interval '2 days')`, [org]);
+    expect(await read()).toEqual({ basis: "account_pro" });
+    expect((await pool.query(`SELECT organization_plan_at(org_id,valid_from) AS start,
+      organization_plan_at(org_id,valid_until) AS end FROM organization_plans`)).rows).toEqual([{ start: "lite", end: null }]);
+    await change(`UPDATE organization_plans SET valid_from=now()-interval '1 day',valid_until=now() WHERE org_id=$1`, [org]);
+    expect(await read()).toEqual({ basis: "account_pro" });
+  });
+
+  it("exposes only a member's plan and never grants application writes or audit access", async () => {
+    await assign("pro");
+    expect(await withUserTx(pool, member, tx => organizationPlan(tx, org))).toEqual({ basis: "given", plan: "pro" });
+    await expect(withUserTx(pool, member, tx => tx.query("SELECT purge_organization_plan_actor($1)", [actor])))
+      .rejects.toMatchObject({ code: "42501" });
+    await withUserTx(pool, actor, async tx => {
+      expect((await tx.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+      expect((await tx.query("SELECT organization_plan_at($1,now()) AS plan", [org])).rows).toEqual([{ plan: null }]);
+    });
+    for (const table of ["organization_plans", "organization_plan_changes"]) {
+      for (const sql of [`INSERT INTO ${table} DEFAULT VALUES`, `UPDATE ${table} SET org_id=org_id`, `DELETE FROM ${table}`, `TRUNCATE ${table}`]) {
+        await expect(withSystemTx(pool, tx => tx.query(sql))).rejects.toMatchObject({ code: "42501" });
+      }
+    }
+    await expect(withSystemTx(pool, tx => tx.query("SELECT * FROM organization_plan_changes"))).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("keeps history append-only except for erasure of its actor and organization", async () => {
+    await assign("lite");
+    await change("UPDATE organization_plans SET plan='max',valid_until=now()+interval '1 day' WHERE org_id=$1", [org]);
+    for (const sql of ["UPDATE organization_plan_changes SET actor_user_id=NULL", "UPDATE organization_plan_changes SET reason='changed'", "DELETE FROM organization_plan_changes", "TRUNCATE organization_plan_changes"]) {
+      await expect(pool.query(sql)).rejects.toMatchObject({ code: "55000" });
+    }
+    await expect(withSystemTx(pool, tx => tx.query("SELECT purge_organization_plan_actor($1)", [actor]))).rejects.toMatchObject({ code: "55000" });
+    expect((await pool.query("SELECT DISTINCT actor_user_id FROM organization_plan_changes")).rows).toEqual([{ actor_user_id: actor }]);
+    await pool.query("DELETE FROM users WHERE id=$1", [actor]);
+    expect((await pool.query(`SELECT actor_user_id,previous_plan,next_plan,previous_valid_until,next_valid_until,reason
+      FROM organization_plan_changes ORDER BY id`)).rows).toEqual([
+      { actor_user_id: null, previous_plan: null, next_plan: "lite", previous_valid_until: null, next_valid_until: null, reason: "Test assignment" },
+      { actor_user_id: null, previous_plan: "lite", next_plan: "max", previous_valid_until: null, next_valid_until: expect.any(Date), reason: "Test assignment" },
+    ]);
+    await withSystemTx(pool, tx => tx.query("DELETE FROM organizations WHERE id=$1", [org]));
+    expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    expect((await pool.query("SELECT * FROM organization_plan_changes")).rows).toEqual([]);
+  });
+});

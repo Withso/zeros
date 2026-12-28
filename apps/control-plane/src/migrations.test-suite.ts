@@ -37,6 +37,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { Hono } from "hono";
+import { ensureUser, type AuthedUser } from "./auth.js";
+import { configureCloudPersonal } from "./db-context.js";
+import { organizationMemberSeats } from "./organization-seats.js";
+import { createRoutes } from "./routes.js";
+import { grantTestPro } from "./test-pro.js";
 import {withSystemTx,withUserTx} from "./db.js";
 import { sealCloudAgentCredential, openCloudAgentCredential } from "./agent-credentials/agent-credential-envelope.js";
 import { syntheticCodexCache } from "./agent-credentials/codex-auth-test-fixture.js";
@@ -2812,6 +2818,61 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       desired_state: "deleted",
       status: "deleting",
     });
+  });
+
+  it("preserves account Pro, seats and Personal Cloud across organization plans", async () => {
+    const index = LADDER.findIndex(file => file.endsWith("_organization_plans.sql"));
+    expect(index).toBeGreaterThan(0);
+    await applyThrough(index);
+    const people: AuthedUser[] = [];
+    for (let n = 0; n < 7; n++) {
+      const id = randomUUID();
+      people.push(await ensureUser(pool, {
+        provider: "workos", providerSubject: id, displayName: "Member", email: `${id}@example.test`,
+        session: { id, clientKind: "web", authTime: 1, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      }));
+    }
+    const owner = people[0]!, org = randomUUID();
+    await grantTestPro(pool, owner.id);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org, owner.id]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
+      SELECT $1,id,CASE WHEN n=1 THEN 'owner' ELSE 'member' END::organization_role,now()-interval '1 day'+n*interval '1 hour'
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [org, people.map(user => user.id)]);
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", people.find(person => person.id === c.req.header("x-test-actor"))!);
+      await next();
+    });
+    app.route("/", createRoutes(pool));
+    const snapshot = async () => {
+      const accounts = [];
+      for (const user of people) {
+        const response = await app.request("/v1/me", { headers: { "x-test-actor": user.id } });
+        expect(response.status).toBe(200);
+        accounts.push(await response.json());
+      }
+      return withSystemTx(pool, async tx => ({
+        accounts,
+        seats: await organizationMemberSeats(tx, org),
+        cloud: (await tx.query(`SELECT id,is_personal,created_by,cloud_organization_enabled(o) AS enabled
+          FROM organizations o ORDER BY id`)).rows,
+      }));
+    };
+    configureCloudPersonal(pool, true);
+    try {
+      const before = await snapshot();
+      expect(people.map(user => before.seats.get(user.id))).toEqual(["pro", "free", "free", "free", "free", "free", "hold"]);
+      expect(before.cloud).toEqual(expect.arrayContaining([
+        expect.objectContaining({ is_personal: true, created_by: owner.id, enabled: true }),
+        expect.objectContaining({ is_personal: true, created_by: people[1]!.id, enabled: false }),
+        expect.objectContaining({ id: org, enabled: true }),
+      ]));
+      await applyAndRecord(LADDER[index]!);
+      expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+      expect(await snapshot()).toEqual(before);
+    } finally {
+      configureCloudPersonal(pool, false);
+    }
   });
 });
 
