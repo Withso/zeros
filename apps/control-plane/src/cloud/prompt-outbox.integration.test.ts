@@ -1127,7 +1127,7 @@ suite("durable cloud prompt delivery", () => {
   it("keeps a receipt accepted before a guarded cut queued, even before the worker pulls it", async () => {
     await submit();
     const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "0" };
-    const result = await outbox.stopWorker(token, boot, body);
+    const result = await store.prompts.stopWorker(token, boot, body);
     expect(await (await status()).json()).toMatchObject({ epoch: "0", items: [{ state: "queued" }] });
     expect(result).toEqual({ chatId: body.chatId, epoch: "0", historyChanged: true });
     expect(await (await worker("stop", body)).json()).toEqual(result);
