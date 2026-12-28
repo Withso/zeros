@@ -45,6 +45,41 @@ class QueueFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aServerWithoutTheStopCountStillTakesTheMessage() {
+        app.cloud.prompts.supportsWake = false
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Older server")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 }
+        stays("Older server")
+    }
+
+    @Test
+    fun anotherStopAfterTheFirstWakeNeedsResume() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("First")
+        send("Next")
+        app.closeKeyboard()
+        waitFor(hasText("2 queued messages"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 }
+        waitFor(hasText("Waiting for the workspace"))
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        app.waitUntil { asleep.chats.first().state == LiveState.Working }
+        compose.runOnIdle { app.cloud.sleep(asleep) }
+        waitFor(hasText("Paused after Stop"))
+        stays("First")
+        press("Resume")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf("First", "Next"), said)
+    }
+
+    @Test
     fun aWaitingMessageIsChanged() {
         wait("Second")
         press("More for this message")

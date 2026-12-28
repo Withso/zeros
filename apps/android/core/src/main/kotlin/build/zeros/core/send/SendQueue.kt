@@ -323,7 +323,43 @@ public data class SendQueue internal constructor(
     }
 
     /** The person says "go on", also while a Stop is on its way. */
-    internal fun resumed(): SendQueue = copy(isPaused = false, goesOn = goesOn?.let { true })
+    internal fun resumed(): SendQueue =
+        copy(
+            isPaused = false,
+            goesOn = goesOn?.let { true },
+            messages = if (isPaused) messages.map { it.forResume() } else messages,
+        )
+
+    /** Only a new decision may replace the comparison saved with a tap. */
+    private fun QueuedMessage.forResume(): QueuedMessage {
+        if (!isHere || body != null) return this
+        val read = stopCount != null || lastStop != null || refreshWake
+        return copy(stopCount = null, lastStop = null, hasWoken = false, refreshWake = read)
+    }
+
+    internal fun checked(
+        count: String?,
+        last: String?,
+    ): SendQueue =
+        copy(
+            messages =
+                messages.map {
+                    if (it.state != State.Waiting || it.stopCount != null || it.body != null) {
+                        it
+                    } else {
+                        it.copy(stopCount = count, lastStop = it.lastStop ?: last, refreshWake = false)
+                    }
+                },
+        )
+
+    internal fun withWake(woken: Boolean): SendQueue = copy(messages = messages.map { it.copy(hasWoken = woken) })
+
+    internal fun checkedAfterStart(
+        id: String,
+        count: String?,
+        last: String?,
+    ): SendQueue =
+        changed(id) { it.copy(stopCount = count, lastStop = last ?: "none", hasWoken = true, refreshWake = false) }
 
     /** Someone stops the session, so what waits needs the person. */
     internal fun held(): SendQueue =

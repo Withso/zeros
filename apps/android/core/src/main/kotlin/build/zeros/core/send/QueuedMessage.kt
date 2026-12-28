@@ -113,6 +113,11 @@ public data class QueuedMessage(
     /** Only read from queues saved by the build that scheduled retries. */
     internal val notBefore: Long? = null,
     internal val isRetry: Boolean = false,
+    /** The comparison belongs to the tap, even across a restart. */
+    internal val stopCount: String? = null,
+    internal val lastStop: String? = null,
+    internal val hasWoken: Boolean = false,
+    internal val refreshWake: Boolean = false,
 ) {
     @Serializable
     public enum class State {

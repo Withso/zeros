@@ -183,18 +183,18 @@ class DeskTroubleTest {
             phone.shows { prompt(turn.id, status = "running") }
             val screen = phone.opens()
             phone.pass(1.minutes)
-            assertEquals(emptyList(), phone.chat.prompts.asked)
+            assertEquals(listOf("wake"), phone.chat.prompts.asked)
 
             turn.state = PromptState.Cancelled
             turn.cause = CancelCause.WorkspaceSilent
             phone.live(LiveState.Idle)
             phone.pass(1.seconds)
-            assertEquals(emptyList(), phone.chat.prompts.asked)
+            assertEquals(listOf("wake"), phone.chat.prompts.asked)
             phone.pass(2.seconds)
             assertEquals(Trouble.StoppedAnswering(turn.id, listOf(Action.Continue)), screen.trouble)
-            assertEquals(1, phone.chat.prompts.asked.size)
+            assertEquals(listOf("wake", "read 0"), phone.chat.prompts.asked)
             phone.pass(10.minutes)
-            assertEquals(1, phone.chat.prompts.asked.size)
+            assertEquals(listOf("wake", "read 0"), phone.chat.prompts.asked)
         }
 
     @Test
@@ -207,7 +207,7 @@ class DeskTroubleTest {
             phone.pass(1.seconds)
             phone.shows { prompt("u1") }
             phone.pass(5.minutes)
-            assertEquals(emptyList(), phone.chat.prompts.asked)
+            assertEquals(listOf("wake"), phone.chat.prompts.asked)
         }
 
     @Test
@@ -219,13 +219,13 @@ class DeskTroubleTest {
                 .state = PromptState.Accepted
             phone.opens()
             phone.pass(60.minutes)
-            assertEquals(3, phone.chat.prompts.asked.size)
+            assertEquals(listOf("wake") + List(3) { "read 0" }, phone.chat.prompts.asked)
             // A sign that something changed.
             phone.hasNetwork.value = false
             phone.pass()
             phone.hasNetwork.value = true
             phone.pass(3.seconds)
-            assertEquals(4, phone.chat.prompts.asked.size)
+            assertEquals(listOf("wake") + List(4) { "read 0" }, phone.chat.prompts.asked)
         }
 
     @Test

@@ -109,10 +109,20 @@ internal class SampleCloud(
             "GET /v1/cloud-v2/workspaces/{id}" to { buildJsonObject { put("workspace", workspace(it).document()) } },
             "POST /v1/cloud-v2/workspaces/{id}/history" to { it.history() },
             "POST /v1/cloud-v2/workspaces/{id}/connect" to { connect(it) },
-            "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
-            POST_PROMPT to { prompts.take(workspace(it), it.body) },
+            "POST /v1/cloud-v2/workspaces/{id}/start" to {
+                prompts.checkWake(workspace(it), it)
+                start(workspace(it))
+            },
+            POST_PROMPT to { prompts.take(workspace(it), prompts.checkWake(workspace(it), it)) },
             "GET /v1/cloud-v2/workspaces/{id}/prompts" to
-                { prompts.list(workspace(it), it.query, it.hasFeature("prompt-stopper-v1")) },
+                {
+                    prompts.list(
+                        workspace(it),
+                        it.query,
+                        it.hasFeature("prompt-stopper-v1"),
+                        it.hasFeature("prompt-wake-v1"),
+                    )
+                },
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
@@ -345,6 +355,7 @@ internal class SampleCloud(
 
     /** The machine stops, and with it what the agents do and the connections to it. */
     fun sleep(workspace: SampleWorkspace) {
+        prompts.slept(workspace)
         change(workspace, WorkspaceState.Stopped)
         workspace.chats.filter { it.state != LiveState.Idle }.forEach { status(it, LiveState.Idle) }
         links(workspace).forEach { it.end(SocketClosed(MACHINE_STOPPED)) }
@@ -394,7 +405,7 @@ internal class SampleCloud(
     var serverTime: Long? = null
 
     override suspend fun send(request: HttpRequest): HttpResponse {
-        if (request.url.endsWith("/prompts") && (request.body?.size ?: 0) > MOST_BYTES) {
+        if (request.url.substringBefore('?').endsWith("/prompts") && (request.body?.size ?: 0) > MOST_BYTES) {
             return HttpResponse(TOO_LARGE, emptyMap(), "Payload Too Large".encodeToByteArray())
         }
         val received = received(request)

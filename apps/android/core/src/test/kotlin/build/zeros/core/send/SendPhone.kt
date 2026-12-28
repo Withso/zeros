@@ -39,7 +39,9 @@ internal class SendPhone(
     val saved = FakeSavedSends()
     val live = MutableStateFlow<LiveState?>(LiveState.Idle)
     val workspace =
-        MutableStateFlow<Workspace?>(HomePhone.workspace("a").copy(state = ServerValue.Known(WorkspaceState.Running)))
+        MutableStateFlow<Workspace?>(
+            HomePhone.workspace("a").copy(readOnly = false, state = ServerValue.Known(WorkspaceState.Running)),
+        )
     val isOnline = MutableStateFlow(true)
 
     private val clock =

@@ -24,6 +24,126 @@ import kotlin.time.Duration.Companion.seconds
 /** What waits on the phone, and everything a person does with it. */
 class QueueTest {
     @Test
+    fun aStopDuringTheOfflineWaitSurvivesRestartAndResumeReadsAgain() =
+        phone { phone ->
+            phone.server.stopCount = "1.2.3"
+            phone.tap { readEnds() }
+            phone.isOnline.value = false
+            phone.type("first")
+            phone.type("second")
+            phone.start()
+            phone.server.stopCount = "1.3.4"
+            phone.isOnline.value = true
+            phone.wait(5.minutes)
+            assertTrue(phone.server.texts.isEmpty())
+            assertEquals(listOf("first: Paused", "second: Paused"), phone.card)
+            phone.start()
+            phone.wait(5.minutes)
+            assertTrue(phone.server.texts.isEmpty())
+            phone.tap { resume() }
+            assertEquals(listOf("first"), phone.server.texts)
+            phone.begin("first")
+            phone.end("first")
+            phone.wait(5.seconds)
+            assertEquals(listOf("first", "second"), phone.server.texts)
+            assertEquals(listOf("1.3.4", "1.3.4"), phone.server.guarded)
+        }
+
+    @Test
+    fun aStopBetweenTheUploadAndThePostPausesBothMessages() =
+        phone { phone ->
+            phone.server.stopCount = "0.4.0"
+            phone.tap { readEnds() }
+            phone.become(WorkspaceState.Stopped)
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            phone.type("next")
+            phone.files =
+                MessageFiles { _, content ->
+                    phone.server.stopCount = "0.5.0"
+                    content.copy(waitsForFiles = false)
+                }
+            phone.become(WorkspaceState.Running)
+            phone.wait(5.minutes)
+            assertTrue(phone.state.isPaused)
+            assertTrue(phone.server.texts.isEmpty())
+            assertEquals(listOf("0.4.0"), phone.server.guarded)
+        }
+
+    @Test
+    fun aStopBeforeStartingForFilesHoldsTheQueueUntilAnotherSend() =
+        phone { phone ->
+            phone.server.stopCount = "4.2.0"
+            phone.tap { readWake() }
+            phone.become(WorkspaceState.Stopped)
+            phone.server.stopCount = "4.3.0"
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            phone.wait(3.minutes)
+            assertTrue(phone.state.isPaused)
+            assertFalse("start" in phone.server.asked)
+            phone.type("next")
+            phone.become(WorkspaceState.Running)
+            assertEquals(listOf("file"), phone.server.texts)
+            assertEquals(listOf("4.3.0", "4.3.0"), phone.server.guarded)
+        }
+
+    @Test
+    fun anEarlierReceiptCountsEvenAfterAStop() =
+        phone { phone ->
+            phone.server.stopCount = "1.2.3"
+            phone.tap { readWake() }
+            phone.server.faults += Fault.After
+            phone.type("once")
+            phone.server.stopCount = "1.3.4"
+            phone.start()
+            phone.wait(10.seconds)
+            assertEquals(listOf("once"), phone.server.texts)
+            assertFalse(phone.state.isPaused)
+            assertEquals(listOf("1.2.3"), phone.server.guarded)
+        }
+
+    @Test
+    fun lossOfWriteAccessWhileOfflinePreventsWakeAndAdmission() =
+        phone { phone ->
+            phone.isOnline.value = false
+            phone.become(WorkspaceState.Stopped)
+            phone.type("private")
+            phone.workspace.value = phone.workspace.value?.copy(readOnly = true)
+            phone.isOnline.value = true
+            phone.wait(3.minutes)
+            assertTrue(phone.server.asked.isEmpty())
+            assertEquals(listOf("private: NoAccess"), phone.card)
+        }
+
+    @Test
+    fun endingTheAppDuringStartCannotWakeASecondTime() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            phone.server.holdAfter = CompletableDeferred()
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            assertEquals(listOf("start"), phone.server.asked)
+            phone.close()
+            phone.server.holdAfter = null
+            phone.become(WorkspaceState.Stopped)
+            phone.start()
+            phone.wait(3.minutes)
+            assertEquals(listOf("start"), phone.server.asked)
+            assertTrue(phone.state.isPaused)
+        }
+
+    @Test
+    fun olderServersGetNoSecondWakeEvenAfterRestart() =
+        phone { phone ->
+            phone.become(WorkspaceState.Stopped)
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            phone.close()
+            phone.become(WorkspaceState.Stopped)
+            phone.start()
+            phone.wait(3.minutes)
+            assertEquals(listOf("start"), phone.server.asked)
+            assertTrue(phone.state.isPaused)
+        }
+
+    @Test
     fun onlyAnActiveQueueNeedsBackgroundTime() {
         val empty = SendQueue()
         val file = QueuedMessage("one", MessageContent("one", waitsForFiles = true), OPTIONS, 1)

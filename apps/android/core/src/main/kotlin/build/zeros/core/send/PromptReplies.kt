@@ -94,6 +94,7 @@ internal class PromptList(
     val items: List<PromptStatus>,
     /** Where the next page starts. Null after the last one. */
     val nextAfter: Long?,
+    val stopCount: String? = null,
 )
 
 @Serializable

@@ -21,6 +21,7 @@ import build.zeros.android.session.composer.OtherApp
 import build.zeros.cloud.AccountStore
 import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
+import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
@@ -146,6 +147,34 @@ class WaitingUploadTest : AboveFlow() {
         }
         waitFor(hasText("notes.md"))
         write("Read this")
+    }
+
+    @Test
+    fun theQueueWakesASleepingWorkspaceForAFile() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        val file = otherApp.offer(ByteArray(4000), "notes.md", "text/markdown")
+        val target = "cloud/${SampleAccount.ORGANIZATION}/${asleep.id}/${asleep.chats.first().id}"
+        val share =
+            Intent(Intent.ACTION_SEND)
+                .setType("text/markdown")
+                .putExtra(Intent.EXTRA_STREAM, file.uri)
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target)
+        compose.runOnUiThread { app.share.take(share) }
+        waitFor(hasText("notes.md"))
+        send("Read this")
+        app.closeKeyboard()
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        val start = app.cloud.requests.single { it.path.endsWith("/start") }
+        assertEquals("0.0.0", start.body.text("expectedStopCount"))
+        assertEquals(asleep.chats.first().id, start.body.text("chatId"))
+        waitFor(hasText("Waiting for the workspace"))
+        AboveStage(compose).screenshot("session-087")
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        app.waitUntil { prompts.size == 1 }
+        assertEquals(listOf("Read this"), texts)
+        val sent = app.cloud.requests.single { it.route == post }
+        assertEquals(start.body.text("expectedStopCount"), sent.body.text("expectedStopCount"))
     }
 
     @Test

@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
@@ -47,7 +48,7 @@ internal class SendSigns(
     /** Opens the session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
     val open: suspend () -> Boolean = { false },
     /** A queued send must not reopen a chat closed while the phone was away. */
-    val stillOpen: suspend () -> Boolean = { true },
+    val stillOpen: (suspend () -> Boolean)? = null,
 )
 
 /**
@@ -93,6 +94,8 @@ public class ChatSender internal constructor(
     private var hasEnded = false
     private var sessionDeleted = false
     private var checkChat = false
+    private var latestCount: String? = null
+    private var readCount = false
 
     /** Moves each time there may be something to do. */
     private val news = MutableStateFlow(0)
@@ -273,6 +276,12 @@ public class ChatSender internal constructor(
                     planReview = planReview,
                     replaces = replaces,
                     isRetry = isRetry,
+                    stopCount = latestCount,
+                    lastStop =
+                        signs.workspace.value?.personStoppedAt
+                            ?: "none".takeIf { latestCount != null || signs.stillOpen != null },
+                    refreshWake = signs.stillOpen != null && !readCount,
+                    hasWoken = queue.messages.any { it.hasWoken },
                 )
             val tooLarge = message.isTooLarge
             when {
@@ -548,8 +557,23 @@ public class ChatSender internal constructor(
             val stopsBefore = stops
             val needsStart = message.state == State.Delivered || message.problem == SendProblem.WorkspaceDidNotStart
             if (needsStart) {
-                if (availableWorkspace(message) == null || queue[id] != message || stopsBefore != stops) return@here
-                if (start() != null) return@here
+                val workspace = availableWorkspace(message) ?: return@here
+                if (!workspace.canRun || queue[id] != message || stopsBefore != stops) return@here
+                val fresh =
+                    try {
+                        if (message.stopCount != null || signs.stillOpen != null) count() else null
+                    } catch (_: CloudFailure) {
+                        return@here
+                    }
+                if (queue[id] != message || stopsBefore != stops) return@here
+                val failed = start(fresh)
+                if (failed != null) {
+                    if (failed.code == "workspace_stopped") {
+                        change(mustSave = false) { it.retried(id, false).held() }
+                    }
+                    return@here
+                }
+                change { it.checkedAfterStart(id, fresh, workspace.personStoppedAt) }
             }
             release()
             // A Stop after the tap counts more.
@@ -654,6 +678,26 @@ public class ChatSender internal constructor(
     /** Returns when [state] has what an earlier start of the app left. */
     internal suspend fun restored() {
         isRead.first { it }
+    }
+
+    /** Snapshot while the chat is open, so a later offline Send has a comparison. */
+    internal suspend fun readWake() {
+        here {
+            if (signs.isOnline.value) {
+                try {
+                    count()
+                } catch (_: CloudFailure) {
+                    // A missing comparison is read before delivery.
+                }
+            }
+        }
+    }
+
+    private suspend fun count(): String? {
+        val result = client.prompts(chat, 0, limit = 1, readWake = true)
+        latestCount = result.stopCount
+        readCount = true
+        return result.stopCount
     }
 
     /** Asks how the last messages of the session ended, for what the session itself doesn't say. */
@@ -842,12 +886,18 @@ public class ChatSender internal constructor(
             it.join()
             return look()
         }
-        val workspace = availableWorkspace(message) ?: return
-        if (sessionDeleted || isHeld || queue.next(isBusy) != message) return
+        if (message.hasWoken && isStarting && signs.workspace.value == null) return
+        val needsCount =
+            message.body == null && message.stopCount == null &&
+                (message.refreshWake || (signs.stillOpen != null && (!readCount || latestCount != null)))
+        val verify = (checkChat || needsCount) && signs.stillOpen != null
+        val workspace = availableWorkspace(message, verify) ?: return
+        if (sessionDeleted || isHeld || queue.next(isBusy) != message || !signs.isOnline.value) return
+        if (!workspace.canRun) return fail(message, SendProblem.NoAccess)
         try {
             // That took a while, so something else can be next.
             if (checkChat) {
-                val open = signs.stillOpen()
+                val open = signs.stillOpen?.invoke() ?: true
                 if (!signs.isOnline.value || queue.next(isBusy) != message || sessionDeleted || isHeld) return
                 checkChat = false
                 if (!open) {
@@ -855,20 +905,49 @@ public class ChatSender internal constructor(
                     return
                 }
             }
+            // A frozen retry may already have a receipt, which takes precedence over a later Stop.
+            if (message.body == null && verify && message.lastStop != null &&
+                message.lastStop != (workspace.personStoppedAt ?: "none")
+            ) {
+                pause()
+                return
+            }
+            if (needsCount) {
+                val count = count()
+                if (message != queue.next(isBusy) || isHeld || sessionDeleted || !signs.isOnline.value) return
+                val last = workspace.personStoppedAt ?: "none"
+                val saved = change { if (it.next(isBusy) == message) it.checked(count, last) else it }
+                if (!saved) return hold(Hold.Busy, SAVE_AGAIN)
+                if (queue.next(isBusy) != message) return
+            }
             if (signs.open()) return look()
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
         if (sessionDeleted || archived || isHeld || queue.next(isBusy) != message) return
+        // A note that joins an accepted plan shares its wake, even before the list shows the start.
+        val joining = message.joinsTurn && workspace === workspaceBefore && queue.delivered.isNotEmpty()
+        if (!joining && message.body == null && message.hasWoken &&
+            (workspace.state.known == WorkspaceState.Stopped || workspace.state.known == WorkspaceState.Stopping)
+        ) {
+            if (!isStarting) pause()
+            return
+        }
         if (message.content.waitsForFiles || message.mustReplace) prepare(message, workspace) else post(message)
     }
 
     private val archived: Boolean get() = isArchived || signs.workspace.value?.archivedAt != null
 
+    private val Workspace.canRun: Boolean
+        get() = (access(account.accountId) as? WorkspaceAccess.Available)?.canExecute == true
+
     /** Sending or starting would bring the workspace back from the archive. */
-    private suspend fun availableWorkspace(message: QueuedMessage): Workspace? {
+    private suspend fun availableWorkspace(
+        message: QueuedMessage,
+        verify: Boolean = false,
+    ): Workspace? {
         if (archived) return null
-        val workspace = signs.workspace.value ?: askedWorkspace(message) ?: return null
+        val workspace = signs.workspace.value?.takeUnless { verify } ?: askedWorkspace(message) ?: return null
         if (workspace.archivedAt == null) return workspace.takeUnless { archived }
         isArchived = signs.workspace.value == null
         pause()
@@ -934,7 +1013,7 @@ public class ChatSender internal constructor(
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
-        val posted = client.post(chat, message.id, body)
+        val posted = client.post(chat, message.id, body, message.stopCount, message.lastStop)
         if (posted !is Posted.NotNow) {
             hold = null
             trying.end()
@@ -957,6 +1036,11 @@ public class ChatSender internal constructor(
 
             Posted.Taken -> {
                 taken(message.id)
+            }
+
+            Posted.Stopped -> {
+                // Admission returns an existing receipt before comparing the stop count.
+                change(mustSave = false) { it.notNow(message.copy(body = null)).held() }
             }
 
             Posted.Lost -> {
@@ -1006,7 +1090,11 @@ public class ChatSender internal constructor(
             look()
         }
         change(mustSave = false) {
-            val now = it.delivered(id, receipt, clock.millis())
+            val delivered = it.delivered(id, receipt, clock.millis())
+            val woke =
+                receipt.workspaceState.known == WorkspaceState.Stopped ||
+                    receipt.workspaceState.known == WorkspaceState.Stopping
+            val now = if (woke) delivered.withWake(true) else delivered
             // The next Stop is another one.
             if (isStopping || now[id]?.isStopped == true) now else now.copy(goesOn = null)
         }
@@ -1101,8 +1189,26 @@ public class ChatSender internal constructor(
     }
 
     private suspend fun wake(message: QueuedMessage) {
-        val failure = start() ?: return
-        if (failure.passes) hold(failure.hold) else fail(message, SendProblem.WorkspaceDidNotStart)
+        // Android may end the process after the server started the machine but before the reply.
+        val saved = change { if (it.next(isBusy) == message) it.withWake(true) else it }
+        if (!saved) return hold(Hold.Busy, SAVE_AGAIN)
+        val waking = message.copy(hasWoken = true)
+        if (queue.next(isBusy) != waking || sessionDeleted || isHeld || archived) return
+        val failure = start(message.stopCount) ?: return
+        when {
+            failure.code == "workspace_stopped" -> {
+                pause()
+            }
+
+            failure.passes -> {
+                hold(failure.hold)
+                change(mustSave = false) { it.withWake(false) }
+            }
+
+            else -> {
+                fail(waking, SendProblem.WorkspaceDidNotStart)
+            }
+        }
     }
 
     private val CloudFailure.passes: Boolean
@@ -1179,7 +1285,16 @@ public class ChatSender internal constructor(
 
     /** The server has a message under this ID. Sent once more, it can't run again, and the answer says which version it is. */
     private suspend fun compare(message: QueuedMessage) {
-        when (val posted = client.post(chat, message.id, checkNotNull(message.body))) {
+        when (
+            val posted =
+                client.post(
+                    chat,
+                    message.id,
+                    checkNotNull(message.body),
+                    message.stopCount,
+                    message.lastStop,
+                )
+        ) {
             is Posted.Accepted -> arrived(message.id, posted.receipt)
             Posted.Taken -> taken(message.id)
             else -> asking.begin()
@@ -1195,7 +1310,9 @@ public class ChatSender internal constructor(
         val all = mutableListOf<PromptStatus>()
         var after = sequence
         while (true) {
-            val page = client.prompts(chat, after, identifyStopper = identifyStopper)
+            val page = client.prompts(chat, after, identifyStopper = identifyStopper, readWake = true)
+            latestCount = page.stopCount
+            readCount = true
             all += page.items
             val next = page.nextAfter
             if (next == null || next <= after || isEnough(all)) return all
@@ -1294,7 +1411,7 @@ public class ChatSender internal constructor(
         }
 
     /** Null when it starts. */
-    private suspend fun start(): CloudFailure? {
+    private suspend fun start(count: String? = null): CloudFailure? {
         val workspace = signs.workspace.value
         val isRecovery = workspace?.state?.known == WorkspaceState.Failed && workspace.recoverable == true
         isStarting = true
@@ -1302,7 +1419,7 @@ public class ChatSender internal constructor(
         publish()
         val failure =
             try {
-                client.start(chat.workspace.workspaceId, isRecovery)
+                client.start(chat.workspace.workspaceId, isRecovery, chat.chatId, count)
                 null
             } catch (failure: CloudFailure) {
                 failure.takeIf { it.reason != CloudFailure.Reason.Unreadable }
@@ -1556,6 +1673,7 @@ public class ChatSender internal constructor(
         return PromptBody(
             chatId = chat.chatId,
             userMessageId = id,
+            expectedStopCount = stopCount,
             agentId = options.agent,
             // The answer to a plan names nothing that the plan has settled.
             model = options.model.takeUnless { isAnswer },

@@ -54,6 +54,8 @@ internal class FakePrompts(
                     .orEmpty()
     }
 
+    var stopCount: String? = null
+    val guarded = mutableListOf<String>()
     val items = mutableListOf<Item>()
     var epoch = 0L
         private set
@@ -212,13 +214,29 @@ internal class FakePrompts(
             }
 
             uri.path.endsWith("/prompts") -> {
-                take(body)
+                take(guarded(request, body))
             }
 
             else -> {
+                guarded(request, body)
                 start(uri.path.substringAfterLast('/'))
             }
         }
+    }
+
+    private fun guarded(
+        request: HttpRequest,
+        body: String,
+    ): String {
+        if ("prompt-wake-v1" !in request.headers["X-Zeros-Client-Features"].orEmpty()) return body
+        val fields = WireJson.parseToJsonElement(body).jsonObject
+        val count = checkNotNull(fields.text("expectedStopCount"))
+        check(fields.text("chatId") == chatId)
+        if (items.none { it.id == fields.text("userMessageId") }) {
+            if (count != stopCount) refuse(409, "workspace_stopped")
+            guarded += count
+        }
+        return JsonObject(fields - "expectedStopCount").toString()
     }
 
     fun take(body: String): JsonObject {
@@ -257,11 +275,15 @@ internal class FakePrompts(
         features += checkNotNull(request.headers["X-Zeros-Client-Features"]).split(", ")
         val after = checkNotNull(query["after"]).toLong()
         val limit = checkNotNull(query["limit"]).toInt()
-        asked += "read $after"
+        val wake = "prompt-wake-v1" in request.headers["X-Zeros-Client-Features"].orEmpty()
+        asked += if (wake && limit == 1) "wake" else "read $after"
         val rest = items.filter { it.sequence > after }
         val page = rest.take(limit)
         return buildJsonObject {
             put("epoch", "$epoch")
+            if (wake) {
+                stopCount?.let { put("stopCount", it) }
+            }
             put("queueRevision", 1)
             if (rest.size > limit) put("nextAfter", "${page.last().sequence}")
             put("items", JsonArray(page.map(::status)))

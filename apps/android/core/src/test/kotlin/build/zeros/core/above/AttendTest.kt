@@ -658,7 +658,7 @@ class AttendTest {
             phone.live(LiveState.Idle)
             phone.pass(30.minutes)
             assertEquals(requests, phone.machine.asked.size to phone.chat.reads)
-            assertEquals(emptyList(), phone.chat.prompts.asked)
+            assertEquals(listOf("wake"), phone.chat.prompts.asked)
             assertEquals(
                 listOf("CONNECTED", LOAD),
                 phone.machine.socket

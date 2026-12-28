@@ -206,6 +206,7 @@ public class ChatDesk internal constructor(
             try {
                 coroutineScope {
                     val chat = openChat()
+                    launch { sender.readWake() }
                     launch { visit.follow(chat) }
                     launch { visit.listen() }
                     launch { visit.askForEnds(chat) }
