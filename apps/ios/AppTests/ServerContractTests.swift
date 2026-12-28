@@ -82,7 +82,7 @@ import ZerosCore
         #expect(features().contains("plan-usage-v1"))
         #expect(features().contains("prompt-speed-v1"))
         let chat = ChatCacheKey(workspace: key, chatID: "contract-chat")
-        let request = CloudPromptRequest(chatId: chat.chatID, userMessageId: Self.request, agentId: .claude,
+        let request = CloudPromptRequest(chatId: chat.chatID, userMessageId: Self.request, agentId: .claude, speed: .fast,
                                          prompt: [.text(text: "Hello", annotations: nil)], startedAt: 1)
         wire.answer(Data(#"{"error":{"code":"prompt_speed_unavailable"}}"#.utf8), status: 503)
         let outcome = await transport.send(chat, body: try CloudPendingSend(request).body)
