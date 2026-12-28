@@ -50,6 +50,7 @@ import {
   type PickerViewport,
 } from "./picker-message-guard";
 import {
+  onlyHistoryStep,
   reconcileObservedIframeHistory,
   snapshotIframeHistory,
   type IframeHistorySnapshot,
@@ -662,8 +663,15 @@ export function useIframeWebview(
       updateLoadFailure({ type: "failed", url, errorCode: payload.errorCode });
     };
     const onLeaveAsk = (payload: unknown) => {
-      const ask = disposed ? null : parseFrameLeaveAsk(payload, frameName);
-      if (!ask) return;
+      const said = disposed ? null : parseFrameLeaveAsk(payload, frameName);
+      if (!said) return;
+      let ask: BrowserFrameLeaveAsk;
+      if (said.action === "history") {
+        // Without a card the page just stays; the toolbar's arrows know their way.
+        const way = onlyHistoryStep(historyRef.current, indexRef.current, said);
+        if (!way) return;
+        ask = { action: way, fromPage: true };
+      } else ask = said;
       const pending = pendingFrameNavigationRef.current;
       if (!ask.fromPage && ask.action !== "close") {
         // Main says the page's real title next; until then the tab keeps its own.

@@ -54,8 +54,9 @@ describe("the page listener", () => {
       Object.assign(new Event("navigate"), { destination: { url: "https://a.example/#in-page" }, navigationType: "push" }),
     );
     await wait();
+    Object.assign(navigation, { canGoBack: false, canGoForward: true });
     askToLeave();
-    expect(await back).toMatchObject({ kind: "history", url: undefined });
+    expect(await back).toEqual({ kind: "history", back: false, forward: true, active: true });
   });
 
   it("stays quiet when the page lets go", async () => {

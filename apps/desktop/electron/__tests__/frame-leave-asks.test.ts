@@ -163,7 +163,7 @@ describe("Leave", () => {
 });
 
 describe("a page that leaves by itself", () => {
-  it("asks for a link, its own reload, its own Back and a form", () => {
+  it("asks for a link, its own reload, a step through its history and a form", () => {
     const { asks, onAsk } = setup();
     const say = (report: FrameLeaveReport) => {
       asks.asked();
@@ -171,14 +171,16 @@ describe("a page that leaves by itself", () => {
     };
     say(link);
     say({ kind: "reload", active: true });
-    say({ kind: "history", active: true });
+    say({ kind: "history", active: true, back: true, forward: false });
     say({ kind: "form", url: "https://b.example/save", active: true });
     expect(onAsk.mock.calls.map(([name, ask]) => [name, ask.action, ask.url])).toEqual([
       [B, "navigate", "https://b.example/next"],
       [B, "reload", undefined],
-      [B, "back", undefined],
+      [B, "history", undefined],
       [B, "form", "https://b.example/save"],
     ]);
+    // Which way it went is not known here, only which ways there are.
+    expect(onAsk.mock.calls[2]![1]).toEqual({ action: "history", back: true, forward: false, fromPage: true });
   });
 
   it("needs a fresh click or key press, so Stay ends it", () => {
@@ -255,7 +257,9 @@ describe("what a page reports", () => {
     expect(parseFrameLeaveReport({ kind: "link", url: "https://a.example/x", active: true })).toEqual({
       kind: "link", url: "https://a.example/x", active: true,
     });
-    expect(parseFrameLeaveReport({ kind: "history", active: 1 })).toEqual({ kind: "history", active: false });
+    expect(parseFrameLeaveReport({ kind: "history", active: 1, back: "yes", forward: true })).toEqual({
+      kind: "history", active: false, back: false, forward: true,
+    });
     for (const bad of [
       null, undefined, "link", {}, { kind: "close", active: true },
       { kind: "link", active: true },

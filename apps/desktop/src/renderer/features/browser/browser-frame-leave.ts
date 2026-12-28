@@ -8,8 +8,15 @@ export type BrowserFrameLeaveAsk =
   | { action: "navigate" | "form"; url: string; fromPage?: true }
   | { action: "back" | "forward" | "reload" | "close"; fromPage?: true };
 
+/** A page went through its own history: which way isn't said, only which ways the page sees. */
+export interface BrowserFrameHistoryAsk {
+  action: "history";
+  back: boolean;
+  forward: boolean;
+}
+
 /** The ask when it is this frame's, else null. */
-export function parseFrameLeaveAsk(payload: unknown, frameName: string): BrowserFrameLeaveAsk | null {
+export function parseFrameLeaveAsk(payload: unknown, frameName: string): BrowserFrameLeaveAsk | BrowserFrameHistoryAsk | null {
   if (!payload || typeof payload !== "object") return null;
   const value = payload as Record<string, unknown>;
   if (value.frameName !== frameName) return null;
@@ -20,6 +27,8 @@ export function parseFrameLeaveAsk(payload: unknown, frameName: string): Browser
     case "reload":
     case "close":
       return { action: value.action, ...fromPage };
+    case "history":
+      return { action: "history", back: value.back === true, forward: value.forward === true };
     case "navigate":
     case "form":
       return typeof value.url === "string" && /^https?:\/\//i.test(value.url)

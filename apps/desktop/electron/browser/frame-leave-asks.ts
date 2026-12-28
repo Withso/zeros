@@ -9,8 +9,13 @@ import { NoticeThrottle } from "./page-notices";
 export type FrameLeaveAction = "navigate" | "back" | "forward" | "reload" | "form" | "close";
 
 export interface FrameLeaveAsk {
-  action: FrameLeaveAction;
+  /** "history": the page went through its own history, and the browser says
+   * neither where to nor which way. The tab offers it only when one way exists. */
+  action: FrameLeaveAction | "history";
   url?: string;
+  /** With "history": the ways the page itself sees, on its own site only. */
+  back?: boolean;
+  forward?: boolean;
   /** The page started it (a link, its own reload), not the toolbar. */
   fromPage?: true;
 }
@@ -19,6 +24,9 @@ export interface FrameLeaveAsk {
 export interface FrameLeaveReport {
   kind: "link" | "reload" | "history" | "form";
   url?: string;
+  /** With "history": where the page's own history leads. */
+  back?: boolean;
+  forward?: boolean;
   /** The person clicked or typed in the page just now. */
   active: boolean;
 }
@@ -36,8 +44,9 @@ const MAX_URL = 8_192;
 
 export function parseFrameLeaveReport(value: unknown): FrameLeaveReport | null {
   if (!value || typeof value !== "object") return null;
-  const { kind, url: rawUrl, active } = value as Record<string, unknown>;
-  if (kind === "reload" || kind === "history") return { kind, active: active === true };
+  const { kind, url: rawUrl, active, back, forward } = value as Record<string, unknown>;
+  if (kind === "reload") return { kind, active: active === true };
+  if (kind === "history") return { kind, active: active === true, back: back === true, forward: forward === true };
   if (kind !== "link" && kind !== "form") return null;
   if (typeof rawUrl !== "string" || rawUrl.length > MAX_URL) return null;
   try {
@@ -182,10 +191,15 @@ export class FrameLeaveAsks {
     let throttle = this.throttles.get(frameName);
     if (!throttle) this.throttles.set(frameName, (throttle = new NoticeThrottle()));
     if (!throttle.take()) return;
-    const action = { link: "navigate", reload: "reload", history: "back", form: "form" } as const;
+    const action = { link: "navigate", reload: "reload", history: "history", form: "form" } as const;
     this.show(
       frameName,
-      { action: action[report.kind], ...(report.url ? { url: report.url } : {}), fromPage: true },
+      {
+        action: action[report.kind],
+        ...(report.url ? { url: report.url } : {}),
+        ...(report.kind === "history" ? { back: report.back === true, forward: report.forward === true } : {}),
+        fromPage: true,
+      },
       report.kind === "form" ? again : undefined,
     );
   }
@@ -300,7 +314,10 @@ export function frameLeaveWatchScript(again: string): string {
         window.addEventListener(${JSON.stringify(again)}, () => sendAgain(held), { once: true });
       resolve({
         kind: !held ? "history" : held.data ? "form" : held.type === "reload" ? "reload" : "link",
-        url: held ? held.url : undefined,
+        ...(held ? { url: held.url } : {
+          back: Boolean(navigation && navigation.canGoBack),
+          forward: Boolean(navigation && navigation.canGoForward),
+        }),
         active,
       });
     });

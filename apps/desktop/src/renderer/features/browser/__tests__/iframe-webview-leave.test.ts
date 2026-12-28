@@ -135,14 +135,34 @@ describe("a page that started to leave by itself", () => {
     ]);
   });
 
-  it("goes back in the page's own history when the tab has none", async () => {
+  const step = (back: boolean, forward: boolean) => held({ action: "history", back, forward, fromPage: true });
+
+  it.each([
+    ["back", () => webview.forward(), THREE, true, false, TWO],
+    ["forward", () => webview.back(), ONE, false, true, TWO],
+  ] as const)("goes %s when its history leads nowhere else", async (action, go, from, back, forward, to) => {
+    await act(async () => go());
+    await arrive(from);
+    native.invoke.mockClear();
+    await step(back, forward);
+    expect(webview.leaveAsk).toMatchObject({ action });
+    await act(async () => webview.leave());
+    expect(controls()).toEqual([{ frameName: FRAME, action, leave: true }]);
+    expect(webview.state.currentUrl).toBe(to);
+  });
+
+  it("never offers a step that could go the wrong way", async () => {
+    // The tab knows both ways; then only the page knows the way back.
+    await step(true, true);
+    await step(true, false);
+    expect(webview.leaveAsk).toBeNull();
     await act(async () => webview.back());
     await arrive(ONE);
-    native.invoke.mockClear();
-    await held({ action: "back", fromPage: true });
-    await act(async () => webview.leave());
-    expect(controls()).toEqual([{ frameName: FRAME, action: "back", leave: true }]);
-    expect(webview.state.currentUrl).toBe(ONE);
+    await step(true, true);
+    expect(webview.leaveAsk).toBeNull();
+    // A page that says nothing about its ways: the tab's own history is enough.
+    await held({ action: "history", fromPage: true });
+    expect(webview.leaveAsk).toMatchObject({ action: "forward" });
   });
 });
 
