@@ -12,6 +12,7 @@ let threadConfig;
 let developerInstructions;
 let threadPermissions;
 let turnId;
+let heldSteer, heldItem;
 let nextTurn = 0;
 const userInputs = new Map();
 let mode;
@@ -76,7 +77,7 @@ input.on("line", async (line) => {
       return;
     }
     case "initialize":
-      reply(frame.id, { userAgent: "offline-fixture" });
+      reply(frame.id, { userAgent: process.argv.includes("--steer-receipts") ? "fixture/0.180.0" : "fixture/0.146.0" });
       return;
     case "initialized": return;
     case "model/list":
@@ -308,6 +309,7 @@ input.on("line", async (line) => {
         return;
       }
       reply(frame.id, {});
+      if (heldSteer === "read at stop") notify("item/started", { threadId, turnId, item: heldItem });
       if (mode === "retry-exhausted-stopping") {
         const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
         notify("error", { threadId, turnId, error, willRetry: false });
@@ -318,6 +320,19 @@ input.on("line", async (line) => {
     case "turn/steer":
       if (params.threadId !== threadId || params.expectedTurnId !== turnId) {
         output({ id: frame.id, error: { code: -32602, message: "Wrong native turn" } });
+        return;
+      }
+      if (process.argv.includes("--steer-receipts")) {
+        const item = { type: "userMessage", id: "native", clientId: params.clientUserMessageId, content: params.input };
+        heldSteer = params.input[0].text;
+        heldItem = item;
+        notify("item/started", { threadId: "other", turnId, item });
+        notify("item/completed", { threadId, turnId: "other", item });
+        if (heldSteer === "before ack") notify("item/started", { threadId, turnId, item });
+        reply(frame.id, { turnId });
+        text(" accepted");
+        if (heldSteer === "end") complete();
+        if (heldSteer === "read") notify("item/completed", { threadId, turnId, item });
         return;
       }
       reply(frame.id, { turnId });
