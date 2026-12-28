@@ -92,9 +92,9 @@ describe("control-plane MCP network boundary", () => {
     const fixture = bufferedResponse(0, true);
     // The worker typechecks this module with Node headers and no DOM.Iterable.
     class CallbackHeaders extends Headers {
-      constructor(init?: HeadersInit) {
+      constructor(init?: ConstructorParameters<typeof Headers>[0]) {
         super(init);
-        Object.defineProperty(this, Symbol.iterator, { value: undefined });
+        if (init) Object.defineProperty(this, Symbol.iterator, { value: undefined });
       }
     }
     vi.stubGlobal("Headers", CallbackHeaders);
