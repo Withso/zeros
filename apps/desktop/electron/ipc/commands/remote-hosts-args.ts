@@ -18,7 +18,11 @@ const operationNames = Object.keys(HOST_OPERATION_PARAMS) as [keyof typeof HOST_
 /** Only main carries work between computers: a window gets its cards from main and answers them there. */
 const readNames = Object.keys(HOST_READ_PARAMS).filter(name => !(name in HANDOUT_READS) && !(name in HANDED_WORK_READS)) as [keyof typeof HOST_READ_PARAMS, ...Array<keyof typeof HOST_READ_PARAMS>];
 
-export const FeatureArgs = z.object({ enabled: z.boolean() }).strict();
+const attention = {
+  focus: z.array(z.strictObject({ hostId: uuid, workspaceId: uuid, chatId: uuid })).max(64).optional(),
+  hidden: z.boolean().optional(),
+};
+export const FeatureArgs = z.strictObject({ enabled: z.boolean(), ...attention });
 export const NoArgs = z.union([z.undefined(), z.object({}).strict()]);
 export const HostArgs = z.object({ hostId: uuid }).strict();
 // Parameters are required and checked with the host's own schema: nothing is defaulted, so null never becomes {}.
@@ -68,7 +72,7 @@ export const HistoryArgs = z.discriminatedUnion("do", [
 ]);
 export const UncertainArgs = z.object({ hostId: uuid, operationId: uuid }).strict();
 /** The computers whose work the window shows while it is visible. */
-export const WatchArgs = z.strictObject({ hostIds: z.array(uuid).max(1000) });
+export const WatchArgs = z.strictObject({ hostIds: z.array(uuid).max(1000), ...attention });
 export const AnswerArgs = z.object({ hostId: uuid, answer: RemoteAnswerSchema, response: RemoteAnswerResponseSchema }).strict();
 
 // Add a Mac. Every SSH value reaches OpenSSH as one argument or one config value: nothing that could read as an option or a second value.

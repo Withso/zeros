@@ -5,6 +5,8 @@
 // and closes every session otherwise. Turning it off uninstalls the router first, so a
 // remote id falls back to the gate 0 refusal and never to Local or Cloud.
 import { createElement, useEffect, useSyncExternalStore } from "react";
+import { isInternalFeatureActive } from "../settings/internal-features";
+import { visibleRemoteChats } from "./remote-chat-focus";
 import { MachinePermissionPrompt } from "../settings/machine-permission-prompt";
 import { toast } from "../../shared/ui/primitives/elements";
 import { isElectron, nativeInvoke, nativeListen, onNativeBeforeQuit } from "../../platform/runtime";
@@ -65,8 +67,12 @@ export const nativeRemotePairingCommands: RemotePairingCommands = {
   forget: (hostId, pairing) => nativeInvoke<CallResult>("remote_hosts_forget", { hostId, ...(pairing && { pairing }) }),
 };
 
+
 export function reportRemoteWorkspacesGate(enabled: boolean): Promise<{ enabled: boolean }> {
-  return nativeInvoke<{ enabled: boolean }>("remote_hosts_feature", { enabled });
+  const focus = enabled && isInternalFeatureActive("remoteChatFocus") ? visibleRemoteChats() : undefined;
+  return nativeInvoke<{ enabled: boolean }>("remote_hosts_feature", {
+    enabled, ...(focus && { focus, hidden: document.visibilityState === "hidden" }),
+  });
 }
 
 export interface RemoteWorkspacesRuntime {
