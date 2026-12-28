@@ -18,7 +18,9 @@ import { MessageHoverActions } from "./message-hover-actions";
 import { autoActionIcon } from "./auto-action";
 import { transcriptPaintBenchmarkEnabled } from "./transcript-benchmark-metadata";
 import { cn } from "@/renderer/shared/ui/cn";
-import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { editScope, resetFilesLabel } from "./turn-reset-files";
+import { useSessionsStore } from "./sessions-store";
+import { Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
 import type { ComposerAttachment } from "./composer-attachments";
 import {
   COMPOSER_DRAG_CLS,
@@ -222,6 +224,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   originalAttachments,
   originalSegments,
   onEdit,
+  rewinds,
   editToolbarPills,
   editAgentContext,
   autoAction,
@@ -259,10 +262,12 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   originalSegments?: MessageContentSegment[];
   /** Submit for click-to-edit, with the trimmed text, every staged attachment
    *  (reconstructed originals and new ones) and the ordered segments. */
+  rewinds?: boolean;
   onEdit?: (
     editedText: string,
     attachments: ComposerAttachment[],
     segments: ComposerSegment[],
+    resetFiles?: boolean,
   ) => void | boolean | Promise<void | boolean>;
   /** Pills rendered in the edit toolbar, before its own Cancel and Send. */
   editToolbarPills?: React.ReactNode;
@@ -330,6 +335,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
       <TurnPromptEditor
         key={editStashKey}
         chatId={chatId}
+        messageId={rewinds ? undefined : messageId}
         draftKey={editStashKey}
         originalText={originalText ?? ""}
         originalAttachments={originalAttachments}
@@ -449,6 +455,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
 
 function TurnPromptEditor({
   chatId,
+  messageId,
   draftKey,
   originalText,
   originalAttachments,
@@ -463,6 +470,7 @@ function TurnPromptEditor({
   surfaceActive,
 }: {
   chatId?: string;
+  messageId?: string;
   draftKey: string | null;
   originalText: string;
   originalAttachments?: AgentTextMessageAttachment[];
@@ -474,6 +482,7 @@ function TurnPromptEditor({
     editedText: string,
     attachments: ComposerAttachment[],
     segments: ComposerSegment[],
+    resetFiles?: boolean,
   ) => void | boolean | Promise<void | boolean>;
   onCancel: () => void;
   editToolbarPills?: React.ReactNode;
@@ -483,6 +492,10 @@ function TurnPromptEditor({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const submittingRef = useRef(false);
+  const [resetFiles, setResetFiles] = useState(false);
+  const messages = useSessionsStore(state => chatId && messageId && surfaceActive ? state.sessions[chatId]?.messages : undefined);
+  const scope = chatId && messageId && messages ? editScope(chatId, messageId, messages) : undefined;
+  const later = scope?.later ?? 0;
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -649,7 +662,7 @@ function TurnPromptEditor({
     setSubmitting(true);
     editor?.setEditable(false);
     try {
-      const accepted = await onEdit(trimmed, attachments, s?.segments ?? []);
+      const accepted = await onEdit(trimmed, attachments, s?.segments ?? [], resetFiles && later > 0);
       if (accepted === false) return;
       submittedRef.current = true;
       liveDraftOwnerRef.current?.update(null);
@@ -669,6 +682,8 @@ function TurnPromptEditor({
     }
   }, [
     serialize,
+    resetFiles,
+    later,
     onEdit,
     onCancel,
     onClearDraft,
@@ -735,6 +750,17 @@ function TurnPromptEditor({
               />
               {editToolbarPills}
             </PromptInputTools>
+            {later > 0 && scope && (
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+                <span className="text-fg2 text-3xxs">{`Replaces ${later} later message${later === 1 ? "" : "s"}`}</span>
+                {scope.count > 0 && <Checkbox
+                  checked={resetFiles}
+                  disabled={submitting}
+                  onChange={() => setResetFiles(on => !on)}
+                  label={resetFilesLabel(scope.count)}
+                />}
+              </div>
+            )}
             <Tooltip label="Resend" shortcut={sendKey.glyph}>
               <PromptInputSubmit
                 data-composer-toolbar-actions=""

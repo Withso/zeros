@@ -83,6 +83,7 @@ export type StoredTurn = TurnInfo & {
 };
 
 export interface ResetUndo {
+  replacementId?: string;
   resetId: string;
   snapshot: string | null;
   postSnapshot: string | null;
@@ -504,7 +505,12 @@ export const ExpectedHistorySchema = z.object({
   sequence: CloudV2PromptCounterSchema.default("0"),
 }).strict();
 export type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
-export type CutGuard = { fromMsgId: string; expected: ExpectedHistory };
+export type CutGuard = { fromMsgId: string; expected: ExpectedHistory; editResetId?: string };
+
+function pendingReplacement(chat: SessionData, reset: ResetUndo): boolean {
+  return !!reset.replacementId && reset.cutRevision === chat.historyRevision &&
+    (reset.continuation ?? 0) + 1 === chat.continuation && chat.rows.at(-1)?.msgId === reset.replacementId;
+}
 
 function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
   const index = chat.rows.findIndex(row => row.msgId === fromMsgId);
@@ -701,11 +707,21 @@ export class SessionStore {
     return cutIndex(chat, fromMsgId, expected) >= 0;
   }
 
+  editUndoGuard(chatId: string, reset: ResetUndo): CutGuard | undefined {
+    const chat = this.sessions.get(chatId), id = reset.replacementId;
+    if (!chat || !id || !pendingReplacement(chat, reset)) return;
+    const entry = chat.inbox.find(item => item.userMessageId === id);
+    if (!entry) return;
+    return { fromMsgId: id, editResetId: reset.resetId, expected: { lastMsgId: id, revision: this.historyRevision(chatId),
+      userRevision: this.userRevision(chatId), sequence: entry.outbox?.sequence ?? "0" } };
+  }
+
   // Wait for already admitted writes. New sends wait outside the chat mutation.
-  prepareCut(chatId: string, { fromMsgId, expected }: CutGuard, commit?: () => Promise<void>): Promise<boolean> {
+  prepareCut(chatId: string, { fromMsgId, expected, editResetId }: CutGuard, commit?: () => Promise<void>): Promise<boolean> {
     return this.serialize(chatId, async () => {
       if (!this.checkCut(chatId, fromMsgId, expected)) return false;
       const chat = this.sessions.get(chatId)!;
+      if (editResetId && !chat.resets?.some(reset => reset.resetId === editResetId && pendingReplacement(chat, reset))) return false;
       if (chat.inbox.some(entry => entry.state === "queued" &&
           (!entry.outbox || BigInt(entry.outbox.sequence) > BigInt(expected.sequence))))
         throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
@@ -754,11 +770,21 @@ export class SessionStore {
     draft.chat!.updatedAt = Math.max(Date.now(), (draft.chat!.updatedAt ?? 0) + 1);
   }
 
-  async undoReset(chatId: string, resetId: string): Promise<{ transcriptRestored: boolean; messagesRestored: number }> {
-    return this.change(chatId, draft => {
+  async undoReset(chatId: string, resetId: string, restoreFiles?: () => Promise<void>): Promise<{ transcriptRestored: boolean; messagesRestored: number }> {
+    return this.change(chatId, async draft => {
       const reset = draft.resets?.find(record => record.resetId === resetId);
-      const restore = !!reset?.rows.length && reset.cutRevision === draft.historyRevision && reset.continuation === (draft.continuation ?? 0);
+      if (!reset || (reset.replacementId && !pendingReplacement(draft, reset)))
+        return { transcriptRestored: false, messagesRestored: 0 };
+      await restoreFiles?.();
+      const restore = !!reset.rows.length && reset.cutRevision === draft.historyRevision &&
+        (!!reset.replacementId || reset.continuation === (draft.continuation ?? 0));
       if (restore) {
+        if (reset.replacementId) {
+          draft.rows.pop();
+          draft.turns = draft.turns?.filter(turn => turn.turnId !== reset.replacementId);
+          const entry = draft.inbox.find(item => item.userMessageId === reset.replacementId);
+          if (entry) entry.historyRemoved = true;
+        }
         this.replaceTranscript(draft, [...draft.rows, ...reset.rows]);
         if (reset.interactionResults) Object.assign(draft.interactionResults ??= {}, reset.interactionResults);
         draft.turns = [...(draft.turns ?? []), ...reset.turns];

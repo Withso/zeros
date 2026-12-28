@@ -3,6 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { beforeEach, expect, it, vi } from "vitest";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { editScope } from "../turn-reset-files";
 import { BLANK, useSessionsStore } from "../sessions-store";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
@@ -23,7 +24,7 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
-  const send = vi.fn(async () => {}), truncate = vi.fn(async () => {}), toast = { error: vi.fn(), warning: vi.fn() };
+  const send = vi.fn(async () => {}), truncate = vi.fn(async (_args: unknown) => {}), toast = { error: vi.fn(), warning: vi.fn() };
   const encodeAttachments = vi.fn(async () => ({ blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }));
   const resend = vi.fn(async () => true);
   let current = true;
@@ -32,7 +33,10 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
     session: { cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
-    ipcTruncateMessagesFrom: truncate, pendingSendScrollCountRef: { current: 0 },
+    turnReset: async (args: unknown) => {
+      await truncate(args);
+      return { truncated: 1, resetId: "reset", replacementId: "replacement" };
+    }, editScope, invalidateTurnRows: vi.fn(), pendingSendScrollCountRef: { current: 0 },
     cloudFrameCaptureRef: { current: () => cloudSelection },
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
@@ -105,4 +109,19 @@ it("sends an edit in a chat on another computer to that computer alone, and keep
   await h.edit(" edited ");
   expect(h.resend).toHaveBeenLastCalledWith("local-chat", "old", "edited", []);
   expect([h.rows(), h.truncate.mock.calls.length, h.send.mock.calls.length]).toEqual([[], 0, 0]);
+});
+
+it.each(["/personal/repo", folder])("uses a confirmed transcript reset for a last-message edit in %s", async cwd => {
+  const h = harness(cwd);
+  await h.edit();
+  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ edit: true, mode: "transcriptOnly", turnId: "old" }));
+  expect(h.send).toHaveBeenCalledOnce();
+});
+
+it("retains the local edit when the engine cannot confirm the cut", async () => {
+  const h = harness("/personal/repo");
+  h.truncate.mockRejectedValueOnce(new Error("offline"));
+  expect(await h.edit()).toBe(false);
+  expect(h.rows()).toEqual(h.messages);
+  expect(h.send).not.toHaveBeenCalled();
 });

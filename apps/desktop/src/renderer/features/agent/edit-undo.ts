@@ -1,0 +1,55 @@
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { turnUndoReset } from "@/renderer/platform/turns";
+import { invalidateTurnRows } from "@/renderer/state/read-caches";
+import { useSessionsStore } from "./sessions-store";
+import { trackCloudChatMutation } from "./cloud-chat-mutation";
+
+export function offerEditUndo(chatId: string, folder: string | null | undefined, resetId: string,
+  replacementId: string, later: number, hydrate: () => Promise<void>) {
+  const action = trackCloudChatMutation(chatId, folder);
+  const id = `edit-undo-${resetId}`;
+  const subject = `${later} later message${later === 1 ? "" : "s"}`;
+  let visible = true;
+  const dismiss = () => {
+    if (!visible) return;
+    visible = false;
+    unsubscribe();
+    action.dispose();
+    toast.dismiss(id);
+  };
+  const current = () => {
+    const slot = useSessionsStore.getState().sessions[chatId];
+    if (!slot || !action.isCurrent()) return false;
+    const index = slot.messages.findIndex(message => message.id === replacementId);
+    return index < 0 || slot.messages.length === index + 1;
+  };
+  const unsubscribe = useSessionsStore.subscribe((state, previous) => {
+    if (state.sessions[chatId] !== previous.sessions[chatId] && !current()) dismiss();
+  });
+  if (!current()) return dismiss();
+  const undo = async () => {
+    if (!visible || !current()) return dismiss();
+    visible = false;
+    unsubscribe();
+    try {
+      const result = await turnUndoReset({ resetId });
+      if (!action.isCurrent()) return;
+      if (!result.transcriptRestored) {
+        toast.error("Couldn’t undo the reset");
+        return;
+      }
+      invalidateTurnRows();
+      await hydrate();
+      if (!action.isCurrent()) return;
+      const kept = result.restored.filter(file => file.result === "conflict" || file.result === "skipped").length;
+      toast.success(`${subject} ${later === 1 ? "is" : "are"} back`, kept ? {
+        description: `${kept} file${kept === 1 ? "" : "s"} left as-is (edited after the reset).`,
+      } : undefined);
+    } catch {
+      if (action.isCurrent()) toast.error("Couldn’t undo the reset");
+    } finally { action.dispose(); }
+  };
+  toast.success(`${subject} removed`, {
+    id, duration: Infinity, onDismiss: dismiss, action: { label: "Undo", onClick: () => void undo() },
+  });
+}

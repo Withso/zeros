@@ -390,6 +390,50 @@ describe("reset provider context", () => {
     expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain("previous_conversation");
   });
 
+  it.each(["claude", "codex"])("undoes just the pending edit and replays the restored transcript for %s", async provider => {
+    seed(provider);
+    const { resetId, replacementId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" }) as { resetId: string; replacementId: string };
+    expect(replacementId).toBeTruthy();
+    const resetNotice = replies.findIndex(message => message.type === "DB_CHANGED" && message.kinds.includes("conversationContext"));
+    expect(resetNotice).toBeGreaterThanOrEqual(0);
+    expect(resetNotice).toBeLessThan(replies.findIndex(message => message.type === "WORKSPACE_RESPONSE"));
+    expect(getChat("a")?.providerBinding).toBeNull();
+    const sessionId = route("a", provider, "replacing");
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const send = (id: string, execution: string) => state.handleMessage({ type: "AGENT_PROMPT", id, timestamp: 5, source: "browser", agentId: provider,
+      sessionId: execution, userMessageId: id, prompt: [{ type: "text", text: id }] }, client);
+    await send(replacementId, sessionId);
+    expect(JSON.stringify(prompt.mock.calls[0][2])).not.toContain("discard");
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "discard-user", "discard-answer"]);
+    expect(getTurn("a", replacementId)).toBeNull();
+    await send("next", route("a", provider, "restored"));
+    expect(JSON.stringify(prompt.mock.calls[1][2])).toContain("a discard answer");
+    expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain(replacementId);
+  });
+
+  it("edits an old prompt without a turn, forgetting its answer and later turns without saving undo", async () => {
+    seed("claude");
+    expect(await request("turns.reset", { chatId: "a", turnId: "keep-user", edit: true, mode: "transcriptOnly" }))
+      .toMatchObject({ truncated: 4, resetId: "" });
+    expect(windowChatMessages("a", 20)).toEqual([]);
+    expect(getTurn("a", "discard-user")).toBeNull();
+    expect(getConversationContext("a")?.replayPending).toBe(true);
+  });
+
+  it.each(["answer", "other"])("refuses an edit undo after %s without retiring the new session", async kind => {
+    seed("codex");
+    const { resetId, replacementId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true }) as { resetId: string; replacementId: string };
+    expect(replacementId).toBeTruthy();
+    route("a", "codex", "fresh");
+    upsertChatMessagesBulk("a", (kind === "answer" ? [replacementId, "answer"] : ["other"]).map(msgId => ({
+      msgId, kind: "text", createdAt: 8, payload: JSON.stringify({ id: msgId, kind: "text", role: msgId === "answer" ? "agent" : "user", text: msgId }),
+    })));
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: false, restored: [] });
+    expect(state.agents.endSession).toHaveBeenCalledTimes(1);
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe(kind);
+  });
+
   it("undo invalidates a replacement execution when it restores the old history", async () => {
     seed("codex");
     const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user" });

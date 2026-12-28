@@ -161,6 +161,10 @@ import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type Desig
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
+import { turnReset } from "@/renderer/platform/turns";
+import { invalidateTurnRows } from "@/renderer/state/read-caches";
+import { editScope } from "./turn-reset-files";
+import { offerEditUndo } from "./edit-undo";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
@@ -351,7 +355,6 @@ import {
   windowOlderMessages as ipcWindowOlderMessages,
   probeOlderMessages,
   cachedWindowOlderMessages as ipcCachedWindowOlderMessages,
-  truncateMessagesFrom as ipcTruncateMessagesFrom,
   persistTranscriptRow,
   switchCloudChatAgent,
 } from "./agent-history-client";
@@ -854,6 +857,7 @@ function AgentChatBody({
       // ALL staged attachments (reconstructed originals + new), inline.
       attachments: ComposerAttachment[],
       segments?: ComposerSegment[],
+      resetFiles = false,
     ) => {
       const trimmed = editedText.trim();
       if (chatId && rewindable) {
@@ -872,9 +876,6 @@ function AgentChatBody({
       try {
         if (!action.isCurrent()) return false;
         if (chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
-        if (!cloud && session.status === "streaming") {
-          try { await session.cancel?.(); } catch { /* Local cancellation remains best-effort. */ }
-        }
         const editedDesignFrame = cloud ? null : designFrameCaptureRef.current();
         const bridge = capabilitiesBridgeRef.current;
         if (editedDesignFrame && !bridge) throw new Error("The frame context connection is unavailable.");
@@ -893,20 +894,28 @@ function AgentChatBody({
           messageSegments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
             name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
         }
-        if (!cloud) useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
-        try { await ipcTruncateMessagesFrom(chatId, messageId); }
-        catch {
-          if (cloud) {
-            if (action.isCurrent()) toast.error("Couldn’t edit the message", { description: "The history change could not be confirmed. Your edit has been kept." });
-            return false;
-          }
-          // The Local browser fixture has no persistence transport.
+        const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
+        const { later } = editScope(chatId, messageId, messages);
+        let result;
+        try {
+          result = await turnReset({ chatId, turnId: messageId, edit: true,
+            mode: later && resetFiles ? "filesAndTranscript" : "transcriptOnly" });
+          if (!result?.truncated) throw new Error();
+        } catch {
+          if (action.isCurrent()) toast.error("Couldn’t edit the message", { description: "The history change could not be confirmed. Your edit has been kept." });
+          return false;
         }
         if (!action.isCurrent()) return false;
-        if (cloud) useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
+        invalidateTurnRows();
+        useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
+        const { resetId, replacementId } = result;
+        const accepted = later && resetId && replacementId
+          ? () => offerEditUndo(chatId, folder, resetId, replacementId, later, () => session.hydrateChat())
+          : undefined;
         pendingSendScrollCountRef.current += 1;
         session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
-          newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined)
+          newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined,
+          accepted, undefined, undefined, undefined, undefined, replacementId)
           .catch(() => { /* The session surfaces send failures. */ });
       } finally { action.dispose(); }
     },

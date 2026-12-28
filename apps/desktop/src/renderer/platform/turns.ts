@@ -38,6 +38,7 @@ export interface TurnResetResult {
   truncated: number;
   // Undo handle for both the file snapshot and truncated conversation.
   resetId: string;
+  replacementId?: string;
 }
 
 export interface TurnUndoResult {
@@ -99,6 +100,7 @@ export async function turnReset(args: {
   chatId: string;
   turnId: string;
   mode?: TurnResetMode;
+  edit?: boolean;
 }): Promise<TurnResetResult | null> {
   return bridgeTurnsReset(requireBridge("reset the turn"), args);
 }

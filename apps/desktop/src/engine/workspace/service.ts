@@ -423,6 +423,7 @@ import {
   clearChatMessages,
   truncateChatMessagesFrom,
   getChatMessagesFrom,
+  listChatMessagesAfterOrd,
   maxChatMessageOrd,
   reinsertChatMessages,
   listChatMessagesSince,
@@ -6069,6 +6070,22 @@ export class WorkspaceService {
           | "transcriptOnly";
         const apply = async (retire: () => Promise<void>) => {
           const turn = getTurn(chatId, turnId);
+          const editing = params.edit === true && mode !== "filesOnly";
+          if (editing && !getChatMessagesFrom(chatId, turnId)) {
+            throw new GitError({ code: "VALIDATION_FAILED", message: "This message is no longer available." });
+          }
+          if (!turn && editing) {
+            await retire();
+            const truncated = openZerosDb().transaction(() => {
+              const rows = getChatMessagesFrom(chatId, turnId)?.rows ?? [];
+              const first = rows.find(row => getTurn(chatId, row.msgId));
+              if (first) deleteTurnsFrom(chatId, first.msgId);
+              const count = truncateChatMessagesFrom(chatId, turnId);
+              if (count) resetConversationContext(chatId);
+              return count;
+            })();
+            return { truncated, resetId: "", applied: [], conflicts: [], skipped: [], resetPaths: [], preResetSnapshot: null };
+          }
           if (!turn) {
             throw new GitError({
               code: "VALIDATION_FAILED",
@@ -6121,9 +6138,9 @@ export class WorkspaceService {
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
-          const resetId = `reset-${Date.now()}-${Math.random()
-            .toString(36)
-            .slice(2, 8)}`;
+          const replacementId = editing ? crypto.randomUUID() : undefined;
+          const generation = (getConversationContext(chatId)?.generation ?? 0) + 1;
+          const resetId = replacementId ? `edit:${generation}:${replacementId}` : `reset-${crypto.randomUUID()}`;
           let truncated = 0;
           let turnIds: string[] = [];
           const expiredTurns = openZerosDb().transaction(() => {
@@ -6164,6 +6181,7 @@ export class WorkspaceService {
             resetPaths: authored,
             truncated,
             resetId,
+            ...(replacementId && { replacementId }),
           };
         };
         return mode !== "filesOnly" && opts.withConversationMutation
@@ -6187,6 +6205,20 @@ export class WorkspaceService {
               messagesRestored: 0,
             };
           }
+          // Only the replacement issued for this cut may occupy the old prompt's slot.
+          // Check before stopping a live session, then again after late events drain.
+          const [, generation, replacementId] = /^edit:(\d+):(.+)$/.exec(resetId) ?? [];
+          const pending = () => {
+            if (rec.cutOrd == null || getConversationContext(rec.chatId)?.generation !== Number(generation)) return false;
+            const tail = listChatMessagesAfterOrd(rec.chatId, rec.cutOrd - 1, 2);
+            return tail.length === 1 && tail[0].msgId === replacementId;
+          };
+          const refused = { restored: [], transcriptRestored: false, messagesRestored: 0 };
+          if (replacementId) {
+            if (!pending()) return refused;
+            await retire();
+            if (!pending()) return refused;
+          }
           // 1) Files — restore the working tree from the pre-reset snapshot.
           // rec.postSnapshot (the tree the reset left) is the 3-way merge base:
           // edits made AFTER the reset are merged around, overlaps conflict and
@@ -6209,10 +6241,14 @@ export class WorkspaceService {
           if (
             rec.cutOrd != null &&
             rec.messages.length > 0 &&
-            maxChatMessageOrd(rec.chatId) < rec.cutOrd
+            (replacementId ? pending() : maxChatMessageOrd(rec.chatId) < rec.cutOrd)
           ) {
-            await retire();
+            if (!replacementId) await retire();
             openZerosDb().transaction(() => {
+              if (replacementId) {
+                truncateChatMessagesFrom(rec.chatId, replacementId);
+                deleteTurnsFrom(rec.chatId, replacementId);
+              }
               reinsertChatMessages(rec.chatId, rec.messages);
               reinsertTurns(rec.turns);
               resetConversationContext(rec.chatId);

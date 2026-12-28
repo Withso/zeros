@@ -44,3 +44,13 @@ describe("files from a turn onward", () => {
     expect(filesFromTurnOnward("chat", "t9", [])).toEqual({ count: 1 });
   });
 });
+
+it("counts later sent prompts and distinct resettable files, hiding the last edit's controls", async () => {
+  const { editScope } = await import("../turn-reset-files");
+  turnRowCache.setData(turnRowKey("chat", "t1"), row("t1", ["a.ts", "b.ts"]));
+  turnRowCache.setData(turnRowKey("chat", "t2"), row("t2", ["b.ts", "c.ts"]));
+  const messages = [prompt("t1"), reply("r1"), prompt("t2"), reply("r2"), prompt("t3"), reply("r3"), prompt("future", { queued: true })];
+  expect(editScope("chat", "t1", messages)).toMatchObject({ later: 2, count: 3 });
+  expect(editScope("chat", "t2", messages)).toMatchObject({ later: 1, count: 2 });
+  expect(editScope("chat", "t3", messages).later).toBe(0);
+});

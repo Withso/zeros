@@ -2664,6 +2664,7 @@ export function AgentSessionsProvider({
       wakeIntent,
       preferredFollowUp = "queue",
       onCommitted,
+      replacementId,
     ) => {
       // First, before queue admission, the optimistic bubble, credential
       // preparation or any bridge dispatch. Throwing keeps the composer draft.
@@ -2694,7 +2695,7 @@ export function AgentSessionsProvider({
         await migrateCloudSends(chatId);
         if (cancelledSince(cancelGenerationsRef.current, chatId, generation)) throw new Error("Stopped before sending. Your draft has been kept.");
         await cloudPrompts.send(chatId, { text, displayText, attachments, bubbleAttachments, segments, cloudQueue }, {
-          autoAction, mode: followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
+          ...(replacementId && { id: replacementId }), autoAction, mode: followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
         });
         return;
       }
@@ -2706,7 +2707,7 @@ export function AgentSessionsProvider({
       if (cloudSend && !dispatch) {
         const slot = original ?? { ...BLANK, agentId: chat?.agentId ?? null, cwd: chat?.folder ?? null };
         if (!original) getStore().setSession(chatId, slot);
-        const bubbleId = `queued-${crypto.randomUUID()}`;
+        const bubbleId = replacementId ?? `queued-${crypto.randomUUID()}`;
         const queuedMsg: AgentTextMessage = {
           id: bubbleId, kind: "text", role: "user", text: displayText ?? text,
           createdAt: Date.now(), queued: true,
@@ -2748,7 +2749,7 @@ export function AgentSessionsProvider({
         entrySlot.status !== "streaming"
       ) {
         const message: AgentTextMessage = {
-          id: flushBubbleId ?? `user-${crypto.randomUUID()}`,
+          id: flushBubbleId ?? replacementId ?? `user-${crypto.randomUUID()}`,
           kind: "text",
           role: "user",
           text: displayText ?? text,
@@ -2824,7 +2825,7 @@ export function AgentSessionsProvider({
           ...queueFacts,
         })
       ) {
-        const bubbleId = `queued-${Date.now()}-${Math.random()
+        const bubbleId = replacementId ?? `queued-${Date.now()}-${Math.random()
           .toString(36)
           .slice(2, 8)}`;
         const presentation = cloudSend ? "follow-up" : queuedPromptPresentation({
@@ -2915,7 +2916,7 @@ export function AgentSessionsProvider({
           : null;
         if (slot?.agentId && park && ensureSessionRef.current) {
           const bubbleId =
-            flushBubbleId ??
+            flushBubbleId ?? replacementId ??
             `queued-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           if (!flushBubbleId) {
             const presentation = cloudSend ? "follow-up" : queuedPromptPresentation({
@@ -3171,7 +3172,7 @@ export function AgentSessionsProvider({
           : undefined;
         const userMessage: AgentTextMessage = {
           id: flushedCloud?.retryAdmission ? `user-${crypto.randomUUID()}`
-            : admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
+            : replacementId ?? admissionPlaceholder?.id ?? (cloudSend && flushBubbleId ? flushBubbleId : `user-${crypto.randomUUID()}`),
           kind: "text",
           role: "user",
           text: displayText ?? text,

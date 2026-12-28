@@ -52,6 +52,7 @@ export class ChatService {
         if (!["filesAndTranscript", "filesOnly", "transcriptOnly"].includes(String(mode)))
           throw new WorkspaceError("VALIDATION_FAILED", "Invalid turn reset mode.");
         const truncate = mode !== "filesOnly";
+        const editing = truncate && params.edit === true;
         const guard = this.guard(params, turnId);
         if (guard && !truncate) throw new WorkspaceError("VALIDATION_FAILED", "A history check requires a transcript reset.");
         const replay = () => {
@@ -60,9 +61,13 @@ export class ChatService {
           return { applied: [], conflicts: [], skipped: [], ...saved.outcomes, resetId: saved.resetId, resetPaths: saved.paths,
             truncated: 0, preResetSnapshot: saved.snapshot, postResetSnapshot: saved.postSnapshot };
         };
-        if (guard && (!this.store.checkCut(id, turnId, guard.expected) || !this.store.turnRecord(id, turnId))) return replay();
+        if (guard && (!this.store.checkCut(id, turnId, guard.expected) || !editing && !this.store.turnRecord(id, turnId))) return replay();
         return this.mutate(id, truncate, async () => {
           const turn = this.store.turnRecord(id, turnId);
+          if (editing && !turn) {
+            const truncated = await this.store.truncateMessages(id, turnId, guard?.expected);
+            return { applied: [], conflicts: [], skipped: [], resetId: "", resetPaths: [], truncated, preResetSnapshot: null };
+          }
           // A duplicate may have waited for the first reset to finish.
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
           const span = resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
@@ -73,6 +78,7 @@ export class ChatService {
             let result: Awaited<ReturnType<TurnService["reset"]>> = {
               applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null };
             const reset: ResetUndo = {
+              ...(editing && { replacementId: randomUUID() }),
               resetId, snapshot: null, postSnapshot: null, paths: resetPaths, rows: [], turns: [],
               ...(guard ? { expectedHistory: guard.expected, ...(mode === "transcriptOnly" ? { transcriptOnly: true } : {}) } : {}) };
             const apply = async () => {
@@ -86,22 +92,26 @@ export class ChatService {
             if (!guard) await apply();
             const truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined);
             await this.turns.prune(id).catch(() => {});
-            return { ...result, resetId, resetPaths: reset.paths, truncated };
+            return { ...result, resetId, resetPaths: reset.paths, truncated, ...(editing && { replacementId: reset.replacementId }) };
           });
         }, guard);
       }
       case "turns.undoReset": {
         const resetId = reqString(params, "resetId"), saved = this.store.resetRecord(resetId);
         if (!saved) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
+        const guard = this.store.editUndoGuard(saved.chatId, saved.record);
+        if (saved.record.replacementId && !guard) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
         return this.mutate(saved.chatId, !!saved.record.rows.length, () => this.files(async () => {
           const current = this.store.resetRecord(resetId);
           if (!current) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
           const { record, chatId: id } = current;
-          const restored = record.snapshot ? await this.turns.undo(record.snapshot, record.paths, record.postSnapshot) : [];
-          const result = await this.store.undoReset(id, resetId);
+          let restored: Awaited<ReturnType<TurnService["undo"]>> = [];
+          const result = await this.store.undoReset(id, resetId, async () => {
+            if (record.snapshot) restored = await this.turns.undo(record.snapshot, record.paths, record.postSnapshot);
+          });
           await this.turns.prune(id).catch(() => {});
           return { restored, ...result, chatId: id };
-        }));
+        }), guard);
       }
       case "messages.truncateFrom": {
         const id = chatId(), from = reqString(params, "fromMsgId");

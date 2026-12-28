@@ -86,6 +86,35 @@ it("replaces the full transcript and provider context, then restores it on an un
   expect(await readFile(join(f.root, "readme.txt"), "utf8")).toBe("first\n");
 });
 
+it.each(["pending", "tool", "other"])("guards both files and history during edit undo with %s", async kind => {
+  const f = await setup(), close = vi.fn(async () => {});
+  const chats = new ChatService(f.store, f.scope, close, f.turns, { historyReplacement: () => true });
+  await f.edit("first", "readme.txt", "first\n");
+  const original = f.store.history("chat");
+  const { resetId, replacementId } = await chats.handle("turns.reset", { chatId: "chat", turnId: "first", edit: true }) as { resetId: string; replacementId: string };
+  expect(replacementId).toBeTruthy();
+  const id = kind === "other" ? "other" : replacementId;
+  const { entry } = await f.store.enqueue("chat", { requestId: id, userMessageId: id, prompt: [{ type: "text", text: "changed" }], startedAt: Date.now() });
+  await f.store.claim("chat");
+  await f.turns.begin("chat", entry, "codex");
+  if (kind === "tool") await f.store.fold("chat", { sessionId: "execution", update: { sessionUpdate: "tool_call",
+    toolCallId: "new", title: "Edit", kind: "edit", status: "completed", rawInput: {} } });
+  const current = f.store.history("chat");
+  expect(await chats.handle("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: kind === "pending" });
+  expect(f.store.history("chat")).toEqual(kind === "pending" ? original : current);
+  expect(f.store.turnRecords("chat").map(turn => turn.turnId)).toEqual([kind === "pending" ? "first" : id]);
+  expect(await readFile(join(f.root, "readme.txt"), "utf8")).toBe(kind === "pending" ? "first\n" : "initial\n");
+  expect(close).toHaveBeenCalledTimes(kind === "pending" ? 2 : 1);
+});
+
+it("edits an older cloud prompt with no turn without offering undo", async () => {
+  const f = await setup(), chats = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true });
+  await f.store.enqueue("chat", { requestId: "old", userMessageId: "old", prompt: [{ type: "text", text: "old" }], startedAt: 1 });
+  await f.store.claim("chat");
+  expect(await chats.handle("turns.reset", { chatId: "chat", turnId: "old", edit: true })).toMatchObject({ resetId: "", truncated: 1 });
+  expect(f.store.history("chat")).toEqual([]);
+});
+
 it("keeps a continued transcript on undo while restoring files", async () => {
   const f = await setup(), chats = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true });
   await f.edit("first", "readme.txt", "first\n");

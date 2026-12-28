@@ -1,4 +1,4 @@
-import { isUserTurnMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { isUserTurnMessage, userTurnSteeredId, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { turnRowCache, turnRowKey } from "@/renderer/state/read-caches";
 
 /** Distinct files the turns from `turnId` onward changed, from the turn rows
@@ -21,4 +21,15 @@ export function filesFromTurnOnward(chatId: string, turnId: string, messages: re
     ? `${first} is too large to reset. It stays as it is.`
     : `${first} and ${skipped.size - 1} more are too large to reset. They stay as they are.`;
   return { count: paths.size, hint };
+}
+
+export function editScope(chatId: string, turnId: string, messages: readonly AgentMessage[]) {
+  const start = messages.findIndex(message => message.id === turnId);
+  const later = start < 0 ? 0 : messages.slice(start + 1).filter(message =>
+    isUserTurnMessage(message) && !userTurnSteeredId(message) && !(message.kind === "text" && message.queued)).length;
+  return { later, ...filesFromTurnOnward(chatId, turnId, messages) };
+}
+
+export function resetFilesLabel(count: number) {
+  return count ? `Also reset files (${count})` : "Also reset files";
 }

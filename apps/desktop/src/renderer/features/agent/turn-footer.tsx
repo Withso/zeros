@@ -72,7 +72,7 @@ import { useSessionsStore } from "./sessions-store";
 import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
 import { useForkToWorkspace } from "./fork-to-workspace";
 import { useWorkspaceStore } from "@/renderer/state/workspace-store";
-import { filesFromTurnOnward } from "./turn-reset-files";
+import { filesFromTurnOnward, resetFilesLabel } from "./turn-reset-files";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -1061,7 +1061,7 @@ export const TurnFooter = memo(function TurnFooter({
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
-                label={resetScope.count > 0 ? `Also reset files (${resetScope.count})` : "Also reset files"}
+                label={resetFilesLabel(resetScope.count)}
                 hint={resetScope.hint}
               />}
             </DialogBody>
