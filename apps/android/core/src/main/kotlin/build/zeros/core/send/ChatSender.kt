@@ -129,6 +129,25 @@ public class ChatSender internal constructor(
     private var stop = StopState.Idle
     private var failedStop: PendingStop? = null
 
+    /** Before the first status read succeeds, Try again must repeat selection against the original messages. */
+    private var unreadStop: StopChoice? = null
+
+    private class StopChoice(
+        val turnId: String?,
+        val mine: PromptReceipt?,
+        val joined: Set<String>,
+        val leaving: String?,
+    )
+
+    private fun choice(turnId: String?): StopChoice {
+        val mine = queue.delivered.firstOrNull { !it.joinsTurn }?.receipt
+        val joined = queue.messages.filter { it.joinsTurn && !it.isHere }.mapTo(mutableSetOf()) { it.id }
+        val leaving = queue.messages.firstOrNull { it.state == State.Sending || it.state == State.Unsure }
+        // Send now can itself open a turn when the workspace wakes.
+        val opener = turnId ?: mine?.userMessageId ?: queue.delivered.firstOrNull()?.id ?: leaving?.id
+        return StopChoice(opener, mine, joined, leaving?.id)
+    }
+
     /** How often someone stopped or closed the session while the app was open. */
     private var stops = 0
     private var stopNotice: StopNotice? = null
@@ -412,16 +431,13 @@ public class ChatSender internal constructor(
                 return@here
             }
             val retry = queue.stop ?: failedStop.takeIf { stop == StopState.Failed }
+            val choice = unreadStop?.takeIf { stop == StopState.Failed } ?: choice(turnId)
+            unreadStop = null
             stop = StopState.Stopping
             stopNotice = null
             failedStop = null
             preparing?.job?.cancel()
             publish()
-            // Capture what was on screen before a save or a network round trip can change it.
-            val mine = queue.delivered.firstOrNull { !it.joinsTurn }?.receipt
-            val joined = queue.delivered.filter { it.joinsTurn }.mapTo(mutableSetOf()) { it.id }
-            val leaving = queue.messages.firstOrNull { it.state == State.Sending || it.state == State.Unsure }
-            val targetId = retry?.turnId ?: turnId ?: mine?.userMessageId ?: leaving?.id
             change(mustSave = false) { it.held() }
             if (retry != null) {
                 if (queue.stop == null) change(mustSave = false) { it.stopping(retry) }
@@ -431,24 +447,25 @@ public class ChatSender internal constructor(
             if (signs.live.value != null && !isBusy && queue.messages.all { it.isHere }) {
                 return@here finishStop(StopNotice.AlreadyFinished)
             }
-            val original = mine?.let { PendingStop(it.epoch, targetId, it.sequence, messageId = it.userMessageId) }
-            val snapshot = readStop(mine?.sequence) ?: return@here failStop(original)
-            val receipt = snapshot.target(targetId, mine, joined)
+            val snapshot = readStop(choice.mine?.sequence)
+            if (snapshot == null || choice.turnId == null) {
+                unreadStop = choice
+                return@here failStop(null)
+            }
+            val receipt = snapshot.target(choice.turnId, choice.mine, choice.joined)
             if (snapshot.items.any { it.receipt == receipt && it.state.known?.isOver == true && it.cancelRequested }) {
                 return@here finishStop(StopNotice.AlreadyFinished)
             }
             val pending =
                 PendingStop(
                     epoch = receipt?.epoch ?: snapshot.epoch,
-                    turnId = targetId,
+                    turnId = choice.turnId,
                     sequence = receipt?.sequence,
                     messageId = receipt?.userMessageId,
                 )
             if (receipt == null) {
                 if (snapshot.current != null) return@here finishStop(StopNotice.NewerTurn)
-                if (leaving == null ||
-                    queue[leaving.id]?.isHere == true
-                ) {
+                if (choice.leaving == null || queue[choice.leaving]?.isHere == true) {
                     return@here finishStop(StopNotice.AlreadyFinished)
                 }
             }

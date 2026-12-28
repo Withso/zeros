@@ -37,7 +37,6 @@ internal class StopSnapshot(
         val opener =
             items.find { it.receipt.userMessageId == id }
                 ?: items.find { it.receipt.userMessageId == mine?.userMessageId }
-                ?: pending.firstOrNull()?.takeIf { id == null }
                 ?: return null
         val next = current ?: return opener.receipt
         val follows = next.state.known == PromptState.Completed || next.receipt.userMessageId in joined

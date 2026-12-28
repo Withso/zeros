@@ -146,6 +146,21 @@ class StopTest {
         }
 
     @Test
+    fun `a failed read cannot move a retry past a steer into the next turn`() =
+        working { phone ->
+            phone.type("steer", SendPlace.ThisTurn)
+            phone.server.end("steer")
+            phone.server.faults += Fault.Before(ConnectException())
+            phone.tap { stop("m1") }
+            assertEquals(StopState.Failed, phone.state.stop)
+            phone.server.end("first")
+            phone.server.others("next").state = PromptState.Accepted
+            phone.tap { stop("next") }
+            assertEquals(0, phone.stops)
+            assertEquals(StopNotice.NewerTurn, phone.state.stopNotice)
+        }
+
+    @Test
     fun `a queued successor protects the entire chat from a legacy Stop`() =
         working { phone ->
             phone.server.others("next")

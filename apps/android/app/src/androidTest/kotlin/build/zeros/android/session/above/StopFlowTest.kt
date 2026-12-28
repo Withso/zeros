@@ -14,8 +14,14 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -49,6 +55,87 @@ open class StopFlowTest : AboveFlow() {
     }
 
     protected fun stopAgent() = press("Stop the agent")
+
+    protected fun steer() {
+        send("Check the logs too")
+        app.closeKeyboard()
+        press("More for this message")
+        press("Send now")
+        app.waitUntil { prompts.size == 2 }
+    }
+
+    @Test
+    fun inFlight() {
+        begin()
+        val path = list.replace("GET", "POST")
+        val post = app.cloud.routes.getValue(path)
+        val release = CompletableDeferred<Unit>()
+        app.cloud.routes[path] = {
+            post(it).also {
+                prompts.last().state = "dispatching"
+                release.await()
+            }
+        }
+        steer()
+        stopAgent()
+        compose.mainClock.advanceTimeBy(4_000)
+        release.complete(Unit)
+        compose.waitForIdle()
+        assertEquals(1, stops.size)
+        if (app.cloud.prompts.targetsStop) assertEquals("2", stops.single().body.text("expectedSequence"))
+    }
+
+    @Test
+    fun offlineRetry() {
+        begin()
+        steer()
+        compose.runOnIdle { app.cloud.prompts.deliverSteer(chat) }
+        val read = app.cloud.routes.getValue(list)
+        app.cloud.routes[list] = { throw IOException() }
+        stopAgent()
+        compose.mainClock.advanceTimeBy(1_000)
+        app.cloud.routes[list] = read
+        press("Try again")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        if (app.cloud.prompts.targetsStop) assertEquals("2", stops.single().body.text("expectedSequence"))
+    }
+
+    @Test
+    fun lateHistoryNeverLetsStopChooseTheNextTurn() {
+        val route = "POST /v1/cloud-v2/workspaces/{id}/history"
+        val history = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { if (it.body.text("op") == "messages.range") awaitCancellation() else history(it) }
+        app.cloud.prompts.take(
+            workspace,
+            buildJsonObject {
+                put("chatId", chat.id)
+                put("userMessageId", UUID.randomUUID().toString())
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", "First turn")
+                    }
+                }
+            },
+        )
+        open()
+        waitFor(hasContentDescription("Stop the agent"))
+        val read = app.cloud.routes.getValue(list)
+        var asked = false
+        app.cloud.routes[list] = {
+            asked = true
+            app.cloud.routes[list] = read
+            replaceTurn()
+            read(it)
+        }
+        stopAgent()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(true, asked)
+        assertEquals(0, stops.size)
+        assertEquals("accepted", prompts.last().state)
+        compose.onNodeWithText("Couldn’t stop").assertIsDisplayed()
+    }
 
     @Test
     fun stoppingUntilEnded() {
@@ -175,11 +262,7 @@ class TargetStopFlowTest : StopFlowTest() {
     @Test
     fun stopTargetsTheLatestMessageThatJoinedThisTurn() {
         begin()
-        send("Check the logs too")
-        app.closeKeyboard()
-        press("More for this message")
-        press("Send now")
-        app.waitUntil { prompts.size == 2 }
+        steer()
         compose.runOnIdle { app.cloud.prompts.deliverSteer(chat) }
         app.cloud.prompts.delayStop = true
         stopAgent()

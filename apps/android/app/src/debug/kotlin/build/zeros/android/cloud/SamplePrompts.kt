@@ -120,7 +120,7 @@ internal class SamplePrompts(
         val chat = workspace.chat(body.text("chatId"))
         val target = body.text("expectedSequence")?.toInt()
         val active = sent.filter { it.chat === chat && it.epoch == chat.epoch && !it.cancelRequested }
-        val running = active.lastOrNull { it.state == "queued" || it.state == "accepted" }
+        val running = active.lastOrNull { it.state == "queued" || it.state == "dispatching" || it.state == "accepted" }
         val current =
             running?.let { first ->
                 active.last { it === first || (it.sequence > first.sequence && it.state == "completed") }
@@ -156,11 +156,16 @@ internal class SamplePrompts(
     fun stop(chat: SampleChat) {
         epochs[chat] = chat.epoch + 1
         sent.filter { it.chat === chat && it.state == "queued" }.forEach { it.state = "cancelled" }
-        sent.filter { it.chat === chat && it.state == "accepted" }.forEach { it.cancelRequested = true }
+        for (prompt in sent.filter { it.chat === chat && (it.state == "accepted" || it.state == "dispatching") }) {
+            prompt.cancelRequested = true
+        }
         if (delayStop) cloud.status(chat, LiveState.Stopping) else finishStop(chat)
     }
 
     fun finishStop(chat: SampleChat) {
+        sent
+            .filter { it.chat === chat && it.state == "dispatching" && it.cancelRequested }
+            .forEach { it.state = "cancelled" }
         end(chat, "cancelled")
         cloud.status(chat, LiveState.Idle)
     }
