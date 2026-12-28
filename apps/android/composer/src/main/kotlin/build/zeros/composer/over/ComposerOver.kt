@@ -60,6 +60,13 @@ public fun ComposerOver(
     ModeMenu(look.agent, state, actions)
     TileMenu(look, state, actions)
     PillMenu(state, actions)
+    val reference = over as? Over.Reference
+    ReferenceSheet(reference, onClose = {
+        if (reference?.wasWriting == true) state.write() else state.over = null
+    }) {
+        actions.open(it)
+        state.over = null
+    }
     AddChatSheet(over is Over.Chats, chats, onAdd = {
         state.over = null
         actions.addChats(it)

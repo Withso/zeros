@@ -15,17 +15,12 @@ public interface ComposerSession {
     /** What the agent asks on the screen now, so what the person says next answers it. */
     public val asked: String?
 
-    /**
-     * The message, or the answer to [asked], as that was when the person sent it. All its files are in the workspace,
-     * and the field is empty from now on. This can come after the screen was left, when a big file took its time. Null
-     * for [choice] means that nobody knows the agents of the workspace yet, so the session goes on with what it ran
-     * with.
-     */
-    public fun send(
-        message: Draft,
+    /** Capture the destination and options at the tap, even when the files have to finish first. */
+    public fun delivery(
         choice: AgentChoice?,
         asked: String?,
-    )
+        unavailable: Boolean,
+    ): suspend (Draft, String?) -> Boolean
 
     public fun stopAgent()
 
@@ -41,7 +36,10 @@ public interface ComposerSession {
     /** Where a quote, a comment or a chat comes from. */
     public fun open(content: TileContent)
 
-    public fun open(pill: Pill)
+    public fun open(
+        pill: Pill,
+        wasWriting: Boolean,
+    )
 }
 
 public data class SessionNews(
@@ -68,6 +66,8 @@ public class MessageToChange(
     public val message: Draft,
     /** The session has it, so the new words are sent, and nothing is only saved. */
     internal val isInSession: Boolean = false,
-    internal val onSave: (Draft, AgentChoice?) -> Unit,
+    internal val restorable: Boolean = false,
+    internal val choice: AgentChoice? = null,
+    internal val onSave: suspend (Draft, AgentChoice?, String?) -> Boolean,
     internal val onStop: () -> Unit = {},
 )

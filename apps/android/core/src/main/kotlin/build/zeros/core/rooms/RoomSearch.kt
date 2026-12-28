@@ -110,12 +110,16 @@ public class RoomSearch(
                         words,
                         MOST_HITS,
                     ).sortedByDescending { it.createdAt }
-                    .distinctBy { it.chatId }
-                    .map {
+                    .mapNotNull {
                         val fields = fields(it.payload)
-                        val text = fields?.text("text") ?: fields?.text("title").orEmpty()
+                        val text = fields?.visibleText() ?: fields?.text("title").orEmpty()
+                        val original = fields?.text("text")
+                        if (original != null && original != text) {
+                            val visible = text.folded()
+                            if (words.split(' ').any { it.folded() !in visible }) return@mapNotNull null
+                        }
                         Hit(it.chatId, it.msgId, matchingLine(text, words), it.createdAt)
-                    }
+                    }.distinctBy { it.chatId }
         } catch (failed: CloudFailure) {
             hits = emptyList()
             failure = failed

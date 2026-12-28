@@ -482,9 +482,8 @@ class DetailsAppTest {
     }
 
     private fun reopen() {
-        compose.activityRule.scenario.recreate()
-        app.close()
-        open()
+        app.resetPhone()
+        enter()
     }
 
     private fun failSetup() {

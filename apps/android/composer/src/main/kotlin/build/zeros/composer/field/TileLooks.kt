@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
@@ -62,7 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import build.zeros.design.R as DesignR
 
-/** One thing a person brings, 64 high. It says itself how far it is and what is wrong with it. */
+/** One thing a person brings. It says itself how far it is and what is wrong with it. */
 @Composable
 internal fun TileCard(
     tile: Tile,
@@ -199,10 +201,15 @@ private fun WordsTile(
     val percent = tile.percent
     val edge = if (words.isRed) ZerosColors.redText else ZerosColors.composerBorder
     val isSaid = tile.content is TileContent.Quote || tile.content is TileContent.Comment
-    val mostWidth = if (isSaid) 250.dp else 200.dp
+    val mostWidth =
+        when {
+            isSaid && LocalDensity.current.fontScale > 1f -> 360.dp
+            isSaid -> 250.dp
+            else -> 200.dp
+        }
     Row(
         Modifier
-            .height(64.dp)
+            .heightIn(min = 64.dp)
             .widthIn(max = if (picture != null) 240.dp else mostWidth)
             .clip(TileShape)
             .background(ZerosColors.bg3)
@@ -216,7 +223,7 @@ private fun WordsTile(
                     )
                 }
             }.border(1.dp, edge, TileShape)
-            .padding(start = 10.dp, end = if (picture != null) 44.dp else 33.dp),
+            .padding(start = 10.dp, end = if (picture != null) 44.dp else 33.dp, top = 6.dp, bottom = 6.dp),
         Arrangement.spacedBy(10.dp),
         Alignment.CenterVertically,
     ) {

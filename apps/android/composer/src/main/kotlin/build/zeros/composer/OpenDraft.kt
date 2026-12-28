@@ -1,12 +1,15 @@
 package build.zeros.composer
 
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftRevision
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.Placed
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.find
 import build.zeros.core.composer.replace
+import build.zeros.core.send.followedBy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +25,7 @@ internal class OpenDraft(
     data class Changing(
         val asked: MessageToChange,
         val draft: Draft = asked.message,
+        val choice: AgentChoice? = asked.choice,
     )
 
     private val mutableChanging = MutableStateFlow<Changing?>(null)
@@ -42,8 +46,46 @@ internal class OpenDraft(
     fun all(changed: String?): Flow<Draft?> =
         combine(drafts.all, changing) { _, _ -> of(changed) }.distinctUntilChanged()
 
+    suspend fun savedRevision(): DraftRevision? {
+        restored()
+        return drafts[chat].revision
+    }
+
+    fun submit(
+        rest: Draft,
+        changed: String?,
+        enqueue: suspend (String?) -> Boolean,
+    ) {
+        val remaining =
+            if (changed == null) {
+                rest
+            } else {
+                detach()
+                val own = drafts[chat].copy(revision = null)
+                if (rest.isEmpty) own else own.followedBy(rest)
+            }
+        drafts.submit(chat, remaining, enqueue)
+    }
+
+    fun detach() {
+        mutableChanging.value = null
+    }
+
     fun begin(message: MessageToChange?) {
+        val previous = changing.value?.asked
         mutableChanging.value = message?.let(::Changing)
+        if (message?.restorable == true || previous?.restorable == true) saveRevision()
+    }
+
+    fun choose(choice: AgentChoice) {
+        val edit = changing.value ?: return
+        mutableChanging.value = edit.copy(choice = choice)
+        if (edit.asked.restorable) saveRevision()
+    }
+
+    private fun saveRevision() {
+        val revision = changing.value?.let { DraftRevision(it.asked.id, it.asked.isInSession, it.draft, it.choice) }
+        drafts.change(chat) { it.copy(revision = revision) }
     }
 
     fun change(change: (Draft) -> Draft) {
@@ -52,6 +94,7 @@ internal class OpenDraft(
             drafts.change(chat, change)
         } else {
             mutableChanging.value = changing.copy(draft = change(changing.draft))
+            if (changing.asked.restorable) saveRevision()
         }
     }
 
@@ -64,7 +107,7 @@ internal class OpenDraft(
         others: List<Tile>,
     ) {
         if (drafts[chat].find(id) != null) drafts.change(chat) { it.replace(id, others) }
-        changing.value?.let { mutableChanging.value = it.copy(draft = it.draft.replace(id, others)) }
+        if (changing.value != null) change { it.replace(id, others) }
     }
 
     fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)

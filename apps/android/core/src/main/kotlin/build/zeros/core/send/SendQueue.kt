@@ -1,6 +1,7 @@
 package build.zeros.core.send
 
 import build.zeros.core.send.QueuedMessage.State
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
 
 /** A Stop that left this phone, until its answer is here. */
@@ -14,6 +15,17 @@ internal data class PendingStop(
     val accepted: Boolean = false,
     val messageId: String? = null,
 )
+
+/** Only needed when the optional retry text would put the request over the byte limit. */
+@Serializable
+internal data class LocalRetry(
+    val id: String,
+    val handoff: Handoff,
+    val words: String? = null,
+    val isContinuation: Boolean = false,
+) {
+    override fun toString(): String = "LocalRetry"
+}
 
 /** Where a message goes in the queue. */
 public enum class SendPlace {
@@ -33,6 +45,9 @@ public enum class SendPlace {
 @ConsistentCopyVisibility
 public data class SendQueue internal constructor(
     public val messages: List<QueuedMessage> = emptyList(),
+    /** Belongs to this session until its first turn begins, even when the queue becomes empty. */
+    internal val handoff: Handoff? = null,
+    internal val localRetry: LocalRetry? = null,
     /** After a Stop everything waits for the person. */
     public val isPaused: Boolean = false,
     internal val stop: PendingStop? = null,
@@ -69,6 +84,7 @@ public data class SendQueue internal constructor(
     /** What can go now. */
     internal fun next(isBusy: Boolean): QueuedMessage? {
         if (stop != null) return null
+        if (handoff != null && delivered.isNotEmpty()) return null
         val ready = messages.filter { it.state == State.Waiting && it.id != editing }
         // It also ends what runs, and nothing may go before it that it would take out of the session again.
         ready.find { it.mustReplace && !isPaused }?.let { return it }
@@ -84,11 +100,23 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
+        isRetry: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
-        val placed = message.copy(isFirst = place == SendPlace.First, joinsTurn = place == SendPlace.ThisTurn)
-        val queue = copy(messages = messages + placed)
+        // A retry belongs to its own turn, even when another message goes first.
+        val pending = message.content.handoff?.takeUnless { isRetry }
+        val placed =
+            message.copy(
+                isFirst = place == SendPlace.First,
+                joinsTurn = place == SendPlace.ThisTurn,
+                content = if (isRetry) message.content else message.content.copy(handoff = null),
+            )
+        val queue =
+            copy(
+                messages = messages + placed,
+                handoff = handoff ?: pending?.copy(choice = message.options.choice),
+            )
         // A new message means "go on". An answer says nothing about what else waits.
         return if (place == SendPlace.Last) queue.resumed() else queue
     }
@@ -155,12 +183,15 @@ public data class SendQueue internal constructor(
                 hasEarlierVersion = it.hasEarlierVersion || it.body != null,
                 earlierIds = emptyList(),
             )
-        }.copy(editing = null)
+        }.copy(editing = null, handoff = handoff?.copy(choice = options.choice))
 
     internal fun prepared(
         id: String,
         content: MessageContent,
-    ): SendQueue = changed(id) { it.copy(content = content.copy(waitsForFiles = false)) }
+    ): SendQueue =
+        changed(id) {
+            it.copy(content = content.copy(waitsForFiles = false, expectedRevision = it.content.expectedRevision))
+        }
 
     /** From now on the session may go on from an earlier message, which ends all that the server has. */
     internal fun cut(begun: Collection<String>): SendQueue =
@@ -205,7 +236,7 @@ public data class SendQueue internal constructor(
 
     /** Only what the server has, or may have. */
     internal fun cleared(): SendQueue =
-        copy(messages = messages.filterNot { it.isHere }, isPaused = false, editing = null)
+        copy(messages = messages.filterNot { it.isHere }, isPaused = false, editing = null, handoff = null)
 
     /** Without those of [ids] that wait here. */
     internal fun without(ids: Set<String>): SendQueue {
@@ -320,6 +351,7 @@ public data class SendQueue internal constructor(
 
     internal fun begun(ids: Collection<String>): SendQueue =
         copy(
+            handoff = handoff.takeUnless { delivered.any { it.id in ids } },
             messages =
                 messages.map { if (it.state == State.Delivered && it.id in ids) it.copy(hasBegun = true) else it },
         )
@@ -333,14 +365,14 @@ public data class SendQueue internal constructor(
     internal fun read(from: Long): SendQueue = copy(readFrom = maxOf(readFrom, from))
 
     /** The app was closed while a message was on its way, or while one was being changed. */
-    internal fun restored(): SendQueue {
+    internal fun restored(editedId: String? = null): SendQueue {
         val restored =
             copy(
                 messages = messages.map { if (it.state == State.Sending) it.copy(state = State.Unsure) else it },
-                editing = null,
+                editing = editedId?.takeIf { get(it)?.isHere == true },
             )
         // What the person wanted to say differently doesn't go by itself.
-        return if (editing == null) restored else restored.held()
+        return if (editing == null && restored.editing == null) restored else restored.held()
     }
 
     private fun QueuedMessage.failed(problem: SendProblem) =

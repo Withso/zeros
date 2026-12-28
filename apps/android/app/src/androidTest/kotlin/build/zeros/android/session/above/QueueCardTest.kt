@@ -461,6 +461,7 @@ class QueueCardTest {
                 SendProblem.SessionDeleted to same("This chat was deleted", null),
                 SendProblem.NoAccess to same("You have no access", null),
                 SendProblem.Archived to same("Workspace archived", null),
+                SendProblem.HistoryChanged to same("Chat changed since editing began", "Edit"),
                 SendProblem.TooLarge to Triple("Too large to send", "One is too large to send", "Edit"),
                 SendProblem.FilesFailed to same("Couldn’t upload the files", "Try again"),
                 SendProblem.EarlierVersionArrived to

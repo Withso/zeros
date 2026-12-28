@@ -179,7 +179,7 @@ private fun Rows(
     if (hasWords) WordRows(menu, held, actions, then)
     val item = menu.item
     val turn = menu.turn
-    val branches = canBranch && item is Said && item.isAnswer
+    val branches = canBranch && item is Said && item.isAnswer && !item.isBeingWritten
     if (branches || turn != null) ZerosMenuLine()
     if (branches) {
         ZerosMenuItem(

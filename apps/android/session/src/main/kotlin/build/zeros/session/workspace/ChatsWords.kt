@@ -104,16 +104,10 @@ private fun ChatDot(
     Box(Modifier.size(size).background(color, CircleShape))
 }
 
-/** When the chat closed, or its last activity if the server has no closing time. */
+/** Closed chats use the closing date when available. All others use their last activity. */
 internal fun Room.age(now: ZonedDateTime): RowAge? {
-    if (isClosed) closedAt?.let { return RowAge.short(it, now.toInstant(), now.zone) }
-    return if (state ==
-        RoomState.Working
-    ) {
-        RowAge(AgeUnit.Now)
-    } else {
-        at?.let { RowAge.short(it, now.toInstant(), now.zone) }
-    }
+    val time = if (isClosed) closedAt ?: at else at
+    return time?.let { RowAge.short(it, now.toInstant(), now.zone) }
 }
 
 /** "4m". */

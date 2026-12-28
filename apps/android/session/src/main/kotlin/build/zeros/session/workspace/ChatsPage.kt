@@ -196,7 +196,7 @@ private fun AllChats(
     actions: ChatsActions,
     drafts: Map<String, UnsentDraft>,
 ) {
-    val open = state.open.orEmpty()
+    val open = remember(state.open) { state.open.orEmpty().sortedByDescending { it.at } }
     var choice by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val isUnfolded = choice ?: open.isEmpty()
     val list = rememberLazyListState()

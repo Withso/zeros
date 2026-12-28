@@ -10,7 +10,7 @@ internal object NothingWaits : WaitingMessages {
     override suspend fun hold(
         chat: ChatAddress,
         isHeld: Boolean,
-    ) = Unit
+    ) = true
 
     override suspend fun clear(chat: ChatAddress) = Cleared.All
 

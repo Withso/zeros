@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.roundToIntRect
 public class ZerosMenuAnchor(
     /** Between the menu and what it stands above. */
     internal val gap: Dp = 8.dp,
+    internal val offsetX: Dp = 0.dp,
+    /** A tile can be in the middle of a short window with too little room on either side. */
+    internal val canCoverButton: Boolean = false,
 ) {
     internal var button: Rect? by mutableStateOf(null)
     internal var clear: Rect? by mutableStateOf(null)
@@ -62,12 +65,14 @@ internal class MenuPlacing(
     /** The top of what stays free if it can. */
     private val clear: Int,
     private val gap: Int,
+    private val offsetX: Int = 0,
+    private val canCoverButton: Boolean = false,
 ) {
     private val roomAbove = button.top - gap - screen.top
     private val roomBelow = screen.bottom - button.bottom - gap
 
     /** No menu is higher than this. A longer one scrolls. */
-    val maxHeight: Int = maxOf(roomAbove, roomBelow, 0)
+    val maxHeight: Int = if (canCoverButton) screen.height.coerceAtLeast(0) else maxOf(roomAbove, roomBelow, 0)
 
     fun spot(menu: IntSize): MenuSpot {
         // In the middle of the screen a wide menu may have no room before its button. It goes beyond it then.
@@ -81,8 +86,10 @@ internal class MenuPlacing(
             } else {
                 button.bottom + gap
             }
-        val left = x.coerceIn(screen.left, maxOf(screen.left, screen.right - menu.width))
-        return MenuSpot(IntOffset(left, y), isAbove, isAtEnd)
+        val rightmost = maxOf(screen.left, screen.right - menu.width)
+        val left = (x.coerceIn(screen.left, rightmost) + offsetX).coerceIn(screen.left, rightmost)
+        val top = y.coerceIn(screen.top, maxOf(screen.top, screen.bottom - menu.height))
+        return MenuSpot(IntOffset(left, top), isAbove, isAtEnd)
     }
 }
 
@@ -104,7 +111,15 @@ internal fun MenuPlace(
             )
         val button = anchor.button?.roundToIntRect() ?: IntRect(screen.bottomLeft, IntSize.Zero)
         val clear = minOf(anchor.clear?.roundToIntRect()?.top ?: button.top, button.top)
-        val placing = MenuPlacing(screen, button, clear, anchor.gap.roundToPx())
+        val placing =
+            MenuPlacing(
+                screen,
+                button,
+                clear,
+                anchor.gap.roundToPx(),
+                anchor.offsetX.roundToPx(),
+                anchor.canCoverButton,
+            )
         // A closed menu is no child at all.
         val menu =
             menus.firstOrNull()?.measure(

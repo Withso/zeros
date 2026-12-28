@@ -277,9 +277,8 @@ class WholeScreenTest : AboveFlow() {
             compose.mainClock.advanceTimeBy(7_000)
         }
         compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
-        compose.activityRule.scenario.recreate()
-        app.close()
-        openHome()
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
         open()
         compose.mainClock.advanceTimeBy(10_000)
         compose.onNodeWithText("Stopped by you").assertIsDisplayed()

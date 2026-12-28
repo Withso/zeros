@@ -2,6 +2,7 @@ package build.zeros.core.send
 
 import build.zeros.core.AgentId
 import build.zeros.core.WorkspaceState
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.known
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
@@ -113,6 +114,7 @@ public data class OutgoingMessage(
 public data class SendState(
     /** False until what the phone kept is read. */
     val isReady: Boolean = false,
+    val pendingChoice: AgentChoice? = null,
     val rows: List<QueueRow> = emptyList(),
     val outgoing: List<OutgoingMessage> = emptyList(),
     /** A Stop holds what waits. */
@@ -140,7 +142,7 @@ public data class SendState(
 )
 
 /** Something waits here that the server doesn't have. */
-internal val SendState.isUnsent: Boolean get() = unsent > 0
+internal val SendState.isUnsent: Boolean get() = unsent > 0 || pendingChoice != null
 
 internal val SendState.unsent: Int get() = rows.count { !it.isOnServer } + outgoing.count { !it.hasArrived }
 

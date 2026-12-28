@@ -1,6 +1,7 @@
 package build.zeros.session.workspace
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import build.zeros.core.Workspace
 import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
@@ -52,6 +54,7 @@ import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.Setup
+import build.zeros.core.rooms.SetupRun
 import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
@@ -87,6 +90,28 @@ public class WorkspaceDesk internal constructor(
     private val phone: DeskPhone,
     internal val textSize: FileTextSize,
 ) {
+    private val preferences = phone.context.getSharedPreferences("chat-display", Context.MODE_PRIVATE)
+    internal var showsInBetween: Boolean by mutableStateOf(preferences.getBoolean(IN_BETWEEN, true))
+        private set
+
+    internal fun toggleInBetween() {
+        preferences.edit { putBoolean(IN_BETWEEN, !preferences.getBoolean(IN_BETWEEN, true)) }
+    }
+
+    /** Another open workspace can change this phone-wide setting. */
+    internal fun observeDisplay(): () -> Unit {
+        fun refresh() {
+            showsInBetween = preferences.getBoolean(IN_BETWEEN, true)
+        }
+        val listener =
+            SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == null || key == IN_BETWEEN) refresh()
+            }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        refresh()
+        return { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     internal val rooms: WorkspaceRooms = home.rooms.open(workspaceId)
 
     internal val workspace: Workspace? by seen.workspace
@@ -164,7 +189,10 @@ public class WorkspaceDesk internal constructor(
 
     /** The cards above the message field that are about the workspace. Where one has less room than it needs, it waits. */
     @Composable
-    public fun Cards(modifier: Modifier = Modifier) {
+    public fun Cards(
+        modifier: Modifier = Modifier,
+        isAsking: Boolean = false,
+    ) {
         val all = around ?: return
         // This weighted slot gets the room left after the title and field have been measured.
         val place =
@@ -175,7 +203,11 @@ public class WorkspaceDesk internal constructor(
         val setups by all.setups.collectAsState()
         val setup = setups.singleOrNull()
         if (setup == null) {
-            val cards = setups.map { key(it) { it.state.collectAsState().value } }.filter { it.needsCard }
+            val cards =
+                setups.map { key(it) { it.state.collectAsState().value } }.filter {
+                    it.needsCard &&
+                        (!isAsking || it.run?.state != SetupRun.State.Running)
+                }
             RepositorySetups(
                 cards,
                 ::showSetup,
@@ -185,6 +217,7 @@ public class WorkspaceDesk internal constructor(
             return
         }
         val state by setup.state.collectAsState()
+        if (isAsking && state.run?.state == SetupRun.State.Running) return
         SetupCard(
             state = state,
             onShow = { showSetup(setup.repository) },
@@ -445,6 +478,8 @@ internal class DeskPhone(
     val browser: UriHandler,
 )
 
+private const val IN_BETWEEN = "in-between-messages"
+
 internal enum class DeskMenu { Sessions, More, Share }
 
 internal enum class DeskPage { Sessions, Changes, PullRequest }
@@ -541,6 +576,7 @@ public fun rememberWorkspaceDesk(
                 textSize = textSize,
             )
         }
+    DisposableEffect(desk) { onDispose(desk.observeDisplay()) }
     if (around != null) {
         val setups by around.setups.collectAsState()
         WhileStarted(setups) { for (setup in setups) launch { setup.stayCurrent() } }

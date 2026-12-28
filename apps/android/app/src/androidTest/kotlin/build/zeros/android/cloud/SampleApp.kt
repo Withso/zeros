@@ -1,9 +1,23 @@
 package build.zeros.android.cloud
 
+import android.content.ContentResolver
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import build.zeros.android.OnPhone
 import build.zeros.android.SMALL_TEXT
 import build.zeros.android.useAppWindow
@@ -12,7 +26,6 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.rules.ExternalResource
 import org.junit.runners.model.MultipleFailureException
@@ -30,29 +43,56 @@ internal class SampleApp(
 
     /** Before [start]: false for the app as it is until messages may leave the phone. */
     var canSend = true
-    var fontScale = SMALL_TEXT
+    var screenSize: DpSize? = null
+    var secondWindow by mutableStateOf<SamplePhone?>(null)
+    var resolver: ContentResolver? = null
+    var keyboard by mutableStateOf(0.dp)
+    var fontScale by mutableStateOf(SMALL_TEXT)
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
-    private val scope by lazy {
-        CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
-    }
-    private val store = SampleStore()
-    val sends = SampleSends()
-    private var opened: SamplePhone? = null
-    private val phone: SamplePhone
-        get() =
-            opened
-                ?: SamplePhone(cloud, scope, dispatcher, compose.activity, canSend, store, sends).also { opened = it }
 
-    fun close() {
-        scope.coroutineContext.cancelChildren()
-        opened = null
+    private fun newScope() =
+        CoroutineScope(SupervisorJob() + dispatcher + CoroutineExceptionHandler { _, crash -> crashes += crash })
+
+    val store = SampleStore()
+    private val queue = SampleSends(store)
+    private var generation by mutableIntStateOf(0)
+    private var account = lazy { newScope() }
+    private val scope get() = account.value
+
+    private fun newPhone() =
+        SamplePhone(
+            cloud,
+            scope,
+            dispatcher,
+            compose.activity,
+            canSend,
+            store = store,
+            sends = queue,
+            clearFiles = generation == 0,
+            resolver = resolver ?: compose.activity.contentResolver,
+        )
+
+    private var active = lazy { newPhone() }
+    private val phone get() = active.value
+
+    /** Only the server and the saved records survive an ended process. */
+    fun resetPhone() {
+        compose.runOnIdle {
+            scope.cancel()
+            account = lazy { newScope() }
+            active = lazy { newPhone() }
+            generation++
+            phone.start()
+        }
+        compose.waitForIdle()
     }
 
     /** What the screens show, for a test of something that no screen shows yet. */
     val home get() = phone.home
     val drafts get() = phone.drafts
+    val sends get() = phone.sends
     val fields get() = phone.fields
 
     private lateinit var focus: FocusManager
@@ -70,12 +110,31 @@ internal class SampleApp(
     var left = 0
         private set
 
+    fun openSecondWindow() {
+        secondWindow = SamplePhone(cloud, scope, dispatcher, compose.activity).also { it.start() }
+    }
+
     fun start() {
         compose.useAppWindow()
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            ZerosTheme { OnPhone(fontScale = fontScale) { phone.Screen(onLeave = { left++ }) } }
+            val screen: @Composable () -> Unit = {
+                ZerosTheme {
+                    OnPhone(keyboard, fontScale) {
+                        val other = secondWindow
+                        val behind = if (other == null) Modifier else Modifier.clearAndSetSemantics {}
+                        Box(behind) { key(generation) { phone.Screen(onLeave = { left++ }) } }
+                        other?.Screen()
+                    }
+                }
+            }
+            val size = screenSize
+            if (size == null) {
+                screen()
+            } else {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size), screen)
+            }
         }
     }
 

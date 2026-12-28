@@ -350,7 +350,20 @@ private fun Line(
             val menu =
                 when {
                     selection != null -> {
-                        Modifier.sharesSelection(selection, actions::share)
+                        Modifier.sharesSelection(
+                            selection,
+                            actions::share,
+                            onQuote =
+                                if (parts.canChange) {
+                                    { words ->
+                                        place.stay()
+                                        held.stopSelecting()
+                                        actions.quote(item.id, words)
+                                    }
+                                } else {
+                                    null
+                                },
+                        )
                     }
 
                     // There is nothing to copy yet.
@@ -400,15 +413,28 @@ private fun selectionOf(
 internal fun Modifier.sharesSelection(
     selection: SelectionState,
     onShare: (String) -> Unit,
+    onQuote: ((String) -> Unit)? = null,
 ): Modifier {
-    val label = stringResource(R.string.chat_share)
+    val share = stringResource(R.string.chat_share)
+    val add = stringResource(R.string.chat_add_to_chat)
+
+    fun selected() = selection.selectedTexts.joinToString("\n") { it.text }.asWritten()
     return appendTextContextMenuComponents {
-        item(SharedWords, label) {
-            onShare(selection.selectedTexts.joinToString("\n") { it.text }.asWritten())
+        if (onQuote != null) {
+            item(QuotedWords, add) {
+                val words = selected()
+                close()
+                if (words.isNotBlank()) onQuote(words)
+            }
+        }
+        item(SharedWords, share) {
+            onShare(selected())
             close()
         }
     }
 }
+
+private data object QuotedWords
 
 private data object SharedWords
 

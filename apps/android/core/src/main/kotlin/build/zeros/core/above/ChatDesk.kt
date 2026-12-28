@@ -28,6 +28,7 @@ import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
 import build.zeros.core.send.SendState
+import build.zeros.core.send.sideChatRetry
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.trouble.TurnRecord
@@ -409,7 +410,7 @@ public class ChatDesk internal constructor(
         val messageId = trouble.messageId
         return when (action) {
             Action.TryAgain -> messageId != null && sendAgain(messageId)
-            Action.Continue -> send(MessageContent(CONTINUE))
+            Action.Continue -> messageId?.let { sendAgain(it, continuing = true) } ?: send(MessageContent(CONTINUE))
             Action.Start -> start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Recover -> start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Compact -> messageId != null && makeRoom(messageId)
@@ -422,15 +423,24 @@ public class ChatDesk internal constructor(
     private suspend fun sendAgain(
         messageId: String,
         isAsked: Boolean = true,
+        continuing: Boolean = false,
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
+        val local = sender.localRetry(messageId)
+        val history = message?.handoff ?: local?.handoff ?: content?.handoff
+        if (continuing && (history == null || turn?.isFromOtherChat == true)) return send(MessageContent(CONTINUE))
         return when {
             // Another model or more room is all that helps there.
             turn?.isFromOtherChat == true -> {
                 true
+            }
+
+            content != null && history != null -> {
+                val goOn = continuing || content.isContinuation || local?.isContinuation == true
+                send(content.sideChatRetry(history, local?.words, CONTINUE.takeIf { goOn }))
             }
 
             content != null -> {
@@ -438,7 +448,7 @@ public class ChatDesk internal constructor(
             }
 
             text != null -> {
-                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true))
+                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true, handoff = history))
                 true
             }
 
@@ -450,7 +460,7 @@ public class ChatDesk internal constructor(
 
     private suspend fun send(content: MessageContent): Boolean {
         val options = options(agent = null, joinsTurn = false) ?: return false
-        return sender.send(content, options) is SendResult.Saved
+        return sender.send(content, options, isRetry = true) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */

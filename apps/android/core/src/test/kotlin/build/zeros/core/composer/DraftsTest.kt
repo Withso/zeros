@@ -5,6 +5,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.link.LinkState
+import build.zeros.core.transcripts.Handoff
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,25 @@ class DraftsTest {
     private val rows = address("rows")
     private val page =
         Tile("page", TileContent.File("page.png", "image/png", 9, "/files/page"), TileState.Ready("page"))
+
+    @Test
+    fun `an empty side chat retains the context and agent until there is something to send`() =
+        runTest {
+            val phone = Phone(this)
+            val handoff = Handoff("earlier words", AgentChoice("cursor", "model", "high", "plan"))
+            phone.drafts.change(rows) { it.copy(handoff = handoff) }
+            phone.drafts.settled()
+            val restored = phone.restarted()[rows]
+            assertEquals(true, restored.isEmpty)
+            assertEquals(handoff, restored.handoff)
+            assertEquals(
+                handoff,
+                restored
+                    .copy(words = Words("Hi"))
+                    .send()
+                    .message.handoff,
+            )
+        }
 
     @Test
     fun `a later launch has the words, pills and tiles`() =

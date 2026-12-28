@@ -10,6 +10,8 @@
     <string name="composer_list_asleep">The workspace is asleep</string>
     <string name="composer_list_start">Start</string>
     <string name="composer_list_whole_folder">The whole folder</string>
+    <string name="composer_skill_failed">Couldn’t load skill</string>
+    <string name="composer_folder_more">Some files may be missing</string>
     <string name="composer_list_all">All</string>
     <string name="composer_list_commands">Commands</string>
     <string name="composer_list_skills">Skills</string>
