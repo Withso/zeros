@@ -85,6 +85,10 @@ internal fun SuggestionCard(
                 Loading()
             }
 
+            SuggestionList.ConnectGithub -> {
+                Line(stringResource(R.string.composer_list_connect_github))
+            }
+
             SuggestionList.NothingFound -> {
                 val isCommand = menu.typed.sign == Sign.Slash
                 Line(

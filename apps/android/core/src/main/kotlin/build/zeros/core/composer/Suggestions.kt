@@ -38,6 +38,8 @@ public sealed interface SuggestionList {
         val filesRevision: Long = 0,
     ) : SuggestionList
 
+    public data object ConnectGithub : SuggestionList
+
     public data object NothingFound : SuggestionList
 
     /** The connection broke, or the workspace refused. A person can try again. */
@@ -161,7 +163,7 @@ public class Suggestions(
             place.skills(source, it)
         }
     private val pullRequests =
-        Answers<Unit, List<PullRequestAnswer>>(scope, clock, Duration.ofSeconds(30), { show() }) {
+        Answers<Unit, Pulls>(scope, clock, Duration.ofSeconds(30), { show() }) {
             place.pullRequests(source)
         }
 
@@ -281,14 +283,18 @@ public class Suggestions(
 
             Sign.Hash -> {
                 val answer = pullRequests[Unit]
-                rows(
-                    answer.value
-                        .orEmpty()
-                        .mapNotNull { it.row(typed.query) }
-                        .take(MOST_PULL_REQUESTS),
-                    answer,
-                    false,
-                )
+                if (answer.value?.disconnected == true) {
+                    SuggestionList.ConnectGithub
+                } else {
+                    rows(
+                        answer.value
+                            ?.items
+                            .orEmpty()
+                            .mapNotNull { it.row(typed.query) },
+                        answer,
+                        false,
+                    )
+                }
             }
         }
 
@@ -344,7 +350,6 @@ public class Suggestions(
 
     private companion object {
         const val MOST_FILES = 8
-        const val MOST_PULL_REQUESTS = 10
         const val MOST_KNOWN = 2048
 
         /** Commands are known without asking. */

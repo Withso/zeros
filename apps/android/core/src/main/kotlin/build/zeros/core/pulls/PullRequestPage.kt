@@ -523,7 +523,7 @@ private fun Duration.doubled(
     longest: Duration,
 ): Duration = minOf(this * (1 shl (times - 1).coerceAtMost(8)), longest)
 
-private val CloudFailure.needsConnection: Boolean
+internal val CloudFailure.needsConnection: Boolean
     get() =
         code in
             setOf(

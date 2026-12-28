@@ -24,6 +24,11 @@ class FileSizesTest : SuggestionSource {
         return WireJson.parseToJsonElement(answer)
     }
 
+    override suspend fun openPulls(
+        organizationId: String,
+        repository: String,
+    ): JsonObject = error("No repository")
+
     override suspend fun askGithub(body: JsonObject): JsonElement = error("No GitHub request")
 
     @Test

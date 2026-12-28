@@ -73,6 +73,12 @@ internal class SampleGithub(
 
     init {
         open(cloud.running, SamplePull.redesign(cloud.running))
+        for (repository in cloud.workspaces.map { it.repository }.distinct()) {
+            cloud.routes["GET /v1/cloud-v2/organizations/{id}/github/repositories/$repository/pulls"] = {
+                if (!isConnected) throw SampleRefusal(CONFLICT, "github_connection_required")
+                buildJsonObject { putJsonArray("pullRequests") {} }
+            }
+        }
         cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { throw SampleRefusal(404, "not_found") }
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/github"] = { answer(cloud.workspace(it), it) }
         cloud.routes["GET /v1/cloud-v2/organizations/{id}/repository-behavior"] = { behavior() }

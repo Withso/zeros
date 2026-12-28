@@ -72,6 +72,11 @@ class SuggestionsTest {
             return read(answer)
         }
 
+        override suspend fun openPulls(
+            organizationId: String,
+            repository: String,
+        ): JsonObject = error("No repository")
+
         override suspend fun askGithub(body: JsonObject): JsonElement {
             asked += "$body"
             return read(pullRequests)
@@ -524,6 +529,16 @@ class SuggestionsTest {
             // Only the whole name puts the chat away at once.
             assertNull(tap("/cle").act)
             assertEquals(CommandAct.Clear, tap("/clear").act)
+        }
+
+    @Test
+    fun `a broad search leaves all matching requests within reach`() =
+        runTest {
+            val phone = Phone(this)
+            val items = (1..50).joinToString { """{"number":$it,"title":"Item $it","url":"https://example.com/$it"}""" }
+            phone.pullRequests = """{"result":[$items]}"""
+            phone.type("#item")
+            assertEquals(50, phone.titles.size)
         }
 
     @Test

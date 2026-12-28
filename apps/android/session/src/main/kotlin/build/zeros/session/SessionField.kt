@@ -146,7 +146,7 @@ internal fun rememberField(
             chat = chat,
             link = remember(home, workspaceId) { home.composerLink(workspaceId) },
             place =
-                remember(home, workspaceId, workspace?.checkoutPath, workspace?.repositories) {
+                remember(home, workspaceId, workspace?.checkoutPath, workspace?.repository, workspace?.repositories) {
                     home.place(workspaceId, workspace)
                 },
             session = session,
@@ -266,6 +266,7 @@ private fun OrganizationHome.place(
         organizationId = organizationId,
         workspaceId = workspaceId,
         checkoutPath = workspace?.checkoutPath,
+        repository = workspace?.repository,
         repositories =
             repositories
                 .takeIf { it.size > 1 }

@@ -11,6 +11,50 @@ import kotlin.test.assertEquals
 
 class LinkedSuggestionsTest {
     @Test
+    fun `the repository adds fifty open requests and keeps the branch state for duplicates`() =
+        runTest {
+            val open =
+                (1..50).joinToString {
+                    """{"number":$it,"title":"Item $it","url":"https://github.com/a/b/pull/$it","isDraft":true}"""
+                }
+            val client =
+                CloudClient("https://api.example.com") { request ->
+                    val body =
+                        if (request.method == "GET") {
+                            assertEquals(
+                                "https://api.example.com/v1/cloud-v2/organizations/team/github/repositories/a/b/pulls",
+                                request.url,
+                            )
+                            """{"pullRequests":[$open]}"""
+                        } else {
+                            """{"result":[{"number":1,"title":"Merged","url":"https://github.com/a/b/pull/1","state":"merged"}]}"""
+                        }
+                    HttpResponse(200, emptyMap(), body.encodeToByteArray())
+                }
+            val source = LinkedSuggestions(FakeWorkspace(backgroundScope), client, "space")
+            val place = SuggestionPlace("team", "space", repository = "a/b")
+            val list = place.pullRequests(source).items
+            assertEquals(50, list.size)
+            assertEquals("Merged", list.first().title)
+            assertEquals(
+                "#50",
+                list
+                    .last()
+                    .row("item 50")
+                    ?.title
+                    ?.text,
+            )
+            assertEquals(
+                "Draft",
+                list
+                    .last()
+                    .row("50")
+                    ?.state
+                    ?.name,
+            )
+        }
+
+    @Test
     fun `pull requests come from the server and never wake the workspace`() =
         runTest {
             val asked = mutableListOf<HttpRequest>()
