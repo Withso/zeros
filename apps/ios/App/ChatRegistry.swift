@@ -45,6 +45,7 @@ final class ChatStore {
     @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
+    @ObservationIgnored var shownRows: () -> TranscriptSnapshot? = { nil }
     private var wantedRevision = 0
     private var catchingUp = false
     /// A message here was accepted, so the server has this session even before its summary is read.
@@ -75,6 +76,27 @@ final class ChatStore {
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
         sender.edited = { [weak self] id, before, after in
             self?.planDecisions.edited(id, from: before, to: after)
+        }
+        sender.stopOpening = { [weak self] in
+            guard let self else { return nil }
+            let shown = isVisible ? shownRows() : nil
+            return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
+        }
+        sender.refreshStopOpening = { [weak self] tapped in
+            guard let self else { return .unavailable }
+            guard !isVisible else { return .current }
+            // Home can still have the end of the turn the person last saw. A read in flight can be just as old.
+            let before = transcript.ended
+            await open(fresh: true)
+            guard transcript.ended > before, !transcript.failed, !requestedOlder,
+                  let history = transcript.value?.read.snapshot, history.revision >= wantedRevision,
+                  let opening = SessionStopLines.latest(history) else {
+                return .unavailable
+            }
+            let started = history.rows.values.first { $0.msgId == opening.id }?.createdAt
+                ?? history.turnOpenings.values.first { $0.msgId == opening.id }?.createdAt
+            if let started, started > tapped { return .newer }
+            return .current
         }
         sender.accepted = { [weak self] in
             guard let self else { return }
@@ -368,6 +390,7 @@ final class ChatRegistry {
             guard let sender = entry.store?.sender else { continue }
             if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
             if sender.live != live[key] { sender.live = live[key] }
+            if known.contains(key.workspace), live[key] == nil { sender.confirmedIdle() }
         }
     }
 

@@ -128,7 +128,7 @@ final class SessionFlowTests: SessionAsksCase {
 
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
-        let app = try open("Planning session")
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")
         XCTAssertFalse(app.buttons["stop"].exists)
         say("Run the parity tests", app)
         XCTAssertTrue(message(app, "Run the parity tests").waitForExistence(timeout: 5), "It doesn’t stand in the chat")
@@ -169,6 +169,57 @@ final class SessionFlowTests: SessionAsksCase {
         press(title(app))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             .waitForExistence(timeout: 5), "The other chats are gone")
+    }
+
+    @MainActor private func stopRun(_ scenario: String) throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+        say("Check the notebook", app)
+        XCTAssertTrue(message(app, "Check the notebook").waitForExistence(timeout: 10))
+        press(app.buttons["stop"])
+        return app
+    }
+
+    @MainActor func testStopWaitsForTheWorker() throws {
+        let app = try stopRun("pending")
+        XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].exists)
+        let line = app.descendants(matching: .any)["session-live"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("Stopping…"), line.label)
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "Stopping in the activity line"
+        picture.lifetime = .keepAlways
+        add(picture)
+        XCTAssertFalse(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testFinishedBeforeStop() throws {
+        let app = try stopRun("completed")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+        XCTAssertFalse(app.buttons["stop"].exists)
+    }
+
+    @MainActor func testStopCouldNotLeave() throws {
+        let app = try stopRun("offline")
+        XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["check-stop"].exists)
+    }
+
+    @MainActor func testStopCannotConnectAfterTheQueueRead() throws {
+        let app = try stopRun("disconnected")
+        XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["check-stop"].exists)
+    }
+
+    @MainActor func testCheckAfterLostStop() throws {
+        let app = try stopRun("lost")
+        press(app.buttons["check-stop"])
+        XCTAssertTrue(app.buttons["check-stop"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
     }
 
     // MARK: Answering

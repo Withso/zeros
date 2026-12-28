@@ -254,6 +254,20 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// is not new. Nil for a Stop seen from another device, or saved before this was kept: then everything waiting
     /// pauses.
     public private(set) var stopFence: [String]?
+    /// The message this Stop was meant for. The epoch can advance before its final receipt or summary arrives.
+    public struct StopTarget: Codable, Sendable, Equatable {
+        public let id: String
+        public let tapped: Date
+        public var result: CloudPromptState?
+
+        public init(id: String, tapped: Date) {
+            self.id = id
+            self.tapped = tapped
+        }
+    }
+
+    public var stopTarget: StopTarget?
+
     /// When Stops from this phone took, newest last: the chat draws "Stopped by you" where each one landed. Kept with
     /// the queue, so it lasts while messages wait for Resume; nil in a queue saved before this was kept.
     public private(set) var stops: [Date]?

@@ -615,6 +615,7 @@ actor FixtureTransport: ShellTransport {
         // Fixture turns finish as soon as they are read.
         let after = Int(query.after) ?? 0
         let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
+            if let status = try stopStatus(receipt, epoch: epoch) { return status }
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
             return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
@@ -665,7 +666,9 @@ actor FixtureTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        if Self.stopScenario == .disconnected { throw URLError(.cannotConnectToHost) }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
+        if Self.stopScenario == .lost { throw URLError(.timedOut) }
         return .epochAdvanced
     }
 }

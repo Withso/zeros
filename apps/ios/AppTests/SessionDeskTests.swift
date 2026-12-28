@@ -1333,6 +1333,69 @@ import ZerosCore
 
     // MARK: Which cards
 
+    @Test(arguments: [false, true]) func stoppingFromHomeLooksPastTheLastFinishedTurn(historyFails: Bool) async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.store.isVisible = false
+        await server.append(.said("Now on the Mac", id: "next"))
+        await screen.store.noticed(revision: 2)
+        if historyFails { await server.failNextHistory() }
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+        if !historyFails { #expect(screen.sender.queue.stopTarget?.id == "next") }
+    }
+
+    @Test func stoppingInTheChatUsesTheOpeningAlreadyOnScreen() async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let model = SessionModel(store: screen.store, scope: scope)
+        let rows = [done, .said("Already on screen", id: "next")].map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
+                                   "payload": .string(row.payload)])
+        }
+        let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+        model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
+            .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
+        screen.store.isVisible = true
+        screen.sender.live = .working
+        let showing = Task { await model.chat.follow(model) }
+        defer { showing.cancel() }
+        try await sessionWait { model.chat.page?.items.contains { $0.id == "next" } == true }
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.queue.stopTarget?.id == "next")
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+    }
+
+    @Test func aCompletedOpeningBeatsTheWorkingIndicatorAtTheTap() async throws {
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 0)
+        #expect(screen.said == ["Already finished"])
+        #expect(!screen.sender.isStopping && screen.sender.queue.stops == nil)
+    }
+
+    @Test func aLaterSummarySettlesTheStopOnce() async throws {
+        let steer = SessionTestRow.said("Also run tests", id: "more", more: #","steeredTurnId":"yours""#)
+        let screen = try await screen([.said("Read the issue"), steer])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let snapshot = try SessionTestRow.snapshot([done, steer])
+        screen.store.transcript.retain(TranscriptPage(read: ChatCacheRead(key: screen.store.key, generation: UUID(), snapshot: snapshot)))
+        await screen.sender.chatRead()
+        await screen.sender.chatRead()
+        #expect(screen.said == ["Already finished"])
+        #expect(screen.sender.queue.stops?.isEmpty != false)
+    }
+
     @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         screen.sender.live = .working
@@ -1716,7 +1779,9 @@ actor SessionTestServer {
         return try decode(["epoch": "0", "items": Array(items), "nextAfter": NSNull(), "queueRevision": 1])
     }
 
+    private(set) var stopAttempts = 0
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        stopAttempts += 1
         if losesStop { losesStop = false; throw URLError(.timedOut) }
         return .epochAdvanced
     }
@@ -1754,10 +1819,13 @@ actor SessionTestServer {
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
     }
 
+    private var historyFails = false
+    func failNextHistory() { historyFails = true }
     private(set) var historyHold: AsyncStream<Void>?
     func holdNextHistory(until signal: AsyncStream<Void>) { historyHold = signal }
 
     func since(_ key: ChatCacheKey, revision from: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if historyFails { historyFails = false; throw URLError(.timedOut) }
         let answer: CloudHistoryReply<CloudMessageDeltaResult> = try decode(["result": [
             "resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
             "rows": try messages((first + from - 1)..<rows.count),
