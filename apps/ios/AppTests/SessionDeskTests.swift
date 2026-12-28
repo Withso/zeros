@@ -1819,8 +1819,8 @@ import ZerosCore
         screen.sender.live = nil
         await sessionSettle()
         #expect(await server.accepted.isEmpty)
-        await server.loseNextAnswer()
-        await server.failReads(true)
+        // Resume reads the Stop count before posting. The connection drops after the server saves the message.
+        await server.disconnectAfterNextPost()
         screen.desk.act(.resume)
         // The phone looks for it by itself first, a few seconds later.
         try await sessionWait(6) { screen.desk.queue?.action == .check }
@@ -2006,7 +2006,7 @@ actor SessionTestServer {
     /// Nothing reaches the server.
     func goAway(_ on: Bool) { gone = on }
     /// The server saves the message, and its answer doesn't arrive.
-    func loseNextAnswer() { losesAnswer = true }
+    func disconnectAfterNextPost() { losesAnswer = true }
     /// The Stop doesn't reach the server.
     func loseNextStop() { losesStop = true }
     func failReads(_ on: Bool) { readsFail = on }
@@ -2038,7 +2038,11 @@ actor SessionTestServer {
             "sequence": String(turns.count + 1), "epoch": "0", "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running",
         ]
         if known == nil { turns.append(Turn(request: request, receipt: receipt)) }
-        if losesAnswer { losesAnswer = false; return .lost }
+        if losesAnswer {
+            losesAnswer = false
+            readsFail = true
+            return .lost
+        }
         return (try? .accepted(decode(receipt))) ?? .refused("invalid_receipt")
     }
 
