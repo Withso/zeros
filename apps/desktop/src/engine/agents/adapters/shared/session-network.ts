@@ -33,7 +33,7 @@ export function readSessionNetwork(): SessionNetwork | undefined {
         network.add(tunnel.test(name) ? `vpn:${name}:${key}` : key);
       }
     }
-    return network;
+    return network.size ? network : undefined;
   } catch {
     return undefined;
   }

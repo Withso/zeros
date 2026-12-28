@@ -494,6 +494,103 @@ describe("network changes between Codex answers", () => {
   const mobile = { en0: ["198.51.100.2"] };
   const vpn = { ...wifi, utun3: ["10.0.0.5"] };
 
+  async function changedNetwork() {
+    const network = addresses(wifi);
+    const { adapter } = makeAdapter(undefined, true);
+    const { session: { sessionId } } = await adapter.newSession({
+      cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5", ZEROS_PERMISSION_MODE: "ask" },
+    });
+    const send = () => adapter.prompt({ sessionId, prompt: TEXT("continue") });
+    await send();
+    network.set(mobile);
+    return { adapter, sessionId, send, network };
+  }
+
+  it.each(["thread/queue/changed", "thread/goal/updated"])("keeps work announced by %s during the last read", async method => {
+    const { send } = await changedNetwork();
+    rt.replies.set("thread/turns/list", () => {
+      rt.boots[0].notify(method, { threadId: "thread-1", goal: { status: "active" } });
+      return { data: [{ id: "saved-turn", status: "completed" }] };
+    });
+    await send();
+    expect(rt.boots[0].disposed).toBe(false);
+    expect(rt.boots[0].turns).toHaveLength(2);
+  });
+
+  it.each(["stop", "timeout"])("bounds the entire check and ignores late replies after %s", async reason => {
+    vi.useFakeTimers();
+    const { adapter, sessionId, send } = await changedNetwork();
+    rt.replies.set("thread/queue/list", () => new Promise(resolve =>
+      setTimeout(() => resolve({ data: [], nextCursor: null }), 1_500)));
+    let release!: () => void;
+    rt.replies.set("thread/goal/get", () => new Promise(resolve => { release = () => resolve({ goal: null }); }));
+    let settled: string | undefined;
+    const pending = send().then(result => { settled = result.stopReason; });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(release).toBeDefined();
+    try {
+      if (reason === "stop") await adapter.cancel({ sessionId });
+      await vi.advanceTimersByTimeAsync(reason === "stop" ? 0 : 500);
+      expect(settled).toBe(reason === "stop" ? "cancelled" : "end_turn");
+      expect(rt.boots[0].turns).toHaveLength(reason === "stop" ? 1 : 2);
+    } finally {
+      release();
+      rt.replies.clear();
+      await pending;
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rt.boots[0].disposed).toBe(false);
+    if (reason === "timeout") {
+      await send();
+      expect(rt.boots[0].disposed).toBe(true);
+    }
+  });
+
+  it("resumes a host chat at the summary the parent wrote after its child", async () => {
+    const { send } = await changedNetwork();
+    const notify = (threadId: string, id: string, status: string) =>
+      rt.boots[0].notify(status === "completed" ? "turn/completed" : "turn/started", { threadId, turn: { id, status } });
+    notify("child", "task", "inProgress");
+    notify("child", "task", "completed");
+    notify("thread-1", "summary", "inProgress");
+    notify("thread-1", "summary", "completed");
+    const saved = { data: [{ id: "summary", status: "completed" }] };
+    rt.replies.set("thread/turns/list", saved);
+    rt.replies.set("initialTurnsPage", saved);
+    await send();
+    expect(rt.boots[0].disposed).toBe(true);
+    expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }]);
+  });
+
+  it.each(["model", "mode"])("uses the %s accepted while resume was pending", async change => {
+    const { adapter, sessionId, send } = await changedNetwork();
+    let release!: () => void;
+    rt.replies.set("configRequirements/read", () => new Promise(resolve => {
+      release = () => resolve({ requirements: null });
+    }));
+    const pending = send();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    try {
+      if (change === "model") {
+        await adapter.setModel({ sessionId, model: "gpt-5.4" });
+        await adapter.updateConfig({ sessionId, env: { ZEROS_THINKING_EFFORT: "high" } });
+      } else await adapter.setMode({ sessionId, modeId: "read-only" });
+    } finally { release(); }
+    expect(await pending).toMatchObject({ stopReason: "end_turn" });
+    expect(rt.boots[1].nativeTurn).toMatchObject(change === "model"
+      ? { model: "gpt-5.4", effort: "high" } : { sandboxPolicy: { type: "readOnly" } });
+  });
+
+  it("ignores an empty address list and compares the next real network to the last real one", async () => {
+    const { send, network } = await changedNetwork();
+    network.set({});
+    await send();
+    expect(rt.boots[0].disposed).toBe(false);
+    network.set(mobile);
+    await send();
+    expect(rt.boots[0].disposed).toBe(true);
+  });
+
   it.each([false, true])("resumes exactly once on the same thread before the next send (host=%s)", async onHost => {
     const network = addresses(wifi);
     const { adapter } = makeAdapter(onHost ? undefined : () => false, onHost);
