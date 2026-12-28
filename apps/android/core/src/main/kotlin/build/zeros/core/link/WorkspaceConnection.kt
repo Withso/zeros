@@ -7,6 +7,9 @@ import build.zeros.core.HttpRequest
 import build.zeros.core.SocketClosed
 import build.zeros.core.StreamRefused
 import build.zeros.core.StreamTransport
+import build.zeros.core.auth.exception
+import build.zeros.core.home.Connection
+import build.zeros.core.isServerUpdate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -48,6 +51,9 @@ public class WorkspaceConnection internal constructor(
 ) : WorkspaceLink {
     private val mutableState = MutableStateFlow(LinkState.Closed)
     override val state: StateFlow<LinkState> = mutableState.asStateFlow()
+
+    private val interrupted = MutableStateFlow(Connection.Live)
+    public val interruption: StateFlow<Connection> = interrupted.asStateFlow()
 
     private val needed = MutableStateFlow(0)
 
@@ -203,15 +209,21 @@ public class WorkspaceConnection internal constructor(
             while (true) {
                 var retry = retries.value
                 var wasOpen = false
-                val end = connection { wasOpen = true }
+                val end =
+                    connection {
+                        wasOpen = true
+                        interrupted.value = Connection.Live
+                    }
                 if (wasOpen) {
                     wait = FIRST_WAIT
                     retry = retries.value
                 }
                 if (end.code == LinkProtocol.NOT_RUNNING || end.code == LinkProtocol.UNAVAILABLE) {
+                    interrupted.value = Connection.Live
                     refusal = end
                     mutableState.value = LinkState.Asleep
                 } else if (end.reason == Reason.Refused || end.reason == Reason.SignIn) {
+                    interrupted.value = Connection.Live
                     refusal = end
                     mutableState.value = LinkState.Refused
                     val visit = visits.value
@@ -219,6 +231,10 @@ public class WorkspaceConnection internal constructor(
                     mutableState.value = LinkState.Opening
                     wait = FIRST_WAIT
                     continue
+                } else if (isServerUpdate(end.code)) {
+                    interrupted.value = Connection.Updating
+                } else if (wasOpen) {
+                    interrupted.value = Connection.Reconnecting
                 }
                 // Many phones lose a server at the same moment, and shouldn't all come back at the same one.
                 val pause = wait * Random.nextDouble(0.75, 1.25)
@@ -230,6 +246,7 @@ public class WorkspaceConnection internal constructor(
                 }
             }
         } finally {
+            interrupted.value = Connection.Live
             mutableState.value = if (hasEnded) LinkState.Refused else LinkState.Closed
         }
     }
@@ -248,12 +265,13 @@ public class WorkspaceConnection internal constructor(
             val status = refused.response.status
             // Only the ticket is to blame for the first of them, and the next one is new.
             val isPassing = status in PASSING || status !in 400..499
-            CloudFailure(if (isPassing) Reason.Unreachable else Reason.Refused, status)
+            val code = if (status == 503) refused.response.exception(clock.instant()).code else null
+            CloudFailure(if (isPassing) Reason.Unreachable else Reason.Refused, status, code)
         } catch (closed: SocketClosed) {
-            if (closed.code == MACHINE_STOPPED) {
-                CloudFailure(Reason.Refused, code = LinkProtocol.NOT_RUNNING)
-            } else {
-                CloudFailure(Reason.Unreachable)
+            when {
+                closed.code == MACHINE_STOPPED -> CloudFailure(Reason.Refused, code = LinkProtocol.NOT_RUNNING)
+                closed.restarting -> CloudFailure(Reason.Unreachable, code = "maintenance")
+                else -> CloudFailure(Reason.Unreachable)
             }
         } catch (_: IOException) {
             CloudFailure(Reason.Unreachable)

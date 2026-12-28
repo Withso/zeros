@@ -60,6 +60,7 @@ public enum class SendProblem {
     OtherAgent,
     SessionDeleted,
     NoAccess,
+    Archived,
     TooLarge,
     FilesFailed,
 

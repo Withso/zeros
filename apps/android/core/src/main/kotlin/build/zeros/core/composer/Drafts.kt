@@ -97,6 +97,10 @@ public class Drafts(
     /** A long pasted text takes too long to write out on the thread of [scope]. */
     private val encoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
+    public val waitingUploads: WaitingUploads = WaitingUploads()
+
+    internal fun withdrawSend(chat: ChatAddress): Boolean = waitingUploads.cancel(chat.lowercase())
+
     private val mutableAll = MutableStateFlow<Map<ChatAddress, Draft>>(emptyMap())
 
     /** By addresses in lowercase. An empty one is here as long as its field needs it, but it is not kept. */
@@ -179,6 +183,11 @@ public class Drafts(
         job.invokeOnCompletion { if (transfers.remove(chat, job)) save() }
         job.start()
         return job
+    }
+
+    /** A setup repair waits for the existing transfer of this chat, without delaying other chats. */
+    public suspend fun awaitSubmission(chat: ChatAddress) {
+        transfers[chat.lowercase()]?.join()
     }
 
     /** Commit before publishing. An edit leaves the ordinary draft behind it alone. */

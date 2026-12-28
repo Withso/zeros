@@ -20,6 +20,7 @@ public sealed interface SessionNotice {
 
         /** The agent goes on in the cloud, and the steps keep their last state. */
         Reconnecting,
+        Updating,
 
         /** The server didn't answer, and the session is from the last time. */
         NotUpToDate,
@@ -77,6 +78,7 @@ public sealed interface SessionNotice {
             when {
                 passing != null -> passing
                 hasSession && connection == Connection.Offline -> Lasting.Offline
+                hasSession && connection == Connection.Updating -> Lasting.Updating
                 hasSession && connection == Connection.Reconnecting -> Lasting.Reconnecting
                 hasSession && isMissed -> Lasting.NotUpToDate
                 rights?.isArchived == true -> Lasting.Archived

@@ -8,6 +8,8 @@ import kotlinx.serialization.json.JsonObject
 public data class PlanResult(
     val approved: Boolean,
     val replyId: String? = null,
+    /** The original ask stays closed until history includes the accepted prompt. */
+    internal val pendingAskId: String? = null,
 )
 
 /** What was asked and how it ended, as the transcript keeps it. */
@@ -57,28 +59,40 @@ public sealed interface Answered {
 
 /** Reads what was asked and answered from the messages of a session. */
 public object AnsweredQuestions {
-    /** A Codex reply is evidence only when it belongs to the recorded decision. */
+    /** A recorded server outcome takes precedence over the phone's decision. */
     public fun read(
         message: Message,
         reply: Message? = null,
         result: PlanResult? = null,
     ): Answered? {
         val row = message.fields
+        val reason = message.result?.text("reason")
+        val permission = message.permission?.text("state")
+        val outcome =
+            when (permission) {
+                "allowed" -> Answered.Outcome.Yes
+                "denied" -> Answered.Outcome.No
+                else -> null
+            }
+        val local =
+            when {
+                result == null -> null
+                result.pendingAskId == null && result.replyId != null && result.replyId != reply?.id -> null
+                result.approved -> Answered.Outcome.Yes
+                else -> Answered.Outcome.No
+            }
         return when (message.kind) {
             "tool" -> {
-                val outcome =
-                    when (message.permission?.text("state")) {
-                        "allowed" -> Answered.Outcome.Yes
-                        "denied" -> Answered.Outcome.No
-                        "waiting" -> return null
-                        else -> null
-                    }
-                val reason = message.result?.text("reason")
-                if (reason == "parked") return null
                 val decision = stopped(Ending.fromResult(reason)) ?: outcome
                 val text = row.planText
                 if (decision != null && text != null) {
                     return Answered.PlanReview(decision, headline(text), text)
+                }
+                if (reason == "parked" || permission == "waiting" ||
+                    (text != null && row.text("status") == "pending")
+                ) {
+                    if (text == null || local == null) return null
+                    return Answered.PlanReview(local, headline(text), text)
                 }
                 val questions = questions(row)
                 if (questions != null) return decision?.let { questions.copy(outcome = it) } ?: questions
@@ -86,31 +100,9 @@ public object AnsweredQuestions {
             }
 
             "text" -> {
-                if (!row.isCodexPlan) return null
-                // A server replyId identifies the winning envelope. Only a local result names a follow-up message.
-                val reason = message.result?.text("reason")
-                if (reason != null && reason != "answered") return null
-                val outcome =
-                    when (message.permission?.text("state")) {
-                        "allowed" -> {
-                            Answered.Outcome.Yes
-                        }
-
-                        "denied" -> {
-                            Answered.Outcome.No
-                        }
-
-                        "waiting" -> {
-                            return null
-                        }
-
-                        else -> {
-                            if (result == null || (result.replyId != null && result.replyId != reply?.id)) return null
-                            if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
-                        }
-                    }
+                if (!row.isCodexPlan || (reason != null && reason != "answered")) return null
                 val text = row.text("text").orEmpty()
-                Answered.PlanReview(outcome, headline(text), text)
+                Answered.PlanReview(outcome ?: local ?: return null, headline(text), text)
             }
 
             else -> {

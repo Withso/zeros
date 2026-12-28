@@ -31,7 +31,10 @@ internal class LinkTicket(
         return HttpRequest(
             "GET",
             url,
-            mapOf("X-Zeros-Client-Features" to "interaction-result-v1, context-compact-v1, merge-preview-v1"),
+            mapOf(
+                "X-Zeros-Client-Features" to
+                    "interaction-result-v1, context-compact-v1, merge-preview-v1, setup-rerun-v1",
+            ),
             onProtocol = onProtocol,
         )
     }

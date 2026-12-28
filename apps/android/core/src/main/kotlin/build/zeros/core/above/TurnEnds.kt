@@ -46,6 +46,7 @@ internal data class TurnEnds(
                     begun = begun == true,
                     modelOverloaded = modelOverloaded == true,
                     acceptedAt = instant(receipt.acceptedAt),
+                    stoppedByUserId = stoppedByUserId,
                 )
 
         val PromptState.end: TurnEnd.State

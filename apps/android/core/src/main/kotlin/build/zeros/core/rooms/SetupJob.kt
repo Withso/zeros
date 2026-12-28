@@ -10,6 +10,7 @@ internal fun setupJob(
     state: SetupRun.State,
     command: String?,
     output: SetupOutput?,
+    repository: String? = null,
 ): AgentJob {
     val lines = output?.lines.orEmpty()
     val parts =
@@ -19,6 +20,7 @@ internal fun setupJob(
             } else {
                 "This workspace's setup failed."
             },
+            repository?.let { "Repository: $it" },
             command?.let { "Setup command:\n${fenced(it)}" },
             if (lines.isEmpty()) {
                 "The setup log is no longer available; rerun the setup command to see the error."

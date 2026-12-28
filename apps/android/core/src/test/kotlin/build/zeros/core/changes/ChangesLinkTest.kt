@@ -360,6 +360,7 @@ class ChangesLinkTest {
                 scope = test.backgroundScope,
                 clock = Clock.systemUTC(),
                 parsing = StandardTestDispatcher(test.testScheduler),
+                delivered = { _, _, _ -> true },
             )
 
         /** What was answered last. */

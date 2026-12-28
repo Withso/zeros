@@ -54,6 +54,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -223,6 +224,7 @@ internal class OpenSession(
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val stopNumber = desk.sender.state.value.stopNumber
         val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
@@ -241,7 +243,7 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest))
+                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest, stopNumber))
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.
@@ -285,7 +287,16 @@ internal class OpenSession(
      */
     suspend fun give(job: AgentJob): Boolean {
         val options = options() ?: return false
-        return hand(job.message, options) is SendResult.Saved
+        val id = job.messageId ?: return hand(job.message, options) is SendResult.Saved
+        // A tap on Send can still be waiting for files, or saving that message to this queue.
+        composers.awaitUploads(chat)
+        composers.drafts.awaitSubmission(chat)
+        // A chat deletion on another device can precede the next scheduled list refresh.
+        val room = rooms.state.value.room(chat.chatId) ?: return false
+        if (!room.isNew && !rooms.refresh()) return false
+        val sessions = rooms.state.value
+        if (!isCurrent || sessions.isGone || sessions.room(chat.chatId)?.isClosed != false) return false
+        return desk.sender.send(job.message, options, id = id) is SendResult.Saved
     }
 
     /** [otherwise] when the person went to another organization before there was an answer. */
@@ -315,7 +326,6 @@ internal class OpenSession(
             return true
         }
         // The card of the messages says when no more can wait.
-        if (result == SendResult.TooLarge) above.say(AboveNotice.TooLarge)
         if (result == SendResult.NotSaved) above.isNotSaved = true
         return false
     }
@@ -407,6 +417,16 @@ internal class OpenSession(
     }
 
     private suspend fun checkoutPath(): String? = home.workspace(workspaceId).first()?.sharedCheckoutPath
+
+    override suspend fun checkAfterUpload(): Boolean {
+        var wait = 2_000L
+        while (isCurrent && !rooms.refresh()) {
+            if (rooms.state.value.isGone) return false
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(60_000L)
+        }
+        return isCurrent && chat.chatId !in rooms.deleted.value && !rooms.state.value.isGone
+    }
 
     override fun stopAgent(): Unit = desk.stop()
 

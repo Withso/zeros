@@ -1,6 +1,7 @@
 package build.zeros.core.trouble
 
 import build.zeros.core.ServerValue
+import build.zeros.core.chat.Writer
 import build.zeros.core.known
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -18,6 +19,7 @@ public data class TurnEnd(
     val begun: Boolean = false,
     /** Null for a message sent while the workspace went to sleep, because that one wakes it later by itself. */
     val acceptedAt: Instant? = null,
+    val stoppedByUserId: String? = null,
     val modelOverloaded: Boolean = false,
 ) {
     @Serializable
@@ -67,16 +69,18 @@ public data class TurnEnd(
     internal val isRunning: Boolean get() = state.known == State.Dispatching || state.known == State.Accepted
 }
 
-/** Who stopped a turn, for the line below it. The server doesn't say who or on which device. */
-public enum class Stopped {
-    /** This phone sent the Stop. */
-    Here,
+/** Attribution on a cancelled turn. An older server only lets the phone recognize its own Stop. */
+public sealed interface Stopped {
+    public data object Here : Stopped
 
-    Elsewhere,
+    public data object Elsewhere : Stopped
 
-    /** The transcript says that it was stopped, and the cause was not read yet. */
-    Unknown,
-    ;
+    public data object Unknown : Stopped
+
+    public data class By(
+        val id: String,
+        val writer: Writer? = null,
+    ) : Stopped
 
     public companion object {
         /** Null for a turn that nobody stopped. [stoppedHere] are the turns this phone sent a Stop for. */
@@ -89,6 +93,7 @@ public enum class Stopped {
             return when {
                 !isCancelled && !turn.isStopped -> null
                 isCancelled && !end.isStop -> null
+                isCancelled && !end.stoppedByUserId.isNullOrBlank() -> By(end.stoppedByUserId)
                 turn.id in stoppedHere -> Here
                 isCancelled -> Elsewhere
                 else -> Unknown

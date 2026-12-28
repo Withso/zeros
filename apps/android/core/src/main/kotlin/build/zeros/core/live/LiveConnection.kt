@@ -11,6 +11,8 @@ import build.zeros.core.auth.AuthSession
 import build.zeros.core.auth.HttpException
 import build.zeros.core.auth.Issued
 import build.zeros.core.auth.SignInState
+import build.zeros.core.auth.exception
+import build.zeros.core.isServerUpdate
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 import kotlinx.coroutines.coroutineScope
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.io.IOException
+import java.time.Instant
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -80,6 +83,10 @@ public class LiveConnection(
      */
     public val isAway: StateFlow<Boolean> = mutableIsAway.asStateFlow()
 
+    private val eventsUpdating = MutableStateFlow(false)
+    private val socketUpdating = MutableStateFlow(false)
+    internal val updating = combine(eventsUpdating, socketUpdating) { events, socket -> events || socket }
+
     private var hadEvents = false
     private val hasEvents = MutableStateFlow(false)
     private val hasSocket = MutableStateFlow(false)
@@ -116,22 +123,28 @@ public class LiveConnection(
                     }
                     launch {
                         offer.collectLatest { url ->
-                            if (url != null) keepOpen { listen(url, it, notice) }
+                            if (url != null) keepOpen(socketUpdating) { listen(url, it, notice) }
+                            socketUpdating.value = false
                         }
                     }
-                    keepOpen { issued -> events(cursor ?: newest(notice), issued, offer, notice) }
+                    keepOpen(eventsUpdating) { issued -> events(cursor ?: newest(notice), issued, offer, notice) }
                 }
             try {
                 session.state.first { (it as? SignInState.SignedIn)?.me?.user?.id != account.accountId }
             } finally {
                 connections.cancel()
                 mutableIsAway.value = false
+                eventsUpdating.value = false
+                socketUpdating.value = false
             }
         }
     }
 
     /** Opens a connection again each time it ends, less and less often while it doesn't last. */
-    private suspend fun keepOpen(open: suspend (Issued) -> Unit): Nothing {
+    private suspend fun keepOpen(
+        updating: MutableStateFlow<Boolean>,
+        open: suspend (Issued) -> Unit,
+    ): Nothing {
         var wait = FIRST_WAIT
         var refused: Issued? = null
         while (true) {
@@ -153,13 +166,18 @@ public class LiveConnection(
                 }
             } catch (_: AuthFailure) {
             } catch (refusal: StreamRefused) {
+                if (refusal.response.status == 503 && isServerUpdate(refusal.response.exception(Instant.now()).code)) {
+                    updating.value = true
+                }
                 check { session.refused(refusal.response, checkNotNull(issued)) }
             } catch (closed: SocketClosed) {
+                if (closed.restarting) updating.value = true
                 when (closed.code) {
                     ACCESS_REVOKED -> check { session.confirm(checkNotNull(issued)) }
                     TOKEN_EXPIRED, REAUTHENTICATION_REFUSED -> refused = issued
                 }
-            } catch (_: HttpException) {
+            } catch (failure: HttpException) {
+                if (failure.status == 503 && isServerUpdate(failure.code)) updating.value = true
             } catch (_: IOException) {
             } catch (_: IllegalArgumentException) {
             }
@@ -201,6 +219,7 @@ public class LiveConnection(
                         offer.value = offeredSocket(event)
                         hadEvents = true
                         hasEvents.value = true
+                        eventsUpdating.value = false
                     }
 
                     in REVOCATIONS -> {
@@ -275,6 +294,7 @@ public class LiveConnection(
                             features = frame.features.orEmpty()
                             workspaces.ready(frame)
                             hasSocket.value = true
+                            socketUpdating.value = false
                             starts.value += 1
                         }
 

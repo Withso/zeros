@@ -58,7 +58,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 public class WorkspaceRooms internal constructor(
     private val account: AccountKey,
-    private val address: WorkspaceAddress,
+    public val address: WorkspaceAddress,
     private val client: CloudClient,
     private val saved: SavedReads,
     private val viewerId: String,
@@ -96,7 +96,8 @@ public class WorkspaceRooms internal constructor(
     private val doubtful = mutableSetOf<String>()
 
     /** Sessions that were deleted, so words in one of them don't make it a new one. */
-    private val vanished = mutableSetOf<String>()
+    private val vanished = MutableStateFlow(emptySet<String>())
+    public val deleted: StateFlow<Set<String>> = vanished.asStateFlow()
     private val mutableDropped = MutableStateFlow(emptySet<String>())
 
     /** New ones that were closed and can't be brought back any more, so their words can go. */
@@ -121,6 +122,7 @@ public class WorkspaceRooms internal constructor(
     /** What [currentId] names was picked before the workspace was on screen. */
     private var isPicked = false
     private var currentId: String? = null
+    private var replacedChat: String? = null
 
     /** The one that was on screen last is at the end. */
     private val seen = linkedSetOf<String>()
@@ -209,6 +211,7 @@ public class WorkspaceRooms internal constructor(
     public fun leave() {
         scope.launch {
             isShown = false
+            replacedChat = null
             // Nobody sees any more that it can be undone.
             closed(null)
             unread.show(address.workspaceId, null)
@@ -244,7 +247,21 @@ public class WorkspaceRooms internal constructor(
         present(id)
     }
 
+    /** A later selection wins even when the transfer to disk is still in progress. */
+    public fun recovered(
+        source: String,
+        destination: String,
+    ) {
+        scope.launch {
+            restoring.join()
+            drafts[destination] = RoomDraft(clock.millis(), hasWords = true)
+            if (source == replacedChat && canStart) present(destination) else publish()
+            saveSoon()
+        }
+    }
+
     private fun present(id: String) {
+        replacedChat = null
         val last = currentId
         currentId = id
         seen -= id
@@ -306,7 +323,7 @@ public class WorkspaceRooms internal constructor(
 
     /** A new one that has words, although the app ended before it was saved. */
     private fun isLost(id: String): Boolean =
-        isMissing(id) && id !in vanished && id !in dropped.value && id != justClosed?.room?.id
+        isMissing(id) && id !in vanished.value && id !in dropped.value && id != justClosed?.room?.id
 
     // What the server says.
 
@@ -395,9 +412,14 @@ public class WorkspaceRooms internal constructor(
         asked: Set<String>,
     ) {
         val deleted = list.deleted.toSet()
-        val next = list.chats.filter { it.id !in deleted }.associateBy { it.id }
+        val next = list.chats.filter { it.id !in deleted && it.id !in vanished.value }.associateBy { it.id }
         val gone = deleted + chats.orEmpty().keys - next.keys - sent.keys + sent.keys.filter { it in deleted }
-        vanished += gone
+        recordDeletions(gone)
+        for ((id, chat) in next) {
+            if (chat.archived == true && chats?.get(id)?.archived != true) {
+                waiting.withdrawSend(ChatAddress(address, id))
+            }
+        }
         chats = next
         readAt = clock.instant()
         isFresh = true
@@ -420,6 +442,36 @@ public class WorkspaceRooms internal constructor(
         matchUnsent()
         askForMissing()
         saveSoon()
+    }
+
+    private fun recordDeletions(gone: Set<String>) {
+        if (gone.isEmpty()) return
+        if (isShown && currentId in gone) replacedChat = currentId
+        for (id in gone) {
+            if (id in vanished.value) continue
+            val chat = ChatAddress(address, id)
+            waiting.withdrawSend(chat)
+            waiting.deleted(chat)
+        }
+        vanished.value += gone
+    }
+
+    /** A prompt can learn of a deletion before the list does. */
+    public suspend fun refusedAsDeleted(id: String) {
+        awaited {
+            restoring.join()
+            if (id in vanished.value) return@awaited true
+            recordDeletions(setOf(id))
+            chats = chats?.minus(id)
+            sent -= id
+            drafts -= id
+            left -= id
+            seen -= id
+            if (currentId == id) currentId = null
+            publish()
+            saveSoon()
+            true
+        }
     }
 
     /** The access to the workspace ended, so its sessions go from this phone too. */
@@ -478,6 +530,7 @@ public class WorkspaceRooms internal constructor(
         scope.launch {
             // Else the copy brings the draft back.
             restoring.join()
+            if (chatId in vanished.value) return@launch
             val draft = drafts.remove(chatId) ?: left.remove(chatId) ?: hidden?.takeIf { it.room.id == chatId }?.draft
             val wasDropped = chatId in dropped.value
             mutableDropped.value -= chatId
@@ -564,8 +617,10 @@ public class WorkspaceRooms internal constructor(
      * state has a question first.
      */
     public fun close(id: String) {
+        val chat = ChatAddress(address, id)
+        val uploading = waiting.withdrawSend(chat)
         scope.launch {
-            val waits = if (openRoom(id)?.isNew == true) waiting.count(ChatAddress(address, id)) else 0
+            val waits = if (openRoom(id)?.isNew == true) waiting.count(chat) + (if (uploading) 1 else 0) else 0
             // One that waited can have arrived by now.
             val room = openRoom(id) ?: return@launch
             if (room.isNew && waits == 0) {
@@ -773,6 +828,10 @@ public class WorkspaceRooms internal constructor(
                 val room = state.value.room(id)
                 if (!isFresh && room?.isNew == false && !reading.fromNow()) failed = failure
                 // Without the right to open it, the server still takes the message.
+                if (id in vanished.value) {
+                    waiting.deleted(ChatAddress(address, id))
+                    return@awaited true
+                }
                 val isMeant = failed == null && needsOpening(id) && canEdit
                 if (isMeant) failed = opening(id)
                 isMeant
@@ -921,6 +980,7 @@ public class WorkspaceRooms internal constructor(
             at = listOfNotNull(chat.updatedAt ?: chat.createdAt, line?.at).maxOrNull()?.let(Instant::ofEpochMilli),
             state = state,
             isClosed = isClosed,
+            closedAt = if (isClosed) edits.closedAt(chat.id, chat.closedAt)?.let(Instant::ofEpochMilli) else null,
             agent = chat.agentId?.let { WireJson.decodeFromJsonElement(AGENT, JsonPrimitive(it)) },
             last = chat.last,
         )
@@ -1013,7 +1073,13 @@ public class WorkspaceRooms internal constructor(
         if (chats == null && (written.isEmpty() || hasEnded)) return
         val newest = rooms().orEmpty().mapNotNull { chats?.get(it.id) ?: sent[it.id] }.take(MAX_SAVED)
         val shown =
-            newest.map { it.copy(title = titleOf(it).orEmpty(), archived = edits.isClosed(it.id) ?: it.archived) }
+            newest.map {
+                it.copy(
+                    title = titleOf(it).orEmpty(),
+                    archived = edits.isClosed(it.id) ?: it.archived,
+                    closedAt = edits.closedAt(it.id, it.closedAt),
+                )
+            }
         val copy =
             RoomCopy(
                 chats = shown.takeIf { chats != null },

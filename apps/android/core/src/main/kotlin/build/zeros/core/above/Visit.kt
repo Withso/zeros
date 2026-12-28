@@ -58,7 +58,7 @@ internal class Visit(
     private val clock: Clock,
     private val dismissed: (turnId: String?) -> Set<String>,
     /** The session has these messages. */
-    private val onShown: (messageIds: Set<String>) -> Unit,
+    private val onShown: suspend (messageIds: Set<String>) -> Unit,
     private val onNews: () -> Unit,
 ) {
     /** How many screens show it. */
@@ -272,7 +272,10 @@ internal class Visit(
             val isSaid =
                 when {
                     turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> end != null
-                    turn.isStopped -> end != null || turn.id in stoppedHere
+
+                    // A local tap can lose to someone else's Stop. Ask who reached it first.
+                    turn.isStopped -> end?.isOver == true
+
                     else -> turn.hasEnded || end?.isOver == true
                 }
             return if (isOver && !isSaid) Question(turn.id, turn.status, live, workspace?.state?.known) else null

@@ -83,6 +83,7 @@ public data class PromptStatus(
     val cancelCause: ServerValue<CancelCause>?,
     /** It failed after an agent had begun with it. */
     val begun: Boolean?,
+    val stoppedByUserId: String? = null,
     val modelOverloaded: Boolean? = null,
 )
 
@@ -99,4 +100,5 @@ internal class PromptList(
 internal class StopReply(
     val chatId: String,
     val epoch: Long,
+    val result: String? = null,
 )

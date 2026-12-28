@@ -5,11 +5,13 @@ import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.FollowUps
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
+import build.zeros.core.known
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.PlanDecision
 import build.zeros.core.send.PlanReview
+import build.zeros.core.send.PromptState
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendPlace
 import build.zeros.core.send.SendResult
@@ -151,21 +153,31 @@ internal class FollowUpSends(
         queued = now
         for ((id, last) in before - now.keys) {
             val hasArrived = last.hasArrived || last.messageId in shown
-            if (hasArrived) passOn(last) else undelivered(id)
+            if (hasArrived) passOn(last, shown, decided = true) else undelivered(id)
         }
         for ((id, next) in now) {
-            if (next.hasArrived) passOn(next)
+            if (next.hasArrived) {
+                // A queued prompt can still come back if the workspace fails to start.
+                val status = state.ends.find { it.receipt.userMessageId == next.messageId }
+                val decided =
+                    status?.begun == true || status?.state?.known in setOf(PromptState.Accepted, PromptState.Completed)
+                passOn(next, shown, decided)
+            }
             if (next.isStuck && before[id]?.isStuck != true) undelivered(id)
         }
     }
 
-    private suspend fun passOn(queued: QueuedDecision) {
+    private suspend fun passOn(
+        queued: QueuedDecision,
+        shown: Set<String>,
+        decided: Boolean,
+    ) {
         val decision = queued.decision
-        if (decision.askId.startsWith(Plan.MESSAGE)) {
-            val plan = decision.askId.removePrefix(Plan.MESSAGE)
-            val result = PlanResult(decision.isApproved, queued.messageId)
-            putAway.change { it.withResult(chatId, plan, result) }
-        }
+        // Codex uses the message ID. A parked review is identified by the permission ID in its tool row.
+        val plan = decision.askId.removePrefix(Plan.MESSAGE)
+        val pending = decision.askId.takeIf { decided && queued.messageId !in shown }
+        val result = PlanResult(decision.isApproved, queued.messageId, pending)
+        putAway.change { it.withResult(chatId, plan, result) }
         val note = decision.note ?: return
         if (note.id in putAway.restored().of(chatId).notes) return
         val isSaved = send(MessageContent(note.text), note.options, SendPlace.ThisTurn, id = note.id)

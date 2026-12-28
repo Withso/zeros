@@ -44,7 +44,8 @@ internal val Workspace.machineFailed: Boolean get() = state.known == WorkspaceSt
 
 internal val Workspace.isRunning: Boolean get() = state.known == WorkspaceState.Running
 
-internal val Workspace.setupFailed: Boolean get() = setup?.state == "failed"
+internal val Workspace.setupFailed: Boolean
+    get() = setup?.state == "failed" || repositories.orEmpty().any { it.setup?.state == "failed" }
 
 /** Nothing runs on a machine that is stopped or about to be. */
 internal val Workspace.isAtRest: Boolean

@@ -8,6 +8,8 @@ public data class AgentJob(
     val shown: String? = null,
     /** The name the server knows this button by, where it has one. */
     val action: String? = null,
+    /** When the button follows this job through the send queue, including Delete and Undo. */
+    val messageId: String? = null,
 )
 
 /** What became of a job. */

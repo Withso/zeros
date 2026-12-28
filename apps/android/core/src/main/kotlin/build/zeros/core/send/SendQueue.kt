@@ -10,6 +10,10 @@ internal data class PendingStop(
     /** It ends everything that was sent up to here, and never reaches forward to a newer turn. */
     val epoch: Long,
     val turnId: String?,
+    /** Older saved Stops and messages still on their way have no sequence. */
+    val sequence: Long? = null,
+    val accepted: Boolean = false,
+    val messageId: String? = null,
 )
 
 /** Only needed when the optional retry text would put the request over the byte limit. */
@@ -96,6 +100,7 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
+        stopped: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
@@ -113,7 +118,11 @@ public data class SendQueue internal constructor(
                 handoff = handoff ?: pending?.copy(choice = message.options.choice),
             )
         // A new message means "go on". An answer says nothing about what else waits.
-        return if (place == SendPlace.Last) queue.resumed() else queue
+        return when {
+            stopped -> queue.copy(isPaused = true)
+            place == SendPlace.Last -> queue.resumed()
+            else -> queue
+        }
     }
 
     internal fun sending(
@@ -136,6 +145,34 @@ public data class SendQueue internal constructor(
         message: QueuedMessage,
         posted: Posted.Refused,
     ): SendQueue = changed(message.id) { message.failed(posted.problem).copy(agent = posted.agent) }
+
+    /** Sending, uncertain and delivered messages still belong to the server's receipt check. */
+    internal fun afterDeletion(): SendQueue {
+        // The private history of a side chat belongs to one first message, and may already have gone.
+        val first = messages.firstOrNull()?.takeIf { handoff != null && messages.all { it.isHere } }
+        return copy(
+            handoff = handoff.takeIf { first == null },
+            messages =
+                messages.map {
+                    when {
+                        !it.isHere -> {
+                            it
+                        }
+
+                        it === first -> {
+                            it
+                                .copy(
+                                    content = it.content.copy(handoff = handoff),
+                                ).failed(SendProblem.SessionDeleted)
+                        }
+
+                        else -> {
+                            it.failed(SendProblem.SessionDeleted)
+                        }
+                    }
+                },
+        )
+    }
 
     /** The server has it. It goes before everything that it doesn't have. */
     internal fun delivered(
@@ -313,7 +350,7 @@ public data class SendQueue internal constructor(
     internal fun stopping(stop: PendingStop): SendQueue = copy(stop = stop)
 
     /** The Stop took. */
-    internal fun stopped(): SendQueue {
+    internal fun stopped(beforeArrival: Boolean = false): SendQueue {
         val stop = stop ?: return this
         val mine = delivered.filter { (it.receipt?.epoch ?: 0) <= stop.epoch }.map { it.id }
         val paused = paused()
@@ -324,7 +361,9 @@ public data class SendQueue internal constructor(
                     paused.messages.map {
                         // One without an answer was on its way when the person tapped Stop.
                         val isMeant = it.id in mine || it.state == State.Sending || it.state == State.Unsure
-                        if (isMeant) it.copy(stoppedThrough = stop.epoch) else it
+                        // A targeted request needs the receipt first, even in the same epoch.
+                        val through = if (beforeArrival) stop.epoch - 1 else stop.epoch
+                        if (isMeant) it.copy(stoppedThrough = through) else it
                     },
             ).withStoppedTurns(mine + listOfNotNull(stop.turnId))
     }

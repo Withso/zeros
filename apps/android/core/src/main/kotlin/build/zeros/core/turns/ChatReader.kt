@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.AskFrame
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
@@ -19,12 +20,9 @@ public class ChatReader {
         private val result: PlanResult? = null,
     ) {
         fun holds(
-            source: T,
             reply: Message?,
-            result: PlanResult? = null,
-        ): Boolean =
-            this.source == source && this.result == result &&
-                (this.reply == reply || (row.entry as? Entry.Words)?.isPlan != true)
+            result: PlanResult?,
+        ): Boolean = this.result == result && (result?.replyId == null || this.reply?.id == reply?.id)
     }
 
     private var kept = HashMap<String, Kept<Message>>()
@@ -69,7 +67,7 @@ public class ChatReader {
         for (index in 0 until end) if (source.messages[index] != rows[index]) return null
         if (source.messages[end] == message) return page
         val before = kept[message.id]?.row?.entry as? Entry.Words ?: return null
-        val row = rowOf(message, null)
+        val row = Row(entryOf(message))
         val words = row.entry as? Entry.Words ?: return null
         if (words.isPlan || !words.isShown ||
             before.copy(text = words.text, updatedAt = words.updatedAt) != words
@@ -90,10 +88,14 @@ public class ChatReader {
         // From the end, so that what the person wrote after a message is known already.
         var reply: Message? = null
         for (message in transcript.messages.asReversed()) {
-            val result = state.planResults[message.id]
+            val previous = kept[message.id]?.takeIf { it.source == message }
+            val entry = previous?.row?.entry ?: entryOf(message)
+            val review = (entry as? Entry.Call)?.rawOutput.fields?.words(AskFrame.PLAN_REVIEW)
+            val key = if (review == null) message.id else AskFrame.PERMISSION + review
+            val result = state.planResults[key]
             val current =
-                kept[message.id]?.takeIf { it.holds(message, reply, result) }
-                    ?: Kept(message, rowOf(message, reply, result), reply, result)
+                previous?.takeIf { it.holds(reply, result) }
+                    ?: Kept(message, Row(entry, decisionOf(message, entry, reply, result)), reply, result)
             next[message.id] = current
             // What Zeros or another chat wrote next decides nothing, but the plan is over with it.
             (current.row.entry as? Entry.Person)?.let { person -> reply = message.takeIf { person.isOwn } }
@@ -106,10 +108,4 @@ public class ChatReader {
         val rows = transcript.messages.map { next.getValue(it.id).row }
         return pages.read(rows, keptOpening?.row, transcript.isComplete, state)
     }
-
-    private fun rowOf(
-        message: Message,
-        reply: Message?,
-        result: PlanResult? = null,
-    ): Row = entryOf(message).let { Row(it, decisionOf(message, it, reply, result)) }
 }

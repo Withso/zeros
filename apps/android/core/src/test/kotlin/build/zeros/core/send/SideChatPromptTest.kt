@@ -82,6 +82,27 @@ class SideChatPromptTest {
         }
 
     @Test
+    fun `only the first recovered message takes the pending side chat history`() {
+        val one = QueuedMessage("one", MessageContent("First", handoff = handoff), OPTIONS, 1)
+        val two = QueuedMessage("two", MessageContent("Second"), OPTIONS, 2)
+        val queue = SendQueue().with(one, SendPlace.Last).with(two, SendPlace.Last)
+        val deleted = queue.afterDeletion()
+        assertEquals(
+            handoff.prefix,
+            deleted.messages
+                .first()
+                .content.asDraft.handoff
+                ?.prefix,
+        )
+        assertNull(
+            deleted.messages
+                .last()
+                .content.asDraft.handoff,
+        )
+        assertNull(deleted.handoff)
+    }
+
+    @Test
     fun `the queue keeps one private copy across an edit and a restart`() =
         runTest {
             val phone = SendPhone(this)
@@ -119,6 +140,7 @@ class SideChatPromptTest {
                 val base = Draft(Words("independent"))
                 val move = DraftMove(original, destination, { changed }, base) {}
                 assertEquals(true, source.tap { moveEdit(saved.id, move) })
+                assertFalse(source.state.rows.any { it.message.id == saved.id })
                 source.start()
                 val fields = source.saved.drafts.mapValues { WireJson.decodeFromString<Draft>(it.value) }
                 assertEquals(base, fields[original])

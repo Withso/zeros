@@ -110,7 +110,7 @@ public class OkHttpTransport :
                         code: Int,
                         reason: String,
                     ) {
-                        end(SocketClosed(code))
+                        end(SocketClosed(code, reason))
                     }
 
                     override fun onFailure(

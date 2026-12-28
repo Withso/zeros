@@ -91,7 +91,7 @@ internal class SampleCloud(
     private val pending = mutableSetOf<SampleChat>()
     private val pacing = mutableSetOf<SampleChat>()
 
-    private val composer = SampleComposer()
+    val composer = SampleComposer()
 
     /** The messages that the app sent. */
     val prompts = SamplePrompts(this)
@@ -107,15 +107,17 @@ internal class SampleCloud(
             "GET /v1/auth/snapshot" to { buildJsonObject { put("cursor", events.size) } },
             "GET /v1/cloud-v2/workspaces" to { list(it) },
             "GET /v1/cloud-v2/workspaces/{id}" to { buildJsonObject { put("workspace", workspace(it).document()) } },
-            "POST /v1/cloud-v2/workspaces/{id}/history" to { history(it) },
+            "POST /v1/cloud-v2/workspaces/{id}/history" to { it.history() },
             "POST /v1/cloud-v2/workspaces/{id}/connect" to { connect(it) },
             "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
             POST_PROMPT to { prompts.take(workspace(it), it.body) },
-            "GET /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.list(workspace(it), it.query) },
-            "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it.body) },
+            "GET /v1/cloud-v2/workspaces/{id}/prompts" to
+                { prompts.list(workspace(it), it.query, it.hasFeature("prompt-stopper-v1")) },
+            "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
-            "GET /v1/cloud-v2/workspaces/{id}/agent-options" to { composer.options(workspace(it)) },
+            "GET /v1/cloud-v2/workspaces/{id}/agent-options" to
+                { composer.options(workspace(it), it.hasFeature("plan-usage-v1")) },
         )
 
     /** By operation, what a workspace answers to its parameters. */
@@ -159,12 +161,16 @@ internal class SampleCloud(
             if (!value) streams.forEach { it.end(IOException(NO_NETWORK)) }
         }
 
+    var holdHistory = false
+    var takesPlanReviews = false
+
     /** Stores [messages] in one step and announces it. One with the ID of a stored message replaces that. */
     fun say(
         chat: SampleChat,
         vararg messages: SampleMessage,
         at: Instant = Instant.now(),
     ) {
+        if (holdHistory) return
         if (messages.isEmpty()) {
             chat.store(emptyList(), at)
         } else {
@@ -385,6 +391,8 @@ internal class SampleCloud(
         return buildJsonObject { put("workspace", workspace.document()) }
     }
 
+    var serverTime: Long? = null
+
     override suspend fun send(request: HttpRequest): HttpResponse {
         if (request.url.endsWith("/prompts") && (request.body?.size ?: 0) > MOST_BYTES) {
             return HttpResponse(TOO_LARGE, emptyMap(), "Payload Too Large".encodeToByteArray())
@@ -397,7 +405,15 @@ internal class SampleCloud(
             val body = route(received)
             // It may have been held back until the network was gone.
             if (!isOnline) throw IOException(NO_NETWORK)
-            reply(if (isFirst) CREATED else OK, body)
+            val response = reply(if (isFirst) CREATED else OK, body)
+            val time = serverTime ?: return response
+            val date =
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                    java.time.Instant
+                        .ofEpochMilli(time)
+                        .atZone(java.time.ZoneOffset.UTC),
+                )
+            HttpResponse(response.status, response.headers + ("date" to date), response.body)
         } catch (refusal: SampleRefusal) {
             refusal.reply()
         }
@@ -446,10 +462,26 @@ internal class SampleCloud(
             }
         }
 
+    private var unavailable: String? = null
+
+    fun interrupt(
+        workspace: SampleWorkspace?,
+        code: Int,
+        reason: String,
+    ) {
+        unavailable = if (workspace == null) NEWS else LINK
+        streams.filter { it.request.route == unavailable }.forEach { it.end(SocketClosed(code, reason)) }
+    }
+
+    fun restoreLinks() {
+        unavailable = null
+    }
+
     private fun open(
         stream: SampleStream,
         protocols: List<String>,
     ) {
+        if (stream.request.route == unavailable) throw IOException(NO_NETWORK)
         when (stream.request.route) {
             EVENTS -> openEvents(stream)
             NEWS -> openNews(stream)
@@ -517,7 +549,8 @@ internal class SampleCloud(
         what: String = "lifecycle",
     ) {
         workspace.state = state
-        workspace.updatedAt = Instant.now()
+        val now = Instant.now()
+        if (what != "document") workspace.updatedAt = now
         val number = events.size + 1
         val data =
             buildJsonObject {
@@ -530,7 +563,7 @@ internal class SampleCloud(
                     put("workspaceId", workspace.id)
                     put("change", what)
                 }
-                put("createdAt", "${workspace.updatedAt}")
+                put("createdAt", "$now")
             }
         val event = listOf("event: organization.data_changed", "data: $data", "id: $number", "")
         events += event
@@ -632,7 +665,8 @@ internal class SampleCloud(
             }
         }
 
-    private fun history(request: SampleRequest): JsonObject {
+    private fun SampleRequest.history(): JsonObject {
+        val request = this
         val workspace = workspace(request)
         val parameters = request.body.getValue("params").jsonObject
         val number = { name: String -> parameters.getValue(name).jsonPrimitive }
@@ -692,11 +726,22 @@ internal class SampleCloud(
         id: String?,
     ): SampleChat = workspace.chats.find { it.id == id } ?: throw SampleRefusal(NOT_FOUND, "chat_not_found")
 
-    private fun chats(workspace: SampleWorkspace): JsonObject =
-        buildJsonObject {
-            put("chats", JsonArray(workspace.chats.sortedByDescending { it.updatedAt }.map { it.summary() }))
+    private fun SampleRequest.chats(workspace: SampleWorkspace): JsonObject {
+        val dates = chats.supportsClosedAt && hasFeature("chat-closed-at-v1")
+        val summaries =
+            workspace.chats.sortedByDescending { it.updatedAt }.map { chat ->
+                val closed = chat.closedAt?.takeIf { dates && chat.isArchived }
+                if (closed == null) {
+                    chat.summary()
+                } else {
+                    JsonObject(chat.summary() + ("closedAt" to JsonPrimitive(closed)))
+                }
+            }
+        return buildJsonObject {
+            put("chats", JsonArray(summaries))
             put("chatDeletions", buildJsonArray { })
         }
+    }
 
     // The connection to a workspace
 
@@ -733,7 +778,7 @@ internal class SampleCloud(
             put("protocolVersion", PROTOCOL)
             put("minProtocolVersion", PROTOCOL)
             put("instanceId", "start-$starts")
-            putJsonArray("capabilities") { }
+            putJsonArray("capabilities") { if (takesPlanReviews) add("plan-review-v1") }
         }
     }
 
@@ -781,6 +826,12 @@ internal class SampleCloud(
         val name = frame.text("op")
         val operation = operations[name] ?: unanswered("the operation $name")
         try {
+            if (name == "workspace.rerunSetup") setup.attempts++
+            if (name == "workspace.rerunSetup" &&
+                (!setup.supportsRerun || !request.hasFeature("setup-rerun-v1"))
+            ) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
             val result = operation(workspace(request), frame.getValue("params").jsonObject)
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
@@ -897,3 +948,6 @@ internal class SampleCloud(
         const val TICKET_LIFE = 60L
     }
 }
+
+internal fun SampleRequest.hasFeature(name: String): Boolean =
+    headers["X-Zeros-Client-Features"]?.split(',')?.any { it.trim() == name } == true

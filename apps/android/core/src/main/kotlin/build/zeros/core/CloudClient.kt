@@ -30,6 +30,9 @@ import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.time.Duration
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.UUID
 
 /** Why a request about workspaces didn't go through. */
@@ -62,10 +65,13 @@ public class CloudFailure internal constructor(
 }
 
 /** What the app asks the server as one signed-in account, which [send] stands for. Every call throws [CloudFailure]. */
-public class CloudClient(
+public class CloudClient internal constructor(
     api: String,
+    internal val targetsStop: Boolean,
     private val send: suspend (HttpRequest) -> HttpResponse,
 ) {
+    public constructor(api: String, send: suspend (HttpRequest) -> HttpResponse) : this(api, false, send)
+
     private val workspaces = "$api/v1/cloud-v2/workspaces"
     private val organizations = "$api/v1/cloud-v2/organizations"
     private val accounts = "$api/v1/organizations"
@@ -129,7 +135,7 @@ public class CloudClient(
             .associate { it.repository.lowercase() to it.icon }
 
     public suspend fun chats(workspace: WorkspaceAddress): ChatList =
-        history(workspace, HistoryRequest.chats, ChatList.serializer())
+        history(workspace, HistoryRequest.chats, ChatList.serializer(), feature = "chat-closed-at-v1")
 
     internal suspend fun messages(
         chat: ChatAddress,
@@ -154,8 +160,27 @@ public class CloudClient(
         get("$accounts/${encoded(organizationId)}/members", MembersReply.serializer()).members
 
     /** What a message to this workspace may name: agents, models, efforts and modes. It never starts the workspace. */
-    public suspend fun agentOptions(workspaceId: String): AgentOptions =
-        get("$workspaces/${encoded(workspaceId)}/agent-options", AgentOptions.serializer())
+    public suspend fun agentOptions(
+        workspaceId: String,
+        withUsage: Boolean = false,
+    ): AgentOptions {
+        val url = "$workspaces/${encoded(workspaceId)}/agent-options"
+        if (!withUsage) return get(url, AgentOptions.serializer())
+        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, plan-usage-v1")
+        var offset = 0L
+        val options =
+            ask(HttpRequest("GET", url, headers), AgentOptions.serializer()) { response ->
+                response.headers["date"]?.let { date ->
+                    try {
+                        val at = ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+                        offset = at.toEpochMilli() - System.currentTimeMillis()
+                    } catch (_: DateTimeParseException) {
+                        // A missing or unreadable Date leaves the phone clock as the fallback.
+                    }
+                }
+            }
+        return options.copy(agents = options.agents.map { it.copy(serverOffset = offset) })
+    }
 
     /** One operation about pull requests, such as `gh.prList`. It is answered while the workspace sleeps, too. */
     internal suspend fun github(
@@ -200,20 +225,37 @@ public class CloudClient(
         chat: ChatAddress,
         after: Long,
         limit: Int = 100,
+        identifyStopper: Boolean = false,
     ): PromptList {
         val query = "chatId=${encoded(chat.chatId)}&after=$after&limit=$limit&includePayload=false"
-        val headers = HEADERS + PROMPT_ENDS
+        val features = if (identifyStopper) "$PROMPT_ENDS, prompt-stopper-v1" else PROMPT_ENDS
+        val headers = HEADERS + (FEATURES to features)
         return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
     }
 
-    /** Ends every message of the session that was sent up to [epoch]. Returns the epoch after that. */
+    /** The optional sequence asks the server to compare and stop under the same lock. */
     internal suspend fun stop(
         chat: ChatAddress,
         epoch: Long,
-    ): Long {
-        val body = WireJson.encodeToString(StopBody(chat.chatId, "$epoch")).encodeToByteArray()
-        return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", JSON, body), StopReply.serializer()).epoch
+        sequence: Long? = null,
+        messageId: String? = null,
+    ): StopReply {
+        // A malformed target gets the same invalid_request as an older server that rejects the extra fields.
+        if (sequence != null || messageId != null) {
+            if (sequence == null || sequence !in 1 until Long.MAX_VALUE || epoch !in 0 until Long.MAX_VALUE ||
+                !chat.chatId.isPromptId || messageId == null || !messageId.isPromptId
+            ) {
+                throw CloudFailure(CloudFailure.Reason.Refused)
+            }
+        }
+        val headers = if (sequence == null) JSON else JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-stop-target-v1")
+        val target = StopBody(chat.chatId, "$epoch", sequence?.toString(), messageId)
+        val body = WireJson.encodeToString(target).encodeToByteArray()
+        return ask(HttpRequest("POST", "${prompts(chat.workspace)}/stop", headers, body), StopReply.serializer())
     }
+
+    private val String.isPromptId: Boolean
+        get() = length in 1..256 && !startsWith("cloud:") && none { it < ' ' }
 
     /** The person has seen that work was lost, which counts on all their devices. */
     internal suspend fun dismissLostWork(workspace: WorkspaceAddress) {
@@ -242,6 +284,7 @@ public class CloudClient(
         workspace: WorkspaceAddress,
         request: HistoryRequest,
         result: KSerializer<T>,
+        feature: String? = null,
     ): T {
         val reply =
             post(
@@ -249,7 +292,7 @@ public class CloudClient(
                 "history",
                 WireJson.encodeToString(request),
                 HistoryReply.serializer(result),
-                feature = "interaction-result-v1, context-compact-v1",
+                feature = feature ?: "interaction-result-v1, context-compact-v1",
             )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
@@ -318,9 +361,10 @@ public class CloudClient(
     private suspend fun <T> ask(
         request: HttpRequest,
         reply: DeserializationStrategy<T>,
+        received: (HttpResponse) -> Unit = {},
     ): T =
         try {
-            WireJson.decodeFromString(reply, send(request).body.decodeToString())
+            WireJson.decodeFromString(reply, send(request).also(received).body.decodeToString())
         } catch (failure: AuthFailure) {
             val unreachable = failure.reason == AuthFailure.Reason.Unavailable
             throw CloudFailure(if (unreachable) CloudFailure.Reason.Unreachable else CloudFailure.Reason.SignIn)
@@ -354,12 +398,8 @@ public class CloudClient(
         val JSON = HEADERS + ("Content-Type" to "application/json")
 
         /** Without them, the server doesn't say why a message ended. */
-        val PROMPT_ENDS =
-            mapOf(
-                FEATURES to
-                    "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, " +
-                    "model-overload-v1",
-            )
+        const val PROMPT_ENDS =
+            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, model-overload-v1"
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =

@@ -43,7 +43,7 @@ public class AboveState(
     internal var said: Said? by mutableStateOf(null)
 
     /** The one that was shown. It stays true in the queue until the next message or the next Stop. */
-    internal var shownStop: StopNotice? by mutableStateOf(null)
+    internal var shownStop: Pair<Int, StopNotice>? by mutableStateOf(null)
 
     internal fun say(notice: AboveNotice) {
         said = Said(notice)

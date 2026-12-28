@@ -75,6 +75,19 @@ class QueueTest {
         }
     }
 
+    @Test
+    fun `a late upload stays paused through a restart until Resume`() =
+        phone { phone ->
+            val tap = phone.state.stopNumber
+            phone.tap { stop() }
+            phone.tap { send(MessageContent("late"), OPTIONS, submitted = SubmittedDraft(null, tap)) }
+            assertEquals(listOf("late: Paused"), phone.card)
+            phone.start()
+            assertEquals(listOf("late: Paused"), phone.card)
+            phone.tap { resume() }
+            assertEquals(listOf("late"), phone.server.texts)
+        }
+
     // How much and in which order
 
     @Test
@@ -703,8 +716,11 @@ class QueueTest {
             phone.workspace.value = before?.copy(archivedAt = "2026-01-02T00:00:00.000Z")
             phone.wait(10.minutes)
             assertEquals(emptyList(), phone.server.asked)
-            assertEquals(listOf("hello: Workspace"), phone.card)
+            assertEquals(listOf("hello: Archived"), phone.card)
             phone.workspace.value = before
+            phone.wait(1.seconds)
+            assertEquals(emptyList(), phone.server.asked)
+            phone.tap { resume() }
             phone.wait(1.seconds)
             assertEquals(listOf("hello"), phone.server.texts)
         }

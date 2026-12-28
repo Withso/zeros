@@ -101,6 +101,7 @@ class ZerosApp : Application() {
         savedChats = accounts,
         savedSends = accounts,
         sends = BuildConfig.SENDS,
+        targetsStop = BuildConfig.TARGETED_STOP,
         isOnline = isOnline(this),
         scope = scope,
     )

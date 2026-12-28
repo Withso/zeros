@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="above_five_hour_hint">%1$s%% of the 5-hour limit used</string>
+    <string name="above_weekly_hint">%1$s%% of the weekly limit used</string>
     <string name="above_more_choices">More choices</string>
     <string name="above_recommended">Recommended</string>
     <string name="above_show_all">Show all</string>
@@ -70,6 +72,7 @@
     <string name="above_notice_updating">Zeros is being updated</string>
     <string name="above_reconnecting">Reconnecting the agent…</string>
     <string name="above_stopped_elsewhere">Stopped on another device</string>
+    <string name="above_stopped_by">Stopped by %1$s</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
     <string name="above_notice_rule">Answered by a rule</string>
