@@ -14,7 +14,7 @@ function fixture(phase: RecoveryAttempt["phase"] = "waiting") {
     replacement_create: null, replacement_sandbox_id: null, replacement_boot_id: null, checkpoint_object: null,
     checkpoint_upload_until: null, completed_at: null, first_error_code: null, setup_succeeded_at: null,
     worker_ready_at: null, disk_verified_at: null, source_deleted_at: null, replacement_deleted_at: null } as RecoveryAttempt;
-  const workspace = { id: workspaceId, repository: "fixture/project", baseBranch: "main", state: "running", stopGeneration: "0" };
+  const workspace = { id: workspaceId, organizationId: "org", repository: "fixture/project", baseBranch: "main", state: "running", stopGeneration: "0" };
   const store = { claim: vi.fn(async () => attempt), read: vi.fn(async () => attempt), workspace: vi.fn(async () => workspace),
     canFence: vi.fn(async () => true), fence: vi.fn(async () => true), fail: vi.fn(), defer: vi.fn(),
     startCapture: vi.fn(async () => true), stopped: vi.fn(async () => true), ready: vi.fn(async () => true), succeed: vi.fn(async () => false),
@@ -34,6 +34,17 @@ describe("fresh checkpoint recovery coordinator", () => {
     const f = fixture(); f.store.canFence.mockResolvedValue(false);
     await f.recovery.run(f.attempt.id);
     expect(f.store.fence).not.toHaveBeenCalled(); expect(f.githubToken).not.toHaveBeenCalled(); expect(f.compute.exec).not.toHaveBeenCalled();
+  });
+  it("identifies a replacement as a recovery of the same workspace", async () => {
+    const f = fixture("restoring");
+    const request = { name: "fixture-recovery", env: {}, from: "snapshot-fixture", requestedAt: new Date(f.now).toISOString() };
+    Object.assign(f.attempt, { replacement_create: request, checkpoint_object: "object-fixture" });
+    Object.assign(f.store, { creating: vi.fn(async () => true) });
+    const create = vi.fn().mockRejectedValueOnce(new Error("unavailable"));
+    Object.assign(f.compute, { create });
+    await f.recovery.run(f.attempt.id);
+    expect(create).toHaveBeenCalledExactlyOnceWith({ ...request, kind: "recovery", organizationId: "org",
+      workspaceId: f.attempt.workspace_id, key: `${f.attempt.id}:recovery` });
   });
   describe("a workspace of several repositories", () => {
     const several = (f: ReturnType<typeof fixture>) => {

@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
-import type { CloudV2Compute } from "./boat.js";
+import { workspaceMachine, type CloudV2Compute } from "./boat.js";
 import { BoatBootPendingError, BoatCreateRejectedError } from "./boat-client.js";
 import { CHECKPOINT_PARTIAL, CLOUD_V2_CHECKPOINT_SECONDS, cloudV2CheckpointObject, parseCheckpointResult, parseRestoreResult,
   restoreCommand } from "./checkpoint.js";
@@ -215,7 +215,8 @@ export class CloudRecovery {
     if (!a.replacement_sandbox_id) {
       if (!await store.creating(a.id, a.lease_id!)) throw fail("recovery_binding_changed");
       try {
-        const created = await compute.create({ key: `${a.id}:recovery`, name: request.name, env: request.env, ...(request.from ? { from: request.from } : {}) });
+        const created = await compute.create({ ...workspaceMachine(w, "recovery"), key: `${a.id}:recovery`, requestedAt: request.createIssuedAt ?? request.requestedAt,
+          name: request.name, env: request.env, ...(request.from ? { from: request.from } : {}) });
         await store.created(a.id, created.sandboxId);
       } catch (error) {
         if (error instanceof BoatCreateRejectedError) await store.createRejected(a.id);
