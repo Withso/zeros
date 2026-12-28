@@ -3130,3 +3130,32 @@ describe("Claude background result acknowledgements", () => {
     expect(t.terminalFailure).toBeNull();
   });
 });
+
+describe("Stop during Claude commands", () => {
+  it("settles only this turn's running commands and ignores late results for those exact calls", () => {
+    const { t, updates } = collect();
+    const run = (id: string, name = "Bash") => ({ type: "tool_use", id, name, input: { command: id } });
+    const error = (tool_use_id: string) => ({ type: "tool_result", tool_use_id, is_error: true, content: "Permission denied" });
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [run("older")] } });
+    t.beginTurn();
+    t.feed({ type: "assistant", message: { content: [run("failed"), run("finished"), run("one"), run("two"), run("read", "Read")] } });
+    t.feed({ type: "user", message: { content: [error("failed"), { type: "tool_result", tool_use_id: "finished", content: "done" }] } });
+    t.feed({ type: "assistant", parent_tool_use_id: "parent", message: { content: [run("one")] } });
+    t.feed({ type: "user", parent_tool_use_id: "parent", message: { content: [error("one")] } });
+    t.endActivity();
+    t.endActivity();
+    t.beginTurn();
+    t.feed({ type: "user", message: { content: [error("one"), error("two"), error("read")] } });
+    const rows = updates.reduce<AgentMessage[]>((list, event) => applyUpdate(list, event), [])
+      .filter((row): row is AgentToolMessage => row.kind === "tool");
+    const stopped = { status: "completed", rawOutput: { _zerosToolCompletion: "stopped" }, content: [] };
+    expect(rows).toMatchObject([
+      { status: "in_progress" }, { status: "failed", rawOutput: "Permission denied" },
+      { status: "completed", rawOutput: "done" }, stopped, stopped,
+      { status: "failed" }, { status: "failed", rawOutput: "Permission denied" },
+    ]);
+    expect(updates.filter(({ update }) => update.sessionUpdate === "tool_call_update" &&
+      (update.rawOutput as { _zerosToolCompletion?: string })?._zerosToolCompletion === "stopped")).toHaveLength(2);
+  });
+});

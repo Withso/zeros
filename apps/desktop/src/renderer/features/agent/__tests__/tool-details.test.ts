@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderDetail } from "../renderers/event-row-renderer";
+import { groupShowsFailure } from "../renderers/tool-failure";
 import { metaForEvent } from "../renderers/event-meta";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "../renderers/types";
@@ -379,4 +380,16 @@ describe("expanded tool details", () => {
     expect(html).toContain("<img");
     expect(html).not.toContain("&quot;data&quot;");
   });
+});
+
+it("keeps a stopped command quiet in the row, details and folded group while preserving real failures", () => {
+  const command = tool({ rawInput: { description: "Run every test", command: "pnpm test" },
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] });
+  expect(metaForEvent(command)).toMatchObject({ label: "Run every test", trailing: "Stopped", expandable: true });
+  expect(metaForEvent(command).target).toBeUndefined();
+  expect(render(command)).toContain("$ pnpm test");
+  expect(render(command)).toContain("No output was captured.");
+  expect(groupShowsFailure([command], true)).toBe(false);
+  const failed = tool({ status: "failed", rawOutput: "Permission denied" });
+  expect(groupShowsFailure([failed, command], true)).toBe(true);
 });

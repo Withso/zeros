@@ -304,9 +304,19 @@ function endTurn(messages: AgentMessage[], opened: string, { stopReason, recorde
   return messages.map(message => {
     if (message.kind === "text" && message.id === opened) return { ...message, turnSummary: {
       agentId: null, ord: 0, summary: null, startedAt: message.createdAt, endedAt: recordedAt, stopReason: status === "failed" ? null : stopReason, status, files: [] } };
-    return status !== "completed" && message.kind === "tool" && message.turnId === opened && (message.status === "pending" || message.status === "in_progress")
-      ? { ...message, status: "failed" } : message;
+    if (status === "completed" || message.kind !== "tool" || message.turnId !== opened ||
+        (message.status !== "pending" && message.status !== "in_progress")) return message;
+    if (status === "failed") return { ...message, status: "failed" };
+    return { ...message, ...stoppedStep(message.title, message.toolKind) };
   });
+}
+
+/** The host shares a projected title, never the original command input. */
+export function stoppedStep(title: string, kind?: string) {
+  const command = kind === "execute" && title !== "Running shell command" &&
+    title.startsWith("Running ") && title.slice("Running ".length);
+  return { title, status: "completed" as const, ...(command && { rawInput: { command } }),
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] };
 }
 
 export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>

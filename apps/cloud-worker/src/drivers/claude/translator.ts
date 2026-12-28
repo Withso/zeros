@@ -545,7 +545,8 @@ export class ClaudeStreamTranslator {
   private readonly transcript = new ClaudeTranscriptState((update) => {
     this.emit({ sessionId: this.sessionId, update });
   });
-  private readonly scopedTools = new Map<string, { id: string; announced: boolean; inputComplete?: boolean; resultFrameId?: string; resultRetracted?: boolean; status: "pending" | "in_progress" | "completed" | "failed" }>();
+  private commandTurn = 0;
+  private readonly scopedTools = new Map<string, { commandTurn?: number; denied?: boolean; stopped?: boolean; id: string; announced: boolean; inputComplete?: boolean; resultFrameId?: string; resultRetracted?: boolean; status: "pending" | "in_progress" | "completed" | "failed" }>();
   /** A priority-now send can detach a web tool until a later turn. Retain its
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
@@ -775,6 +776,7 @@ export class ClaudeStreamTranslator {
    * system/init is metadata for every turn, including turns on the SAME query.
    * Preserve transcript identities/history while replacing process ownership. */
   beginProcess(): void {
+    this.commandTurn++;
     this.queryUsage.reset();
     this.currentTurnUsage = undefined;
     this.usageConversationId = null;
@@ -971,6 +973,7 @@ export class ClaudeStreamTranslator {
   /** The local prompt boundary is authoritative evidence that the parent is
    * running even if this CLI build omits a matching session-state edge. */
   beginTurn(startedAt = Date.now()): void {
+    this.commandTurn++;
     this.feedback.beginTurn();
     this.uncheckedAutoNoticed = false;
     this.uncheckedOnlyResult = false;
@@ -996,6 +999,7 @@ export class ClaudeStreamTranslator {
   /** Stop/EOF releases process-owned activity, independently of the already
    * settled prompt. Buffered frames cannot resurrect it before the next send. */
   endActivity(): void {
+    this.stopRunningCommands();
     this.feedback.stop();
     this.finishUnconfirmedCompaction();
     for (const [taskId, agent] of this.agentTasks) {
@@ -2771,6 +2775,7 @@ export class ClaudeStreamTranslator {
       const key = JSON.stringify([event.parent_tool_use_id ?? "", tool.tool_use_id]);
       if (this.retractedTools.has(key)) continue;
       const previous = this.scopedTools.get(key);
+      if (previous?.stopped) continue;
       if (nativeTool?.name === "Monitor" && !tool.is_error && previous?.status !== "failed" &&
           resultCount === 1 && isObj(event.tool_use_result) && typeof event.tool_use_result.taskId === "string") {
         this.rememberMonitorTask(event.tool_use_result.taskId);
@@ -2983,6 +2988,31 @@ export class ClaudeStreamTranslator {
     this.emitBackgroundTasks();
   }
 
+  /** An explicit No can precede its tool result. Keep it distinct from a
+   * permission gate dismissed by Stop, even if the query never replies. */
+  noteCommandDenied(nativeId: string | undefined): void {
+    const id = nativeId && this.toolCallIdFor(nativeId);
+    if (!id) return;
+    for (const tool of this.scopedTools.values()) {
+      if (tool.id === id && tool.commandTurn === this.commandTurn) tool.denied = true;
+    }
+  }
+
+  /** An interruption can end the query without any tool results. Settle only
+   * this turn's open commands, before a late result can turn them red. */
+  private stopRunningCommands(): void {
+    for (const [key, tool] of this.scopedTools) {
+      if (tool.commandTurn !== this.commandTurn || tool.status !== "in_progress" ||
+          this.retractedTools.has(key) || this.detachedToolKeys.has(key)) continue;
+      tool.stopped = !tool.denied;
+      tool.status = tool.denied ? "failed" : "completed";
+      this.emit({ sessionId: this.sessionId, update: {
+        sessionUpdate: "tool_call_update", toolCallId: tool.id, status: tool.status,
+        rawOutput: tool.denied ? "User denied this tool call." : { _zerosToolCompletion: "stopped", output: "" }, content: [],
+      } });
+    }
+  }
+
   private onAssistantTool(block: ClaudeAssistantContentBlock, claudeParentId?: string, parentToolId?: string, partial = false): void {
     if (typeof block.id !== "string" || typeof block.name !== "string") return;
     const key = JSON.stringify([claudeParentId ?? "", block.id]);
@@ -2990,7 +3020,11 @@ export class ClaudeStreamTranslator {
     const previous = this.scopedTools.get(key);
     if (previous?.announced && (partial || previous.inputComplete !== false)) return;
     const toolCallId = previous?.id ?? randomUUID();
-    setBoundedMap(this.scopedTools, key, { ...previous, id: toolCallId, announced: true, inputComplete: !partial, resultFrameId: previous?.resultFrameId, status: previous?.status ?? "in_progress" }, 4_000);
+    const kind = mapToolKind(block.name);
+    setBoundedMap(this.scopedTools, key, {
+      ...previous, id: toolCallId, announced: true, inputComplete: !partial, status: previous?.status ?? "in_progress",
+      ...(kind === "execute" ? { commandTurn: previous?.commandTurn ?? this.commandTurn } : {}),
+    }, 4_000);
     if (!claudeParentId || !this.toolCallIds.has(block.id)) this.toolCallIds.set(block.id, toolCallId);
     if (claudeParentId && !parentToolId) this.transcript.trackParent(claudeParentId, toolCallId);
     const retainedInput = retainToolInput(block.name, block.input);
@@ -3018,7 +3052,7 @@ export class ClaudeStreamTranslator {
         nativeToolCallId: block.id,
         title: describeTool(block.name, block.input),
         ...(block.name === "OfferChromeSetup" ? { display: "quiet" as const } : {}),
-        kind: mapToolKind(block.name),
+        kind,
         status: previous?.status ?? "in_progress",
         rawInput: block.input,
         ...(mergeKey ? { mergeKey } : {}),

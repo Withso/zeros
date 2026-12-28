@@ -628,6 +628,7 @@ export class ClaudeDriver implements Driver {
       }
       return { behavior: "allow", updatedInput: payload };
     }
+    if (optionId === "reject_once") this.mapper!.noteCommandDenied(options.toolUseID);
     return { behavior: "deny", message: "User denied this tool call." };
   }
 

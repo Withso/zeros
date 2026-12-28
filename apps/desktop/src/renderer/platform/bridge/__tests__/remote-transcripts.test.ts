@@ -321,13 +321,37 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("keeps a placeholder title without inventing a command", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "a", title: "Running shell command", kind: "execute", status: "in_progress" } });
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  const row = (await host.show())[1];
+  expect(row).toMatchObject({ title: "Running shell command", rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(row).not.toHaveProperty("rawInput.command");
+});
+
+it("keeps the host's command and earlier failures after cancellation, live and on replay", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, tool("a", "pending")); host.say(1, tool("a", "failed"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "b", title: "Running pnpm test", kind: "execute", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1)).toMatchObject([{ status: "failed" }, { status: "completed",
+      rawInput: { command: "pnpm test" }, rawOutput: { _zerosToolCompletion: "stopped" }, content: [] }]);
+  }
+});
+
 it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {
   const host = setup(), summary = (rows: object[]) => (rows[0] as { turnSummary?: object }).turnSummary;
   host.record(1, prompt("go")); host.say(1, tool("a", "pending")); host.say(1, tool("b", "pending")); host.say(1, tool("b", "completed"));
   expect(summary(await host.show())).toBeUndefined();
   host.say(1, { kind: "done", stopReason: "cancelled" });
   for (const rows of [await host.show(), await host.afresh()]) {
-    expect(rows.map(row => row.status)).toEqual([undefined, "failed", "completed"]);
+    expect(rows.map(row => row.status)).toEqual([undefined, "completed", "completed"]);
+    expect(rows[1]).toMatchObject({ title: "Run", rawOutput: { _zerosToolCompletion: "stopped" } });
     expect(summary(rows)).toMatchObject({ status: "cancelled", stopReason: "cancelled", startedAt: rows[0]!.createdAt, endedAt: expect.any(Number) });
   }
   // A step in the background goes on after an ordinary end.
