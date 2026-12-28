@@ -58,7 +58,7 @@ internal class Visit(
     private val clock: Clock,
     private val dismissed: (turnId: String?) -> Set<String>,
     /** The session has these messages. */
-    private val onShown: (messageIds: Set<String>) -> Unit,
+    private val onShown: suspend (messageIds: Set<String>) -> Unit,
     private val onNews: () -> Unit,
 ) {
     /** How many screens show it. */

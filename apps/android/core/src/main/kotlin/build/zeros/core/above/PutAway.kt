@@ -32,7 +32,9 @@ internal data class PutAway(
         val results: Map<String, PlanResult> = emptyMap(),
         /** The notes to a plan that went into the queue, so none goes twice. */
         val notes: List<String> = emptyList(),
-    )
+    ) {
+        val pendingPlans: Set<String> get() = results.values.mapNotNullTo(mutableSetOf()) { it.pendingAskId }
+    }
 
     /** A hint stays dismissed in this chat. A wait belongs to just one turn. */
     @Serializable
@@ -67,8 +69,35 @@ internal data class PutAway(
         result: PlanResult,
     ): PutAway =
         changed(chatId) {
-            val results = (it.results - planId).entries.toList().takeLast(MOST - 1)
-            it.copy(results = results.associate { row -> row.key to row.value } + (planId to result))
+            // The queue can be restored before prompt status. Only history clears a known acceptance.
+            val previous = it.results[planId]
+            if (previous?.pendingAskId != null && previous.replyId == result.replyId) return@changed it
+            val results = it.results - planId
+            val recent =
+                results.keys
+                    .toList()
+                    .takeLast(MOST - 1)
+                    .toSet()
+            val kept = results.filter { (id, old) -> id in recent || old.pendingAskId != null }
+            it.copy(results = kept + (planId to result))
+        }
+
+    fun shown(
+        chatId: String,
+        messages: Set<String>,
+    ): PutAway =
+        changed(chatId) { chat ->
+            val results =
+                chat.results.mapValues { (_, result) ->
+                    if (result.pendingAskId != null &&
+                        result.replyId in messages
+                    ) {
+                        result.copy(pendingAskId = null)
+                    } else {
+                        result
+                    }
+                }
+            chat.copy(results = results)
         }
 
     fun withPlans(
@@ -101,7 +130,10 @@ internal data class PutAway(
                         put(id, chat)
                     } else {
                         val hints = chat.tools.filterNot { it.waiting }
-                        if (hints.isNotEmpty()) put(id, OfChat(tools = hints))
+                        val pending = chat.results.filterValues { it.pendingAskId != null }
+                        if (hints.isNotEmpty() || pending.isNotEmpty()) {
+                            put(id, OfChat(tools = hints, results = pending))
+                        }
                     }
                 }
                 put(chatId, next)
