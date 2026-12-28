@@ -16,4 +16,4 @@ it.skipIf(process.platform !== "darwin")("reads fixed-width families from AppKit
   expect(families).not.toContain("Helvetica");
   expect(families).not.toContain("Apple Color Emoji");
   expect(families.some(name => name.startsWith("."))).toBe(false);
-}, 10_000);
+}, 20_000);

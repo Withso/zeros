@@ -60,17 +60,29 @@ nonisolated struct SendContent: Sendable {
     }
 
     init(text: String, attachments: [PromptAttachment] = []) {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(sent: text.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
+    }
+
+    /// Keep sent words intact. For a photo without a caption the last newline belongs to the continuation itself.
+    init(sent words: String, attachments: [PromptAttachment]) {
         self.init(text: words, prompt: PromptAttachment.prompt(text: words, attachments: attachments),
                   bubble: PromptAttachment.bubble(text: words, attachments: attachments), names: attachments.map(\.name))
     }
 
     var isEmpty: Bool { prompt.isEmpty || (names.isEmpty && prompt.count == 1 && text.isEmpty) }
 
+    /// The agent gets the same parts. Keep the words for later retries, but leave the segments that draw them
+    /// on the original bubble.
+    func retried(shown: String) -> SendContent {
+        let label = CloudPromptBubble(retryText: bubble?.retryText ?? text, displayText: shown,
+                                      autoAction: bubble?.autoAction, attachments: bubble?.attachments)
+        return SendContent(text: shown, prompt: prompt, bubble: label, names: names)
+    }
+
     /// The same message with `preamble` before its words, and only `shown` in the chat.
     func continued(_ preamble: String, shown: String) -> SendContent {
-        var parts = prompt, words = preamble + text
-        if case let .text(first, annotations)? = parts.first {
+        var parts = prompt, words = preamble + (bubble?.retryText ?? text)
+        if parts.count > names.count, case let .text(first, annotations)? = parts.first {
             words = first.hasPrefix(preamble) ? first : preamble + first
             parts[0] = .text(text: words, annotations: annotations)
         } else {
@@ -102,7 +114,7 @@ private nonisolated extension CloudPromptRequest {
 }
 
 nonisolated enum SendError: Error, Equatable {
-    case empty, notSaved
+    case empty, notSaved, missingAttachment
     /// The message and its attachments are over the server's request limit.
     case tooLarge
     /// The message left the queue, or was sent, while it was being changed.
@@ -738,21 +750,28 @@ final class ChatSender {
     /// Sends the last turn's message once more, as a new message: the turn that failed stays in the chat. `continuing`:
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
-    func tryAgain(continuing: Bool, original: String?, options: SendOptions, at time: Date? = nil) async throws {
+    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
+                  options: SendOptions, at time: Date? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
         let content: SendContent
-        if let end, let old = end.body.flatMap({ try? JSONDecoder().decode(CloudPromptRequest.self, from: $0) }) {
+        if let end, let body = end.body {
+            let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
         } else {
-            content = SendContent(text: original ?? end?.text ?? "")
+            content = SendContent(sent: original ?? end?.text ?? "", attachments: attachments)
         }
-        // A message that was a continuation itself stays one, also when only the chat still has its words.
-        let goesOn = continuing || content.text.hasPrefix(Self.continuation)
+        guard !content.isEmpty else { throw SendError.empty }
+        let shown = String(localized: "Continue")
+        let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
         do {
-            try await send(goesOn ? content.continued(Self.continuation, shown: String(localized: "Continue")) : content,
-                           options: options, at: time, first: true)
+            do {
+                try await send(retry, options: options, at: time, first: true)
+            } catch SendError.tooLarge where !continuing {
+                // Adding retryText can put an otherwise valid message over the wire limit, before it is queued.
+                try await send(content, options: options, at: time, first: true)
+            }
         } catch {
             if let end { queue.bringBack(end) }
             throw error

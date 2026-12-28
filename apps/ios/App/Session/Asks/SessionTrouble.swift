@@ -58,11 +58,50 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
         return found.first { !closed.contains($0.id) }
     }
 
-    /// What "Try again" sends once more: the words of the newest turn's message, and whether the agent had begun to work
-    /// on it. Then it is told to go on instead of starting over.
-    static func again(in snapshot: TranscriptSnapshot?) -> (words: String?, continuing: Bool) {
-        guard let turn = snapshot.flatMap(SessionTroubleTurn.init) else { return (nil, false) }
-        return (turn.words, turn.worked)
+    /// A failure receipt can arrive before the worker's steps reach history. Check the same live rows the chat
+    /// shows, then catch up or page back as needed. An incomplete turn can't tell us that no work was done.
+    @MainActor func again(in store: ChatStore, chat: SessionChat?, always: Bool) async throws
+        -> (id: String, words: String?, attachments: [PromptAttachment], continuing: Bool) {
+        let anchor = String(id.dropFirst("turn-".count))
+        let end = store.sender.queue.lastEnd
+        let saved = end?.body != nil
+        if always && saved { return (anchor, nil, [], true) }
+        var refreshed = false
+        while true {
+            try Task.checkCancellation()
+            let read = store.transcript.value?.read
+            let history = read?.snapshot ?? TranscriptSnapshot(revision: 0, messageCount: 0, rows: [:], historyState: nil)
+            let turn = SessionTroubleTurn(history)
+            let live = chat?.newest.window.flatMap { window in
+                SessionTroubleTurn(history.showing(window))
+            }
+            let matching = [turn, live].compactMap { $0 }.filter { $0.contains(anchor) }
+            let continuing = always || matching.contains(where: \.worked)
+            // A worker restart can leave the opening without a summary. After a fresh read, the interruption
+            // receipt confirms how this turn ended, and the saved request supplies its contents.
+            if refreshed, saved, end?.kind == .interrupted, end?.id == anchor,
+               turn?.hasOpeningRow == true, turn?.id == anchor {
+                return (anchor, nil, [], continuing)
+            }
+            if let source = matching.first(where: { $0.words != nil }), let opening = source.id,
+               continuing || matching.contains(where: \.complete) {
+                return (opening, source.words, saved ? [] : try source.attachments(), continuing)
+            }
+            if let turn, turn.contains(anchor), !turn.hasOpeningRow, read?.nextRangeRequest != nil {
+                await store.open(older: true)
+                guard let next = store.transcript.value?.read.snapshot, next.rows.count > history.rows.count
+                else { throw SendError.empty }
+            } else if !refreshed {
+                let reads = store.transcript.ended
+                // A read already in flight can predate the interruption and omit the agent's last step.
+                await store.open(fresh: true)
+                guard store.transcript.ended > reads, !store.transcript.failed, !store.requestedOlder
+                else { throw SendError.empty }
+                refreshed = true
+            } else {
+                throw SendError.empty
+            }
+        }
     }
 
     /// Since when the agent tries by itself to get its connection back, while that is the last thing it told.
@@ -120,6 +159,7 @@ private nonisolated struct SessionTroubleTurn {
     }
 
     private let opening: Row?
+    let hasOpeningRow: Bool
     /// In the order of the chat.
     private let rows: [Row]
     private let summary: Fields
@@ -140,7 +180,8 @@ private nonisolated struct SessionTroubleTurn {
                 context = Row(id: first.msgId, kind: first.kind, payload: first.payload, createdAt: first.createdAt)
             }
         }
-        self.opening = opening ?? context
+        hasOpeningRow = opening != nil
+        self.opening = opening ?? context.flatMap { Self.opensTurn($0) ? $0 : nil }
         rows = later.reversed()
         summary = self.opening?.fields["turnSummary"]?.objectValue ?? [:]
         guard self.opening != nil || !rows.isEmpty else { return nil }
@@ -157,6 +198,32 @@ private nonisolated struct SessionTroubleTurn {
 
     /// The words that were sent; the chat may show others for them.
     var words: String? { opening.flatMap { ($0.fields["retryText"] ?? $0.fields["text"])?.text } }
+
+    /// A page can tell us the opening without including all the work since it.
+    var complete: Bool {
+        guard hasOpeningRow else { return false }
+        if case .failed = failure { return true }
+        return summary["status"]?.text == "failed" || summary["stopReason"]?.text != nil
+    }
+
+    /// History holds workspace paths, never the bytes of an inline file. Send all the files or none of the request.
+    func attachments() throws -> [PromptAttachment] {
+        guard let opening else { throw SendError.empty }
+        let fields = opening.fields
+        guard var files = (fields["attachments"] ?? .array([])).arrayValue else { throw SendError.missingAttachment }
+        if files.isEmpty {
+            files = fields["segments"]?.arrayValue?.filter { $0.objectValue?["type"]?.text == "attachment" } ?? []
+        }
+        return try files.enumerated().map { index, value in
+            guard let file = value.objectValue, let name = file["name"]?.text, !name.isEmpty,
+                  let path = file["diskPath"]?.text, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let type = file["mimeType"]?.text, let kind = file["kind"]?.text.flatMap(CloudPromptAttachmentKind.init(rawValue:))
+            else { throw SendError.missingAttachment }
+            return PromptAttachment(id: file["attachmentId"]?.text ?? "\(opening.id)-\(index)", name: name,
+                                    content: .reference(path: path, absolutePath: path, mimeType: type,
+                                                        size: file["size"]?.integer ?? 0, kind: kind))
+        }
+    }
 
     var worked: Bool { rows.contains(where: Self.isWork) }
 

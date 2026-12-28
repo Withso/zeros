@@ -117,9 +117,9 @@ final class ChatStore {
         return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
     }
 
-    func open(older: Bool = false) async {
+    func open(older: Bool = false, fresh: Bool = false) async {
         guard let summary = metadata else { return }
-        await transcript.load {
+        let fetch: @MainActor () async throws -> TranscriptPage = {
             self.requestedOlder = older
             let base = try await self.cache.read(self.key)
             try Task.checkCancellation()
@@ -140,6 +140,7 @@ final class ChatStore {
                held.read.snapshot == next.snapshot { return held }
             return await TranscriptPage.reading(next)
         }
+        if fresh { await transcript.reload(fetch) } else { await transcript.load(fetch) }
         await sender.chatRead(toItsEnd: !older && !transcript.failed)
     }
 
