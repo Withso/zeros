@@ -86,6 +86,34 @@ it("replaces the full transcript and provider context, then restores it on an un
   expect(await readFile(join(f.root, "readme.txt"), "utf8")).toBe("first\n");
 });
 
+it("refuses Undo when a late row arrives before the replacement is claimed", async () => {
+  const f = await setup();
+  const chats = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true });
+  await f.edit("one", "readme.txt", "answer");
+  const { resetId } = await chats.handle("turns.reset", { chatId: "chat", turnId: "one", edit: true }) as { resetId: string };
+  await f.store.fold("chat", { sessionId: "execution", update: { sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "late output" } } });
+  expect(f.store.history("chat")).toHaveLength(1);
+  expect(await chats.handle("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: false });
+});
+
+it.each(["delivering", "queued"])("undoes an edit while its replacement is %s, preserving earlier rows", async stage => {
+  const f = await setup();
+  const chats = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true,
+    mutate: async (id, _cut, action, guard) => {
+      if (guard) expect(await f.store.prepareCut(id, guard)).toBe(true);
+      return action();
+    } });
+  await f.edit("keep", "readme.txt", "keep");
+  await f.edit("edit", "readme.txt", "edit");
+  const original = f.store.history("chat");
+  const { resetId, replacementId } = await chats.handle("turns.reset", { chatId: "chat", turnId: "edit", edit: true }) as { resetId: string; replacementId: string };
+  if (stage === "queued") await f.store.enqueue("chat", { requestId: replacementId, userMessageId: replacementId, prompt: [{ type: "text", text: "changed" }], startedAt: Date.now() });
+  expect(await chats.handle("turns.undoReset", { resetId, sequence: stage === "queued" ? "0" : "2" })).toMatchObject({ transcriptRestored: true });
+  expect(f.store.history("chat")).toEqual(original);
+  expect(await f.store.claim("chat")).toBeUndefined();
+});
+
 it.each(["pending", "tool", "other"])("guards both files and history during edit undo with %s", async kind => {
   const f = await setup(), close = vi.fn(async () => {});
   const chats = new ChatService(f.store, f.scope, close, f.turns, { historyReplacement: () => true });

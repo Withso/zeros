@@ -6188,8 +6188,9 @@ export class WorkspaceService {
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
           const replacementId = editing ? crypto.randomUUID() : undefined;
-          const generation = (getConversationContext(chatId)?.generation ?? 0) + 1;
-          const resetId = replacementId ? `edit:${generation}:${replacementId}` : `reset-${crypto.randomUUID()}`;
+          const resetId = replacementId
+            ? `edit:${(getConversationContext(chatId)?.generation ?? 0) + 1}:${replacementId}`
+            : `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           let truncated = 0;
           let turnIds: string[] = [];
           const expiredTurns = openZerosDb().transaction(() => {
@@ -6260,7 +6261,7 @@ export class WorkspaceService {
           const pending = () => {
             if (rec.cutOrd == null || getConversationContext(rec.chatId)?.generation !== Number(generation)) return false;
             const tail = listChatMessagesAfterOrd(rec.chatId, rec.cutOrd - 1, 2);
-            return tail.length === 1 && tail[0].msgId === replacementId;
+            return !tail.length || tail.length === 1 && tail[0].msgId === replacementId;
           };
           const refused = { restored: [], transcriptRestored: false, messagesRestored: 0 };
           if (replacementId) {

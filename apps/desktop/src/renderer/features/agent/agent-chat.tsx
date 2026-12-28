@@ -161,7 +161,7 @@ import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type Desig
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
-import { turnReset } from "@/renderer/platform/turns";
+import { turnReset, turnUndoReset } from "@/renderer/platform/turns";
 import { invalidateTurnRows } from "@/renderer/state/read-caches";
 import { editScope } from "./turn-reset-files";
 import { offerEditUndo } from "./edit-undo";
@@ -906,17 +906,36 @@ function AgentChatBody({
           return false;
         }
         if (!action.isCurrent()) return false;
+        // Truncation unmounts the editor before it can release its slot.
+        // Undo must bring back the bubble without reopening an old edit.
+        setEditingMessageId(current => current === messageId ? null : current);
         invalidateTurnRows();
         useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
         const { resetId, replacementId } = result;
-        const accepted = later && resetId && replacementId
-          ? () => offerEditUndo(chatId, folder, resetId, replacementId, later, () => session.hydrateChat())
-          : undefined;
         pendingSendScrollCountRef.current += 1;
-        session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
-          newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined,
-          accepted, undefined, undefined, undefined, undefined, replacementId)
-          .catch(() => { /* The session surfaces send failures. */ });
+        // Wait for admission, not the answer. A durable cloud send already owns
+        // the edit even if its receipt is delayed or the connection drops.
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const accepted = (sequence?: string) => {
+              resolve();
+              if (later && resetId && replacementId) {
+                offerEditUndo(chatId, folder, resetId, replacementId, later, () => session.hydrateChat(), sequence);
+              }
+            };
+            session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
+              newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined,
+              accepted, undefined, undefined, undefined, resolve, replacementId).then(resolve, reject);
+          });
+        } catch {
+          if (!action.isCurrent()) return false;
+          if (resetId && replacementId) {
+            const restored = await turnUndoReset({ resetId }).catch(() => null);
+            if (action.isCurrent() && restored?.transcriptRestored) await session.hydrateChat();
+          }
+          if (action.isCurrent()) toast.error("Edited message wasn't sent");
+          return false;
+        }
       } finally { action.dispose(); }
     },
     [chatId, chatThread?.folder, rewindable, session, transcriptReadOnly],

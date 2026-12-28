@@ -508,8 +508,13 @@ export type ExpectedHistory = z.infer<typeof ExpectedHistorySchema>;
 export type CutGuard = { fromMsgId: string; expected: ExpectedHistory; editResetId?: string };
 
 function pendingReplacement(chat: SessionData, reset: ResetUndo): boolean {
-  return !!reset.replacementId && reset.cutRevision === chat.historyRevision &&
-    (reset.continuation ?? 0) + 1 === chat.continuation && chat.rows.at(-1)?.msgId === reset.replacementId;
+  if (!reset.replacementId || reset.cutRevision !== chat.historyRevision) return false;
+  const entry = chat.inbox.find(item => item.userMessageId === reset.replacementId);
+  // Undo can win before delivery, between enqueue and claim, or before the
+  // first provider row. A different send or any output closes the window.
+  if ((chat.continuation ?? 0) !== (reset.continuation ?? 0) + (entry ? 1 : 0)) return false;
+  const index = chat.rows.findIndex(row => row.msgId === reset.replacementId);
+  return index < 0 || index === chat.rows.length - 1;
 }
 
 function cutIndex(chat: SessionData, fromMsgId: string, expected?: ExpectedHistory): number {
@@ -707,22 +712,23 @@ export class SessionStore {
     return cutIndex(chat, fromMsgId, expected) >= 0;
   }
 
-  editUndoGuard(chatId: string, reset: ResetUndo): CutGuard | undefined {
+  editUndoGuard(chatId: string, reset: ResetUndo, receiptSequence?: unknown): CutGuard | undefined {
     const chat = this.sessions.get(chatId), id = reset.replacementId;
     if (!chat || !id || !pendingReplacement(chat, reset)) return;
     const entry = chat.inbox.find(item => item.userMessageId === id);
-    if (!entry) return;
+    const sequence = CloudV2PromptCounterSchema.safeParse(entry?.outbox?.sequence ?? receiptSequence ?? "0");
+    if (!sequence.success) return;
     return { fromMsgId: id, editResetId: reset.resetId, expected: { lastMsgId: id, revision: this.historyRevision(chatId),
-      userRevision: this.userRevision(chatId), sequence: entry.outbox?.sequence ?? "0" } };
+      userRevision: this.userRevision(chatId), sequence: sequence.data } };
   }
 
   // Wait for already admitted writes. New sends wait outside the chat mutation.
   prepareCut(chatId: string, { fromMsgId, expected, editResetId }: CutGuard, commit?: () => Promise<void>): Promise<boolean> {
     return this.serialize(chatId, async () => {
-      if (!this.checkCut(chatId, fromMsgId, expected)) return false;
+      if (!editResetId && !this.checkCut(chatId, fromMsgId, expected)) return false;
       const chat = this.sessions.get(chatId)!;
       if (editResetId && !chat.resets?.some(reset => reset.resetId === editResetId && pendingReplacement(chat, reset))) return false;
-      if (chat.inbox.some(entry => entry.state === "queued" &&
+      if (chat.inbox.some(entry => entry.state === "queued" && !(editResetId && entry.userMessageId === fromMsgId) &&
           (!entry.outbox || BigInt(entry.outbox.sequence) > BigInt(expected.sequence))))
         throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
       if (commit) {
@@ -780,10 +786,13 @@ export class SessionStore {
         (!!reset.replacementId || reset.continuation === (draft.continuation ?? 0));
       if (restore) {
         if (reset.replacementId) {
-          draft.rows.pop();
+          if (draft.rows.at(-1)?.msgId === reset.replacementId) draft.rows.pop();
           draft.turns = draft.turns?.filter(turn => turn.turnId !== reset.replacementId);
           const entry = draft.inbox.find(item => item.userMessageId === reset.replacementId);
-          if (entry) entry.historyRemoved = true;
+          if (entry) {
+            entry.historyRemoved = true;
+            if (entry.state === "queued") entry.state = "cancelled";
+          }
         }
         this.replaceTranscript(draft, [...draft.rows, ...reset.rows]);
         if (reset.interactionResults) Object.assign(draft.interactionResults ??= {}, reset.interactionResults);

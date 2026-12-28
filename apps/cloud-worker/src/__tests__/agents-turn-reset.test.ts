@@ -48,6 +48,22 @@ it.each(["messages.truncateFrom", "turns.reset"])("checks accepted sends before 
   expect(result).toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
 });
 
+it("undoes a resubmission before delivery with a conditional Stop for its receipt", async () => {
+  const f = await setup(), stops: unknown[] = [];
+  const { resetId } = await f.chats.handle("turns.reset", {
+    chatId: "chat", turnId: "first", mode: "transcriptOnly", edit: true,
+  }) as { resetId: string };
+  expect(f.drivers[0].disposed).toBe(true);
+  new PromptInbox(f.store, f.agents, async (_op, body) => {
+    stops.push(body);
+    return { chatId: "chat", epoch: stops.length === 1 ? "0" : "1" };
+  });
+  await expect(f.chats.handle("turns.undoReset", { resetId, sequence: "2" })).resolves.toMatchObject({ transcriptRestored: true });
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  expect(stops).toEqual([{ chatId: "chat", throughEpoch: "0", expectedSequence: "2", checkOnly: true },
+    { chatId: "chat", throughEpoch: "0", expectedSequence: "2" }]);
+});
+
 it("passes the last observed sequence to Stop and lets a later delivery survive a guarded cut", async () => {
   const f = await setup(), hold = gate(), entered = gate();
   const stops: unknown[] = [];

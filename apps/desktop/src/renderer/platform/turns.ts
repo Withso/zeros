@@ -112,6 +112,7 @@ export async function turnReset(args: {
 }
 
 export async function turnUndoReset(args: {
+  sequence?: string;
   resetId: string;
 }): Promise<TurnUndoResult> {
   return bridgeTurnsUndoReset(requireBridge("undo the turn reset"), args);

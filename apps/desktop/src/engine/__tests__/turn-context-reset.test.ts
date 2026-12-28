@@ -412,6 +412,13 @@ describe("reset provider context", () => {
     expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain("previous_conversation");
   });
 
+  it("undoes an edit before the queued prompt reaches the engine", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" });
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "discard-user", "discard-answer"]);
+  });
+
   it.each(["claude", "codex"])("undoes just the pending edit and replays the restored transcript for %s", async provider => {
     seed(provider);
     const { resetId, replacementId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" }) as { resetId: string; replacementId: string };

@@ -24,24 +24,26 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
-  const send = vi.fn(async () => {}), truncate = vi.fn(async (_args: unknown) => {}), toast = { error: vi.fn(), warning: vi.fn() };
+  const undo = vi.fn(async () => ({ transcriptRestored: true })), hydrateChat = vi.fn();
+  const offerEditUndo = vi.fn();
+  const send = vi.fn(async (..._args: unknown[]) => {}), truncate = vi.fn(async (_args: unknown) => {}), toast = { error: vi.fn(), warning: vi.fn() };
   const encodeAttachments = vi.fn(async () => ({ blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }));
   const resend = vi.fn(async () => true);
   let current = true;
   const dispose = vi.fn();
   const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
-    session: { cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
+    turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
     turnReset: async (args: unknown) => {
       await truncate(args);
       return { truncated: 1, resetId: "reset", replacementId: "replacement" };
-    }, editScope, invalidateTurnRows: vi.fn(), pendingSendScrollCountRef: { current: 0 },
+    }, setEditingMessageId: vi.fn(), editScope, offerEditUndo, invalidateTurnRows: vi.fn(), pendingSendScrollCountRef: { current: 0 },
     cloudFrameCaptureRef: { current: () => cloudSelection },
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
-  const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[]) => Promise<unknown>;
-  return { edit: (text = "edited", attachments: unknown[] = []) => edit("old", text, attachments), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
+  const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[], segments?: unknown[], reset?: boolean) => Promise<unknown>;
+  return { chatId, undo, hydrateChat, offerEditUndo, edit: (text = "edited", attachments: unknown[] = [], reset?: boolean) => edit("old", text, attachments, undefined, reset), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
     retire: () => { current = false; }, rows: () => useSessionsStore.getState().sessions[chatId]?.messages, messages };
 }
 beforeEach(() => useSessionsStore.getState().clearAll());
@@ -124,4 +126,35 @@ it("retains the local edit when the engine cannot confirm the cut", async () => 
   expect(await h.edit()).toBe(false);
   expect(h.rows()).toEqual(h.messages);
   expect(h.send).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("offers Undo only after acceptance and respects the file choice (%s)", async reset => {
+  const h = harness();
+  useSessionsStore.getState().patchSession(h.chatId, { messages: [...h.messages, { ...h.messages[0], id: "later" }] });
+  await h.edit("new", [], reset);
+  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ mode: reset ? "filesAndTranscript" : "transcriptOnly" }));
+  expect(h.offerEditUndo).not.toHaveBeenCalled();
+  const args = h.send.mock.calls[0];
+  expect(args.at(-1)).toBe("replacement");
+  (args[5] as (sequence: string) => void)("42");
+  expect(h.offerEditUndo).toHaveBeenCalledWith(h.chatId, folder, "reset", "replacement", 1, expect.any(Function), "42");
+});
+
+it.each([folder, "/personal/repo"])("rolls back a cut when sending fails before admission in %s", async cwd => {
+  const h = harness(cwd);
+  h.send.mockRejectedValueOnce(new Error("refused"));
+  expect(await h.edit()).toBe(false);
+  expect(h.undo).toHaveBeenCalledWith({ resetId: "reset" });
+  expect(h.hydrateChat).toHaveBeenCalledOnce();
+  expect(h.toast.error).toHaveBeenCalled();
+});
+
+it("does not undo a cloud edit that already has a durable send", async () => {
+  const h = harness();
+  h.send.mockImplementationOnce(async (...args) => {
+    (args[9] as () => void)();
+    throw new Error("lost acknowledgement");
+  });
+  await h.edit();
+  expect(h.undo).not.toHaveBeenCalled();
 });

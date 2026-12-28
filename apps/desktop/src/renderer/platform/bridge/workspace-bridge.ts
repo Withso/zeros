@@ -232,7 +232,7 @@ export async function bridgeTurnsDiff(
 
 export async function bridgeTurnsReset(
   bridge: RuntimeClient,
-  args: { chatId: string; turnId: string; mode?: TurnResetMode },
+  args: { chatId: string; turnId: string; mode?: TurnResetMode; edit?: boolean },
 ): Promise<TurnResetResult> {
   // Reset can touch many files (snapshot + per-path merge) — allow more time.
   return (await workspaceOp(
@@ -245,7 +245,7 @@ export async function bridgeTurnsReset(
 
 export async function bridgeTurnsUndoReset(
   bridge: RuntimeClient,
-  args: { resetId: string },
+  args: { resetId: string; sequence?: string },
 ): Promise<TurnUndoResult> {
   const r = (await workspaceOp(bridge, "turns.undoReset", args, 60_000)) as
     | Partial<TurnUndoResult>

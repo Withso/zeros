@@ -99,7 +99,7 @@ export class ChatService {
       case "turns.undoReset": {
         const resetId = reqString(params, "resetId"), saved = this.store.resetRecord(resetId);
         if (!saved) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
-        const guard = this.store.editUndoGuard(saved.chatId, saved.record);
+        const guard = this.store.editUndoGuard(saved.chatId, saved.record, params.sequence);
         if (saved.record.replacementId && !guard) return { restored: [], transcriptRestored: false, messagesRestored: 0 };
         return this.mutate(saved.chatId, !!saved.record.rows.length, () => this.files(async () => {
           const current = this.store.resetRecord(resetId);

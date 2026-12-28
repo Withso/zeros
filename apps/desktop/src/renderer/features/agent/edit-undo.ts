@@ -5,7 +5,7 @@ import { useSessionsStore } from "./sessions-store";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 
 export function offerEditUndo(chatId: string, folder: string | null | undefined, resetId: string,
-  replacementId: string, later: number, hydrate: () => Promise<void>) {
+  replacementId: string, later: number, hydrate: () => Promise<void>, sequence?: string) {
   const action = trackCloudChatMutation(chatId, folder);
   const id = `edit-undo-${resetId}`;
   const subject = `${later} later message${later === 1 ? "" : "s"}`;
@@ -19,9 +19,8 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
   };
   const current = () => {
     const slot = useSessionsStore.getState().sessions[chatId];
-    if (!slot || !action.isCurrent()) return false;
-    const index = slot.messages.findIndex(message => message.id === replacementId);
-    return index < 0 || slot.messages.length === index + 1;
+    if (!slot || !action.isCurrent() || folder && slot.cwd && slot.cwd !== folder) return false;
+    return slot.messages.at(-1)?.id === replacementId;
   };
   const unsubscribe = useSessionsStore.subscribe((state, previous) => {
     if (state.sessions[chatId] !== previous.sessions[chatId] && !current()) dismiss();
@@ -32,7 +31,7 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
     visible = false;
     unsubscribe();
     try {
-      const result = await turnUndoReset({ resetId });
+      const result = await turnUndoReset({ resetId, ...(sequence && { sequence }) });
       if (!action.isCurrent()) return;
       if (!result.transcriptRestored) {
         toast.error("Couldn’t undo the reset");

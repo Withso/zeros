@@ -18,6 +18,7 @@ import { MessageHoverActions } from "./message-hover-actions";
 import { autoActionIcon } from "./auto-action";
 import { transcriptPaintBenchmarkEnabled } from "./transcript-benchmark-metadata";
 import { cn } from "@/renderer/shared/ui/cn";
+import { useResetFileCount } from "./use-reset-file-count";
 import { editScope, resetFilesLabel } from "./turn-reset-files";
 import { useSessionsStore } from "./sessions-store";
 import { Checkbox, Tooltip } from "@/renderer/shared/ui/primitives";
@@ -260,9 +261,9 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   /** Ordered segments of the original message — reconstructs mention pills
    *  when editing (plain-text fallback for pre-editor messages). */
   originalSegments?: MessageContentSegment[];
+  rewinds?: boolean;
   /** Submit for click-to-edit, with the trimmed text, every staged attachment
    *  (reconstructed originals and new ones) and the ordered segments. */
-  rewinds?: boolean;
   onEdit?: (
     editedText: string,
     attachments: ComposerAttachment[],
@@ -496,6 +497,7 @@ function TurnPromptEditor({
   const messages = useSessionsStore(state => chatId && messageId && surfaceActive ? state.sessions[chatId]?.messages : undefined);
   const scope = chatId && messageId && messages ? editScope(chatId, messageId, messages) : undefined;
   const later = scope?.later ?? 0;
+  const count = useResetFileCount(later > 0, chatId ?? "", messageId ?? "", scope?.count ?? 0);
   const [submitting, setSubmitting] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -662,7 +664,7 @@ function TurnPromptEditor({
     setSubmitting(true);
     editor?.setEditable(false);
     try {
-      const accepted = await onEdit(trimmed, attachments, s?.segments ?? [], resetFiles && later > 0);
+      const accepted = await onEdit(trimmed, attachments, s?.segments ?? [], resetFiles && later > 0 && count > 0);
       if (accepted === false) return;
       submittedRef.current = true;
       liveDraftOwnerRef.current?.update(null);
@@ -684,6 +686,7 @@ function TurnPromptEditor({
     serialize,
     resetFiles,
     later,
+    count,
     onEdit,
     onCancel,
     onClearDraft,
@@ -695,6 +698,16 @@ function TurnPromptEditor({
 
   const sendDisabled = composerEmpty || submitting;
   const sendKey = useSendKeyNames();
+  const resend = (
+    <Tooltip label="Resend" shortcut={sendKey.glyph}>
+      <PromptInputSubmit
+        data-composer-toolbar-actions=""
+        disabled={sendDisabled}
+        aria-label="Resend edited prompt"
+        className={COMPOSER_SEND_CLS}
+      />
+    </Tooltip>
+  );
 
   return (
     <div
@@ -724,7 +737,7 @@ function TurnPromptEditor({
           {editorContent}
           <PromptInputToolbar
             data-permission-feedback-boundary=""
-            className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
+            className={cn("min-w-0 gap-1.5 pt-1 pr-0 pb-1 pl-0", later ? "flex-wrap" : "flex-nowrap")}
           >
             <PromptInputTools className="min-w-0 flex-nowrap gap-1">
               {!agentContext?.box?.without?.files && <IconButton
@@ -750,25 +763,20 @@ function TurnPromptEditor({
               />
               {editToolbarPills}
             </PromptInputTools>
-            {later > 0 && scope && (
-              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
-                <span className="text-fg2 text-3xxs">{`Replaces ${later} later message${later === 1 ? "" : "s"}`}</span>
-                {scope.count > 0 && <Checkbox
-                  checked={resetFiles}
-                  disabled={submitting}
-                  onChange={() => setResetFiles(on => !on)}
-                  label={resetFilesLabel(scope.count)}
-                />}
+            {later > 0 ? (
+              <div className="ml-auto flex min-w-0 grow basis-80 items-center justify-end gap-2.5">
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
+                  <span className="text-fg2 text-3xxs">{`Replaces ${later} later message${later === 1 ? "" : "s"}`}</span>
+                  {count > 0 && <Checkbox
+                    checked={resetFiles}
+                    disabled={submitting}
+                    onChange={() => setResetFiles(on => !on)}
+                    label={resetFilesLabel(count)}
+                  />}
+                </div>
+                <div className="shrink-0">{resend}</div>
               </div>
-            )}
-            <Tooltip label="Resend" shortcut={sendKey.glyph}>
-              <PromptInputSubmit
-                data-composer-toolbar-actions=""
-                disabled={sendDisabled}
-                aria-label="Resend edited prompt"
-                className={COMPOSER_SEND_CLS}
-              />
-            </Tooltip>
+            ) : resend}
           </PromptInputToolbar>
         </PromptInputBody>
       </PromptInput>

@@ -137,7 +137,7 @@ export interface SessionsActions {
      *  with the "sent by Zeros" treatment (icon + blue bubble, copy-only). */
     autoAction?: string,
     /** The provider now owns a pending message/queue entry; not turn completion. */
-    onAccepted?: () => void,
+    onAccepted?: (sequence?: string) => void,
     cloudQueue?: CloudQueuedPrompt,
     /** Retains lifecycle identity when a cloud action prepared before enqueueing. */
     wakeIntent?: CloudWorkspaceWakeIntent,
