@@ -848,6 +848,7 @@ export const designWorkspaceSnapshotCache =
   });
 setDesignSelectionSnapshotReader(
   (workspaceId) => preparedDesignSnapshot(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data),
+  (workspaceId) => pendingEditCountByWorkspace.has(workspaceId) ? localMutationTailByWorkspace.get(workspaceId) : undefined,
 );
 setDesignKnownPagesReader(
   (workspaceId) => designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.preparation?.pageHashes,
@@ -2697,7 +2698,7 @@ async function applyPreparedDesignTransactionCached(
     };
     const revisionKey = frameMutationKey(workspaceId, frame);
     const execute = async (transaction: DesignTransaction) => {
-      const baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
+      let baseRevision = measured ? transaction.baseRevision : await resolveFoundationBaseRevision(
         workspaceId,
         frame,
         transaction.baseRevision,
@@ -2712,9 +2713,28 @@ async function applyPreparedDesignTransactionCached(
       const beforeSnapshot = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data;
       const beforeState = historyStateKey(beforeSnapshot);
       assertPreparedCurrent();
-      const result = measured
-        ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) })
-        : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      const guard = measured && { ...measured.movementGuard, sourceVersion: movementSourceVersion(workspaceId, frame, measured) };
+      let result: DesignApiMutationReplyWire;
+      try {
+        result = guard
+          ? await designApplyTransaction(workspaceId, frame, rebasedTransaction, false, guard)
+          : await designApplyTransaction(workspaceId, frame, rebasedTransaction);
+      } catch (error) {
+        // The document read can see an outside write before its notification.
+        // A revision refusal wrote nothing. Retry only that same guarded move.
+        if (!guard || !String(error).includes(`Design document ${transaction.documentId} changed: expected `)) throw error;
+        const assertSameMove = () => {
+          assertPreparedCurrent();
+          if (currentFrameSourceVersion(workspaceId, frame) !== guard.sourceVersion) throw error;
+        };
+        assertSameMove();
+        const key = designFoundationKey(workspaceId, frame, guard.sourceVersion);
+        designFoundationCache.invalidate(key);
+        const fresh = await designFoundationCache.load(key, () => fetchDesignFoundation(key));
+        assertSameMove();
+        baseRevision = fresh.summary.revision;
+        result = await designApplyTransaction(workspaceId, frame, { ...transaction, baseRevision }, false, guard);
+      }
       assertOwner();
       recordLocalGeneration(
         localFoundationRevisionByFrame,

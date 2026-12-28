@@ -249,7 +249,7 @@ describe("recent searches", () => {
     addRecentSearch(FOLDER, { text: "COOKIE_DAYS", ...NO_OPTIONS, matchCase: true });
     addRecentSearch(FOLDER, { text: "handleCallback", ...NO_OPTIONS });
     await show();
-    expect([...host.querySelectorAll("[role=option]")].map(({ textContent }) => textContent)).toEqual(["handleCallback", "COOKIE_DAYS"]);
+    expect([...host.querySelectorAll("[role=option] .font-code")].map(({ textContent }) => textContent)).toEqual(["handleCallback", "COOKIE_DAYS"]);
     await press("ArrowDown");
     await press("ArrowDown");
     expect(field().getAttribute("aria-activedescendant")).toBe(selected()!.id);

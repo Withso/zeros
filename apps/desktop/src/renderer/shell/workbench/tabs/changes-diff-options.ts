@@ -56,6 +56,7 @@ export const CHANGES_FILE_CARD_CSS = `
 export function changesDiffOptions<LAnnotation = undefined>(options: {
   diffStyle: "unified" | "split";
   codeThemeId: string;
+  fontRevision?: number;
 }): CodeViewOptions<LAnnotation, undefined> {
   const shared = zerosCodeViewOptions<LAnnotation>(options);
   return {

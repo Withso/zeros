@@ -322,11 +322,14 @@ const BESIDE_GAP = 8;
 const HEAD_MIDDLE = 20;
 /** How much of the selection a card level with its row may cover. */
 const COVERED_BESIDE = 0.25;
+/** How far up or down from its row it goes to cover nothing of it. */
+const NEAR_ROW = 120;
 
 /** The card that a row opens stands beside the card of that row, its head level
  * with the row: at `side`, or else at the other one, or under or over that card.
  * It covers none of the cards it came from while there is another place, and
- * leaves most of the selection free, which shows what is changed. */
+ * leaves the selection free, which shows what is changed: all of it where a
+ * little higher or lower is room for that, or else most of it. */
 export function placeDesignBesideCard({ row, from, cards = [], others = [], selection, side, card, area }: {
   row: DesignCanvasRect;
   from: DesignCanvasRect;
@@ -358,7 +361,12 @@ export function placeDesignBesideCard({ row, from, cards = [], others = [], sele
     const own = [from, ...cards].reduce((sum, rect) => sum + shared(place, rect), 0), other = others.reduce((sum, rect) => sum + shared(place, rect), 0);
     return (own * 8 + other) / (card.width * card.height) + (share > COVERED_BESIDE ? share : 0);
   };
-  return point(places.reduce((best, place) => covers(place) < covers(best) ? place : best));
+  const best = places.reduce((one, place) => covers(place) < covers(one) ? place : one);
+  if (!selection || !shared(best, selection)) return point(best);
+  const away = (place: DesignCanvasRect) => Math.abs(place.y - best.y);
+  const clear = free.map((y) => ({ ...card, ...inside({ x: best.x, y }, card, area) }))
+    .filter((place) => away(place) <= NEAR_ROW && !shared(place, selection) && !covers(place));
+  return point(clear.sort((a, b) => away(a) - away(b))[0] ?? best);
 }
 
 /** A place moved as little as the area asks for. */

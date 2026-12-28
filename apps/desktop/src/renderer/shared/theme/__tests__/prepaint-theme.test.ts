@@ -17,6 +17,7 @@ function stamp(options: {
   durableMode?: string;
   systemPrefersDark?: boolean;
   savedTheme?: unknown;
+  font?: unknown;
 }) {
   const attributes = new Map<string, string>();
   const style = new Map<string, string>();
@@ -38,6 +39,7 @@ function stamp(options: {
     },
     localStorage: {
       getItem: (key: string) =>
+        key === "zeros.appearance.codeFont" ? JSON.stringify(options.font) :
         key === "zeros.appearance.theme.v1"
           ? options.savedTheme === undefined ? null : JSON.stringify(options.savedTheme)
           : stored,
@@ -89,4 +91,13 @@ describe("pre-bundle theme stamp", () => {
     expect(Object.fromEntries(dark.style)).toEqual({ "--nav-bg": CACHED_DARK });
     expect(stamp({ storedMode: "dark" }).style.size).toBe(0);
   });
+});
+
+it("quotes one family before first paint, skipping damaged cache values", () => {
+  const family = 'A", "B\\字';
+  const property = "--code-family";
+  expect(stamp({ font: { v: 1, family } }).style.get(property)).toBe(JSON.stringify(family));
+  for (const value of ["", "x".repeat(129), "Geist Mono", ".hidden", "a;}", "a\nb", 3, null]) {
+    expect(stamp({ font: { v: 1, family: value } }).style.has(property)).toBe(false);
+  }
 });
