@@ -4089,6 +4089,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     void this.refreshBackgroundTasks(session);
   }
 
+  private invalidateIdleCheck(sessionId: string, runtime: CodexAppServerHandle): void {
+    const session = this.sessions.get(sessionId);
+    if (session?.runtime !== runtime || session.idleStop) return;
+    session.networkCheck?.abort();
+    this.ctx.localRuntimeClocks?.changed(sessionId);
+  }
+
   /** Maintain `session.activeTurns` (threadId → in-flight turnId) from the
    *  child's turn/item notifications. One app-server child per session, so
    *  every notification on this runtime belongs to this session — including
@@ -4105,12 +4112,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     runtime: CodexAppServerHandle,
   ): void {
     for (const method of ["thread/status/changed", "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
-      "turn/started", "turn/completed", "item/started", "item/completed", "mcpServer/oauthLogin/completed"]) {
-      runtime.onNotification(method, () => {
-        if (this.sessions.get(session.zerosSessionId) !== session || session.idleStop) return;
-        session.networkCheck?.abort();
-        this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
-      });
+      "turn/started", "turn/completed", "item/started", "item/completed"]) {
+      runtime.onNotification(method, () => this.invalidateIdleCheck(session.zerosSessionId, runtime));
     }
     const track = (threadId: unknown, turnId: unknown): void => {
       if (typeof threadId !== "string" || typeof turnId !== "string") return;
@@ -4617,6 +4620,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       "mcpServer/startupStatus/updated",
     ] as const) {
       runtime.onNotification(method, (params) => {
+        if (method === "mcpServer/oauthLogin/completed") this.invalidateIdleCheck(owner.zerosSessionId, runtime);
         const threadId = (params as { threadId?: unknown }).threadId;
         if (
           threadId !== null &&
