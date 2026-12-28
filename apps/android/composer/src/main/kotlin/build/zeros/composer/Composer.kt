@@ -35,6 +35,8 @@ import build.zeros.core.composer.act
 import build.zeros.core.composer.find
 import build.zeros.core.composer.fromChat
 import build.zeros.core.composer.pick
+import build.zeros.core.composer.previewLength
+import build.zeros.core.composer.previewText
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.sizes
@@ -471,7 +473,25 @@ public class Composer internal constructor(
     override fun useAsPictures(tileId: String): Unit = attaching.useAsPictures(tileId)
 
     override fun open(content: TileContent) {
-        if (content !is TileContent.File) return session.open(content)
+        if (content !is TileContent.File || content.previewLength != null ||
+            content.place.isEmpty()
+        ) {
+            return session.open(content)
+        }
+        openOutside(content)
+    }
+
+    public suspend fun preview(id: String): String? {
+        val file =
+            look.value.tiles
+                .find { it.id == id }
+                ?.content as? TileContent.File ?: return null
+        val length = file.previewLength ?: return null
+        val bytes = desk.intake.read(file.place, 0, length) ?: return null
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { file.previewText(bytes) }
+    }
+
+    public fun openOutside(content: TileContent.File) {
         if (!desk.intake.open(content)) missApp()
     }
 

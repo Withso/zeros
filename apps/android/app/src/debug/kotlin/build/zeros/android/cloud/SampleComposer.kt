@@ -95,6 +95,13 @@ internal class SampleComposer {
         buildJsonObject {
             val path = asked.text("path").orEmpty()
             val bytes = arrived[path.removePrefix(FOLDER)]?.bytes
+            if (bytes != null && bytes.size <= 2_000_000 && bytes.take(8000).none { it == 0.toByte() }) {
+                put("kind", "text")
+                put("path", path)
+                put("bytes", bytes.size)
+                put("content", bytes.decodeToString())
+                return@buildJsonObject
+            }
             put("kind", if (bytes == null) "error" else "image")
             put("path", path)
             put("bytes", bytes?.size ?: 0)

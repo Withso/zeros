@@ -45,6 +45,7 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
@@ -74,6 +75,7 @@ import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
 import build.zeros.session.chat.ChatRequests
 import build.zeros.session.chat.ChatScreens
+import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
@@ -294,7 +296,9 @@ private fun WorkspaceSession(
         val deskNotice = around.notice()
         val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
         val name = room.title.orEmpty()
-        ChatScreens(live, name, ask = {
+        ChatScreens(live, name, draftFile = { id, close ->
+            DraftFile(field?.composer, id, live, close)
+        }, ask = {
             id,
             onClose,
             ->
@@ -529,10 +533,33 @@ private fun ShowOpened(
 
                 is Shown.Tile -> {
                     when (val content = shown.content) {
-                        is TileContent.Chat -> visit(content)
-                        is TileContent.Comment -> around.openComment(content)
-                        is TileContent.Quote -> chat.goTo(content.messageId)
-                        is TileContent.File, is TileContent.PastedText -> Unit
+                        is TileContent.Chat -> {
+                            visit(content)
+                        }
+
+                        is TileContent.Comment -> {
+                            around.openComment(content)
+                        }
+
+                        is TileContent.Quote -> {
+                            chat.goTo(content.messageId)
+                        }
+
+                        is TileContent.File -> {
+                            val tile =
+                                field.composer.look.value.tiles
+                                    .firstOrNull { it.content == content } ?: return@collect
+                            val path = (tile.state as? TileState.Ready)?.path
+                            if (content.place.isEmpty() && path != null) {
+                                chat.openFile(path)
+                            } else {
+                                chat.open(Opened.Kind.DraftFile, tile.id)
+                            }
+                        }
+
+                        is TileContent.PastedText -> {
+                            return@collect
+                        }
                     }
                 }
             }

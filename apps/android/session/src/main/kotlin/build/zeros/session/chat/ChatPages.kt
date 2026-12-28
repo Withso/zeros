@@ -81,6 +81,7 @@ internal fun OpenedPage(
     /** What a file shows while the workspace sleeps, and what stands below its name then. */
     content: @Composable () -> Unit,
     asleep: String?,
+    draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit,
 ) {
     val close: () -> Unit = { chat.stack.close(opened) }
     when (opened.kind) {
@@ -123,6 +124,10 @@ internal fun OpenedPage(
 
         Opened.Kind.File -> {
             FilePage(opened, chat, close, asleep, content)
+        }
+
+        Opened.Kind.DraftFile -> {
+            draftFile(opened.id, close)
         }
 
         Opened.Kind.Ask -> {

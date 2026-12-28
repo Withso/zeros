@@ -17,7 +17,7 @@ internal fun ChatPage.has(opened: Opened): Boolean =
         Opened.Kind.Plan -> plan(opened.id) != null
         Opened.Kind.Wide -> wide(opened.id).size > opened.number
         Opened.Kind.Photos -> pictures(opened.id).size > opened.number
-        Opened.Kind.Messages, Opened.Kind.Photo, Opened.Kind.File, Opened.Kind.Ask -> true
+        Opened.Kind.Messages, Opened.Kind.Photo, Opened.Kind.DraftFile, Opened.Kind.File, Opened.Kind.Ask -> true
     }
 
 /** The tables, the code and the charts in a message or in the words of a step. */

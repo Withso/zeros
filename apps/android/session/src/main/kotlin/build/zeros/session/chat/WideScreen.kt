@@ -178,12 +178,20 @@ internal fun longestLine(
     /** How many letters stand before each line. */
     before: Int = 0,
 ): Dp {
+    val columns = remember(lines) { widest(lines) }
+    return codeWidth(columns + before)
+}
+
+internal fun widest(lines: List<CharSequence>): Int =
+    lines.maxOfOrNull { it.columns(TextRange(0, minOf(it.length, LONGEST_DRAWN + 1))) } ?: 0
+
+@Composable
+internal fun codeWidth(columns: Int): Dp {
     val measurer = rememberTextMeasurer(cacheSize = 1)
     val density = LocalDensity.current
-    return remember(lines, before, measurer, density) {
+    return remember(columns, measurer, density) {
         val letter = measurer.measure("0".repeat(100), ZerosType.code, softWrap = false).size.width / 100f
-        val most = lines.maxOfOrNull { it.columns(TextRange(0, minOf(it.length, LONGEST_DRAWN + 1))) } ?: 0
-        with(density) { ((before + most) * letter).coerceAtMost(WIDEST).toDp() }
+        with(density) { (columns * letter).coerceAtMost(WIDEST).toDp() }
     }
 }
 

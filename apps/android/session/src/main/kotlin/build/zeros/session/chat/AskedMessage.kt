@@ -85,7 +85,7 @@ internal fun AskedMessage(
     Column(
         modifier
             .fillMaxWidth()
-            .padding(start = if (isLargeText()) 24.dp else 48.dp)
+            .padding(start = if (asked.attachments.size > 1) 16.dp else if (isLargeText()) 24.dp else 48.dp)
             .alpha(if (asked.isOnItsWay) ON_ITS_WAY else 1f),
         Arrangement.spacedBy(6.dp),
         Alignment.End,
