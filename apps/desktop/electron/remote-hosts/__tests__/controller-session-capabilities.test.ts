@@ -673,3 +673,32 @@ it("gathers while nobody is connected and restores the original cadence and comp
   const { entries } = window.result as { entries: { kind: string; text: string }[] };
   expect(entries.filter(e => e.kind === "text").map(e => e.text).join("")).toBe("while away and back");
 });
+
+it.each([
+  [256, 0, false, "replayed"], [257, 0, false, "resynced"],
+  [3, 102, false, "replayed"], [4, 102, false, "resynced"],
+  [4, 102, true, "replayed"],
+] as const)("resumes %i ordinary and %i gathered updates with selection %s as %s", async (ordinary, gathered, selected, mode) => {
+  const { h, connect } = await setup();
+  const first = await connect({ announce: APP_SESSION_CAPABILITIES });
+  const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = workspaceDestination(workspaceId), chatId = crypto.randomUUID();
+  await first.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  first.close();
+  await first.ended;
+  for (let i = 0; i < ordinary; i++) h.port.emit({ kind: "text", turnId, text: "a" });
+  for (let i = 0; i < gathered; i++) h.port.emit({ kind: "update", turnId, replayUnits: 10,
+    update: { sessionUpdate: "agent_message_chunk", text: "b" } });
+  h.port.open.set("ask", { turnId, kind: "question" });
+  h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "Which?" });
+  const events: RemoteHostEventView[] = [];
+  const back = await connect({ announce: APP_SESSION_CAPABILITIES, focus: () => selected ? [{ workspaceId, chatId }] : null,
+    onEvent: event => events.push(event) });
+  expect(back.mode).toBe(mode);
+  if (mode === "resynced") expect(back.snapshot?.requests).toMatchObject([{ kind: "question", prompt: "Which?" }]);
+  else if (selected) expect(events.map(e => e.kind)).toEqual(["deferred", "question"]);
+  else expect(events).toHaveLength(ordinary + gathered + 1);
+  h.port.emit({ kind: "text", turnId, text: "live" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("text");
+});

@@ -83,6 +83,7 @@ export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Obj
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
+const MAX_REPLAY_UPDATES = 256;
 
 /** Linux allows 108 bytes in sun_path and macOS 104, both with a terminating NUL. */
 const MAX_SOCKET_PATH_BYTES = 103;
@@ -1177,6 +1178,7 @@ export class RemoteHostTransport {
     const last = stream.next - 1;
     const start = (replayed: number): RemoteResumeResult => {
       session.live = true;
+      if (session.focused) for (const key of session.focused) session.deferred?.delete(key);
       this.deps.adapter.viewsChanged?.();
       return { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), replayed } };
     };
@@ -1193,6 +1195,18 @@ export class RemoteHostTransport {
     const from = cursor.sequence;
     const oldest = stream.entries[0]?.sequence ?? stream.next;
     if (from > last || from + 1 < oldest) return { ok: false, reason: "snapshot-required" };
+    // Readers without a selection need the full events. Preserve the former
+    // time horizon without shortening the shared log for other readers.
+    if (!session.focused) {
+      let units = 0, updates = 0;
+      for (const { sequence, event, routing } of stream.entries) {
+        if (sequence <= from) continue;
+        const output = event.kind === "text" || event.kind === "update";
+        if (output) updates++;
+        units += output ? routing.replayUnits ?? 1 : 1;
+        if (updates > MAX_REPLAY_UPDATES || units > this.replayLimit) return { ok: false, reason: "snapshot-required" };
+      }
+    }
     // One replay pass verifies each repository once; grants, bindings, prompt
     // liveness and the clock are still read afresh for every entry.
     const approved = this.approvalOnce();
@@ -1267,7 +1281,7 @@ export class RemoteHostTransport {
     if (session.focused) {
       const { workspaceId, chatId } = entry.event, key = workspaceId + "/" + chatId;
       if (entry.event.kind === "done" || entry.event.kind === "rewound") session.deferred?.delete(key);
-      if ((entry.event.kind === "text" || entry.event.kind === "update") && !session.focused.has(key)) {
+      if ((entry.event.kind === "text" || entry.event.kind === "update") && (!session.live || !session.focused.has(key))) {
         const { turnId } = entry.event, deferred = session.deferred ??= new Map();
         if (deferred.get(key) === turnId) return false;
         if (deferred.size >= REMOTE_REPLAY_LIMIT) deferred.delete(deferred.keys().next().value!);

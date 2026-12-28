@@ -797,3 +797,18 @@ it("does not count an early read of a hidden turn as the end of the omission", a
   host.say(1, done);
   expect(content(await host.show())).toEqual(content(await host.afresh()));
 });
+
+it("continues from the exact entry after a deferred replay without rereading the prompt", async () => {
+  const h = setup();
+  h.record(1, prompt("p"));
+  await h.show();
+  h.say(1, text("before"));
+  h.sync("replayed");
+  h.record(1, text(" away"));
+  h.deliver({ kind: "deferred", turnId: TURN(1) });
+  expect((await h.show()).at(-1)?.text).toBe("before away");
+  h.say(1, text(" back"));
+  h.say(1, done);
+  expect((await h.show()).at(-1)?.text).toBe("before away back");
+  expect(h.read).toHaveBeenCalledTimes(2);
+});

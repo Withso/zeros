@@ -3042,6 +3042,7 @@ it("lets a new viewer and a foreground chat overtake an unseen chat's timer", as
   h.sessions.viewsChanged();
   vi.advanceTimersByTime(100);
   expect(h.texts(first.turnId)).toEqual(["unseen"]);
+  expect(h.events.find(e => e.kind === "update" && e.turnId === first.turnId)).toMatchObject({ replayUnits: 2 });
 });
 
 it.each(["finish", "permission", "stop", "failure"])("flushes unseen output before %s", async how => {
@@ -3088,4 +3089,20 @@ it("starts draining small updates on count alone while hidden", async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
   expect(h.updates(turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 10);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates[0]?.replayUnits).toBe(2);
+  expect(updates[1]?.replayUnits).toBeUndefined();
+});
+
+it("accounts for only the unattended gathering time before a prompt cuts it short", async () => {
+  const h = harness();
+  h.start({ streamView: () => "hidden" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.gateway.text(id, "first");
+  vi.advanceTimersByTime(1000);
+  h.gateway.text(id, "short");
+  vi.advanceTimersByTime(225);
+  h.gateway.question(id);
+  expect(h.events.filter(e => e.kind === "update").map(e => e.replayUnits)).toEqual([10, 3]);
 });

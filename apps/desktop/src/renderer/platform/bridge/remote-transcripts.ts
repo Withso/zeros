@@ -124,6 +124,9 @@ export class RemoteTranscripts {
     if (received.kind === "deferred") {
       if (chat) {
         chat.omissions = (chat.omissions ?? 0) + 1;
+        // A marker carries no overlapping text. Catch up from the confirmed
+        // entry and hold any later live events until that read completes.
+        chat.replayed = undefined;
         chat.unread = true;
         chat.waiting = [];
       }
@@ -168,6 +171,7 @@ export class RemoteTranscripts {
     for (; next < rest.length && continues(chat, rest[next]!); next += 1) this.append(chat, rest[next]!);
     chat.waiting = rest.slice(next);
     chat.unread = chat.waiting.length > 0;
+    if (!chat.unread) chat.replayed = undefined;
   }
 
   private append(chat: Chat, event: TurnEvent): void {
