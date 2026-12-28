@@ -95,6 +95,7 @@ actor FixtureTransport: ShellTransport {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true
         }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-review-retry") { revisited["github"] = nil }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep && !started ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
@@ -701,6 +702,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         switch type {
+        case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
+            guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
+            let answer = try FixtureTransport.reviewUpload(params)
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": answer])
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             if repeatApproval {
                 var approval = Self.approval

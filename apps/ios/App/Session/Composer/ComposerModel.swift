@@ -206,6 +206,15 @@ final class ComposerModel {
         return true
     }
 
+    /// Replace in place, including at the tile limit. The new upload gets its own id.
+    func replaceReview(_ id: String, with item: ComposerItem) -> Bool {
+        guard !ended, let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        items[index] = item
+        waits[id] = nil
+        Task { await uploads.cancel(id) }
+        return true
+    }
+
     /// One was read: it goes up, or its tile says why it can't.
     func place(_ item: ComposerItem) {
         if let index = aside?.items.firstIndex(where: { $0.id == item.id }) {
@@ -439,6 +448,12 @@ final class ComposerModel {
         note = nil
         set(message.text)
         items = message.items.map(withPicture)
+        if items.contains(where: { $0.kind == .comment }) {
+            let recovered = await files.restoringReviews(items, in: key)
+            for item in recovered where item.review != nil {
+                if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
+            }
+        }
         for attachment in message.inline { await bring(attachment) }
     }
 

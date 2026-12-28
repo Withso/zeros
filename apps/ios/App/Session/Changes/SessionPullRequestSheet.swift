@@ -12,14 +12,19 @@ struct SessionPullRequestSheet: View {
         SessionSheet(title: pulls.count > 1 ? String(localized: "Pull requests") : String(localized: "Pull request")) {
             content(pulls)
                 .navigationSubtitle(pulls.count == 1 ? pulls[0].number.map { Text(verbatim: "#\($0)") } ?? Text(verbatim: "") : Text(verbatim: ""))
-                .task { await read(pulls) }
+        }
+        .task { await read(pulls) }
+        .onChange(of: pulls.map { $0.loading ? nil : $0.reviewRevision }) {
+            for pull in pulls where !pull.loading {
+                Task { await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: true) }
+            }
         }
         .sessionQuestions(model, inSheet: true)
     }
 
     @ViewBuilder private func content(_ pulls: [PullRequestWork]) -> some View {
         if pulls.count == 1, pulls[0].stage == nil {
-            SessionNoPullRequest(model: model, pull: pulls[0], create: create)
+            SessionNoPullRequest(model: model, pull: pulls[0], create: create, retry: { await read(pulls) })
         } else {
             List {
                 ForEach(pulls, id: \.repository) { pull in
@@ -36,7 +41,13 @@ struct SessionPullRequestSheet: View {
 
     private func read(_ pulls: [PullRequestWork], again: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
-            for pull in pulls { group.addTask { await pull.read(again: again) } }
+            for pull in pulls {
+                let before = pull.reviewRevision
+                group.addTask { [model] in
+                    await pull.read(again: again)
+                    await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: before != pull.reviewRevision)
+                }
+            }
         }
     }
 
@@ -52,10 +63,11 @@ private struct SessionNoPullRequest: View {
     let model: SessionModel
     let pull: PullRequestWork
     let create: (PullRequestWork) -> Void
+    let retry: () async -> Void
 
     var body: some View {
         if pull.missed {
-            QuietScreen(line: "Couldn’t ask GitHub", button: "Try again", busy: pull.loading) { Task { await pull.read() } }
+            QuietScreen(line: "Couldn’t ask GitHub", button: "Try again", busy: pull.loading) { Task { await retry() } }
         } else if !pull.none {
             SessionSheetLoader()
         } else if model.allows(.create), model.hasChanges(pull) {
@@ -96,6 +108,7 @@ private struct SessionPullRequestParts: View {
                 .textCase(nil)
                 .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 12, trailing: 6))
             }
+            SessionReviewComments(model: model, pull: pull)
             if pull.newWork, model.allows(.create) {
                 Section {
                     SessionCardButton(title: Text("Create PR")) { create(pull) }.disabled(pull.giving).bareRow()

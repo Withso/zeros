@@ -26,6 +26,8 @@ public struct ComposerItem: Codable, Sendable, Equatable, Identifiable {
     public var file: String?
     /// Several pictures made from one video, or files dropped together, that the Mac shows as one.
     public var group: CloudPromptSegmentGroupName?
+    /// Where to reopen a review after restoring a draft. Its words travel in the attachment.
+    public var review: ReviewComment.Reference?
     public var state: State
 
     public enum State: Codable, Sendable, Equatable {
