@@ -1815,8 +1815,11 @@ struct StoreTests {
         let tail = try #require(store.transcript.value)
         #expect(tail.read.snapshot?.rows.count == 500 && tail.read.snapshot?.rows[2] == nil)
         #expect(tail.groups.first?.id == "entry-0")
-        await store.open()
+        // A cached tail is visible while an unchanged refresh still owns the read.
+        let refresh = Task.immediate { await store.open() }
+        #expect(store.transcript.loading)
         await store.open(older: true)
+        await refresh.value
         let all = try #require(store.transcript.value)
         #expect(all.read.nextRangeRequest == nil && all.read.snapshot?.rows.count == 503)
         #expect(all.groups.map(\.id) == (0..<503).map { "entry-\($0)" })

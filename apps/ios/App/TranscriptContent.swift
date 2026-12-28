@@ -27,9 +27,13 @@ nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
     var createdAt: Int?
 
     init(id: String, kind: String, payload: String, createdAt: Int? = nil) {
-        self.id = id
-        self.createdAt = createdAt
-        let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt), f = row.fields
+        self.init(SessionRow(id: id, kind: kind, payload: payload, createdAt: createdAt))
+    }
+
+    init(_ row: SessionRow) {
+        id = row.id
+        createdAt = row.createdAt
+        let kind = row.kind, f = row.fields
         guard !f.isEmpty else {
             parent = nil
             content = .unsupported
@@ -100,26 +104,26 @@ nonisolated struct TranscriptPage: Sendable {
         guard let snapshot = read.snapshot else { return }
         let ids = Set(snapshot.rows.values.map(\.msgId))
         var openings = Set<String>()
-        var entries: [(Int?, TranscriptEntry)] = []
+        var rows: [(Int?, SessionRow)] = []
         for index in snapshot.rows.keys.sorted() {
             guard let row = snapshot.rows[index] else { continue }
             if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId), openings.insert(opening.msgId).inserted {
-                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload, createdAt: opening.createdAt)))
+                rows.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload, createdAt: opening.createdAt)))
             }
-            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)))
+            rows.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)))
         }
+        let stored = rows.map(\.1)
+        missingOpening = TurnChangeReader.missingOpening(stored)
+        changes = TurnChangeReader.changes(stored)
+        let entries = rows.map { ($0.0, TranscriptEntry($0.1)) }
         struct MergeSlot: Hashable { let parent: String?; let key: String }
         var latest: [MergeSlot: String] = [:]
         for (_, entry) in entries {
             if let key = entry.tool?.mergeKey { latest[.init(parent: entry.parent, key: key)] = entry.id }
         }
         var previousTool: Int?
-        // Every row outside a subagent, in order, before repeated edits fold into the last one: a turn's changes count
-        // each edit it made.
-        var unfolded: [TranscriptEntry] = []
         for (index, entry) in entries {
             guard entry.content != .hidden else { continue }
-            if entry.parent == nil { unfolded.append(entry) }
             if let key = entry.tool?.mergeKey, let winner = latest[.init(parent: entry.parent, key: key)], winner != entry.id { continue }
             if let parent = entry.parent {
                 children[parent, default: []].append(entry)
@@ -132,7 +136,6 @@ nonisolated struct TranscriptPage: Sendable {
                 previousTool = entry.tool != nil ? index : nil
             }
         }
-        changes = Self.changes(unfolded)
         parkedPlan = Self.parkedPlan(groups.flatMap(\.entries))
         asksQuestion = Self.asksQuestion(groups.flatMap(\.entries))
     }
@@ -167,18 +170,12 @@ nonisolated struct TranscriptPage: Sendable {
 
     private nonisolated static func isReviewID(_ id: String) -> Bool { id.utf8.count == 36 && UUID(uuidString: id) != nil }
 
-    /// The files the newest turn changed, in the order it first touched them, once it has an answer. It may still be
-    /// running. Empty again as soon as you wrote something after it.
+    private(set) var missingOpening: String?
     private(set) var changes: [TurnChange] = []
-
-    nonisolated static func changes(_ entries: [TranscriptEntry]) -> [TurnChange] {
-        let turn = entries[((entries.lastIndex(where: \.isUser).map { $0 + 1 }) ?? 0)...]
-        return turn.contains { $0.content == .answer } ? TurnChange.all(turn.compactMap(\.tool?.row)) : []
-    }
 }
 
-/// One file a turn changed, with its lines added and removed over every edit.
 nonisolated struct TurnChange: Equatable, Sendable {
+    var oldPath: String?
     /// The full path, which tells two files with one name apart.
     var path: String
     var kind: ChangedFile.Kind

@@ -335,7 +335,8 @@ actor FixtureTransport: ShellTransport {
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
         let sample: [CloudMessageRow] = try decode(["chat-5": "FixtureAgentRun", "chat-6": "FixturePlanReview",
                                                      "chat-7": "FixtureNeedsYou"][key.chatID]
-            ?? "FixtureTranscript")
+            ?? (Self.slow.contains("-fixture-recorded-files") ? "FixtureRecordedFiles" : "FixtureTranscript"))
+        let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
             let place = index - (history.messageCount - own.count)
@@ -355,9 +356,10 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
-            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) {
-                guard sample.indices.contains(index) else { throw ShellError.missingFixture }
-                let item = sample[index]
+            if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+                let offset = longTurn ? index - 1 : index
+                guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
+                let item = sample[offset]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
                         "payload": item.payload, "createdAt": item.createdAt]
             }
@@ -375,7 +377,7 @@ actor FixtureTransport: ShellTransport {
         var result: [String: Any] = ["revision": history.revision, "messageCount": history.messageCount,
                                      "fromIndex": bounds.lowerBound, "toIndex": bounds.upperBound,
                                      "rows": try bounds.map(row)]
-        if !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
+        if !longTurn && !bounds.isEmpty && bounds.lowerBound > 0 { result["turnOpening"] = try row(0) }
         return try decode(["result": result])
     }
 

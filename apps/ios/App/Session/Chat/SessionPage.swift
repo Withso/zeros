@@ -190,6 +190,7 @@ nonisolated struct SessionTurn: Equatable, Sendable {
 /// A chat as the new screen shows it, worked out of its stored rows away from the screen.
 nonisolated struct SessionPage: Equatable, Sendable {
     var items: [SessionItem] = []
+    var changes: [TurnChange] = []
     /// What the agent does now; nil when it doesn't work.
     var live: SessionLive?
     /// By your message's id.
