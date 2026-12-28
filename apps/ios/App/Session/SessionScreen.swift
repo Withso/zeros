@@ -63,7 +63,7 @@ struct SessionScreen: View {
     }
 
     private var bottom: some View {
-        let showsField = model.canWrite && model.desk.readOnlyAsk == nil
+        let showsField = model.canWrite && !model.desk.blocksWriting
         return VStack(spacing: SessionMetrics.dockGap) {
             // The field takes the whole height while it is large.
             if !showsField || !model.field.isFull { SessionDock(model: model) }

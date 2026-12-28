@@ -172,7 +172,7 @@ extension SessionModel {
 
     /// While as many messages wait as can, only an answer or a change to one of them goes.
     var canSendMessage: Bool {
-        desk.readOnlyAsk == nil && composer.canSend && sendOptions != nil && (editing != nil || desk.takesWords || !store.sender.queue.isFull)
+        !desk.blocksWriting && composer.canSend && sendOptions != nil && (editing != nil || desk.takesWords || !store.sender.queue.isFull)
     }
 
     func send() {
@@ -189,7 +189,7 @@ extension SessionModel {
         field.isFull = false
         let asked = editing == nil && !composer.items.isEmpty ? desk.answering : nil
         composer.send { [weak self] content in
-            guard let self, let options = self.sendOptions, self.desk.readOnlyAsk == nil else { throw SendError.notSaved }
+            guard let self, let options = self.sendOptions, !self.desk.blocksWriting else { throw SendError.notSaved }
             // The words answer what the agent asked as you sent them, and what you brought follows right behind them.
             if let asked, asked == self.desk.answering,
                SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }

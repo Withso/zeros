@@ -189,6 +189,13 @@ final class SessionDesk {
 
     var hasAsk: Bool { front != nil || readOnlyAsk != nil }
 
+    /// A written plan ends its turn. Another writer can move on with a message even if its author put it away locally.
+    var blocksWriting: Bool {
+        guard readOnlyAsk != nil else { return false }
+        if canAct, asks.waiting.isEmpty, case .written = setAside?.source { return false }
+        return true
+    }
+
     var announcedAsk: Front? {
         if canAct, let ask = asks.waiting.first { return Self.front(ask) }
         if !canAct, hooks.page()?.pendingAsk != nil { return nil }
