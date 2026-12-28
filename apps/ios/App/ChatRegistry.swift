@@ -6,6 +6,7 @@ import ZerosCore
 final class ChatStore {
     let key: ChatCacheKey
     private(set) var requestedOlder = false
+    private(set) var missedLatest = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
     private(set) var readAt: Date?
     /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
@@ -118,13 +119,11 @@ final class ChatStore {
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
-        guard let summary = metadata else { return }
-        // A refresh can retain the same tail. Only another older-page read can answer this request.
-        while older, transcript.loading, !requestedOlder, !Task.isCancelled {
-            await transcript.waitForCurrentRead()
-        }
+        // Share reads in the same direction. A retry during paging needs the cache as it stands after the page.
+        while transcript.loading, requestedOlder != older { await transcript.waitForLoad() }
+        guard !Task.isCancelled, let summary = metadata else { return }
+        if !transcript.loading { requestedOlder = older }
         let fetch: @MainActor () async throws -> TranscriptPage = {
-            self.requestedOlder = older
             let base = try await self.cache.read(self.key)
             try Task.checkCancellation()
             if self.transcript.value == nil {
@@ -137,15 +136,14 @@ final class ChatStore {
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
-            // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
-            // this one joined says so itself, and an earlier page says nothing about what is new.
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
             return await TranscriptPage.reading(next)
         }
         if fresh { await transcript.reload(fetch) } else { await transcript.load(fetch) }
-        await sender.chatRead(toItsEnd: !older && !transcript.failed)
+        if !older { missedLatest = transcript.missed }
+        await sender.chatRead(toItsEnd: !older && !missedLatest)
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one

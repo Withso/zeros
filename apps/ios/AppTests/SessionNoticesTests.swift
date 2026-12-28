@@ -101,9 +101,8 @@ import ZerosCore
         await model.store.open()
         let notice = try #require(model.notice)
         #expect(notice.spoken == "Not up to date" && notice.action != nil && notice.action?.title == nil)
-        // A page further up that doesn't come has its own words.
         await model.store.open(older: true)
-        #expect(model.notice?.id != "not-up-to-date")
+        #expect(model.notice?.id == notice.id, "Reading earlier messages didn't bring the news")
     }
 
     @Test func aClosedChatIsNamedWithUndoAndOnlyItsNameCanBeCut() async throws {

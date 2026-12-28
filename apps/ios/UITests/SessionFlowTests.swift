@@ -184,6 +184,71 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Reading
 
+    @MainActor private func retryShortChat(_ retry: (XCUIApplication, XCUIElement) -> Void) throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-chat-retry")
+        let saved = words(app, "The notebook now has a summary.")
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        choose("Plan review", app)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        choose("Planning session", app)
+        let notice = app.buttons["Not up to date"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isHittable)
+        retry(app, notice)
+        XCTAssertTrue(words(app, "Two checks passed.").waitForExistence(timeout: 8), "The retry didn't bring the changed answer")
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(saved.exists)
+    }
+
+    @MainActor func testTappingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { _, notice in press(notice) }
+    }
+
+    @MainActor func testPullingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+
+    @MainActor func testPullingFromTheTopOfAShortStaleChat() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.21))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90)))
+        }
+    }
+
+    @MainActor func testInBetweenMessagesMoveIntoStepsAcrossChats() throws {
+        let app = try open("Planning session")
+        let note = element(app, "agent-words"), question = message(app, "What changed in the notebook?")
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        let top = question.frame.minY
+        let more = app.buttons["More"].firstMatch, toggle = app.buttons["In-between messages"].firstMatch
+        press(more)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        shoot(app, "session-in-between-on", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element(app, "answer").exists)
+        XCTAssertEqual(question.frame.minY, top, accuracy: 1)
+        press(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch)
+        XCTAssertTrue(app.buttons["step-plan-2"].waitForExistence(timeout: 5))
+        shoot(app, "session-152-in-between-steps")
+        press(app.buttons["Close"].firstMatch)
+
+        choose("Plan review", app)
+        XCTAssertTrue(message(app, "Plan how to add").waitForExistence(timeout: 5))
+        XCTAssertFalse(note.exists)
+        press(more)
+        shoot(app, "session-in-between-off", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        choose("Planning session", app)
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.exists)
+    }
+
     @MainActor func testWhatYouMayOnlyRead() throws {
         var app = try open("Plan review", in: Self.readOnly)
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))

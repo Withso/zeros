@@ -27,9 +27,13 @@ struct SessionMoreMenu: View {
     }
 
     @ViewBuilder private var looks: some View {
+        @Bindable var chat = model.chat
         item("Tools", "lucide-plug") { model.showTools() }
         item("Context and limits", "lucide-gauge") { model.showLimits() }
         item("Workspace details", "lucide-info") { model.showWorkspaceDetails() }
+        Toggle(isOn: $chat.showsNotes) {
+            Label { Text("In-between messages") } icon: { Image("lucide-message-square") }
+        }
     }
 
     @ViewBuilder private var chat: some View {

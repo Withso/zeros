@@ -327,6 +327,8 @@ actor FixtureTransport: ShellTransport {
         return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
+    private var missedNews = false
+
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
         if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
@@ -360,6 +362,10 @@ actor FixtureTransport: ShellTransport {
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 let item = sample[offset]
+                if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
+                    return ["index": index, "msgId": item.msgId, "kind": item.kind, "createdAt": item.createdAt,
+                            "payload": #"{"role":"agent","text":"The notebook now has a summary."}"#]
+                }
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
                         "payload": item.payload, "createdAt": item.createdAt]
             }
@@ -406,6 +412,16 @@ actor FixtureTransport: ShellTransport {
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
+        if Self.slow.contains("-fixture-chat-retry"), key.chatID == "chat-1", revision == 1 {
+            guard missedNews else {
+                missedNews = true
+                throw URLError(.timedOut)
+            }
+            let row: [String: Any] = ["index": 5, "msgId": "plan-6", "kind": "text", "createdAt": 1_700_000_000_005,
+                                      "payload": #"{"role":"agent","text":"Two checks passed."}"#]
+            return try decode(["result": ["resync": false, "revision": 2, "fromRevision": revision,
+                                          "messageCount": history.messageCount, "rows": [row]]])
+        }
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
     }

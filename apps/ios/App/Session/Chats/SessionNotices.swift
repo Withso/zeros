@@ -4,6 +4,8 @@ import ZerosCore
 /// How the chat stands, for the line under its title: the first that is true. What passes by itself comes first, then
 /// what you may do here, which the missing message field says as well.
 enum SessionNotices {
+    static let stale = "not-up-to-date"
+
     static func current(_ model: SessionModel) -> SessionNotice? {
         let chats = model.scope.chats, store = model.store
         if let chat = model.work.closed { return closed(chat) { model.reopen(chat) } }
@@ -13,7 +15,7 @@ enum SessionNotices {
         // Its reads are refused, so what is here is never the newest.
         if model.isCloudOff { return SessionNotice(id: "cloud-off", words: SessionTrouble.cloudOff) }
         if model.isBehind {
-            return SessionNotice(id: "not-up-to-date", words: String(localized: "Not up to date"), action: .init { Task { await store.open() } })
+            return SessionNotice(id: stale, words: String(localized: "Not up to date"), action: .init { Task { await store.open() } })
         }
         if model.isUnavailable { return SessionNotice(id: "unavailable", words: String(localized: "Not available in this version")) }
         if model.isArchived { return SessionNotice(id: "archived", words: String(localized: "Archived")) }
@@ -42,5 +44,6 @@ extension SessionModel {
 
     /// The saved chat is on screen and the server didn't answer for what is new. A page further up that didn't come
     /// says so in its own words.
-    var isBehind: Bool { store.transcript.value != nil && store.transcript.missed && !store.requestedOlder }
+    var isBehind: Bool { store.transcript.value != nil && store.missedLatest }
+    var canPullToRetry: Bool { notice?.id == SessionNotices.stale }
 }

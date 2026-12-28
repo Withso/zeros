@@ -28,15 +28,17 @@ final class Resource<Value: Sendable> {
         if valid { value = nil }
     }
 
-    func waitForCurrentRead() async { await flight?.value }
-
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
         await start(fetch)?.value
     }
 
+    func waitForLoad() async {
+        await flight?.value
+    }
+
     /// A read that starts after this call: one already on its way may have left before what you wait for happened.
     func reload(_ fetch: @escaping @MainActor () async throws -> Value) async {
-        if let flight { await flight.value }
+        await waitForLoad()
         await load(fetch)
     }
 
