@@ -146,8 +146,7 @@ extension SessionModel {
         let call = WorkspaceCall("AGENT_LOAD_SESSION", ["agentId": .string(agent), "chatId": .string(key.chatID), "adoptOnly": true],
                                  reads: true)
         guard let answer = try? await bridge.send(call, timeout: .seconds(15)) else { return nil }
-        guard case .object(let fields) = answer, case .string(let run) = fields["executionId"] else { return nil }
-        return run
+        return SessionRun(answer).executionID
     }
 }
 
@@ -233,19 +232,19 @@ private struct SessionToolsSheet: View {
 
 private struct SessionContextSheet: View {
     let model: SessionModel
-    @State private var usage: SessionUsage?
     @State private var run: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ComposerContextSheet(usage: usage, compact: canCompact ? { compact() } : nil)
+        ComposerContextSheet(usage: model.store.context.usage(for: model.store.picked ?? model.store.lastRun),
+                             compact: canCompact ? { compact() } : nil)
             .task {
+                let store = model.store
+                let events = await model.bridge.news()
                 run = await model.openRun()
-                for await news in await model.bridge.news() {
-                    guard case .session(let chat, let update) = news, chat == nil || chat == model.key.chatID else { continue }
-                    var now = usage ?? SessionUsage()
-                    if now.take(.object(update)) { usage = now }
-                }
+                guard !Task.isCancelled else { return }
+                if let run { store.context.opened(run) }
+                for await news in events { store.context.take(news, for: store.lastRun) }
             }
     }
 
