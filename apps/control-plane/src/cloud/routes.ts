@@ -9,6 +9,7 @@ import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
 import { CloudV2InstallScriptSchema } from "./computer.js";
 import { createBotEventRoutes, type CloudBotEvents } from "./bot-events.js";
+import { readChatTools, wantsChatTools } from "./chat-tools.js";
 import { createBotRoutes, type BotRouteDeps } from "./bot-routes.js";
 import type { CloudProjects } from "./projects.js";
 import { createProjectRoutes, type ProjectRouteDeps } from "./project-routes.js";
@@ -117,6 +118,7 @@ export type CloudV2RouteDeps = {
   actingUserDefault?: boolean;
   activeCreateRuntime?(canary?: RuntimeCanaryAdmission): Promise<RuntimeCapabilities>;
   teamSharing?: CloudTeamSharing;
+  chatTools?: import("../mcp/store.js").McpStore;
   execution?: CloudExecutionContexts;
   workspaceSync?: CloudWorkspaceSync;
   cliMirrors?: boolean;
@@ -135,6 +137,7 @@ export type CloudV2RouteDeps = {
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "setPinned" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
+  promptSpeedReady?: () => Promise<boolean | undefined>;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
   agentHandovers?: CloudAgentHandovers;
   agentHandoverReads?: CloudAgentHandoverReads;
@@ -275,7 +278,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks && mayConnect(deps.fileLinks.pool, c.get("user").staffRole));
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
-    { historyTailRange: deps.historyTailRange === true }));
+    { historyTailRange: deps.historyTailRange === true, ...(deps.chatTools && { chatTools: deps.chatTools }) }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
   if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings, deps.promptOutbox === true));
@@ -321,7 +324,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     } : activeWorkspace;
     app.route("/", createCloudV2PromptRoutes(deps.store.prompts, async (id, userId) => {
       await deps.store.promptContext(id, userId);
-    }, admitted));
+    }, admitted, deps.promptSpeedReady));
     if (deps.agentHandovers) app.route("/", createCloudAgentHandoverRoutes(deps.agentHandovers));
     if (deps.agentHandoverReads) app.route("/", createCloudAgentHandoverReadRoutes(deps.agentHandoverReads));
   }
@@ -522,6 +525,17 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
       await deps.store.setPinned!(id.data, c.get("user").id, pinned);
       return c.json({ pinned });
     });
+
+  if (deps.chatTools) app.get("/v1/cloud-v2/workspaces/:id/chats/:chatId/tools", async c => {
+    if (!wantsChatTools(c.req.header("X-Zeros-Client-Features"))) return c.notFound();
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success) return c.notFound();
+    c.header("Cache-Control", "no-store");
+    const user = c.get("user"), workspace = await deps.store.get(id.data, user.id);
+    const result = await readChatTools(deps.chatTools!, workspace, user.id, c.req.param("chatId"));
+    await deps.store.assertHistoryAccess(workspace.id, workspace.organizationId, user);
+    return c.json(result);
+  });
 
   /** History reads from the control plane's mirror; never wakes the VM. */
   app.post("/v1/cloud-v2/workspaces/:id/history", json, async c => {

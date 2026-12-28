@@ -204,6 +204,8 @@ export function registerAllCommands(): void {
   setCommand("open_agent_config", openAgentConfig);
   setCommand("open_install_terminal", openInstallTerminal);
   setCommand("list_code_fonts", ({ selected }) => listCodeFonts(selected));
+  // Topbar "Open in…" — installed-IDE probe (+ real app icons) and the
+  // open-a-worktree-in-a-detected-IDE launcher. See commands/open-apps.ts.
   setCommand("detect_open_apps", detectOpenApps);
   setCommand("choose_open_app", chooseOpenApp);
   setCommand("remove_open_app", removeOpenApp);
