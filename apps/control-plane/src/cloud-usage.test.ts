@@ -17,15 +17,16 @@ describe("Cloud time", () => {
     expect(summarizeCloudUsage(rows, { ...window, until: at(0) }).seconds).toBe(0);
   });
 
-  it("excludes time before a first send and can compare the first action rule", () => {
+  it("starts at the earlier message or person activity and can compare message only", () => {
     const rows = [
       period({ firstMessageAt: null, firstPersonActivityAt: at(30) }),
       period({ workspaceId: "b", firstMessageAt: at(90), firstPersonActivityAt: at(60) }),
       period({ workspaceId: "c", firstMessageAt: null }),
       period({ workspaceId: "d", firstMessageAt: at(200) }),
+      period({ workspaceId: "e", firstMessageAt: at(60), firstPersonActivityAt: at(90) }),
     ];
-    expect(summarizeCloudUsage(rows, window).seconds).toBe(30);
-    expect(summarizeCloudUsage(rows, { ...window, firstUse: "message_or_activity" }).seconds).toBe(150);
+    expect(summarizeCloudUsage(rows, window).seconds).toBe(210);
+    expect(summarizeCloudUsage(rows, { ...window, firstUse: "message" }).seconds).toBe(90);
   });
 
   it("splits a workspace across members and sizes, keeping erased members in the total", () => {
