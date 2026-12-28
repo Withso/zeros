@@ -1,0 +1,9 @@
+{
+  "id": "design-layout-group-drag",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3588",
+  "symptom": "Moving two texts out of rows or two siblings in a column wrote relative offsets, leaving the layers over other rows while their original places stayed occupied.",
+  "rule": "When a parent places any member of a multi-selection, refuse the drag once at the movement threshold, before preview or history. Preserve click selection and allow free and absolutely positioned groups to move.",
+  "check": "pnpm test:ui-smoke --scenario=design-drag-room"
+}

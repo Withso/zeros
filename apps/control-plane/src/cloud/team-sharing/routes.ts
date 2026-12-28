@@ -1,3 +1,4 @@
+import { readChatTools, wantsChatTools } from "../chat-tools.js";
 import { localDeviceHeaders } from "../local-commands/routes.js";
 import { cloudV2RetentionListSignal } from "../store.js";
 import { fileEditAgeMs } from "../file-edit-activity.js";
@@ -30,7 +31,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   /** The Creator routing hint, when the caller already reads it (routes.ts promptGate). */
   isCreator?: (c: Context, workspaceId: string) => Promise<boolean>,
   /** CLOUD_V2_HISTORY_TAIL_RANGE: messages.range answers `{ tail }`, and history replies say so. */
-  options: { historyTailRange?: boolean } = {}): Hono {
+  options: { historyTailRange?: boolean; chatTools?: import("../../mcp/store.js").McpStore } = {}): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id";
   const owns = (c: Context) => c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
   const marker = (c: Context) => owns(c) ? { teamOwnership: 1 as const } : {};
@@ -107,6 +108,11 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   // opted into ownership (team_ownership_required), so the cache must still make that read and stop on its refusal.
   const named = (c: Context, proof: { view: { workspace: { id: string; organizationId: string; creatorUserId: string | null } } }) =>
     proof.view.workspace.creatorUserId !== null || owns(c) ? { id: proof.view.workspace.id, organizationId: proof.view.workspace.organizationId } : undefined;
+  if (options.chatTools) app.get(`${path}/chats/:chatId/tools`, share(async c => {
+    if (!wantsChatTools(c.req.header("X-Zeros-Client-Features"))) return c.notFound();
+    return c.json(await sharing.read(uuid(c.req.param("id")!), c.get("user"), proof =>
+      readChatTools(options.chatTools!, proof.view.workspace, proof.user.id, c.req.param("chatId")!)));
+  }));
   app.post(`${path}/history`,share(async c => {
     const id = uuid(c.req.param("id")!), request = await c.req.json().catch(() => null);
     let workspace: ReturnType<typeof named>;

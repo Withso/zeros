@@ -8,7 +8,7 @@ import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions, type 
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { isMcpLogo } from "./logo.js";
-import { defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, withMcpAccountNames, type McpAccount } from "./accounts.js";
+import { MCP_REFRESH_CLAIM_MS, defaultMcpAccount, MCP_ACCOUNT_LIMIT, MCP_GRANT_CONNECTED, mcpAccounts, withMcpAccountNames, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpExcludedIn, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, noMcpChoices, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpCreateUsedInSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   assertMcpCommandRunsInCloud, materializeMcp, memberToolPermissionsFrom, mcpBothRunNames, mcpOffByCopy, mcpOrganizationNameSuffix, MCP_ORGANIZATION_NAME_SUFFIX, mergeMcpSecrets, newOAuthBinding, oauthClientMode, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
@@ -91,6 +91,8 @@ export interface McpRuntimeDelivery {
  * the turn finishes with them and the next turn resolves without them (D71).
  * A definition change or delete still ends the turn through its own fence. */
 export interface McpResolutionOptions extends McpRuntimeDelivery {
+  /** Inventory only. Leave every secret reference unexpanded. */
+  inventoryOnly?: true;
   startedWith?: ReadonlySet<string>;
   /** Each delivered server's `account` (mcp-tool-account-v1), for a Local
    * chat's Ask card. Never for sealed cloud material: a lease adds its own. */
@@ -178,7 +180,7 @@ const lastCheckSql = (user: string) => `(SELECT jsonb_build_object('status',c.st
   ORDER BY c.user_id=${user} DESC,c.checked_at DESC LIMIT 1) AS last_check`;
 /** Selects the server's chosen logo beside `e.*`. */
 const LOGO = `(SELECT l.logo FROM organization_mcp_logos l WHERE l.extension_id=e.id) AS logo`;
-const lastCheckOf = (row: McpRow): McpLastCheck | null => row.last_check ? {
+const lastCheckOf = (row: Pick<McpRow, "last_check">): McpLastCheck | null => row.last_check ? {
   status: row.last_check.status,
   ...(row.last_check.status === "connected" && row.last_check.tool_count !== null ? { toolCount: row.last_check.tool_count } : {}),
   ...(row.last_check.status !== "connected" && row.last_check.failed_stage ? { failedStage: row.last_check.failed_stage } : {}),
@@ -1117,8 +1119,8 @@ export class McpStore {
       // server it overrides. Both run claims names within each owner instead.
       const view = rows.map(row => ({ ...row, ownerUserId: row.owner_user_id, repository: row.repository === null ? null : repository }));
       const bothRun = this.bothRun && delivery.bothRun === true;
-      const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
-        : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
+      const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository, delivery.inventoryOnly)
+        : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository, delivery.inventoryOnly), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [], labels: new Map(), mine: new Set(), editable: new Set() };
       // D21: the organization's copy is named by its owner.
       const organizationName = bothRun ? (await tx.query<{ name: string }>("SELECT name FROM organizations WHERE id=$1",
@@ -1126,13 +1128,17 @@ export class McpStore {
       const suffix = bothRun ? mcpOrganizationNameSuffix(organizationName) : MCP_ORGANIZATION_NAME_SUFFIX;
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
+        if (delivery.inventoryOnly && row.config.enabled === false) {
+          result.omitted.push({ id: row.id, name: row.config.name, reason: "turned_off" });
+          continue;
+        }
         // D57 needs no stored conversion: the own copy that is off is read
         // here, so nothing writes organization_extensions or the member's
         // choices, and switching the copy on or removing it lets both run.
         // D81: a required server ignores the caller's turn-off and own off copy; Used in still applies.
         const reason = row.turned_off || (offByCopy.has(row.id) && !row.required) ? "turned_off" : row.excluded ? "excluded" : undefined;
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
-        result.servers.push(this.runtime(row, delivery));
+        result.servers.push(this.runtime(row, delivery, delivery.inventoryOnly));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.owner_user_id) result.mine.add(row.id);
         if (row.owner_user_id ? row.owner_user_id === userId : roleAtLeast(role, "admin")) result.editable.add(row.id);
@@ -1155,8 +1161,35 @@ export class McpStore {
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
-  runtime(row: McpRow, delivery: McpRuntimeDelivery = {}): RuntimeMcpServer {
-    const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row)), permissions = toolPermissionsOf(config);
+  /** Same revision and visibility as the settings list. No grant refresh or Default account creation. */
+  async inventoryChecks(tx: Tx, userId: string, selections: ReadonlyMap<string, string | null>) {
+    // As in OAuth authorization, a legacy grant without an account belongs only to the Default.
+    // A refresh in progress cannot establish that another sign-in is needed.
+    const { rows } = await tx.query<Pick<McpRow, "id" | "last_check"> & { needs_auth: boolean }>(
+      `SELECT e.id, ${lastCheckSql("$2")}, g.revision IS NULL OR NOT (
+         ${connected} OR (g.refresh_claim IS NOT NULL AND
+           (g.refresh_started_at IS NULL OR g.refresh_started_at >= statement_timestamp()-$4*interval '1 millisecond'))
+       ) AS needs_auth
+       FROM unnest($1::uuid[], $3::uuid[]) AS chosen(id,account_id)
+       JOIN organization_extensions e ON e.id=chosen.id
+       LEFT JOIN LATERAL (
+         SELECT revision,refresh_claim,refresh_started_at,access_expires_at,refreshable FROM (
+           SELECT revision,refresh_claim,refresh_started_at,access_expires_at,refreshable,account_id,0 AS priority
+           FROM organization_mcp_oauth WHERE extension_id=e.id AND owner_user_id=$2 AND binding=e.oauth_binding
+             AND (account_id=chosen.account_id OR (account_id IS NULL AND (chosen.account_id IS NULL OR EXISTS (
+               SELECT 1 FROM organization_mcp_accounts a WHERE a.id=chosen.account_id AND a.is_default AND a.owner_user_id=$2 AND a.extension_id=e.id))))
+           UNION ALL
+           SELECT revision,refresh_claim,refresh_started_at,access_expires_at,refreshable,account_id,1 AS priority
+           FROM organization_mcp_account_grants WHERE extension_id=e.id AND owner_user_id=$2 AND binding=e.oauth_binding AND account_id=chosen.account_id
+         ) grants ORDER BY account_id IS NULL,priority LIMIT 1
+       ) g ON true WHERE e.owner_user_id IS NULL OR e.owner_user_id=$2`,
+    [[...selections.keys()], userId, [...selections.values()], MCP_REFRESH_CLAIM_MS]);
+    return new Map(rows.map(row => [row.id, { check: lastCheckOf(row), needsAuth: row.needs_auth }]));
+  }
+
+  runtime(row: McpRow, delivery: McpRuntimeDelivery = {}, inventoryOnly = false): RuntimeMcpServer {
+    const parsed = McpConfigSchema.parse(row.config);
+    const config = inventoryOnly ? parsed : materializeMcp(parsed, this.secrets(row)), permissions = toolPermissionsOf(config);
     // U9: the caller's own rules travel beside the admin's; each delivery
     // boundary folds them in for a consumer that cannot apply both.
     const member = row.owner_user_id === null ? memberRulesOf(row.member_tool_rules) : undefined;

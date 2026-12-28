@@ -36,7 +36,9 @@ struct SessionOpener: View {
     /// comes while this screen slides in would end the slide.
     var waits = false
     let open: (ChatCacheKey) -> Void
+    @State private var retryOnFailure = false
     @State private var safeBottom = BottomGap.ofWindow
+    @Environment(\.scenePhase) private var scenePhase
 
     private var row: CloudWorkspaceDocument? { workspaces.document(key) }
     private var name: String { row.map { $0.title ?? $0.name } ?? "" }
@@ -47,11 +49,12 @@ struct SessionOpener: View {
 
     private var next: Next? {
         guard let list = workspaces.sessions(in: key), let chats = list.value?.chats else { return nil }
-        if let id = SessionOpening.chat(of: chats, waiting: scope.chats.waiting(in: key), last: scope.chats.lastShown(in: key)) {
+        let last = scope.chats.lastShown(in: key)
+        let waiting = workspaces.hasSavedSessions(in: key) && last != nil ? [] : scope.chats.waiting(in: key)
+        if let id = SessionOpening.chat(of: chats, waiting: waiting, last: last) {
             return .chat(id)
         }
-        // Nothing was written here yet. Only once the list is read: a saved copy can be older than the first chat.
-        return list.loading ? nil : .first
+        return list.loading || workspaces.hasSavedSessions(in: key) ? nil : .first
     }
 
     private var failed: Bool {
@@ -95,9 +98,23 @@ struct SessionOpener: View {
                 }
             }
         }
+        .onChange(of: scope.chats.online) { _, online in
+            // The offline request may still be finishing as the path comes back.
+            retryOnFailure = online && scenePhase == .active && next == nil
+            retryIfNeeded()
+        }
+        .onChange(of: failed) { retryIfNeeded() }
+        .onDisappear { retryOnFailure = false }
         .onChange(of: next, initial: true) { _, next in
+            if next != nil { retryOnFailure = false }
             if waits { Task { go(to: next) } } else { go(to: next) }
         }
+    }
+
+    private func retryIfNeeded() {
+        guard retryOnFailure, failed, scenePhase == .active else { return }
+        retryOnFailure = false
+        Task { await workspaces.openWorkspace(key) }
     }
 
     private func go(to next: Next?) {

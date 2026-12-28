@@ -173,7 +173,7 @@ function AgentConfigCard({ agentId }: { agentId: string }) {
     <div className="border-border1 flex flex-row items-center justify-between gap-3 rounded-lg border px-4 py-3">
       <div className="flex flex-col gap-0.5">
         <div className="text-fg1 text-xs leading-4.5 font-medium">{cfg.title}</div>
-        <code className="text-fg2 text-xs">{cfg.path}</code>
+        <code className="text-fg2 font-mono text-xs">{cfg.path}</code>
       </div>
       <DropdownMenu>
         <DropdownMenuTrigger

@@ -19,6 +19,7 @@ import path from "node:path";
 import type { CommandHandler } from "../router";
 import { openMediaFile, openSavedMedia } from "../../media-saves";
 import { isKnownInstallCommand, trustedInstallLogin } from "../../../src/engine/agents/install-commands";
+import { NativeCommandError } from "@zeros/protocol/native-error";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { withoutLocalDevelopment } from "../../../src/engine/env/local-development";
 
@@ -65,7 +66,7 @@ function checkFinderRevealSymlinks(absolutePath: string): void {
     const next = path.resolve(folder, part);
     checkFinderRevealPath(next);
     const entry = lstatSync(next, { throwIfNoEntry: false });
-    if (!entry) throw new Error(`path does not exist: ${absolutePath}`);
+    if (!entry) throw new NativeCommandError("Item unavailable.", "targetGone");
     if (entry.isSymbolicLink()) {
       if (++links > 40) throw new Error("Finder cannot reveal a symbolic link loop.");
       const target = readlinkSync(next);
@@ -88,8 +89,8 @@ function checkLocalItemPath(p: string): void {
 }
 
 export function requireAppDirectory(p: string): void {
-  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  if (!statSync(p).isDirectory()) throw new Error(`not a directory: ${p}`);
+  if (!existsSync(p)) throw new NativeCommandError("Folder unavailable.", "targetGone");
+  if (!statSync(p).isDirectory()) throw new NativeCommandError("Target is not a directory.", "targetGone");
 }
 
 function expandItemPath(rawPath: string): string {
