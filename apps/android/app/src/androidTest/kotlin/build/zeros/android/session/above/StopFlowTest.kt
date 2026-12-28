@@ -15,7 +15,6 @@ import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
@@ -101,11 +100,14 @@ open class StopFlowTest : AboveFlow() {
         if (app.cloud.prompts.targetsStop) assertEquals("2", stops.single().body.text("expectedSequence"))
     }
 
-    @Test
-    fun lateHistoryNeverLetsStopChooseTheNextTurn() {
+    private fun openBeforeHistory(): CompletableDeferred<Unit> {
+        val gate = CompletableDeferred<Unit>()
         val route = "POST /v1/cloud-v2/workspaces/{id}/history"
         val history = app.cloud.routes.getValue(route)
-        app.cloud.routes[route] = { if (it.body.text("op") == "messages.range") awaitCancellation() else history(it) }
+        app.cloud.routes[route] = {
+            if (it.body.text("op") == "messages.range") gate.await()
+            history(it)
+        }
         app.cloud.prompts.take(
             workspace,
             buildJsonObject {
@@ -121,6 +123,57 @@ open class StopFlowTest : AboveFlow() {
         )
         open()
         waitFor(hasContentDescription("Stop the agent"))
+        return gate
+    }
+
+    private fun stopBeforeHistoryArrives() {
+        val gate = openBeforeHistory()
+        stopAgent()
+        compose.onNodeWithText("Couldn’t stop").assertIsDisplayed()
+        assertEquals(0, stops.size)
+        gate.complete(Unit)
+        compose.mainClock.advanceTimeBy(3_000)
+        waitFor(hasText("First turn"))
+    }
+
+    @Test
+    fun lateHistoryAllowsAnotherStop() {
+        stopBeforeHistoryArrives()
+        stopAgent()
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        assertEquals("cancelled", prompts.single().state)
+    }
+
+    @Test
+    fun lateHistoryAllowsTryAgain() {
+        stopBeforeHistoryArrives()
+        press("Try again")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(1, stops.size)
+        assertEquals("cancelled", prompts.single().state)
+    }
+
+    @Test
+    fun lateHistoryRetryCannotStopATurnStartedAfterTheTap() {
+        stopBeforeHistoryArrives()
+        val read = app.cloud.routes.getValue(list)
+        app.cloud.routes[list] = {
+            app.cloud.routes[list] = read
+            replaceTurn()
+            read(it)
+        }
+        press("Try again")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(0, stops.size)
+        assertEquals("accepted", prompts.last().state)
+        compose.onNodeWithText("A newer turn runs").assertIsDisplayed()
+        save("107-late-history")
+    }
+
+    @Test
+    fun lateHistoryNeverLetsStopChooseTheNextTurn() {
+        openBeforeHistory()
         val read = app.cloud.routes.getValue(list)
         var asked = false
         app.cloud.routes[list] = {

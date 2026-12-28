@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
@@ -186,6 +187,36 @@ class ConnectionFlowTest : AboveFlow() {
         press("Save")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Short", prompts.single().text)
+    }
+
+    @Test
+    fun archiveDuringEdit() {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Waiting")
+        app.closeKeyboard()
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Changed waiting")
+        compose.runOnIdle {
+            workspace.fields["archivedAt"] = JsonPrimitive("2026-01-01T00:00:00Z")
+            app.cloud.change(workspace, WorkspaceState.Stopped)
+        }
+        waitFor(hasText("Archived"))
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText("Workspace archived").assertIsDisplayed()
+        compose.onNodeWithText("Being changed").assertDoesNotExist()
+        compose.onNodeWithText("Try again").assertDoesNotExist()
+        save("096-archive-during-edit")
+        compose.runOnIdle {
+            workspace.fields.remove("archivedAt")
+            app.cloud.change(workspace, WorkspaceState.Running)
+        }
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("Changed waiting")
+        assertEquals(1, prompts.size)
     }
 
     @Test

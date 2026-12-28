@@ -136,7 +136,7 @@ public class ChatSender internal constructor(
     private var stop = StopState.Idle
     private var failedStop: PendingStop? = null
 
-    /** Before the first status read succeeds, Try again must repeat selection against the original messages. */
+    /** Keep a known turn across a failed read, but let a new tap use history that arrived since. */
     private var unreadStop: StopChoice? = null
 
     private class StopChoice(
@@ -531,7 +531,7 @@ public class ChatSender internal constructor(
             }
             val snapshot = readStop(choice.mine?.sequence)
             if (snapshot == null || choice.turnId == null) {
-                unreadStop = choice
+                unreadStop = choice.takeIf { it.turnId != null }
                 return@here failStop(null)
             }
             val receipt = snapshot.target(choice.turnId, choice.mine, choice.joined)

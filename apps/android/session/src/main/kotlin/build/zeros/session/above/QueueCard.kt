@@ -387,9 +387,13 @@ internal fun QueueActions.choices(
 
 // ---- words
 
-/** A message that is being changed says so, whatever was wrong with it. */
+/** Archiving hides the editor but keeps the draft for when the workspace returns. */
 private val SendState.shownRows: List<QueueRow>
-    get() = rows.map { if (it.message.id == editing) it.copy(reason = WaitReason.Editing) else it }
+    get() =
+        rows.map { row ->
+            val archived = (row.reason as? WaitReason.Problem)?.problem == SendProblem.Archived
+            if (row.message.id == editing && !archived) row.copy(reason = WaitReason.Editing) else row
+        }
 
 /** What "Send now" was said to goes before the first. */
 private val List<QueueRow>.next: QueuedMessage
