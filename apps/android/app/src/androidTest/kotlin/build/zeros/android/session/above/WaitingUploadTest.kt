@@ -150,6 +150,47 @@ class WaitingUploadTest : AboveFlow() {
     }
 
     @Test
+    fun noBytesLeaveAfterARemoteStop() = stoppedBeforeUpload(false)
+
+    @Test
+    fun noBytesLeaveAfterARemoteStopAndRestart() = stoppedBeforeUpload(true)
+
+    private fun stoppedBeforeUpload(restart: Boolean) {
+        var bytes = 0
+        val write = app.cloud.operations.getValue("attachment.write")
+        app.cloud.operations["attachment.write"] = { workspace, args ->
+            bytes +=
+                java.util.Base64
+                    .getDecoder()
+                    .decode(args.text("base64").orEmpty())
+                    .size
+            write(workspace, args)
+        }
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        if (restart) {
+            app.resetPhone()
+            waitFor(hasText(workspace.name))
+            open()
+        }
+        compose.runOnIdle {
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        waitFor(hasText("Paused after Stop"))
+        tick()
+        assertEquals(0, bytes)
+        assertEquals(listOf("Mac"), texts)
+        press("Resume")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(4000, bytes)
+    }
+
+    @Test
     fun theQueueWakesASleepingWorkspaceForAFile() {
         val asleep = app.cloud.asleep
         open(asleep)

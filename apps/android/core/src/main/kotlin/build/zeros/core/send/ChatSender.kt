@@ -1066,6 +1066,7 @@ public class ChatSender internal constructor(
         val needsCount =
             message.body == null && message.stopCount == null &&
                 (message.refreshWake || (signs.stillOpen != null && (!readCount || latestCount != null)))
+        val seen = signs.workspace.value
         val verify = (checkChat || needsCount) && signs.stillOpen != null
         val workspace = availableWorkspace(message, verify) ?: return
         if (sessionDeleted || isHeld || queue.next(isBusy) != message || !signs.isOnline.value) return
@@ -1096,7 +1097,10 @@ public class ChatSender internal constructor(
                     return
                 }
             }
-            if (needsCount || (waited && message.stopCount != null && message.body == null)) {
+            // The workspace gets the bytes before prompt admission can reject a stale count.
+            if (needsCount ||
+                ((message.content.waitsForFiles || waited) && message.stopCount != null && message.body == null)
+            ) {
                 val count = count()
                 if (message != queue.next(isBusy) || isHeld || sessionDeleted || !signs.isOnline.value) return
                 if (message.stopCount != null && count != message.stopCount) {
@@ -1114,6 +1118,8 @@ public class ChatSender internal constructor(
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
         if (sessionDeleted || archived || isHeld || queue.next(isBusy) != message) return
+        // A room or prompt read can outlive the transition from stopped to starting.
+        if (seen !== signs.workspace.value) return look()
         // A note that joins an accepted plan shares its wake, even before the list shows the start.
         val joining = message.joinsTurn && workspace === workspaceBefore && queue.delivered.isNotEmpty()
         if (!joining && message.body == null && message.hasWoken &&
