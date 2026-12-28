@@ -1074,7 +1074,7 @@ public class ChatSender internal constructor(
         try {
             // That took a while, so something else can be next.
             val waited = checkChat
-            if (checkChat) {
+            if (checkChat || (message.body == null && signs.stillOpen != null)) {
                 val open = signs.stillOpen?.invoke() ?: true
                 if (!signs.isOnline.value || queue.next(isBusy) != message || sessionDeleted || isHeld) return
                 if (!open) {
@@ -1112,7 +1112,7 @@ public class ChatSender internal constructor(
                 if (!saved) return hold(Hold.Busy, SAVE_AGAIN)
                 if (queue.next(isBusy) != message) return
             }
-            if (signs.open()) return look()
+            if (signs.stillOpen == null && signs.open()) return look()
             checkChat = false
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)

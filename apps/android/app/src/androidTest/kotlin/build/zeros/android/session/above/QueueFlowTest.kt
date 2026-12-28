@@ -119,6 +119,21 @@ class QueueFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aCloseAfterTheFirstOfTwoOfflineMessagesPausesTheSecond() {
+        offline()
+        send("B")
+        app.closeKeyboard()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.size == 1 && chat.state == LiveState.Working }
+        compose.runOnIdle {
+            chat.isArchived = true
+            app.cloud.status(chat, LiveState.Idle)
+        }
+        stays("A")
+        assertEquals(true, chat.isArchived)
+    }
+
+    @Test
     fun aServerWithoutTheStopCountStillTakesTheMessage() {
         app.cloud.prompts.supportsWake = false
         open()
