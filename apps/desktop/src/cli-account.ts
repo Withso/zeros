@@ -356,7 +356,7 @@ export async function runCliAccount(args: readonly string[], deps: CliAccountDep
     const grant = device.parse(await json(reply));
     const deadline = initiated + grant.expires_in * 1000;
     let interval = grant.interval * 1000;
-    out(`Open ${grant.verification_uri} on a trusted device and enter ${grant.user_code}. Keep the code private.`);
+    out(`Open ${grant.verification_uri} on a trusted device and enter ${grant.user_code}. Enter it only if you started this sign-in yourself.`);
     while (elapsed() + interval < deadline) {
       await wait(interval);
       if (elapsed() >= deadline) break;

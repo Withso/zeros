@@ -3,6 +3,7 @@ import path from "node:path";
 import { IMAGE_MIME, MAX_IMAGE_BYTES, isInside, isSensitiveRepoPath, type ReadFileResult } from "../files/read-file";
 import { GitError } from "./errors";
 import { runFile, runGitRead } from "./git-exec";
+import { lfsContent } from "./lfs-files";
 
 const NOT_STORED = "This version isn't stored in Git.";
 
@@ -32,10 +33,11 @@ export async function readBlobImage(
   }
   if (!/^[0-9a-f]{40,64}$/.test(oid) || !Number.isSafeInteger(size)) return { kind: "error", path: rel, bytes: 0, error: NOT_STORED };
   if (size > MAX_IMAGE_BYTES) return { kind: "too-large", path: rel, bytes: size };
-  const { bytes = Buffer.alloc(0) } = await runFile("git", ["-C", root, "cat-file", "blob", oid], {
+  const { bytes: stored = Buffer.alloc(0) } = await runFile("git", ["-C", root, "cat-file", "blob", oid], {
     binary: true,
     maxBufferBytes: MAX_IMAGE_BYTES + 1,
     timeoutMs: 30_000,
   });
+  const real = await lfsContent(root, stored, MAX_IMAGE_BYTES), bytes = real instanceof Buffer ? real : stored;
   return { kind: "image", path: rel, bytes: bytes.length, dataUrl: `data:${mime};base64,${bytes.toString("base64")}`, blobId: oid };
 }

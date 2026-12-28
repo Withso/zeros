@@ -1018,7 +1018,8 @@ export function FileViewer({
                   sourceIdentity={hasPendingPreview ? readKey : undefined}
                   cwd={cwd}
                   source={result.dataUrl} mediaSource={result.media && cwd ? { cwd, bytes: result.bytes, media: result.media } : undefined}
-                  path={path} active={active} actionsContainer={mediaActionsContainer} />
+                  path={path} active={active} actionsContainer={mediaActionsContainer}
+                  reload={hasPendingPreview || skillSource ? undefined : () => loadWorkspaceFileRead(shownQuery, { force: true })} />
               ) : <Placeholder Icon={ImageOff} text="Media unavailable" />
             )}
             {diffShown &&

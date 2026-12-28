@@ -427,6 +427,8 @@ public class Intake(
     /** The way the workspace knows files, too. */
     private fun newId() = UUID.randomUUID().toString().also(ofThisLaunch::add)
 
+    // Cancellation and the abandoned copy can both try to walk the same directory.
+    @Synchronized
     private fun erase(id: String) {
         File(folder, id).deleteRecursively()
         File(folder, id + PREVIEW).delete()

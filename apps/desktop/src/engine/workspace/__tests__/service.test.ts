@@ -5909,6 +5909,7 @@ describe("WorkspaceService", () => {
       "workspace.get",
       "workspace.lifecycleStatus",
       "workspace.baseRefresh",
+      "file.lfsState",
       "workspace.createFromBranchStatus",
       "design.frames",
       "design.frame",

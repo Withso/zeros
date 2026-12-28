@@ -8,6 +8,7 @@ import {
   bridgeFileBlobRead,
   bridgeFileRead,
   bridgeFileWrite,
+  bridgeLfsFileState,
   workspaceOp,
 } from "./bridge/workspace-bridge";
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
@@ -144,6 +145,15 @@ export async function readWorkspaceFile(
   return workspaceId && getActiveBridge() === bridge ? readOverBridge(bridge, workspaceId) : native;
 }
 
+/** What a picture that can't be shown waits for. Asking once starts its download. Null in the cloud and on a connected
+ * computer, where Zeros doesn't fetch Git LFS files. */
+export async function workspaceLfsFileState(cwd: string, relPath: string, retry: boolean) {
+  if (isCloudWorkspace(cwd) || routesToRemote(cwd, relPath)) return null;
+  const bridge = requireBridge("get the file");
+  const workspaceId = await resolveExactBridgeWorkspaceIdForCwd(bridge, cwd).catch(() => null);
+  return bridgeLfsFileState(bridge, workspaceId ?? cwd, relPath, retry);
+}
+
 /** An image as Git stored it, by blob id. Always the workspace runtime (Local
  * engine or cloud worker): only it can read the repository's objects. */
 export async function readWorkspaceBlobImage(cwd: string, relPath: string, blob: string): Promise<ReadFileResult> {
@@ -262,7 +272,9 @@ export async function readWorkspaceImageThumbnail(
 
 async function writeEncodedFile(cwd: string, relPath: string, save: EncodedSave): Promise<WriteFileResult | null> {
   const overBridge = async () => {
-    const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, "write the workspace file");
+    const action = "write the workspace file";
+    // As for any save, the bridge resolves a cloud folder once it has the repository list.
+    const { bridge, workspaceId } = isCloudWorkspace(cwd) ? { bridge: requireBridge(action), workspaceId: cwd } : await resolveBridgeFileTarget(cwd, action);
     return bridgeEncodedFileWrite(bridge, workspaceId, relPath, save).catch((error: unknown): WriteFileResult => {
       // An older worker refuses such a save. That is an answer, so it isn't tried again and again.
       if ((error as { code?: unknown } | null)?.code === "VALIDATION_FAILED") return { kind: "error", path: relPath, bytes: 0 };
@@ -300,7 +312,9 @@ export async function writeWorkspaceFile(
         error: error instanceof Error ? error.message : "The other computer didn’t confirm the save." }));
   }
   refuseRemoteFile(cwd, relPath);
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
+  // Keep the original folder until the bridge has the repository list to resolve it.
+  if (isCloudWorkspace(cwd)) return bridgeFileWrite(requireBridge("write the repository file"), cwd, relPath, content, expectedContent);
+  if (isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(
       cwd,
       "write the repository file",

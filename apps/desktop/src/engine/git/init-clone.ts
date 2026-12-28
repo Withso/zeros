@@ -24,6 +24,7 @@ import { CloneProgress } from "./clone-progress";
 import { stageClone } from "./clone-staging";
 import { GitError } from "./errors";
 import { classifyGitTransportError, runGit } from "./git-exec";
+import { fetchLfsFiles } from "./lfs-files";
 
 /** Templates available in the Quick Start dialog. v1 ships only "empty"
  *  — adding Next.js / gstack later means dropping a tarball into a
@@ -214,7 +215,7 @@ export async function cloneRepo(opts: CloneRepoOptions, progress = new CloneProg
     staging = await stageClone(opts.parentFolder, records);
     const folder = path.join(staging.root, "checkout");
     progress.checkout = folder;
-    const relative = path.join(path.basename(staging.root), "checkout");
+    const relative = path.join(path.basename(staging.root), "checkout"), since = Date.now();
     await runGit(opts.parentFolder, ["clone", "--progress", "--", opts.url, relative], {
       signal,
       onProgress: chunk => progress.feed(chunk),
@@ -242,6 +243,7 @@ export async function cloneRepo(opts: CloneRepoOptions, progress = new CloneProg
       if ((error as NodeJS.ErrnoException).code === "EEXIST") throw occupied();
       throw error;
     }
+    fetchLfsFiles(repoRoot, { since });
     return { repoRoot, defaultBranch: branch?.stdout.trim() || "main" };
   } finally {
     progress.dispose();

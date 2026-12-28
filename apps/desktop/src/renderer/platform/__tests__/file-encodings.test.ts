@@ -19,6 +19,7 @@ vi.mock("../bridge/active-bridge", () => ({ getActiveBridge: () => ({
 vi.mock("../bridge/workspace-id-resolver", () => ({ resolveBridgeWorkspaceIdForCwd: async (_: unknown, cwd: string) => cwd, resolveExactBridgeWorkspaceIdForCwd: async () => null }));
 vi.mock("../../state/projects-store", () => ({ isKnownProjectRoot: mocks.known }));
 
+import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";
 import { readWorkspaceFile, writeWorkspaceFile } from "../files";
 
 const CLOUD = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -27,6 +28,7 @@ const save = { expectedContent: "café", encoding: "windows-1252" };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  publishCloudRepositoryLayouts(new Map([[CLOUD, null]]));
   mocks.known.mockReturnValue(false);
   mocks.request.mockResolvedValue({ kind: "success", path: "a.txt", bytes: 5 });
   mocks.nativeInvoke.mockResolvedValue({ kind: "success", path: "a.txt", bytes: 5 });

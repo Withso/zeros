@@ -26,6 +26,7 @@ import build.zeros.composer.intake.PhotoPanel
 import build.zeros.composer.intake.hasPhotoPanel
 import build.zeros.composer.intake.rememberIntakeWindows
 import build.zeros.core.composer.AttachmentPolicy
+import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.pillAt
 import build.zeros.design.ZerosMenu
 import build.zeros.design.ZerosMenuItem
@@ -43,6 +44,7 @@ public fun ComposerOver(
     chats: AddableChats = AddableChats(),
     /** Null for Android's own, see [PhotoPanel]. */
     photoWindow: EmbeddedPhotoPickerProvider? = null,
+    onSignIn: ((ConnectedTool) -> Unit)? = null,
 ) {
     val windows = rememberIntakeWindows { actions.add(it) }
     val over = state.over
@@ -92,7 +94,9 @@ public fun ComposerOver(
             onClose = { state.over = null },
         )
     }
-    ToolsSheet(over is Over.Tools, look.tools, actions::switch, actions::loadTools, onClose = { state.over = null })
+    ToolsSheet(over is Over.Tools, look.tools, actions::switch, actions::loadTools, onClose = {
+        state.over = null
+    }, onSignIn = onSignIn)
     ContextSheet(over is Over.Context, look.context, actions::compact, onClose = { state.over = null })
     DropGlass(state.drop)
     if (look.takesLong) AskForNotice()

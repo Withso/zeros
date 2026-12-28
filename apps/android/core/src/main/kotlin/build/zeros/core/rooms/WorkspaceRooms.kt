@@ -18,6 +18,7 @@ import build.zeros.core.chat.ChatSummary
 import build.zeros.core.chat.Transcript
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.AgentOptions
+import build.zeros.core.composer.WorkspaceTools
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
@@ -149,6 +150,20 @@ public class WorkspaceRooms internal constructor(
     /** The one that was on screen when the app was closed. */
     private var lastId: String? = null
 
+    public val tools: WorkspaceTools = WorkspaceTools(client, address, ::toolChats)
+
+    internal fun toolChats(): List<String> {
+        val saved =
+            chats
+                .orEmpty()
+                .values
+                .filter { it.kind != "terminal" }
+                .mapTo(linkedSetOf()) { it.id }
+        saved += sent.keys
+        saved -= deleted.value
+        return (seen.toList().asReversed() + listOfNotNull(lastId) + saved).distinct().filter { it in saved }
+    }
+
     private val reading = RoomReading(scope, { isShown }, ::publish, ::read)
 
     /** A session that was closed just now, and the one that is shown instead. */
@@ -204,6 +219,7 @@ public class WorkspaceRooms internal constructor(
      */
     public fun arrive() {
         scope.launch {
+            tools.arrive()
             val wasPicked = isPicked
             isPicked = false
             if (wasPicked || currentId == null) return@launch
@@ -393,6 +409,7 @@ public class WorkspaceRooms internal constructor(
 
     /** The access to the workspace ended. An answer that is still on its way changes nothing any more. */
     internal fun end() {
+        tools.forget()
         isOver = true
         scope.cancel()
         unread.show(address.workspaceId, null)
@@ -529,6 +546,7 @@ public class WorkspaceRooms internal constructor(
 
     /** The access to the workspace ended, so its sessions go from this phone too. */
     private fun forgetAll() {
+        tools.forget()
         returning = null
         chats = null
         readAt = null

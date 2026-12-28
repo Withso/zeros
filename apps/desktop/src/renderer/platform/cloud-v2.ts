@@ -181,7 +181,9 @@ export function cloudV2Document(workspace: CloudV2Workspace): CloudWorkspaceDocu
     ...(workspace.githubUnavailableReason ? { githubUnavailableReason: workspace.githubUnavailableReason } : {}),
     ...(workspace.checkoutPath ? { checkoutPath: workspace.checkoutPath } : {}),
     ...(workspace.project ? { project: workspace.project } : {}),
-    ...(workspace.root && workspace.repositories ? { root: workspace.root, repositories: workspace.repositories } : {}),
+    // Keep either hint if the other is malformed. Only a single checkout omits both.
+    ...(workspace.root ? { root: workspace.root } : {}),
+    ...(workspace.repositories ? { repositories: workspace.repositories } : {}),
     // Malformed optional setup or agent cost must not invalidate the workspace document.
     ...(sharing ? { sharing } : topLevel("pinned", z.boolean(), (workspace as Record<string, unknown>).pinned)),
     ...topLevel("setup", CloudV2SetupStatusSchema, (workspace as Record<string, unknown>).setup),

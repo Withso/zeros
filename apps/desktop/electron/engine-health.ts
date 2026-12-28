@@ -112,6 +112,15 @@ export interface EngineHealthActivity {
   readonly activeWork: boolean;
 }
 
+/** How many agents the engine has at work, by its own last word. */
+export interface EngineAgents {
+  readonly count: number;
+  /** False when that word is too old to state as a fact. */
+  readonly recent: boolean;
+}
+/** A working engine speaks every 3 s; an idle one stops, and its zero stays true. */
+const ENGINE_AGENTS_RECENT_MS = 10_000;
+
 /** One tracker per spawned child. Raw output may come from an inherited pipe,
  * so keep it separate from the engine's private event-loop/work heartbeat.
  * Store receive times and counters only; never retain any log/control text. */
@@ -121,10 +130,13 @@ export function createEngineHealthActivityTracker(
   recordOutput(): void;
   recordHeartbeat(value: unknown, expectedInstance: string): boolean;
   snapshot(): EngineHealthActivity;
+  /** Null before the engine's first word. */
+  agents(): EngineAgents | null;
 } {
   let lastOutputAt: number | null = null;
   let lastHeartbeatAt: number | null = null;
   let activeWork = false;
+  let activeTurns = 0;
   let lastSequence = -1;
   const counter = (value: unknown): value is number =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -147,11 +159,16 @@ export function createEngineHealthActivityTracker(
       }
       lastSequence = value.sequence;
       lastHeartbeatAt = now();
-      activeWork = value.activeRequests > 0 || value.activeTurns > 0;
+      activeTurns = value.activeTurns;
+      activeWork = value.activeRequests > 0 || activeTurns > 0;
       return true;
     },
     snapshot() {
       return { lastOutputAt, lastHeartbeatAt, activeWork };
+    },
+    agents() {
+      if (lastHeartbeatAt === null) return null;
+      return { count: activeTurns, recent: activeTurns === 0 || now() - lastHeartbeatAt <= ENGINE_AGENTS_RECENT_MS };
     },
   };
 }
