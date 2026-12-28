@@ -12,6 +12,18 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
         public let defaultEffort: String?
     }
 
+    public struct Usage: Codable, Sendable, Equatable {
+        public struct Window: Codable, Sendable, Equatable {
+            public let id: String
+            public let usedPercent: Double?
+            public let observedAt: Int
+            public let resetsAt: Int?
+        }
+
+        public let provider: String
+        public let windows: [Window]?
+    }
+
     public struct Agent: Codable, Sendable, Equatable {
         public let id: String
         public let name: String
@@ -19,6 +31,8 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
         public let available: Bool
         public let defaultModel: String?
         public let models: [Model]
+        /// The server only shares a reading with the account paying for it.
+        public let usage: Usage?
     }
 
     public struct PermissionMode: Codable, Sendable, Equatable {

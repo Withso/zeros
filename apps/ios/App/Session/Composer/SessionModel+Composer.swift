@@ -232,12 +232,22 @@ private struct SessionToolsSheet: View {
 
 private struct SessionContextSheet: View {
     let model: SessionModel
+    @State private var checkedPlan = false
     @State private var run: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ComposerContextSheet(usage: model.store.context.usage(for: model.store.picked ?? model.store.lastRun),
-                             compact: canCompact ? { compact() } : nil)
+                             plan: plan, compact: canCompact ? { compact() } : nil)
+            .task {
+                let workspaces = model.workspaces, key = model.workspace
+                if let read = workspaces.agentOptions(key), read.loading {
+                    await read.waitForLoad()
+                } else {
+                    await workspaces.loadAgentOptions(key, again: true)
+                }
+                checkedPlan = true
+            }
             .task {
                 let store = model.store
                 let events = await model.bridge.news()
@@ -246,6 +256,11 @@ private struct SessionContextSheet: View {
                 if let run { store.context.opened(run) }
                 for await news in events { store.context.take(news, for: store.lastRun) }
             }
+    }
+
+    private var plan: ComposerPlanUsage? {
+        guard checkedPlan, model.workspaces.agentOptions(model.workspace)?.missed == false else { return nil }
+        return .reading(model.agentOptions?.agent(model.agent))
     }
 
     private var canCompact: Bool {
