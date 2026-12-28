@@ -41,6 +41,10 @@ internal class SampleSetup(
         var state = State.Running
     }
 
+    var supportsRerun = false
+    var attempts = 0
+    val reran = mutableListOf<String>()
+    private val previous = mutableMapOf<Pair<SampleWorkspace, String>, Long>()
     private val runs = mutableMapOf<Pair<SampleWorkspace, String>, Run>()
 
     /** What a computer says to whoever asks for its setup, as long as it is set. */
@@ -62,6 +66,7 @@ internal class SampleSetup(
             put(State.Succeeded, exitCode = 0, at = createdAt + Duration.ofSeconds(48))
         }
         cloud.operations["workspace.setupInfo"] = ::info
+        cloud.operations["workspace.rerunSetup"] = ::rerun
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/archive"] = { archive(cloud.workspace(it)) }
         val start = cloud.routes.getValue(START)
         cloud.routes[START] = { request ->
@@ -77,7 +82,26 @@ internal class SampleSetup(
         }
     }
 
-    /** It runs [command] from now on. A real workspace does that only once. */
+    private fun rerun(
+        workspace: SampleWorkspace,
+        params: JsonObject,
+    ): JsonObject {
+        val name = params.text("repository") ?: throw SampleRefusal(400, "VALIDATION_FAILED")
+        val expected = params.text("expectedStartedAt")?.toLongOrNull() ?: throw SampleRefusal(400, "VALIDATION_FAILED")
+        val key = workspace to name
+        val last = runs[key] ?: throw SampleRefusal(400, "SETUP_CHANGED")
+        if (previous[key] == expected) return buildJsonObject { put("startedAt", last.startedAt.toEpochMilli()) }
+        if (last.state == State.Running) throw SampleRefusal(409, "SETUP_BUSY")
+        if (last.startedAt.toEpochMilli() != expected) throw SampleRefusal(409, "SETUP_CHANGED")
+        previous[key] = expected
+        val start = maxOf(expected + 1, System.currentTimeMillis())
+        workspace.put(Run(last.command, Instant.ofEpochMilli(start)), name)
+        reran += name
+        cloud.change(workspace, what = "document")
+        return buildJsonObject { put("startedAt", start) }
+    }
+
+    /** A first setup, or a setup started by another device. */
     fun begin(
         workspace: SampleWorkspace,
         command: String = INSTALL,

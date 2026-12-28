@@ -45,6 +45,7 @@ internal data class TurnEnds(
                     cancelCause = cancelCause?.map { it.end },
                     begun = begun == true,
                     acceptedAt = instant(receipt.acceptedAt),
+                    stoppedByUserId = stoppedByUserId,
                 )
 
         val PromptState.end: TurnEnd.State

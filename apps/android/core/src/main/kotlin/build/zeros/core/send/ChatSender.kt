@@ -966,12 +966,13 @@ public class ChatSender internal constructor(
     /** The messages of the session after [sequence], until [isEnough]. Without it, a missing one isn't there. */
     private suspend fun statuses(
         sequence: Long,
+        identifyStopper: Boolean = false,
         isEnough: (List<PromptStatus>) -> Boolean,
     ): List<PromptStatus> {
         val all = mutableListOf<PromptStatus>()
         var after = sequence
         while (true) {
-            val page = client.prompts(chat, after)
+            val page = client.prompts(chat, after, identifyStopper = identifyStopper)
             all += page.items
             val next = page.nextAfter
             if (next == null || next <= after || isEnough(all)) return all
@@ -984,10 +985,12 @@ public class ChatSender internal constructor(
         // The live connection can miss an end, so it is asked for until it is known.
         asking.begin()
         val mine = queue.delivered
-        val from = minOf(queue.readFrom, mine.minOfOrNull { checkNotNull(it.receipt).sequence - 1 } ?: Long.MAX_VALUE)
+        // Refill the recent ends after reopening, including who stopped each turn.
+        val after = if (ends.isEmpty()) (queue.readFrom - ENDS + 1).coerceAtLeast(0) else queue.readFrom
+        val from = minOf(after, mine.minOfOrNull { checkNotNull(it.receipt).sequence - 1 } ?: Long.MAX_VALUE)
         val items =
             try {
-                statuses(from) { false }
+                statuses(from, identifyStopper = true) { false }
             } catch (_: CloudFailure) {
                 return
             }

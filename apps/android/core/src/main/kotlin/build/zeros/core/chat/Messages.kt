@@ -35,6 +35,7 @@ public data class ChatSummary(
     /** In milliseconds. */
     val createdAt: Long? = null,
     val updatedAt: Long? = null,
+    val closedAt: Long? = null,
 )
 
 /** How far a session was when its list was read. */

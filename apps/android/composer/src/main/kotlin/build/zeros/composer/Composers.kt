@@ -26,6 +26,7 @@ import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
+import build.zeros.core.composer.PlanHints
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
 import kotlinx.coroutines.CoroutineScope
@@ -67,6 +68,7 @@ public class Composers(
     /** The copies of what is attached. */
     public val intake: Intake = Intake(context, folder, MessageRules, resolver)
 
+    private val hints = PlanHints(account, savedReads, scope, clock)
     private val choices = AgentChoices(account, savedReads, scope, clock)
     private val bigUploads = BigUploads(BackgroundUpload(context, R.drawable.ic_composer_upload, ::stopUpload), scope)
 
@@ -165,7 +167,7 @@ public class Composers(
         val chat = named.lowercase()
         val desk = desk(chat.workspace, link, place)
         val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
-        val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
+        val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears, hints, clock)
         bigUploads.name(chat, session.news)
         return composer
     }

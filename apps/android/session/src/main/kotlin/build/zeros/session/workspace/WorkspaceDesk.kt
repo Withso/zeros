@@ -179,7 +179,7 @@ public class WorkspaceDesk internal constructor(
             RepositorySetups(
                 cards,
                 ::showSetup,
-                { name -> setups.find { it.repository == name }?.let(::repair) },
+                { name -> setups.find { it.repository == name }?.let(::trySetup) },
                 place,
             )
             return
@@ -188,7 +188,7 @@ public class WorkspaceDesk internal constructor(
         SetupCard(
             state = state,
             onShow = { showSetup(setup.repository) },
-            onRepair = repair(setup),
+            onRepair = trySetup(setup),
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
             place = place,
@@ -312,17 +312,12 @@ public class WorkspaceDesk internal constructor(
 
     // What the person asks for.
 
-    /** Null where nothing can be sent. */
     internal fun repair(setup: Setup): (() -> Unit)? {
-        val send = requests.send ?: return null
-        val around = around ?: return null
-        val id = sessions.current?.id ?: return null
+        val workspace = around ?: return null
+        val assign = assignment(setup) ?: return null
         return {
-            // Only the session on screen when the person tapped. Never open a replacement for a repair.
-            around.carryOut {
-                setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
-                    send(id, job)
-                }
+            workspace.carryOut {
+                assign()
                 if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&
                     opened.repository == setup.repository
                 ) {
@@ -330,6 +325,26 @@ public class WorkspaceDesk internal constructor(
                 }
             }
         }
+    }
+
+    /** Capture the visible chat before either an output read or an older worker's refusal. */
+    private fun assignment(setup: Setup): (suspend () -> Unit)? {
+        val send = requests.send ?: return null
+        val id = sessions.current?.id ?: return null
+        return {
+            setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
+                send(id, job)
+            }
+        }
+    }
+
+    private fun trySetup(setup: Setup): (() -> Unit)? {
+        val from =
+            setup.state.value.run
+                ?.startedAt ?: return null
+        val workspace = around ?: return null
+        val assign = assignment(setup) ?: return null
+        return { workspace.carryOut { setup.rerun(from, assign) } }
     }
 
     /** Null where nothing can be sent. */

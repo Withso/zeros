@@ -6,7 +6,7 @@ import build.zeros.core.known
 import java.time.Duration
 import java.time.Instant
 
-/** The setup script of a repository, which runs once in a new workspace. Its document tells this also while it sleeps. */
+/** The latest setup of a repository. Its document tells this also while it sleeps. */
 public data class SetupRun(
     val state: State,
     val startedAt: Instant?,

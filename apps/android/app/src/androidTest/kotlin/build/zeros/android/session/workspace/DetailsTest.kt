@@ -31,6 +31,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
@@ -441,7 +442,7 @@ class DetailsTest {
         tap("Try again")
         setup = setup.copy(repair = SetupState.Repair.Given)
         text("The setup failed").assertIsDisplayed()
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertDone("show", "repair", "repair")
     }
 

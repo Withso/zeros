@@ -36,7 +36,13 @@ public class OfferedAgents(
                 } catch (_: CloudFailure) {
                     null
                 }
-            mutableState.update { State(answer ?: it.options, hasFailed = answer == null) }
+            mutableState.update {
+                // Choices survive a failed refresh. A private reading needs its own confirmation.
+                val previous = it.options
+                val options =
+                    answer ?: previous?.copy(agents = previous.agents.map { agent -> agent.copy(usage = null) })
+                State(options, hasFailed = answer == null)
+            }
         }
     }
 }

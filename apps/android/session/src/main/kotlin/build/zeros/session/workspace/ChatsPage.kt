@@ -258,7 +258,7 @@ private fun ChatRow(
     actions: ChatsActions,
     draft: UnsentDraft?,
 ) {
-    // Below the name of a closed chat stands nothing, but its time comes from its last message too.
+    // Older servers need the last message even for a closed chat.
     LaunchedEffect(actions, room.id) { if (!room.isNew) actions.follow(room.id) }
     val isCurrent = room.id == state.current?.id
     // As on the Mac: the one on screen has its words in the field, and what an agent does or needs comes first.

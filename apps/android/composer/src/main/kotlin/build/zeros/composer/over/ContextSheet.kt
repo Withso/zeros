@@ -46,7 +46,7 @@ public data class ContextLook(
     val use: ContextUse? = null,
     /** Null for an agent that can't make room when a person asks. */
     val compact: CompactLook? = null,
-    /** Null while nobody knows it. No workspace of Cloud says it yet. */
+    /** Null without a current reading for this account. */
     val plan: PlanLimits? = null,
 )
 
@@ -122,7 +122,8 @@ private fun Plan(
     )
     val context = LocalContext.current
     for (limit in plan.limits) {
-        val back = limit.backAt?.let { context.backAgain(it, clock) }
+        val server = Clock.offset(clock, java.time.Duration.ofMillis(limit.serverOffset))
+        val back = limit.backAt?.let { context.backAgain(it, server) }
         Meter(stringResource(nameOf(limit.kind)), back, limit.used)
     }
     Spacer(Modifier.height(8.dp))

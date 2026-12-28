@@ -27,7 +27,9 @@ import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.turns.Asked
 import build.zeros.session.above.AboveMenuLayer
+import build.zeros.session.above.PlanHint
 import build.zeros.session.above.abovePill
+import build.zeros.session.above.cards
 import build.zeros.session.chat.OpenedChat
 
 /** The message field of the session on screen, in the places that the frame has for it. */
@@ -57,6 +59,8 @@ internal class SessionField(
     fun Above() {
         val model = desk.trouble?.modelName(look.agent, room.last)
         cards.Show(desk, composer, chat, workspace, model, isHidden = look.list != null)
+        val clear = look.list == null && !desk.isCloudOff && desk.cards(cards.above.isNotSaved).isEmpty()
+        PlanHint(look.planHint.takeIf { clear }, composer)
         ComposerAbove(look, composer, composer.dictation)
     }
 
@@ -105,6 +109,7 @@ internal fun rememberField(
                 },
             session = session,
         )
+    WhileStarted(composer) { composer.followUsage() }
     val look by composer.look.collectAsState()
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)

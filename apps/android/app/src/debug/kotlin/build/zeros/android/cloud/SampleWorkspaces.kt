@@ -225,6 +225,7 @@ internal class SampleChat(
     var updatedAt = startedAt
         private set
     var isArchived = false
+    var closedAt: Long? = null
 
     var state = LiveState.Idle
         private set

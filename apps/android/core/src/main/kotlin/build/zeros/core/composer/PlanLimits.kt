@@ -18,22 +18,29 @@ public data class PlanLimits(
         val used: Float,
         /** When all of it is there again. */
         val backAt: Instant?,
+        val cycleId: String? = null,
+        val validUntil: Long? = null,
+        val percent: Double? = null,
+        val serverOffset: Long = 0,
     )
 
     public enum class Kind { FiveHours, Week, CursorModels, OtherModels }
 }
 
-/**
- * The plan in the form in which Zeros on the Mac knows it. No workspace of Cloud says it yet. Null when nothing of
- * it can be shown.
- */
-public fun planLimits(answer: JsonElement): PlanLimits? {
+/** The plan in the form Zeros on the Mac knows it. */
+public fun planLimits(answer: JsonElement): PlanLimits? = readPlan(answer, null)
+
+internal fun readPlan(
+    answer: JsonElement,
+    agent: String?,
+): PlanLimits? {
     val snapshot =
         try {
             WireJson.decodeFromJsonElement<UsageSnapshot>(answer)
         } catch (_: IllegalArgumentException) {
             return null
         }
+    if (agent != null && (snapshot.provider != agent || agent == CURSOR)) return null
     val maker =
         when (snapshot.provider) {
             CLAUDE -> "Claude"
@@ -41,7 +48,7 @@ public fun planLimits(answer: JsonElement): PlanLimits? {
             CURSOR -> "Cursor"
             else -> return null
         }
-    val limits = snapshot.windows.orEmpty().mapNotNull { it.limit }
+    val limits = snapshot.windows.orEmpty().mapNotNull { if (agent == null) it.limit else it.current() }
     return if (limits.isEmpty()) null else PlanLimits(planName(maker, snapshot.plan.orEmpty()), limits)
 }
 
@@ -71,7 +78,17 @@ private class UsageSnapshot(
         val usedPercent: Double?,
         /** In milliseconds since 1970. */
         val resetsAt: Double?,
+        val observedAt: Long? = null,
+        val cycleId: String? = null,
     ) {
+        fun current(): PlanLimits.Limit? {
+            if (id != "five-hour" && id != "weekly") return null
+            val percent = usedPercent?.takeIf { it in 0.0..100.0 } ?: return null
+            val observed = observedAt ?: return null
+            val expires = minOf(observed + FRESH_FOR, resetsAt?.toLong() ?: Long.MAX_VALUE)
+            return limit?.copy(cycleId = cycleId, validUntil = expires, percent = percent)
+        }
+
         val limit: PlanLimits.Limit?
             get() {
                 val kind =
@@ -88,3 +105,6 @@ private class UsageSnapshot(
             }
     }
 }
+
+/** The server drops a reading after five minutes. */
+private const val FRESH_FOR = 300_000L
