@@ -4,7 +4,7 @@ import ZerosCore
 
 extension FixtureTransport {
     enum StopScenario: String, CaseIterable {
-        case pending, completed, cancelled, offline, lost
+        case pending, completed, cancelled, offline, disconnected, lost
     }
 
     static let stopScenario = StopScenario.allCases.first { ProcessInfo.processInfo.arguments.contains("-fixture-stop-" + $0.rawValue) }

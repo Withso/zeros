@@ -139,6 +139,13 @@ final class SessionFlowTests: SessionAsksCase {
         let app = try stopRun("pending")
         XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["stop"].exists)
+        let line = app.descendants(matching: .any)["session-live"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("Stopping…"), line.label)
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "Stopping in the activity line"
+        picture.lifetime = .keepAlways
+        add(picture)
         XCTAssertFalse(app.buttons["stop"].isEnabled)
         XCTAssertFalse(words(app, "Stopped by you").exists)
     }
@@ -152,6 +159,13 @@ final class SessionFlowTests: SessionAsksCase {
 
     @MainActor func testStopCouldNotLeave() throws {
         let app = try stopRun("offline")
+        XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["check-stop"].exists)
+    }
+
+    @MainActor func testStopCannotConnectAfterTheQueueRead() throws {
+        let app = try stopRun("disconnected")
         XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["stop"].isEnabled)
         XCTAssertFalse(app.buttons["check-stop"].exists)

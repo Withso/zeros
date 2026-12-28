@@ -497,6 +497,7 @@ actor FixtureTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        if Self.stopScenario == .disconnected { throw URLError(.cannotConnectToHost) }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         if Self.stopScenario == .lost { throw URLError(.timedOut) }
         return .epochAdvanced

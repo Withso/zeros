@@ -701,6 +701,22 @@ import ZerosCore
 
     // MARK: Stop
 
+    @Test func aStopForThePreviousEpochCannotReachTheNextTurn() async throws {
+        let phone = sender()
+        try await phone.send("one", options: SendOptions())
+        await phone.posting?.value
+        phone.live = .working
+        await server.stopElsewhere()
+        let other = sender(GRDBChatCache.inMemory())
+        try await other.send("two", options: SendOptions())
+        await other.posting?.value
+        await phone.stopTurn()
+        #expect(await server.stops == 0)
+        #expect(phone.stopNote == .newerTurn && phone.queue.pendingStop == nil)
+        #expect(phone.queue.stops == nil && phone.queue.delivered == nil)
+        #expect(phone.canStop && !phone.isStopping)
+    }
+
     @Test func anAcknowledgedStopWaitsForItsReceiptAndDoesNotStopTheNextTurn() async throws {
         let sender = sender()
         try await sender.send("one", options: SendOptions())

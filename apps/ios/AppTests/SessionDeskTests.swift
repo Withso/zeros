@@ -1217,6 +1217,16 @@ import ZerosCore
 
     // MARK: Which cards
 
+    @Test func aCompletedOpeningBeatsTheWorkingIndicatorAtTheTap() async throws {
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 0)
+        #expect(screen.said == ["Already finished"])
+        #expect(!screen.sender.isStopping && screen.sender.queue.stops == nil)
+    }
+
     @Test func aLaterSummarySettlesTheStopOnce() async throws {
         let steer = SessionTestRow.said("Also run tests", id: "more", more: #","steeredTurnId":"yours""#)
         let screen = try await screen([.said("Read the issue"), steer])
@@ -1614,7 +1624,9 @@ actor SessionTestServer {
         return try decode(["epoch": "0", "items": Array(items), "nextAfter": NSNull(), "queueRevision": 1])
     }
 
+    private(set) var stopAttempts = 0
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        stopAttempts += 1
         if losesStop { losesStop = false; throw URLError(.timedOut) }
         return .epochAdvanced
     }
