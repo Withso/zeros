@@ -1217,6 +1217,45 @@ import ZerosCore
 
     // MARK: Which cards
 
+    @Test(arguments: [false, true]) func stoppingFromHomeLooksPastTheLastFinishedTurn(historyFails: Bool) async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        screen.store.isVisible = false
+        await server.append(.said("Now on the Mac", id: "next"))
+        await screen.store.noticed(revision: 2)
+        if historyFails { await server.failNextHistory() }
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+        if !historyFails { #expect(screen.sender.queue.stopTarget?.id == "next") }
+    }
+
+    @Test func stoppingInTheChatUsesTheOpeningAlreadyOnScreen() async throws {
+        let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
+        let screen = try await screen([done])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        await scope.workspaces.openWorkspace(SessionTestServer.key.workspace)
+        let model = SessionModel(store: screen.store, scope: scope)
+        let rows = [done, .said("Already on screen", id: "next")].map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind), "createdAt": 1,
+                                   "payload": .string(row.payload)])
+        }
+        let feed: CloudJSONValue = ["epoch": "run", "sequence": 1]
+        model.chat.newest = SessionNewestRows(window: try #require(TranscriptLiveWindow(
+            .object(["messages": .array(rows), "messageFeed": feed]))), isHeard: true)
+        screen.store.isVisible = true
+        screen.sender.live = .working
+        let showing = Task { await model.chat.follow(model) }
+        defer { showing.cancel() }
+        try await sessionWait { model.chat.page?.items.contains { $0.id == "next" } == true }
+        await screen.sender.stopTurn()
+        #expect(await server.stopAttempts == 1)
+        #expect(screen.sender.queue.stopTarget?.id == "next")
+        #expect(screen.sender.stopNote == nil && screen.sender.isStopping)
+    }
+
     @Test func aCompletedOpeningBeatsTheWorkingIndicatorAtTheTap() async throws {
         let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
         let screen = try await screen([done])
@@ -1657,10 +1696,13 @@ actor SessionTestServer {
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
     }
 
+    private var historyFails = false
+    func failNextHistory() { historyFails = true }
     private(set) var historyHold: AsyncStream<Void>?
     func holdNextHistory(until signal: AsyncStream<Void>) { historyHold = signal }
 
     func since(_ key: ChatCacheKey, revision from: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if historyFails { historyFails = false; throw URLError(.timedOut) }
         let answer: CloudHistoryReply<CloudMessageDeltaResult> = try decode(["result": [
             "resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
             "rows": try messages((first + from - 1)..<rows.count),
