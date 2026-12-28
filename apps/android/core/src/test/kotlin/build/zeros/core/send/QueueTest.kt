@@ -24,6 +24,40 @@ import kotlin.time.Duration.Companion.seconds
 /** What waits on the phone, and everything a person does with it. */
 class QueueTest {
     @Test
+    fun onlyAnActiveQueueNeedsBackgroundTime() {
+        val empty = SendQueue()
+        val file = QueuedMessage("one", MessageContent("one", waitsForFiles = true), OPTIONS, 1)
+        val waiting = empty.with(file, SendPlace.Last)
+        assertTrue(waiting.changeFrom(empty).schedule)
+        val stopped = waiting.held()
+        assertFalse(stopped.needsDelivery)
+        assertTrue(stopped.resumed().changeFrom(stopped).schedule)
+        assertFalse(waiting.copy(editing = file.id).needsDelivery)
+        assertFalse(waiting.without(file.id).needsDelivery)
+        assertFalse(waiting.notSent(file, Posted.Refused(SendProblem.FilesFailed)).needsDelivery)
+        assertTrue(waiting.sending(file.id, "request").restored().needsDelivery)
+    }
+
+    @Test
+    fun movingAnotherMessageAheadOfAnUploadReleasesItAtOnce() =
+        phone { phone ->
+            phone.files =
+                MessageFiles { _, content ->
+                    CompletableDeferred<Unit>().await()
+                    content
+                }
+            phone.isOnline.value = false
+            phone.tap { send(MessageContent("file", waitsForFiles = true), OPTIONS) }
+            val second = phone.type("next")
+            phone.isOnline.value = true
+            phone.wait(1.seconds)
+            phone.tap { move(second, phone.id("file")) }
+            assertEquals(listOf("next"), phone.server.texts)
+            phone.start()
+            assertEquals(listOf("next"), phone.server.texts)
+        }
+
+    @Test
     fun anEarlierBuildsScheduledRetryRequiresAnotherTap() {
         val retry = QueuedMessage("retry", MessageContent("Continue"), OPTIONS, 1, notBefore = 2)
         val restored = SendQueue(messages = listOf(retry)).restored()

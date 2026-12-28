@@ -250,10 +250,18 @@ private fun SendQueue.reason(
         State.Waiting -> {
             when {
                 message.id == editing -> WaitReason.Editing
+
                 isPaused && !message.isFirst && !message.joinsTurn -> WaitReason.Paused
+
                 facts.waits != null -> facts.waits
+
+                isNext && message.content.waitsForFiles && message.content.bubble?.attachments != null &&
+                    facts.isAwake == true -> WaitReason.Nothing
+
                 isNext && facts.isAwake != false -> null
+
                 facts.isAwake == false -> WaitReason.Workspace
+
                 else -> WaitReason.Agent
             }
         }

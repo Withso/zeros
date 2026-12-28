@@ -46,6 +46,8 @@ internal class SendSigns(
     val isInChat: suspend (message: QueuedMessage) -> Boolean?,
     /** Opens the session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
     val open: suspend () -> Boolean = { false },
+    /** A queued send must not reopen a chat closed while the phone was away. */
+    val stillOpen: suspend () -> Boolean = { true },
 )
 
 /**
@@ -90,6 +92,7 @@ public class ChatSender internal constructor(
     private val saves = Mutex()
     private var hasEnded = false
     private var sessionDeleted = false
+    private var checkChat = false
 
     /** Moves each time there may be something to do. */
     private val news = MutableStateFlow(0)
@@ -210,7 +213,12 @@ public class ChatSender internal constructor(
         scope.launch { signs.live.collect(::heard) }
         scope.launch {
             signs.isOnline.collect {
-                if (it) release()
+                if (it) {
+                    release()
+                } else {
+                    checkChat = true
+                    preparing?.job?.cancel()
+                }
                 look()
             }
         }
@@ -436,7 +444,10 @@ public class ChatSender internal constructor(
         id: String,
         other: String?,
     ) {
-        here { change { it.moved(id, other) } }
+        here {
+            change { it.moved(id, other) }
+            preparing?.takeIf { queue.next(isBusy)?.id != it.id }?.job?.cancel()
+        }
     }
 
     /** What waited after a Stop, or in a closed session, goes on. */
@@ -674,6 +685,7 @@ public class ChatSender internal constructor(
                 wait = minOf(wait * 2, LONGEST_WAIT)
             }
         }
+        if (queue.waiting.isNotEmpty()) checkChat = true
         if (queue.stop != null) stop = if (queue.stop?.accepted == true) StopState.Stopping else StopState.Unsure
         if (queue.stop != null || queue.unsure != null) lost()
         if (queue.messages.any { it.mustReplace }) takingOut = settling()
@@ -834,6 +846,15 @@ public class ChatSender internal constructor(
         if (sessionDeleted || isHeld || queue.next(isBusy) != message) return
         try {
             // That took a while, so something else can be next.
+            if (checkChat) {
+                val open = signs.stillOpen()
+                if (!signs.isOnline.value || queue.next(isBusy) != message || sessionDeleted || isHeld) return
+                checkChat = false
+                if (!open) {
+                    pause()
+                    return
+                }
+            }
             if (signs.open()) return look()
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
@@ -909,7 +930,7 @@ public class ChatSender internal constructor(
         }
         if (queue[message.id]?.state != State.Sending) return
         // The person tapped Stop or closed the session while that was saved, or someone put the workspace away.
-        if (sessionDeleted || stops != stopsBefore || isHeld || archived) {
+        if (sessionDeleted || stops != stopsBefore || isHeld || archived || !signs.isOnline.value) {
             return notNow(message, stopsBefore)
         }
         val before = signs.workspace.value
@@ -925,6 +946,7 @@ public class ChatSender internal constructor(
             }
 
             is Posted.NotNow -> {
+                checkChat = true
                 notNow(message, stopsBefore)
                 hold(posted.hold, posted.retryAfter)
             }
@@ -1040,6 +1062,7 @@ public class ChatSender internal constructor(
 
     private suspend fun prepareFiles(message: QueuedMessage) {
         val content = files.prepare(chat, message.content)
+        checkChat = true
         change(mustSave = false) { if (it.isUntouched(message)) it.prepared(message.id, content) else it }
     }
 

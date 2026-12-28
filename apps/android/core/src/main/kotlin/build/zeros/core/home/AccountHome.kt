@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Clock
@@ -237,12 +239,14 @@ public class AccountHome(
             false
         }
 
-    /** Keeps Home up to date until it is cancelled. The app calls it while it is on screen. */
+    private val listening = Mutex()
+
+    /** The activity and background delivery take turns listening on the same account. */
     public suspend fun stayLive() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             home?.catchUp()
             if (isWaiting) scope.launch { ask() }
-            live.run { home?.notice(it) }
+            listening.withLock { live.run { home?.notice(it) } }
         }
     }
 

@@ -50,6 +50,7 @@ public class ChatSenders internal constructor(
     private val onGone: (QueuedMessage) -> Unit = {},
     /** Opens a session if it is closed, and says whether it had to. Throws [CloudFailure] if it stays closed. */
     private val open: suspend (ChatAddress) -> Boolean = { false },
+    private val stillOpen: suspend (ChatAddress) -> Boolean = { true },
 ) {
     private val opened = HashMap<ChatAddress, ChatSender>()
     private val lane = Mutex()
@@ -127,6 +128,7 @@ public class ChatSenders internal constructor(
                 isOnline = isOnline,
                 isInChat = { message -> isInChat(address, message) },
                 open = { open(address) },
+                stillOpen = { stillOpen(address) },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }
         val sender =

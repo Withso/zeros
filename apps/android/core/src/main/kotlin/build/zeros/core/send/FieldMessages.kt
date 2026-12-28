@@ -20,6 +20,7 @@ import build.zeros.core.composer.carried
 import build.zeros.core.composer.conciseTranscript
 import build.zeros.core.composer.matches
 import build.zeros.core.composer.outgoing
+import build.zeros.core.composer.written
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.transcripts.handoff
 import build.zeros.core.transcripts.withoutHandoff
@@ -44,11 +45,37 @@ public suspend fun Draft.message(
     checkoutPath: String?,
     now: LocalDateTime = LocalDateTime.now(),
 ): MessageContent {
-    val isWhole = tiles.none { it.content is TileContent.Chat }
-    return outgoing(now, checkoutPath) { _, _ -> "" }.content.copy(
+    val local = tiles.filter { it.state !is TileState.Ready && !it.state.isFaulty }
+    val preview =
+        if (local.isEmpty()) {
+            outgoing(now, checkoutPath) { _, _ -> "" }.content
+        } else {
+            val files =
+                tiles.mapNotNull { tile ->
+                    when (val file = tile.content) {
+                        is TileContent.File -> {
+                            PromptAttachment(
+                                file.name,
+                                file.mimeType,
+                                if (file.mimeType.startsWith("image/")) AttachmentKind.Image else AttachmentKind.File,
+                            )
+                        }
+
+                        is TileContent.PastedText -> {
+                            PromptAttachment(file.name, "text/plain", AttachmentKind.Text)
+                        }
+
+                        else -> {
+                            null
+                        }
+                    }
+                }
+            MessageContent(words.written, bubble = PromptBubble(attachments = files))
+        }
+    return preview.copy(
         draft = WireJson.encodeToString(copy(handoff = null)),
         handoff = handoff,
-        waitsForFiles = !isWhole,
+        waitsForFiles = local.isNotEmpty() || tiles.any { it.content is TileContent.Chat },
         expectedRevision = expectedRevision,
     )
 }
@@ -172,15 +199,25 @@ internal class AttachedChats(
     private val open: (workspaceId: String, chatId: String) -> Chat,
     private val checkoutPath: (workspaceId: String) -> String?,
     private val clock: Clock,
+    private val upload: suspend (ChatAddress, Draft) -> Draft? = { _, _ -> null },
 ) : MessageFiles {
     override suspend fun prepare(
         chat: ChatAddress,
         content: MessageContent,
-    ): MessageContent =
-        content.asDraft
+    ): MessageContent {
+        val draft = content.asDraft
+        val ready = if (draft.tiles.all { it.state is TileState.Ready }) draft else upload(chat, draft)
+        if (ready == null) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        if (ready.tiles.any { it.state !is TileState.Ready }) throw CloudFailure(CloudFailure.Reason.Refused)
+        return ready
             .outgoing(LocalDateTime.now(clock), checkoutPath(chat.workspace.workspaceId), ::transcript)
             .content
-            .copy(draft = content.draft, handoff = content.handoff, expectedRevision = content.expectedRevision)
+            .copy(
+                draft = WireJson.encodeToString(ready.copy(handoff = null)),
+                handoff = content.handoff,
+                expectedRevision = content.expectedRevision,
+            )
+    }
 
     private suspend fun transcript(
         content: TileContent.Chat,

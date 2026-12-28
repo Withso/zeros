@@ -44,6 +44,25 @@ class FieldMessagesTest {
     }
 
     @Test
+    fun `a file waiting on the phone survives the saved queue with its quote`() =
+        runTest {
+            val pending = draft(picture.copy(state = TileState.Waiting), quote)
+            val content = pending.message(null)
+            assertTrue(content.waitsForFiles)
+            assertEquals(null, content.answer)
+            val queue = SendQueue().with(QueuedMessage("id", content, SendPhone.OPTIONS, 1), SendPlace.Last)
+            val saved = queue.changeFrom(SendQueue())
+            assertEquals(
+                pending,
+                SavedSendQueue(saved.head!!, saved.messages)
+                    .queue()
+                    .messages
+                    .single()
+                    .content.asDraft,
+            )
+        }
+
+    @Test
     fun `a message that waits comes back into the field with all of its tiles`() =
         runTest {
             val draft = draft(picture, quote)

@@ -191,6 +191,21 @@ class AccountHomeTest {
         }
 
     @Test
+    fun deliveryAndTheActivityShareOneConnection() =
+        app("One") { app ->
+            val activity = backgroundScope.launch { app.home.stayLive() }
+            val delivery = backgroundScope.launch { app.home.stayLive() }
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            activity.cancel()
+            runCurrent()
+            assertEquals(1, app.streams.events.count { it.isOpen })
+            delivery.cancel()
+            runCurrent()
+            assertEquals(0, app.streams.events.count { it.isOpen })
+        }
+
+    @Test
     fun `an invitation shows when the app comes back on screen or is refreshed`() =
         app { app ->
             app.server.organizations = listOf(organization("One"))

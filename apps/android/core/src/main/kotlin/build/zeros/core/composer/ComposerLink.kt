@@ -2,12 +2,15 @@ package build.zeros.core.composer
 
 import build.zeros.core.CloudClient
 import build.zeros.core.link.WorkspaceLink
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** What the message field needs of one workspace, and of what the server knows about it. */
 public class ComposerLink(
     public val workspaceId: String,
     public val link: WorkspaceLink,
     private val client: CloudClient,
+    public val online: StateFlow<Boolean> = MutableStateFlow(true),
     private val open: suspend () -> Unit,
 ) : SuggestionSource by LinkedSuggestions(link, client, workspaceId) {
     public suspend fun agentOptions(): AgentOptions = client.agentOptions(workspaceId, withUsage = true)

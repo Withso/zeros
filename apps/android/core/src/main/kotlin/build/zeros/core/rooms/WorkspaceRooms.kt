@@ -327,6 +327,16 @@ public class WorkspaceRooms internal constructor(
 
     // What the server says.
 
+    internal suspend fun stillOpen(id: String): Boolean {
+        val open =
+            awaited {
+                restoring.join()
+                reading.fromNow() && !needsOpening(id) && id !in vanished.value
+            }
+        failure?.let { throw it }
+        return open
+    }
+
     /** Reads the list once more. False when that failed. */
     public suspend fun refresh(): Boolean = awaited { reading.fromNow() }
 

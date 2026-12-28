@@ -32,6 +32,7 @@ public class SendQueueChange(
     public val moved: NewDraft? = null,
     /** A normal Send replaces the source field, including an empty remainder. */
     public val submitted: SubmittedDraft? = null,
+    public val schedule: Boolean = false,
 )
 
 public class SubmittedDraft(
@@ -165,6 +166,7 @@ internal fun SendQueue.changeFrom(
     val order = messages.map { it.id }
     val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry, finishedIds)
     return SendQueueChange(
+        schedule = needsDelivery && !last.needsDelivery,
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
@@ -173,3 +175,23 @@ internal fun SendQueue.changeFrom(
         submitted = submitted,
     )
 }
+
+/** A delivered turn only needs background time while another message waits behind it. */
+internal val SendQueue.needsDelivery: Boolean
+    get() =
+        unsure != null || messages.any { it.state == QueuedMessage.State.Sending } ||
+            (
+                next(isBusy = false) != null || (
+                    !isPaused && (delivered.isNotEmpty() || stop != null) &&
+                        waiting.any { it.state == QueuedMessage.State.Waiting && it.id != editing }
+                )
+            )
+
+public suspend fun SavedSends.needsDelivery(
+    account: AccountKey,
+    organizationId: String,
+): Boolean =
+    chatsWithSends(account, organizationId).any { chat ->
+        chat.workspace.placement == Placement.Cloud && chat.workspace.organizationId.equals(organizationId, true) &&
+            sendQueue(account, chat)?.queue()?.needsDelivery == true
+    }
