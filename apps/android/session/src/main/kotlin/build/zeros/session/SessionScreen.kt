@@ -32,6 +32,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
+import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.viewerAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
@@ -59,6 +61,7 @@ import build.zeros.core.turns.Author
 import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.session.above.ViewerCard
 import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
@@ -73,8 +76,10 @@ import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
@@ -152,6 +157,20 @@ public fun SessionScreen(
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
+        val reading = rights?.isViewOnly == true && !room.isClosed
+        val viewerAsk =
+            if (reading) {
+                val asks =
+                    remember(chat, desk) {
+                        val history = chat.state.map { it.transcript }.distinctUntilChanged()
+                        combine(history, desk.hiddenPlans) { transcript, hidden ->
+                            transcript?.viewerAsk(hidden)
+                        }.flowOn(Dispatchers.Default)
+                    }
+                asks.collectAsState(initial = null).value
+            } else {
+                null
+            }
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
@@ -179,7 +198,13 @@ public fun SessionScreen(
                         stopped = known.stopped.takeIf { canWrite },
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
-                        inCards = remember(known.asks) { known.asks.messageIds },
+                        viewerPlan = viewerAsk as? ViewerAsk.Review,
+                        inCards =
+                            if (reading) {
+                                setOfNotNull(viewerAsk?.id)
+                            } else {
+                                remember(known.asks) { known.asks.messageIds }
+                            },
                         merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
                     ),
                 requests = requests,
@@ -230,6 +255,7 @@ public fun SessionScreen(
                         around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
+                        if (viewerAsk != null && missing == null) ViewerCard(viewerAsk)
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },

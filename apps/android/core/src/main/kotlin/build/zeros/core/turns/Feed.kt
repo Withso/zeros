@@ -1,6 +1,7 @@
 package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
+import build.zeros.core.markdown.blocksOf
 import build.zeros.core.turns.Entry.Call.Status
 import build.zeros.core.turns.Turning.Change
 
@@ -74,6 +75,12 @@ internal class FeedReader(
     }
 
     private fun add(row: Row) {
+        // The viewer card only names the pending review. Both tool and text plans belong in the chat.
+        val plan = page.state.viewerPlan
+        if (depth == 0 && plan != null && row.id == plan.id) {
+            put(Said(row.id, plan.text, blocksOf(plan.text), row.entry.at, isAnswer = true))
+            return
+        }
         when (val entry = row.entry) {
             is Entry.Person -> {
                 when {
@@ -159,7 +166,7 @@ internal class FeedReader(
         val change = entry.change()
         val presented = row.presented
         when {
-            entry.isQuiet || entry.kind == BACKGROUND_TASK -> {}
+            entry.isQuiet || entry.kind == BACKGROUND_TASK || (depth == 0 && row.id in page.state.inCards) -> {}
 
             row.answered != null && depth == 0 -> {
                 addDecision(row.id, row.answered)

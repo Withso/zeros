@@ -697,7 +697,7 @@ internal class SampleCloud(
     private fun connect(request: SampleRequest): JsonObject {
         val workspace = workspace(request)
         when {
-            workspace.isViewOnly -> throw SampleRefusal(CONFLICT, "workspace_read_only")
+            !workspace.canWrite -> throw SampleRefusal(CONFLICT, "workspace_read_only")
             workspace.state != WorkspaceState.Running -> throw SampleRefusal(CONFLICT, "cloud_workspace_not_running")
         }
         val ticket = "ticket.${UUID.randomUUID()}"

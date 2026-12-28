@@ -11,6 +11,7 @@ import androidx.room3.Query
 import androidx.room3.Transaction
 import androidx.room3.Update
 import build.zeros.core.WireJson
+import build.zeros.core.chat.CachedState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.HistoryState
 import build.zeros.core.chat.Message
@@ -143,7 +144,7 @@ internal interface ChatDao {
                 name = name,
                 revision = transcript.revision,
                 messageCount = transcript.messageCount,
-                historyState = transcript.historyState?.let { WireJson.encodeToString(it) },
+                historyState = transcript.cachedState(),
             )
         if (found != null && last != null) {
             val before = last.all.associateBy { it.index }
@@ -180,6 +181,17 @@ internal val ChatAddress.name: ChatName
             chat = chatId,
         )
 
+private fun Transcript.cachedState(): String? {
+    val evidence =
+        all
+            .filter { it != Message(it.index, it.id, it.kind, it.payload, it.createdAt) }
+            .associate { it.index to it.copy(payload = "") }
+    val state = historyState
+    if (evidence.isEmpty()) return state?.let { WireJson.encodeToString(it) }
+    val cached = CachedState(state?.revision ?: revision, state?.beforeEpoch, state == null, evidence)
+    return WireJson.encodeToString(cached)
+}
+
 /** The place of what began the turn, before every message. */
 private const val OPENING = -1
 
@@ -209,12 +221,16 @@ private fun transcript(
     chat: ChatRow,
     rows: List<MessageRow>,
 ): Transcript? {
+    val cached = chat.historyState?.let { WireJson.decodeFromString<CachedState>(it) }
     val (openings, messages) =
         rows
             .groupBy { it.position }
             .map { (position, parts) ->
                 val first = parts.first()
-                Message(position, first.message, first.kind, parts.joinToString("") { it.payload }, first.createdAt)
+                val payload = parts.joinToString("") { it.payload }
+                val evidence = cached?.evidence?.get(position)?.takeIf { it.id == first.message }
+                evidence?.copy(payload = payload)
+                    ?: Message(position, first.message, first.kind, payload, first.createdAt)
             }.partition { it.index == OPENING }
     val first = chat.messageCount - messages.size
     if (messages.withIndex().any { (offset, message) -> message.index != first + offset }) return null
@@ -224,6 +240,6 @@ private fun transcript(
         messageCount = chat.messageCount,
         messages = messages,
         opening = openings.firstOrNull()?.let { TurnOpening(it.id, it.kind, it.payload, it.createdAt) },
-        historyState = chat.historyState?.let { WireJson.decodeFromString<HistoryState>(it) },
+        historyState = cached?.takeUnless { it.missing }?.let { HistoryState(it.revision, it.beforeEpoch) },
     )
 }

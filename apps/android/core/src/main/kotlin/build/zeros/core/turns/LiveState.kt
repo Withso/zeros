@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.trouble.Stopped
 
 /** What a chat shows depends on this too, besides its saved messages. */
@@ -28,6 +29,7 @@ public data class LiveState(
     val reconnectingSince: Long? = null,
     /** The messages that a card above the message field shows instead. */
     val inCards: Set<String> = emptySet(),
+    val viewerPlan: ViewerAsk.Review? = null,
 )
 
 public data class Merge(

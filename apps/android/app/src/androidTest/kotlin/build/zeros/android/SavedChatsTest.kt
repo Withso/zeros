@@ -9,6 +9,7 @@ import build.zeros.core.Placement
 import build.zeros.core.SavedRead
 import build.zeros.core.SavedReadChange
 import build.zeros.core.SavedReadOwner
+import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
@@ -17,6 +18,7 @@ import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.chat.TurnOpening
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,6 +42,25 @@ class SavedChatsTest {
     fun forgetEverything() {
         folder.deleteRecursively()
     }
+
+    @Test
+    fun aProjectedRowKeepsItsEvidenceAcrossRestart() =
+        runBlocking {
+            val store = store()
+            val first = transcript(3..5).copy(historyState = null)
+            val message =
+                first.messages.first().copy(
+                    permission = WireJson.parseToJsonElement("""{"state":"allowed"}""").jsonObject,
+                    result = WireJson.parseToJsonElement("""{"reason":"answered"}""").jsonObject,
+                )
+            val part = first.copy(messages = listOf(message) + first.messages.drop(1))
+            store.save(dana, chat, part, last = null)
+            val later = AccountStore(context)
+            later.eraseAll(except = dana)
+            assertEquals(part, later.transcript(dana, chat))
+            later.save(dana, chat, first, last = part)
+            assertEquals(first, later.transcript(dana, chat))
+        }
 
     @Test
     fun aLaterStartOfTheAppReadsTheSession() =
