@@ -129,27 +129,19 @@ export async function searchPaletteMessages(
 const NO_HITS: PaletteMessageHit[] = [];
 const NO_CHATS: readonly string[] = [];
 
-/** Debounced; only the exact query and scope that was searched is shown. When
- * the chats here change, it searches again and keeps its rows meanwhile. */
-export function useCommandPaletteMessages(
-  query: string,
-  enabled: boolean,
-  workspaces: readonly Workspace[],
-  elsewhere: readonly SearchableElsewhere[] = [],
-  localChatIds: readonly string[] = NO_CHATS,
-) {
-  const plan = enabled ? messageSearchPlan(query, workspaces, elsewhere) : null;
+interface Answer extends Omit<MessageSearchResult, "hits"> {
+  key: string;
+  /** Null until the first answer. */
+  hits: PaletteMessageHit[] | null;
+  loading: boolean;
+}
+
+/** One part of the search, which runs and answers on its own. Debounced; only
+ * the exact query and scope that was searched is shown. When `chatList`
+ * changes, it searches again and keeps its rows meanwhile. */
+function useSearchPart(plan: SearchPlan | null, retry: number, chatList = "[]"): Answer | null {
   const key = plan ? JSON.stringify(plan) : null;
-  // By content: the list is new after every change to any chat.
-  const chatList = useMemo(() => JSON.stringify(localChatIds), [localChatIds]);
-  const [retry, setRetry] = useState(0);
-  const [state, setState] = useState<{
-    key: string;
-    hits: PaletteMessageHit[];
-    loading: boolean;
-    failed: boolean;
-    missed?: true;
-  } | null>(null);
+  const [state, setState] = useState<Answer | null>(null);
   useEffect(() => {
     if (!key) return;
     const searched = JSON.parse(key) as SearchPlan;
@@ -157,7 +149,7 @@ export function useCommandPaletteMessages(
     setState((previous) =>
       previous?.key === key
         ? { ...previous, loading: true, failed: false }
-        : { key, hits: NO_HITS, loading: true, failed: false },
+        : { key, hits: null, loading: true, failed: false },
     );
     const timer = setTimeout(() => {
       const bridge = getActiveBridge();
@@ -169,7 +161,7 @@ export function useCommandPaletteMessages(
         bridgeMessageSearch(bridge, term, limit, folder, chatIds),
         {
           localChatIds: JSON.parse(chatList) as string[],
-          // A slow computer doesn't hold back what is found here.
+          // A slow computer doesn't hold back what the cloud has.
           onHere: (hits) => { if (current) setState({ key, hits, loading: true, failed: false }); },
         },
       ).then(done, () => done({ hits: NO_HITS, failed: true }));
@@ -179,12 +171,38 @@ export function useCommandPaletteMessages(
       clearTimeout(timer);
     };
   }, [key, retry, chatList]);
-  const exact = !!key && state?.key === key;
+  if (!key) return null;
+  return state?.key === key ? state : { key, hits: null, loading: true, failed: false };
+}
+
+/** The chats here are searched apart from the cloud and other computers: when
+ * they change, only they are searched again, and what was found or is still
+ * being asked elsewhere stays. */
+export function useCommandPaletteMessages(
+  query: string,
+  enabled: boolean,
+  workspaces: readonly Workspace[],
+  elsewhere: readonly SearchableElsewhere[] = [],
+  localChatIds: readonly string[] = NO_CHATS,
+) {
+  const [retry, setRetry] = useState(0);
+  // By content: the list is new after every change to any chat.
+  const chatList = useMemo(() => JSON.stringify(localChatIds), [localChatIds]);
+  const plan = enabled ? messageSearchPlan(query, workspaces, elsewhere) : null;
+  const here = useSearchPart(plan?.local ? { query: plan.query, local: true, cloudFolders: [] } : null, retry, chatList);
+  const there = useSearchPart(plan && (plan.cloudFolders.length || plan.remoteFolders) ? { ...plan, local: false } : null, retry);
+  // The first rows come up together, so none moves while it is being read.
+  const waiting = here?.hits === null || there?.hits === null;
+  const hits = useMemo(
+    () => (waiting ? NO_HITS : [...(here?.hits ?? NO_HITS), ...(there?.hits ?? NO_HITS)]),
+    [waiting, here?.hits, there?.hits],
+  );
+  const asked = [localChatIds.length ? here : null, there].filter((part) => part !== null);
   return {
-    hits: exact ? state.hits : NO_HITS,
-    loading: !!key && (!exact || state.loading),
-    failed: exact && state.failed,
-    missed: exact && !!state.missed,
+    hits,
+    loading: !!here?.loading || !!there?.loading,
+    failed: asked.length > 0 && asked.every((part) => part.failed),
+    missed: !!there?.missed,
     retry: () => setRetry((value) => value + 1),
   };
 }
