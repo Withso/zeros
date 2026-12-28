@@ -2,6 +2,7 @@ package build.zeros.android.session.workspace
 
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.UriHandler
@@ -28,6 +29,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
@@ -37,7 +39,6 @@ import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleRequest
 import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
-import build.zeros.android.session.composer.OtherApp
 import build.zeros.core.HttpRequest
 import build.zeros.core.WireJson
 import kotlinx.coroutines.runBlocking
@@ -59,6 +60,7 @@ import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val PLACE = "ActivityLead.swift, line 42"
 private const val FIRST = "use the shared timing from `Easing`, not a number of its own"
@@ -601,26 +603,39 @@ class PullCommentsAppTest {
         comments()
         app.start()
         waitFor(workspace.name)
-        val other = OtherApp(compose.activity.cacheDir.resolve("file-test"))
-        val src = other.offer("Sample text".encodeToByteArray(), "test.txt", "text/plain")
+        val context = compose.activity
+        val folder = context.cacheDir.resolve("shared/review-file").apply { mkdirs() }
+        try {
+            val file = folder.resolve("test.txt").apply { writeText("Sample text") }
+            sendWhileUploading(FileProvider.getUriForFile(context, "${context.packageName}.shared", file))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    private fun sendWhileUploading(uri: Uri) {
         val write = app.cloud.operations.getValue("attachment.write")
-        app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
+        val blocked = AtomicBoolean()
+        app.cloud.operations["attachment.write"] = { _, _ ->
+            blocked.set(true)
+            throw SampleRefusal(503, "BUSY")
+        }
         val intent =
             Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
-                .putExtra(Intent.EXTRA_STREAM, src.uri)
+                .putExtra(Intent.EXTRA_STREAM, uri)
                 .putExtra(Intent.EXTRA_TEXT, "read this")
         compose.runOnUiThread { app.share.take(intent) }
         tap("Working rows")
         waitFor("zeros · Working rows")
+        // The shared text can enable Send before the file has reached the field.
+        app.waitUntil { blocked.get() && compose.onNodeWithText("test.txt").isDisplayed() }
         app.waitUntil { compose.onNodeWithContentDescription("Send").isDisplayed() }
         app.closeKeyboard()
         compose.onNodeWithContentDescription("Send").performClick()
         compose.waitForIdle()
-        assertTrue(
-            app.cloud.prompts.sent
-                .isEmpty(),
-        )
+        val prompts = app.cloud.prompts.sent
+        assertTrue("Sent before the upload finished", prompts.isEmpty())
         compose.onNodeWithContentDescription("More").performClick()
         tap("Workspace details")
         tap("#412 · Open")
@@ -628,20 +643,22 @@ class PullCommentsAppTest {
         compose.onNodeWithText(PLACE).performTouchInput { longClick() }
         tap("Add to chat")
         waitFor("Added to chat")
+        assertTrue("Adding a comment released the waiting message", prompts.isEmpty())
         app.cloud.operations["attachment.write"] = write
         compose.mainClock.advanceTimeBy(15000)
         compose.waitForIdle()
-        app.waitUntil {
-            app.cloud.prompts.sent
-                .isNotEmpty()
-        }
-        val payload =
-            app.cloud.prompts.sent
-                .single()
-                .body
-                .getValue("prompt")
-                .jsonArray
-        assertTrue(payload.none { "resource" in it.jsonObject })
+        app.waitUntil { prompts.isNotEmpty() }
+        val sent = prompts.single()
+        assertEquals(
+            "test.txt",
+            sent.attachments
+                ?.jsonArray
+                ?.single()
+                ?.jsonObject
+                ?.text("name"),
+        )
+        val payload = sent.body.getValue("prompt").jsonArray
+        assertTrue("The later comment went with the file", payload.none { "resource" in it.jsonObject })
         compose.pressBack()
         app.waitUntil { tile.isDisplayed() }
     }
