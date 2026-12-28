@@ -701,6 +701,40 @@ import ZerosCore
 
     // MARK: Stop
 
+    @Test func anAcknowledgedStopWaitsForItsReceiptAndDoesNotStopTheNextTurn() async throws {
+        let sender = sender()
+        try await sender.send("one", options: SendOptions())
+        await sender.posting?.value
+        let id = try #require(sender.queue.delivered?.id)
+        await server.end(id, "accepted")
+        await sender.stopTurn()
+        #expect(sender.canStop)
+        #expect(sender.queue.stops?.isEmpty != false)
+        await sender.connectivityReturned()
+        await sender.stopTurn()
+        #expect(await server.stops == 1)
+        await server.end(id, "completed")
+        await sender.refreshDelivered()
+        #expect(sender.stopNote == .alreadyFinished)
+        #expect(sender.queue.stops?.isEmpty != false)
+        try await sender.send("two", options: SendOptions())
+        await sender.posting?.value
+        #expect(sender.stopNote == nil && sender.canStop)
+        await sender.stopTurn()
+        #expect(await server.stops == 2)
+    }
+
+    @Test func theFirstReadCanFindTheIntendedMessageAlreadyFinished() async throws {
+        let sender = sender()
+        try await sender.send("one", options: SendOptions())
+        await sender.posting?.value
+        let id = try #require(sender.queue.delivered?.id)
+        await server.end(id, "completed")
+        await sender.stopTurn()
+        #expect(sender.stopNote == .alreadyFinished && sender.queue.stops == nil)
+        #expect(await server.stops == 0)
+    }
+
     @Test func stopPressedAgainAfterALostAnswerDoesNotStopANewerTurnUnread() async throws {
         let sender = try await waiting("one")
         sender.live = nil
@@ -922,7 +956,8 @@ private actor PromptServer: ShellTransport {
     }
     func calm() { (lost, refusals, away, readsFail, hidden) = (nil, [], 0, false, false) }
     func end(_ id: String, _ state: String, _ extra: [String: any Sendable] = [:]) {
-        guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }), turns[index].state == "queued" else { return }
+        guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }),
+              ["queued", "accepted"].contains(turns[index].state) else { return }
         turns[index].state = state
         turns[index].extra = extra.compactMapValues { $0 as? Bool }
         turns[index].cause = extra["cancelCause"] as? String

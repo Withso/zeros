@@ -1217,6 +1217,20 @@ import ZerosCore
 
     // MARK: Which cards
 
+    @Test func aLaterSummarySettlesTheStopOnce() async throws {
+        let steer = SessionTestRow.said("Also run tests", id: "more", more: #","steeredTurnId":"yours""#)
+        let screen = try await screen([.said("Read the issue"), steer])
+        screen.sender.live = .working
+        await screen.sender.stopTurn()
+        let done = SessionTestRow.said("Read the issue", more: #","turnSummary":{"status":"completed"}"#)
+        let snapshot = try SessionTestRow.snapshot([done, steer])
+        screen.store.transcript.retain(TranscriptPage(read: ChatCacheRead(key: screen.store.key, generation: UUID(), snapshot: snapshot)))
+        await screen.sender.chatRead()
+        await screen.sender.chatRead()
+        #expect(screen.said == ["Already finished"])
+        #expect(screen.sender.queue.stops?.isEmpty != false)
+    }
+
     @Test(.timeLimit(.minutes(1))) func atMostTwoCardsStandInTheirOrder() async throws {
         let screen = try await screen([.said("Read the issue"), .signIn("linear")])
         screen.sender.live = .working

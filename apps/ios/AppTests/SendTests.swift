@@ -852,8 +852,9 @@ private actor SendScript: ShellTransport {
         }
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
-            ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)), "state": "queued",
-             "payload": NSNull(), "cancelRequested": false] as [String: Any]
+            let stopped = receipt.epoch != epoch
+            return ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
+                    "state": stopped ? "cancelled" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
         }
         let page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
         return try JSONDecoder().decode(CloudPromptListResponse.self, from: JSONSerialization.data(withJSONObject: page))
