@@ -10,7 +10,7 @@ import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type Cloud
 import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
-import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
+import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
 import { installRuntimeCommand, prepareRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
@@ -284,6 +284,7 @@ export type CloudV2LifecycleDeps = {
   probeClaims?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
+  fastWake?: boolean;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
    * and alerts once. Needs the store's wakeSucceededSince to close on the first wake that succeeds. */
   wakeBreaker?: boolean;
@@ -2102,16 +2103,8 @@ export class CloudV2Lifecycle {
   }
 
   private async host(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<boolean> {
-    // The route starts beside the VM's first command, so Boat can still be
-    // booting it; retry only that reply, as commands do.
-    let route: Awaited<ReturnType<CloudV2Compute["hostPort"]>>;
-    for (let attempt = 1; ; attempt++) {
-      try { route = await this.deps.compute.hostPort(sandboxId, { port: CLOUD_V2_WORKER_PORT, localhost: true, title: "Zeros worker" }); break; }
-      catch (error) {
-        if (!(error instanceof BoatBootPendingError) || attempt >= 6) throw error;
-        await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(2_000);
-      }
-    }
+    const route = await this.whenReady("host", () =>
+      this.deps.compute.hostPort(sandboxId, { port: CLOUD_V2_WORKER_PORT, localhost: true, title: "Zeros worker" }));
     await this.deps.assertExecution?.(workspace);
     return this.deps.store.setWorkerRoute(workspace.id, sandboxId, route.url, this.deps.sealPortToken(route.token, workspace.id));
   }
@@ -2192,12 +2185,25 @@ export class CloudV2Lifecycle {
 
   /** A VM that has just started or resumed can refuse commands for a few seconds. */
   private async execWhenReady(sandboxId: string, command: string, timeoutSeconds: number): Promise<CloudV2CommandResult> {
+    return this.whenReady("exec", () => this.deps.compute.exec(sandboxId, command, timeoutSeconds));
+  }
+
+  /** Boat holds the first request itself. Spend at most the old ten seconds
+   * sleeping, and accelerate only explicit boot replies. */
+  private async whenReady<T>(kind: "host" | "exec", run: () => Promise<T>): Promise<T> {
+    let waited = 0;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.deps.compute.exec(sandboxId, command, timeoutSeconds);
+        return await run();
       } catch (error) {
-        if (attempt >= 6) throw error;
-        await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(2_000);
+        const pending = error instanceof BoatBootPendingError;
+        if (waited >= 10_000 || (kind === "host" && !pending)) throw error;
+        if (this.deps.fastWake && error instanceof BoatNotReadyError) throw error;
+        const fast = this.deps.fastWake && pending;
+        if (!fast && attempt >= 6) throw error;
+        const delay = Math.min(fast ? 200 * 2 ** (attempt - 1) : 2_000, 2_000, 10_000 - waited);
+        await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(delay);
+        waited += delay;
       }
     }
   }
