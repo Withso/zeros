@@ -111,9 +111,15 @@ final class ChatStore {
             if draft != words { draft = words } else { drafted(words, hasFiles) }
         }
         composer.usesExactRequestSize = { [weak sender] in sender?.usesExactRequestSize == true }
+        composer.sender = sender
+        sender.composer = composer
+        sender.chatAgent = { [weak self] in self?.field("agentId") }
         composer.record = { [weak sender] in try await sender?.keepUpload($0) }
         sender.resumeUpload = { [weak self] in await self?.resume($0) }
         composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
+        composer.diskFull = { [weak self] in
+            self?.screen?.desk.couldNotSave { [weak self] in self?.screen?.send() }
+        }
     }
 
     /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
@@ -337,7 +343,9 @@ final class ChatRegistry {
         recent.removeAll { $0 === store }
         recent.append(store)
         // One whose message still waits for its files sends it first.
-        if recent.count > capacity, let oldest = recent.firstIndex(where: { !$0.composer.isLeaving }) { recent.remove(at: oldest) }
+        while recent.count > capacity, let oldest = recent.dropLast().firstIndex(where: {
+            !$0.composer.isLeaving && !$0.sender.queue.entries.contains(where: \.needsFiles)
+        }) { recent.remove(at: oldest) }
         entries[key] = WeakStore(store: store)
         return store
     }
@@ -447,6 +455,7 @@ final class ChatRegistry {
     @concurrent nonisolated static func sourceIDs(_ queue: ChatSendQueue) async -> Set<String> {
         var ids = Set<String>()
         for entry in queue.entries where !entry.attachments.isEmpty {
+            if let upload = entry.upload { ids.formUnion(upload.items.compactMap(\.file)) }
             guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { continue }
             for item in ComposerMessage.recover(request).items where item.kind == .quote || item.kind == .comment {
                 ids.insert(item.id)

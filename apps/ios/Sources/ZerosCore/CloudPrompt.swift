@@ -420,7 +420,7 @@ public struct CloudPromptStatus: Codable, Sendable {
     public let begun: Bool
 
     /// Asks the server for the last three: it leaves them out for an app that doesn't know them.
-    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
+    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1"
 
     private enum CodingKeys: String, CodingKey {
         case receipt
@@ -495,6 +495,7 @@ public struct CloudPromptListQuery: Codable, Sendable {
 
 public struct CloudPromptListResponse: Codable, Sendable {
     public let epoch: String
+    public let stopCount: String?
     public let items: [CloudPromptStatus]
     public let nextAfter: String?
     public let queueRevision: Int

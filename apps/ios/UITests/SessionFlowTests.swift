@@ -197,7 +197,7 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Close chat"])
         press(app.alerts["Close this chat?"].buttons["Close"])
-        XCTAssertTrue(eventually { !(self.title(app).value as? String ?? "").contains("Planning session") })
+        XCTAssertTrue(eventually { (self.title(app).value as? String)?.contains("Planning session") == false })
         press(title(app))
         press(app.buttons["All chats"])
         press(words(app, "Closed chats"))

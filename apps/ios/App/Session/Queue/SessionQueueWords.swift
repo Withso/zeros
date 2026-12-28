@@ -29,6 +29,11 @@ nonisolated struct SessionQueueWords: Equatable {
     private static func reason(_ wait: SendQueueFace.Wait, why: String?) -> String {
         switch wait {
         case .agent: String(localized: "Sends when the agent is done")
+        case .files: String(localized: "Waiting for your files")
+        case .refused("attachment_not_allowed"): String(localized: "Not allowed")
+        case .refused("attachment_too_large"): String(localized: "Too large")
+        case .refused("attachment_missing"): String(localized: "Not found")
+        case .refused("attachment_failed"): String(localized: "Couldn’t upload")
         case .workspace: String(localized: "Waiting for the workspace")
         case .connection: String(localized: "Waiting for connection")
         case .maintenance: String(localized: "Waiting for Zeros")
@@ -103,7 +108,7 @@ nonisolated struct SessionQueuedMessage: Identifiable, Equatable {
         (id, text, attachments) = (entry.id, entry.text, entry.attachments)
         canChange = entry.changeable
         movable = canChange && several
-        canSendNow = entry.state == .waiting && !entry.steer
+        canSendNow = entry.state == .waiting && !entry.steer && !entry.needsFiles && queue.needsResume != true
         canDelete = entry.editable
         canGoFirst = place > 0 && canSendNow && queue.entries[0].editable
         self.place = place

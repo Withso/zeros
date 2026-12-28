@@ -161,6 +161,9 @@ actor LiveTransport: ShellTransport {
             var request = try URLRequest(url: workspace(key.workspace).appending(component: "prompts"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any], fields["expectedStopCount"] != nil {
+                request.setValue("prompt-wake-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+            }
             request.httpBody = body
             let data = try await auth.cloudRead(request, owner: key.workspace.account, route: .send)
             guard let reply = try? JSONDecoder().decode(CloudPromptReply.self, from: data),

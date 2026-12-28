@@ -26,7 +26,7 @@ struct MobileCloudContractTests {
         for (request, features) in try [
             (next.request(to: endpoint), title),
             (CloudPromptListQuery(chatId: "chat-42").request(to: endpoint),
-             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"),
+             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1"),
         ] {
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)

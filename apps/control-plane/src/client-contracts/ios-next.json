@@ -4290,9 +4290,169 @@
       }
     },
     {
+      "body": {
+        "agentId": "claude",
+        "bubble": {
+          "attachments": [
+            {
+              "kind": "image",
+              "mimeType": "image/png",
+              "name": "photo.png",
+              "size": 4
+            }
+          ],
+          "displayText": "Hello",
+          "retryText": "Hello"
+        },
+        "chatId": "{chatId}",
+        "effort": "medium",
+        "expectedStopCount": "0.0.0",
+        "model": "{model}",
+        "permissionMode": "bypass",
+        "prompt": [
+          {
+            "text": "Hello",
+            "type": "text"
+          },
+          {
+            "data": "iVBORw==",
+            "mimeType": "image/png",
+            "type": "image"
+          }
+        ],
+        "startedAt": 1,
+        "userMessageId": "{requestId}"
+      },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "prompts.delayed",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/prompts",
+      "response": {
+        "properties": {
+          "receipt": {
+            "properties": {
+              "acceptedAt": {
+                "type": "string"
+              },
+              "chatId": {
+                "type": "string"
+              },
+              "epoch": {
+                "type": "string"
+              },
+              "sequence": {
+                "type": "string"
+              },
+              "userMessageId": {
+                "type": "string"
+              },
+              "workspaceId": {
+                "type": "string"
+              },
+              "workspaceState": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "acceptedAt",
+              "chatId",
+              "epoch",
+              "sequence",
+              "userMessageId",
+              "workspaceId",
+              "workspaceState"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "chatId": "{chatId}",
+        "expectedStopCount": "0.0.0"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "prompts.start",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/start",
+      "response": {
+        "properties": {
+          "workspace": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "organizationId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "organizationId"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "chatId": "{chatId}",
+        "expectedStopCount": "0.0.0"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "prompts.recover",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/recover",
+      "response": {
+        "properties": {
+          "workspace": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "organizationId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "organizationId"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.list",
@@ -4708,6 +4868,16 @@
           },
           "queueRevision": {
             "type": "integer"
+          },
+          "stopCount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

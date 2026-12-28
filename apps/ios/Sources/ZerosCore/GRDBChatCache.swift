@@ -333,6 +333,12 @@ extension GRDBChatCache: SendJournal {
         return try JSONDecoder().decode(ChatSendQueue.self, from: record.queue)
     }
 
+    public nonisolated static func storageFailure(_ error: Error) -> Bool {
+        if let db = error as? DatabaseError { return db.resultCode == .SQLITE_FULL || db.resultCode == .SQLITE_IOERR }
+        if let disk = error as? CocoaError { return disk.code == .fileWriteOutOfSpace || disk.code == .fileWriteUnknown }
+        return (error as? POSIXError).map { $0.code == .ENOSPC || $0.code == .EIO } ?? false
+    }
+
     public func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) throws {
         let writer = try open(chat.workspace)
         let bytes = try JSONEncoder().encode(queue)
