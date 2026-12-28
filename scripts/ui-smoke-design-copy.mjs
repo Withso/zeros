@@ -70,9 +70,32 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await runDesignCopyOrderChecks({ page, check });
     await runDesignCopyAfterPaddingChecks({ page, check });
     await runDesignPasteAfterChangeChecks({ page, check });
+    await runDesignCutFrameSelectionCheck(page, check);
     await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
+}
+
+async function runDesignCutFrameSelectionCheck(page, check) {
+  await load(page);
+  const viewport = page.locator("[data-design-canvas-viewport]");
+  const home = page.locator('[data-design-frame="home.html"]');
+  await home.locator("[data-design-frame-label]").click();
+  await viewport.focus();
+  await page.keyboard.press("ControlOrMeta+x");
+  await expect(home).toHaveCount(0);
+  await settled(page);
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.hold("design.frame.duplicate"));
+  await viewport.focus();
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(
+    request => request.op === "design.frame.duplicate" && request.released === null));
+  await editLayer(page, page.locator('[data-design-frame-row="pricing.html"]'));
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.duplicate"));
+  await expect(page.locator('[data-design-frame="copy-1.html"]')).toHaveCount(1);
+  await settled(page);
+  expect(await page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedFrame, workspaceId)).toBe("pricing.html");
+  check("pasting a cut frame keeps the selection made while it was saving", true);
 }
 
 async function runDesignCopyChecks({ page, check }) {

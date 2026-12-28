@@ -333,7 +333,7 @@ function TerminalAgentCard({
           spellCheck={false}
           autoComplete="off"
           disabled={protectedAgent}
-          className="font-mono text-xs"
+          className="font-code text-xs"
           placeholder={agent.binary || "e.g. claude"}
         />
       </SettingsField>
@@ -350,7 +350,7 @@ function TerminalAgentCard({
           }
           spellCheck={false}
           autoComplete="off"
-          className="font-mono text-xs"
+          className="font-code text-xs"
           placeholder="--model"
         />
       </SettingsField>

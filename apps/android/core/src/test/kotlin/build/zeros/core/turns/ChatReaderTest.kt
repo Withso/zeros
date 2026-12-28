@@ -183,6 +183,24 @@ class ChatReaderTest {
     }
 
     @Test
+    fun `while words grow the rest of the page stays the same`() {
+        val chat = SavedChat()
+        repeat(499) { chat.turn("question $it") { says("answer $it") } }
+        chat.turn("one more", "running") { says("The first", id = "answer") }
+        val reader = ChatReader()
+        val live = LiveState(isWorking = true)
+        val first = reader.read(chat.transcript(), live)
+        chat.says("The first words", id = "answer")
+        val next = reader.read(chat.transcript(), live)
+        assertEquals(ChatReader().read(chat.transcript(), live), next)
+        assertEquals("The first words", next.said("answer")?.text)
+        first.items.forEachIndexed { index, item ->
+            if (item.id != "answer") assertSame(item, next.items[index])
+        }
+        assertEquals(ChatReader().read(chat.transcript()), reader.read(chat.transcript()))
+    }
+
+    @Test
     fun `broken messages do no harm`() {
         val payloads = listOf("", "null", "[]", "{", "7", "{\"kind\":\"tool\"}", "{\"kind\":7}", "\"text\"", "{}")
         val messages = payloads.mapIndexed { index, payload -> Message(index, "$index", "tool", payload, 1) }

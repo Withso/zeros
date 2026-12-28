@@ -1,0 +1,9 @@
+{
+  "id": "design-canvas-inline-styles",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3596",
+  "symptom": "Duplicating a row with a circle and label twice produced three warnings asking a designer to turn the editor’s own inline styles into classes.",
+  "rule": "Count only authored examples toward a repeated inline style warning. Exercise real subtree duplication, including the children, and keep reporting three authored examples even when they use similar layer names.",
+  "check": "pnpm test:git apps/desktop/src/engine/design/__tests__/authoring-contract-lint.test.ts"
+}

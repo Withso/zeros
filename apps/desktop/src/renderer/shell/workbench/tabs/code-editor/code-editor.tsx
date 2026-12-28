@@ -44,6 +44,7 @@ import { wrappedLineIndent } from "./wrapped-line-indent";
 import { fileFolding } from "./file-folding";
 import { shikiLangForPath } from "./shiki-lang";
 import { useCodeThemeFg } from "./use-code-theme-fg";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
 import { useScrollMemory } from "../../../scroll-memory";
@@ -320,6 +321,18 @@ export function CodeEditor({
     const view = viewRef.current;
     if (view && reveal && !offscreen) revealLine(view, reveal);
   }, [reveal, offscreen, scrollDom]);
+
+  const fontRevision = useCodeFontRevision();
+  const measuredFont = useRef(fontRevision);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view || offscreen || measuredFont.current === fontRevision) return;
+    measuredFont.current = fontRevision;
+    // Match CodeMirror's document.fonts.ready refresh. requestMeasure alone
+    // can reuse the old character width, and setState would reset Vim and find.
+    (view as unknown as { viewState: { mustMeasureContent: "refresh" } }).viewState.mustMeasureContent = "refresh";
+    view.requestMeasure();
+  }, [fontRevision, offscreen]);
 
   // Unified code theme → exact Shiki color parity with diffs + code blocks. The
   // Lezer language (langExt) stays for structure; Shiki only paints color.

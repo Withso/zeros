@@ -381,6 +381,27 @@ describe("designer layout values", () => {
     ).toMatchObject({ top: "30px", bottom: "210px", height: "auto" });
   });
 
+  it("aligns the visible corners of a rotated layer with each parent edge", () => {
+    const child = node({ rotate: "30deg", height: "70px", width: "100px" });
+    child.box = { ...child.box!, width: 100, height: 70 };
+    const align = (axis: "x" | "y", value: "start" | "center" | "end") =>
+      designLayoutActionStyles(child, { type: "align", axis, value, target: "self" });
+    expect(align("x", "start")).toMatchObject({ left: "11px", right: "auto" });
+    expect(align("x", "end").left).toBe("289px");
+    expect(align("x", "center").left).toBe("150px");
+    expect(align("y", "start")).toMatchObject({ top: "20px", bottom: "auto" });
+    expect(align("y", "end").top).toBe("210px");
+    expect(align("y", "center").top).toBe("115px");
+  });
+
+  it("centers a layer turned around its corner and accounts for its margin", () => {
+    const child = node({ rotate: "90deg", transformOrigin: "0px 0px", marginLeft: "8px" });
+    // Painted width is 60px, all to the left of the pivot.
+    expect(
+      designLayoutActionStyles(child, { type: "align", axis: "x", value: "center" }),
+    ).toMatchObject({ left: "222px", width: "100px" });
+  });
+
   it("aligns with parent geometry, not frame-space or rotated bounding-box dimensions", () => {
     expect(
       designLayoutActionStyles(node(), {

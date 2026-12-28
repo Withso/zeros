@@ -138,6 +138,7 @@ tbody tr.picked { background: var(--accent-bg) }
 .diagram .node:is(:hover, :focus-visible, [aria-pressed="true"]) > :first-child { stroke: var(--accent) !important }
 .diagram .node:focus { outline: none }
 pre { overflow: auto; max-height: 420px; margin-top: 12px; white-space: pre-wrap; font: 12px/1.6 "Geist Mono Variable", ui-monospace, monospace; color: var(--fg2) }
+code, pre { font-variant-ligatures: none }
 
 .flow { padding-bottom: 0; display: flex; flex-direction: column }
 .flow .detail { margin: 0 0 16px; border: 0; padding: 0 }
