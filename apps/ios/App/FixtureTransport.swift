@@ -621,11 +621,16 @@ actor FixtureTransport: ShellTransport {
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
     private let answeredAsks = FixtureBridge.Answered()
+    private var lostReceiptPage = false
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
         if key.chatID == "chat-1", let cause = FixtureTrouble.chosen?.cause, mine.isEmpty {
+            if FixtureTrouble.chosen == .silent, query.after == "1", !lostReceiptPage {
+                lostReceiptPage = true
+                throw URLError(.networkConnectionLost)
+            }
             return try decode(FixtureTrouble.receipts(key, query: query, cause: cause))
         }
         if mine.isEmpty && epoch == 0 {
@@ -650,7 +655,7 @@ actor FixtureTransport: ShellTransport {
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
-        if FixtureTrouble.chosen == .refused {
+        if FixtureTrouble.chosen == .refused || FixtureTrouble.chosen == .mineRefused {
             guard let refusedForLogin else {
                 self.refusedForLogin = body
                 return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)

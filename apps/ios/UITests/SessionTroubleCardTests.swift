@@ -74,6 +74,20 @@ final class SessionTroubleCardTests: SessionAsksCase {
         XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "message-text").count, 2)
     }
 
+    @MainActor func testMyRefusedMessageSaysWhereToSignBackIn() {
+        let app = open("mineRefused")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check my account", into: app.textViews["composer-text"])
+        press(app.buttons["composer-send"])
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) {
+            queue.exists && queue.label.contains("Claude Code is signed out")
+                && queue.label.contains("Sign in again in Zeros on your Mac")
+        })
+        goes(app, "queue-card", within: 30)
+        XCTAssertTrue(bubble("Check my account", app).waitForExistence(timeout: 10))
+    }
+
     @MainActor func testThePlanWarningStaysClosedForTheSameCycle() {
         let app = open("plan")
         let warning = words(app, "90% of the 5-hour limit used")
@@ -133,6 +147,9 @@ final class SessionTroubleCardTests: SessionAsksCase {
 
     @MainActor func testMyOtherDeviceCanContinueAfterTheWorkerWentSilent() {
         let app = open("silent", "-fixture-my-turn")
+        XCTAssertFalse(element(app, "trouble-card").waitForExistence(timeout: 2))
+        XCUIDevice.shared.press(.home)
+        app.activate()
         XCTAssertTrue(words(app, "The workspace stopped answering").waitForExistence(timeout: 10))
         press(app.buttons["trouble-act"])
         continued(app)

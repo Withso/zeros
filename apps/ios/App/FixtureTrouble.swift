@@ -4,7 +4,7 @@ import ZerosCore
 
 /// Planning session as another device left it. This phone has no local send for the opening.
 nonisolated enum FixtureTrouble: String, CaseIterable {
-    case limit, creator, mine, refused, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
+    case limit, creator, mine, refused, mineRefused, plan, weekly, compact, failedCompact, superseded, shared, slept, silent, stopped, tool, reconnecting
 
     static let chosen = allCases.first { ProcessInfo.processInfo.arguments.contains("-fixture-trouble-" + $0.rawValue) }
     static let creatorID = "11111111-aaaa-4111-8111-111111111111"
@@ -34,7 +34,7 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
     }
 
     func chat(compacted: Bool) -> [String: Any] {
-        let count = cause != nil || self == .refused || self == .plan || self == .weekly ? 1 : 2
+        let count = cause != nil || self == .refused || self == .mineRefused || self == .plan || self == .weekly ? 1 : 2
         return ["id": "chat-1", "title": "Planning session", "agentId": agent,
                 "model": agent == "cursor" ? "auto" : "claude-opus-5-5",
                 "historyCache": ["revision": compacted ? 2 : 1, "messageCount": count + (compacted ? (self == .superseded ? 2 : 1) : 0)]]
@@ -48,10 +48,11 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
         if index == 0 {
             let status: String = switch self {
             case .reconnecting: "running"
-            case .tool, .plan, .weekly, .refused: "completed"
+            case .tool, .plan, .weekly, .refused, .mineRefused, .compact: "completed"
             default: cause == nil ? "failed" : "cancelled"
             }
             var summary: [String: Any] = ["agentId": agent, "status": status, "startedAt": time]
+            if self == .compact { summary["stopReason"] = "max_turn_requests" }
             if status != "running" { summary["endedAt"] = time + 1 }
             fields["role"] = "user"
             fields["text"] = Self.request

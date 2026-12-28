@@ -19,11 +19,13 @@ import ZerosCore
     private typealias Row = (kind: String, payload: String)
 
     /// The rows get the ids "m0", "m1" and so on.
-    private func chat(_ rows: Row..., from first: Int = 0, openings: [Int: CloudMessageRow] = [:]) throws -> TranscriptSnapshot {
+    private func chat(_ rows: Row..., from first: Int = 0, openings: [Int: CloudMessageRow] = [:],
+                      full: Int? = nil) throws -> TranscriptSnapshot {
         let stored = try rows.enumerated().map { index, row in
             try decode(CloudIndexedMessage.self, [
                 "index": .integer(Int64(first + index)), "msgId": .string("m\(first + index)"), "kind": .string(row.kind),
                 "payload": .string(row.payload), "createdAt": .integer(Int64(Self.start + (first + index) * 1000)),
+                "contextFull": full == index ? .bool(true) : .null,
             ])
         }
         return TranscriptSnapshot(revision: 1, messageCount: first + rows.count,
@@ -255,6 +257,14 @@ import ZerosCore
 
     // MARK: 121 and 122, too long and cut off
 
+    @Test func theServerMarkOutranksTheRequestCapUntilTheAgentWorksAgain() throws {
+        let opening = asked("completed", "max_turn_requests", agent: "cursor")
+        let notice = failed("protocol-error", #""code":"context_length_exceeded""#)
+        #expect(try trouble(chat(opening, notice, full: 1))?.kind == .tooLong)
+        #expect(try trouble(chat(opening, notice, answer, full: 1)) == nil)
+        #expect(try trouble(chat(opening, failed("protocol-error", turn: "older"), full: 1))?.kind == .cutOff)
+    }
+
     @Test func aChatThatIsTooLongOffersToCompact() throws {
         let found = try trouble(chat(asked("failed", "prompt_too_long"), answer))
         #expect(found?.title == "This chat is too long" && detail(found) == nil)
@@ -438,7 +448,7 @@ import ZerosCore
         #expect(words("Claude Code", nil) == "The creator has to connect Claude Code")
         #expect(words(nil, "Maya") == "Maya has to connect the agent")
         #expect(words(nil, nil) == "The creator has to connect the agent")
-        #expect(words("Claude Code", "Maya", mine: true) == "Claude Code isn’t connected")
+        #expect(words("Claude Code", "Maya", mine: true) == "Claude Code is signed out\nSign in again in Zeros on your Mac")
         let unnamed = SessionTrouble.refusal("agent_login_required", agent: nil, creator: nil, mine: false)
         #expect(unnamed == "The agent isn’t connected")
         #expect(SessionTrouble.refusal(nil, agent: nil, creator: nil, mine: false) == "Couldn’t be sent")
