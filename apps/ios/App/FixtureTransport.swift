@@ -384,6 +384,7 @@ actor FixtureTransport: ShellTransport {
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
+        if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
         return FixtureBridge(answered: answeredAsks)
     }
 

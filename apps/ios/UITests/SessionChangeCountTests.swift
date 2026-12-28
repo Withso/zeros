@@ -30,7 +30,15 @@ final class SessionChangeCountTests: SessionCase {
                 return
             }
             XCTAssertTrue(count.waitForExistence(timeout: 10))
-            if launch == 2 {
+            if launch == 1 {
+                // The fixture holds the count save until this read and answers only once the write completes.
+                count.tap()
+                let file = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'notes.md,'")).firstMatch
+                XCTAssertTrue(file.waitForExistence(timeout: 10))
+                file.tap()
+                let line = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Line 1, added, New notes'")).firstMatch
+                XCTAssertTrue(line.waitForExistence(timeout: 10))
+            } else {
                 XCTAssertTrue((title.value as? String)?.contains("Asleep") == true)
                 shoot(app, "session-133-saved-count", settled: count)
                 count.tap()

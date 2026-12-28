@@ -37,10 +37,12 @@ nonisolated struct SavedChangeCounts: Codable, Sendable {
 
         var attached: Bool { primary.branch != nil && repositories.values.allSatisfy { $0.branch != nil } }
 
-        func base(of repository: String?) -> String? {
-            guard let repository, repository != primary.repository else { return primary.baseBranch }
-            return repositories[repository]?.baseBranch
+        func checkout(of repository: String?) -> Checkout? {
+            guard let repository, repository != primary.repository else { return primary }
+            return repositories[repository]
         }
+
+        func base(of repository: String?) -> String? { checkout(of: repository)?.baseBranch }
     }
 
     let comparison: Comparison
@@ -71,7 +73,8 @@ extension SavedCopy {
         #if DEBUG
         if FixtureTransport.changeCount { for await _ in FixtureTransport.allowCountSave.stream {} }
         #endif
-        try? await journal.save([SavedReadChange("changeCounts", in: scope, value: value)], of: owner.account, at: date)
+        do { try await journal.save([SavedReadChange("changeCounts", in: scope, value: value)], of: owner.account, at: date) }
+        catch { return }
         #if DEBUG
         if FixtureTransport.changeCount { FixtureTransport.countSaved.continuation.finish() }
         #endif
