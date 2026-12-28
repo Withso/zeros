@@ -36,7 +36,10 @@ public interface ComposerSession {
     /** Where a quote, a comment or a chat comes from. */
     public fun open(content: TileContent)
 
-    public fun open(pill: Pill)
+    public fun open(
+        pill: Pill,
+        wasWriting: Boolean,
+    )
 }
 
 public data class SessionNews(

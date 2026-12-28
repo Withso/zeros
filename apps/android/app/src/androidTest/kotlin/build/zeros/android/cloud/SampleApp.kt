@@ -1,16 +1,25 @@
 package build.zeros.android.cloud
 
+import android.content.ContentResolver
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import build.zeros.android.OnPhone
+import build.zeros.android.SMALL_TEXT
 import build.zeros.android.useAppWindow
 import build.zeros.design.ZerosTheme
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -34,6 +43,11 @@ internal class SampleApp(
 
     /** Before [start]: false for the app as it is until messages may leave the phone. */
     var canSend = true
+    var screenSize: DpSize? = null
+    var secondWindow by mutableStateOf<SamplePhone?>(null)
+    var resolver: ContentResolver? = null
+    var keyboard by mutableStateOf(0.dp)
+    var fontScale by mutableStateOf(SMALL_TEXT)
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
@@ -54,9 +68,10 @@ internal class SampleApp(
             dispatcher,
             compose.activity,
             canSend,
-            store,
-            queue,
-            generation == 0,
+            store = store,
+            sends = queue,
+            clearFiles = generation == 0,
+            resolver = resolver ?: compose.activity.contentResolver,
         )
 
     private var active = lazy { newPhone() }
@@ -95,15 +110,31 @@ internal class SampleApp(
     var left = 0
         private set
 
-    var keyboard by mutableIntStateOf(0)
-    var scale by mutableFloatStateOf(0.888f)
+    fun openSecondWindow() {
+        secondWindow = SamplePhone(cloud, scope, dispatcher, compose.activity).also { it.start() }
+    }
 
     fun start() {
         compose.useAppWindow()
         phone.start()
         compose.setContent {
             focus = LocalFocusManager.current
-            key(generation) { ZerosTheme { OnPhone(keyboard.dp, scale) { phone.Screen(onLeave = { left++ }) } } }
+            val screen: @Composable () -> Unit = {
+                ZerosTheme {
+                    OnPhone(keyboard, fontScale) {
+                        val other = secondWindow
+                        val behind = if (other == null) Modifier else Modifier.clearAndSetSemantics {}
+                        Box(behind) { key(generation) { phone.Screen(onLeave = { left++ }) } }
+                        other?.Screen()
+                    }
+                }
+            }
+            val size = screenSize
+            if (size == null) {
+                screen()
+            } else {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size), screen)
+            }
         }
     }
 

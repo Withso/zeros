@@ -218,6 +218,7 @@ internal fun CardSurface(
     key: Any?,
     modifier: Modifier,
     announcement: String?,
+    liftsRows: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val anchor = remember { ZerosMenuAnchor() }
@@ -238,7 +239,15 @@ internal fun CardSurface(
     ) {
         CompositionLocalProvider(LocalCardAnchor provides anchor) {
             // One point for the edge, so that nothing scrolls over it.
-            ZerosCard(Modifier.heightIn(max = highest), padding = 1.dp, content = content)
+            if (liftsRows) {
+                // The raised row passes over the edge of the card.
+                Box(Modifier.heightIn(max = highest)) {
+                    ZerosCard(Modifier.matchParentSize()) {}
+                    Column(Modifier.fillMaxWidth().padding(1.dp), content = content)
+                }
+            } else {
+                ZerosCard(Modifier.heightIn(max = highest), padding = 1.dp, content = content)
+            }
         }
     }
 }

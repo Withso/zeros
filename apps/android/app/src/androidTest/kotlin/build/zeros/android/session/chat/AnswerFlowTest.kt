@@ -171,7 +171,7 @@ class AnswerFlowTest : AboveFlow() {
         field.assertIsFocused().performTextInput("?")
         field.assertTextContains("why not the timing of the phone?")
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
-        compose.runOnIdle { app.keyboard = 281 }
+        compose.runOnIdle { app.keyboard = 281.dp }
         compose.waitForIdle()
         repeat(3) {
             history.performTouchInput { swipeUp() }
@@ -977,14 +977,14 @@ class AnswerFlowTest : AboveFlow() {
     @Test
     fun largeTextKeepsBothQuoteLinesAndTheModeVisible() {
         app.cloud.say(chat, SampleMessages.person("Size"), SampleMessages.agent("Review words"))
-        compose.runOnIdle { app.scale = 2f }
+        compose.runOnIdle { app.fontScale = 2f }
         open()
         hold("Review words")
         picture("session-024-big")
         compose.onNodeWithText("Side chat from here").assertIsDisplayed()
         addToChat()
         write("Can this still be read?")
-        compose.runOnIdle { app.keyboard = 281 }
+        compose.runOnIdle { app.keyboard = 281.dp }
         picture("composer-022-big")
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)

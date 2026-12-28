@@ -49,7 +49,7 @@ class PillsTest {
     }
 
     @Test
-    fun `the agent and other apps read what the Mac writes`() {
+    fun `only the agent gets paths quoted as code`() {
         val words =
             Words(
                 "\uE000 change \uE001 and all of \uE002 as in \uE003, then run \uE004",
@@ -66,6 +66,10 @@ class PillsTest {
         assertEquals(
             "/zeros-ui change `desktop/run-stream.tsx` and all of `desktop/loading/` as in #1598, then run /review",
             words.written,
+        )
+        assertEquals(
+            "/zeros-ui change desktop/run-stream.tsx and all of desktop/loading/ as in #1598, then run /review",
+            words.plain,
         )
         assertEquals(
             listOf("Zeros UI", "run-stream.tsx", "loading/", "#1598", "/review"),
@@ -125,7 +129,7 @@ class PillsTest {
     fun `in another repository the names are plain words`() {
         val copied = CopiedWords("withso/zeros", Words("as in \uE000", mapOf('\uE000' to file)))
 
-        assertEquals(Words("as in `desktop/run-stream.tsx`"), copied.at("withso/other"))
+        assertEquals(Words("as in desktop/run-stream.tsx"), copied.at("withso/other"))
     }
 
     @Test
