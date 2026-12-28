@@ -83,6 +83,7 @@ internal class SampleRow(
             put("msgId", message.id)
             put("kind", message.kind)
             put("payload", payload.toString())
+            if (message.contextFull) put("contextFull", true)
             message.permission?.let { put("permission", it) }
             message.result?.let { put("result", it) }
             put("createdAt", createdAt)

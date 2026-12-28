@@ -38,6 +38,7 @@ internal class SamplePrompts(
 
         /** Cancelled because the workspace didn't start. */
         var hasNotStarted = false
+        var modelOverloaded = false
 
         val id: String = checkNotNull(body.text("userMessageId"))
         val acceptedAt: String = Instant.now().toString()
@@ -93,9 +94,10 @@ internal class SamplePrompts(
     /** `GET …/prompts` */
     fun list(
         workspace: SampleWorkspace,
-        query: Map<String, String>,
-        identify: Boolean = false,
+        request: SampleRequest,
     ): JsonObject {
+        val query = request.query
+        val identify = request.hasFeature("prompt-stopper-v1")
         val chat = workspace.chat(query["chatId"])
         val rest = sent.filter { it.chat === chat && it.sequence > query.getValue("after").toInt() }
         val page = rest.take(query.getValue("limit").toInt())
@@ -112,6 +114,14 @@ internal class SamplePrompts(
                             put("state", prompt.state)
                             if (identify && supportsStopper) put("stoppedByUserId", prompt.stoppedBy)
                             put("cancelRequested", prompt.cancelRequested || prompt.state == "cancelled")
+                            if (prompt.state == "failed" && !prompt.hasNotStarted) {
+                                if (request.hasFeature("prompt-begun-v1")) put("begun", true)
+                                if (prompt.modelOverloaded &&
+                                    request.hasFeature("model-overload-v1")
+                                ) {
+                                    put("modelOverloaded", true)
+                                }
+                            }
                             if (prompt.hasNotStarted) put("startFailed", true)
                             if (prompt.state == "cancelled" && !prompt.hasNotStarted) put("cancelCause", "user")
                         }

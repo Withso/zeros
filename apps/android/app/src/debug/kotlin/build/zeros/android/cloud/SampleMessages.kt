@@ -20,6 +20,7 @@ internal class SampleMessage(
     val kind: String,
     val permission: JsonObject? = null,
     val result: JsonObject? = null,
+    val contextFull: Boolean = false,
     val payload: (createdAt: Long) -> JsonObject,
 )
 

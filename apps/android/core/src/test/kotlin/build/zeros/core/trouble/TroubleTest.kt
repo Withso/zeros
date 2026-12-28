@@ -36,6 +36,8 @@ class TroubleTest {
         assertEquals(Trouble.TooLong("u7", true, listOf(Action.Compact)), trouble(marked.copy(canCompact = true)))
         val full = facts { prompt("u7", stopReason = "prompt_too_long") }
         assertEquals(unavailable, trouble(full.copy(canCompact = false)))
+        val shared = workspace { copy(following = false) }
+        assertEquals(unavailable, trouble(full.copy(workspace = shared, canCompact = true)))
     }
 
     @Test

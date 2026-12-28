@@ -271,12 +271,19 @@ internal class Visit(
             val end = ends.find { it.messageId == turn.id }
             val isSaid =
                 when {
-                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> end != null
+                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> {
+                        end?.isOver ==
+                            true
+                    }
 
                     // A local tap can lose to someone else's Stop. Ask who reached it first.
-                    turn.isStopped -> end?.isOver == true
+                    turn.isStopped -> {
+                        end?.isOver == true
+                    }
 
-                    else -> turn.hasEnded || end?.isOver == true
+                    else -> {
+                        turn.hasEnded || end?.isOver == true
+                    }
                 }
             return if (isOver && !isSaid) Question(turn.id, turn.status, live, workspace?.state?.known) else null
         }
