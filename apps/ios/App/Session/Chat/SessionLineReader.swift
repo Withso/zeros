@@ -3,17 +3,18 @@ import ZerosCore
 
 /// The thin lines of a chat: what changed about the agent, and when room was made.
 nonisolated enum SessionLineReader {
-    /// Compare only adjacent answered turns. An unknown or interrupted turn breaks the comparison.
+    /// An unanswered failed or cancelled attempt leaves the last answer in place. Unknown history breaks the comparison.
     struct Switches {
         private var previous: (agent: String, model: String?, answer: Int)?
 
         mutating func line(for stretch: SessionStretch, answer: Int?, turn: SessionTurn?, in rows: SessionRowIndex) -> SessionLine? {
+            let opening = rows.top[stretch.rows.lowerBound]
+            let status = opening.fields["turnSummary"]?.objectValue?["status"]?.text
+            if stretch.turn != nil, answer == nil, status == "failed" || status == "cancelled" { return nil }
             let before = previous
             previous = nil
             guard let id = stretch.turn, let answer, let turn, let agent = turn.agent, !agent.isEmpty,
                   !rows.fallbackTurns.contains(id) else { return nil }
-            let opening = rows.top[stretch.rows.lowerBound]
-            let status = opening.fields["turnSummary"]?.objectValue?["status"]?.text
             guard !opening.isHidden, status == "completed" || (status == nil && turn.endedAt != nil) else { return nil }
             let model = turn.model.flatMap { $0.isEmpty ? nil : AgentNames.model(id: $0) }
             previous = (agent, model, answer)
