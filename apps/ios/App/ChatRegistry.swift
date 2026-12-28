@@ -67,6 +67,9 @@ final class ChatStore {
         self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
+        sender.edited = { [weak self] id, before, after in
+            self?.planDecisions.edited(id, from: before, to: after)
+        }
         sender.accepted = { [weak self] in
             guard let self else { return }
             if let id = sender.newest { planDecisions.accepted(id) }

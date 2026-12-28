@@ -93,6 +93,7 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
             case .answered(let row):
                 let answers = SessionAnsweredQuestion.all(in: row.fields).map { "- \(cut($0.prompt)) → \(cut($0.answer))" }
                 return answers.isEmpty ? [] : ["### Question\n\n" + answers.joined(separator: "\n")]
+            case .plan(let row) where row.isAgentText: return ["## Assistant\n\n" + cut(row.words)]
             case .plan, .line, .note, .unknown: return []
             }
         }

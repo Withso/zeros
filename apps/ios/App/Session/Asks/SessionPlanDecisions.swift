@@ -25,6 +25,14 @@ final class SessionPlanDecisions {
 
     func keep(_ choice: Choice, for plan: String) { choices[plan] = choice }
 
+    /// An edit can reuse the request ID. Compare the words the agent receives, including the hidden go-ahead.
+    func edited(_ message: String, from before: [CloudPromptContent], to after: [CloudPromptContent]) {
+        guard let plan = choices.first(where: { $0.value == .sending(message) })?.key else { return }
+        if before.count == 1, after.count == 1, case .text(let old, _) = before[0],
+           case .text(let new, _) = after[0], old == new { return }
+        choices[plan] = nil
+    }
+
     /// Only a receipt for the exact go-ahead can confirm it, including after a retry.
     func accepted(_ message: String) {
         guard let plan = choices.first(where: { $0.value == .sending(message) })?.key else { return }

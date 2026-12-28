@@ -252,8 +252,7 @@ final class SessionDesk {
     }
 
     var waitingPlanID: String? {
-        guard asks.waiting.isEmpty, let plan = setAside, case .written(let id) = plan.source,
-              shown.contains(.ask) else { return nil }
+        guard case .plan(let plan) = announcedAsk, case .written(let id) = plan.source else { return nil }
         return id
     }
 
