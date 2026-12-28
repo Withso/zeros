@@ -9,6 +9,7 @@ import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
 import { CloudV2InstallScriptSchema } from "./computer.js";
 import { createBotEventRoutes, type CloudBotEvents } from "./bot-events.js";
+import { readChatTools, wantsChatTools } from "./chat-tools.js";
 import { createBotRoutes, type BotRouteDeps } from "./bot-routes.js";
 import type { CloudProjects } from "./projects.js";
 import { createProjectRoutes, type ProjectRouteDeps } from "./project-routes.js";
@@ -16,6 +17,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 import { CloudWorkspaceCreateSchema, CloudWorkspaceRepositoryCreateSchema, createCloudWorkspaceOperations } from "./workspace-create.js";
 import { rateLimit } from "../ratelimit.js";
 import { mayConnect } from "../remote-hosts/staff.js";
+import { requestsPromptWake, wakeOptions } from "./prompt-wake.js";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -32,6 +34,7 @@ import type { CloudV2Capabilities } from "./contract.js";
 import type { CloudV2InstalledRepository, CloudV2Store, CloudV2Workspace } from "./store.js";
 import { cloudV2RetentionListSignal } from "./store.js";
 import { CloudV2DraftSchema, CloudV2RecipeSchema, type CloudV2Computers } from "./computer.js";
+import { wantsChatClosedAt } from "./chat-edits.js";
 import { readCloudV2History } from "./history.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL } from "./relay.js";
 import { createCloudV2PromptRoutes } from "./prompt-routes.js";
@@ -111,12 +114,13 @@ export type CloudV2RouteDeps = {
   promptGate?: "shadow" | "on";
   promptGateMismatch?: (workspaceId: string, reason: string) => void;
   /** The agents, models and permission modes a send to this workspace may name (agent-options.ts); database only. */
-  agentOptions?: (workspaceId: string, user: AuthedUser) => Promise<CloudAgentOptions>;
+  agentOptions?: (workspaceId: string, user: AuthedUser, features?: readonly string[]) => Promise<CloudAgentOptions>;
   devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
   activeCreateRuntime?(canary?: RuntimeCanaryAdmission): Promise<RuntimeCapabilities>;
   teamSharing?: CloudTeamSharing;
+  chatTools?: import("../mcp/store.js").McpStore;
   execution?: CloudExecutionContexts;
   workspaceSync?: CloudWorkspaceSync;
   cliMirrors?: boolean;
@@ -135,6 +139,7 @@ export type CloudV2RouteDeps = {
   store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "assertHistoryAccess" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex" | "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "setPinned" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
+  promptSpeedReady?: () => Promise<boolean | undefined>;
   /** CLOUD_V2_AGENT_HANDOVERS: work from an agent on one of the person's computers (agent-handovers.ts). */
   agentHandovers?: CloudAgentHandovers;
   agentHandoverReads?: CloudAgentHandoverReads;
@@ -279,7 +284,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits, deps.workspaceSync?.repositories === true, deps.workspaceSync?.design === true, !!deps.fileLinks && mayConnect(deps.fileLinks.pool, c.get("user").staffRole));
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator,
-    { historyTailRange: deps.historyTailRange === true }));
+    { historyTailRange: deps.historyTailRange === true, ...(deps.chatTools && { chatTools: deps.chatTools }) }));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.deviceMachines) app.route("/", createCloudDeviceMachineRoutes(deps.deviceMachines));
   if (deps.devicePairings) app.route("/", createCloudDevicePairingRoutes(deps.devicePairings, deps.promptOutbox === true));
@@ -325,7 +330,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     } : activeWorkspace;
     app.route("/", createCloudV2PromptRoutes(deps.store.prompts, async (id, userId) => {
       await deps.store.promptContext(id, userId);
-    }, admitted));
+    }, admitted, deps.promptSpeedReady));
     if (deps.agentHandovers) app.route("/", createCloudAgentHandoverRoutes(deps.agentHandovers));
     if (deps.agentHandoverReads) app.route("/", createCloudAgentHandoverReadRoutes(deps.agentHandoverReads));
   }
@@ -344,7 +349,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const chat = await chatEdits.apply({ organizationId: workspace.organizationId, userId: user.id }, id.data, chatId.data, patch, async tx => {
       if (user.authentication && !await securityStreamAuthority(tx, user))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-    });
+    }, wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
     await personActivity(id.data);
     return c.json({ chat });
   });
@@ -431,7 +436,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     c.header("Cache-Control", "no-store");
-    return c.json(await deps.agentOptions!(id.data, c.get("user")));
+    const features = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
+    return c.json(await deps.agentOptions!(id.data, c.get("user"), features));
   });
 
   app.post("/v1/cloud-v2/workspaces/:id/rename", (c, next) => {
@@ -538,6 +544,17 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
       return c.json({ pinned });
     });
 
+  if (deps.chatTools) app.get("/v1/cloud-v2/workspaces/:id/chats/:chatId/tools", async c => {
+    if (!wantsChatTools(c.req.header("X-Zeros-Client-Features"))) return c.notFound();
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success) return c.notFound();
+    c.header("Cache-Control", "no-store");
+    const user = c.get("user"), workspace = await deps.store.get(id.data, user.id);
+    const result = await readChatTools(deps.chatTools!, workspace, user.id, c.req.param("chatId"));
+    await deps.store.assertHistoryAccess(workspace.id, workspace.organizationId, user);
+    return c.json(result);
+  });
+
   /** History reads from the control plane's mirror; never wakes the VM. */
   app.post("/v1/cloud-v2/workspaces/:id/history", json, async c => {
     const id = uuid.safeParse(c.req.param("id"));
@@ -545,7 +562,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
     const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
-      tailRange, desktop: () => {
+      tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")),
+        contextCompact: c.req.header("X-Zeros-Client-Features")?.split(",").some(v => v.trim() === "context-compact-v1") === true, includeResults: c.req.header("X-Zeros-Client-Features")?.split(",").some(item => item.trim() === "interaction-result-v1") === true,
+        desktop: () => {
         const device = localDeviceHeaders(c, true);
         return device && { device, user: c.get("user") };
       },
@@ -554,14 +573,19 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return c.json({ result, workspace: { id: workspace.id, organizationId: workspace.organizationId }, ...(tailRange ? { historyTail: 1 } : {}) });
   });
 
+  // Ordinary lifecycle requests have no body to read.
+  for (const action of ["start", "recover"]) {
+    app.use(`/v1/cloud-v2/workspaces/:id/${action}`, (c, next) => requestsPromptWake(c) ? json(c, next) : next());
+  }
   for (const action of ["start", "stop", "archive", "restart"] as const) {
     app.post(`/v1/cloud-v2/workspaces/:id/${action}`, async c => {
       const id = uuid.safeParse(c.req.param("id"));
       if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
       const user = c.get("user"), active = await activeWorkspace(c, id.data);
       const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership)
-        : await deps.store.requestLifecycle(id.data, user.id, action);
+      const options = action === "start" && requestsPromptWake(c) ? [await wakeOptions(c)] as const : [] as const;
+      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership, ...options)
+        : await deps.store.requestLifecycle(id.data, user.id, action, ...options);
       if (active && ownership && deps.teamSharing) return c.json({
         workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
         teamSharing: 1,teamOwnership: 1,
@@ -578,7 +602,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const user = c.get("user"), active = await activeWorkspace(c, id.data);
     const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, active ? { user, ownership } : {});
+    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, {
+      ...(active ? { user, ownership } : {}), ...(requestsPromptWake(c) && await wakeOptions(c)),
+    });
     if (active && ownership && deps.teamSharing) return c.json({
       workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
       teamSharing: 1, teamOwnership: 1,

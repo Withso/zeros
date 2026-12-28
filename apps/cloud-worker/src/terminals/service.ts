@@ -206,6 +206,13 @@ export class Terminals {
     return { terminalId: session.sessionId, lines: result.lines.map(line => redact(line)), truncated: result.truncated };
   }
 
+  runBusy(folder: string): boolean {
+    const prefix = runSessionId(folder);
+    const matches = (id: string) => id === prefix || id.startsWith(prefix + "-");
+    return [...this.pending.keys()].some(matches) ||
+      [...this.sessions.values()].some(session => !session.exit && matches(session.sessionId));
+  }
+
   runInfo(client: AppClient, ids: unknown) {
     const actions = Object.fromEntries((Array.isArray(ids) ? ids : []).flatMap(id => {
       const session = typeof id === "string" ? this.access(client, id) : undefined;

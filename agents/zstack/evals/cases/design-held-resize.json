@@ -1,0 +1,9 @@
+{
+  "id": "design-held-resize",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3582",
+  "symptom": "When another layer changed during a resize, the size label kept the preview dimensions while the layer reverted to its saved size until the pointer moved again.",
+  "rule": "A replacement document that measures the held layer must receive the pending resize without a pointer move. The layer and its label must agree until release or cancellation.",
+  "check": "pnpm test:ui-smoke --scenario=design-canvas-refinements"
+}

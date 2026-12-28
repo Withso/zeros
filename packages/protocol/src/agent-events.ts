@@ -1124,7 +1124,19 @@ export interface QuestionSpec {
   /** One field of an MCP server's form (D47): its own label, so the card can
    * show the whole form as labelled fields. `prompt` keeps the full copy for
    * the transcript and for clients that predate it. */
-  mcpField?: { label: string; description?: string };
+  mcpField?: {
+    label: string;
+    description?: string;
+    /** mcp-form-fields-v1. Display only. The original schema still validates the answer. */
+    type?: "string" | "integer" | "number" | "array" | "boolean";
+    format?: "email" | "uri" | "date" | "date-time" | "time";
+    minimum?: number;
+    maximum?: number;
+    minLength?: number;
+    maxLength?: number;
+    minItems?: number;
+    maxItems?: number;
+  };
 }
 
 export interface QuestionRequest {

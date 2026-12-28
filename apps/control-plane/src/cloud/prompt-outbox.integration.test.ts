@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,13 +32,13 @@ suite("durable cloud prompt delivery", () => {
     token = await store.rotateWorkerToken(workspace.id);
     await store.acceptWorkerHello(token, boot);
   });
-  function app(userId = creator, enabled = true) {
+  function app(userId = creator, enabled = true, promptSpeedReady = async (): Promise<boolean | undefined> => true) {
     const api = new Hono();
     api.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
     api.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status)
       : c.json({ error: { code: "internal" } }, 500));
-    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled } as CloudV2RouteDeps));
+    api.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://example.test", promptOutbox: enabled, promptSpeedReady } as CloudV2RouteDeps));
     api.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64), promptOutbox: enabled } as CloudV2WorkerRouteDeps));
     return api;
   }
@@ -98,6 +99,80 @@ suite("durable cloud prompt delivery", () => {
     const [legacy] = await deliveries("");
     expect(capable.personActivity).toBe(person ? undefined : false);
     expect(legacy).not.toHaveProperty("personActivity");
+  });
+
+  it.each([false, undefined])("refuses speed writes when wake support is %s without touching legacy sends", async ready => {
+    const api = app(creator, true, async () => ready);
+    const send = (body: object) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(body) });
+    for (const speed of ["fast", "off"]) {
+      const refused = await send(prompt(undefined, { speed }));
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: { code: "prompt_speed_unavailable" } });
+    }
+    expect((await (await status()).json()).items).toEqual([]);
+    expect((await send(prompt())).status).toBe(201);
+  });
+
+  it.each([undefined, false])("replays accepted Fast messages when wake support is %s on a cold server", async ready => {
+    const input = prompt(undefined, { speed: "fast" });
+    const send = (api: Hono, change = {}) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, {
+      method: "POST", headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" },
+      body: JSON.stringify({ ...input, ...change }),
+    });
+    const first = await send(app());
+    expect(first.status).toBe(201);
+    const cold = app(creator, true, async () => ready);
+    const replay = await send(cold);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toEqual(await first.json());
+    expect((await send(cold, { speed: "off" })).status).toBe(409);
+    expect((await send(cold, { userMessageId: randomUUID() })).status).toBe(503);
+    expect((await (await status()).json()).items).toHaveLength(1);
+  });
+
+  it.each(["fast", "off"])("freezes %s with the message, including replay and the first chat read", async speed => {
+    const input = prompt(undefined, { speed }), path = `/v1/cloud-v2/workspaces/${workspace.id}/prompts`;
+    const features = "prompt-cancel-cause-v1, prompt-speed-v1";
+    const send = (change = {}) => app().request(path, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features }, body: JSON.stringify({ ...input, ...change }) });
+    expect((await submit(input)).status).toBe(400);
+    expect((await send({ speed: "unknown" })).status).toBe(400);
+    expect((await send({ planReview: { id: randomUUID(), decision: "approve" } })).status).toBe(400);
+    const first = await send();
+    expect(first.status).toBe(201);
+    expect(await (await send()).json()).toEqual(await first.json());
+    expect((await send({ speed: speed === "fast" ? "off" : "fast" })).status).toBe(409);
+    const list = async (features: string) => (await (await app().request(`${path}?chatId=native-chat&includePayload=true`, {
+      headers: { "X-Zeros-Client-Features": features },
+    })).json()).items[0].payload;
+    expect(await list(features)).toEqual(input);
+    expect(await list("prompt-speed-v10")).toEqual(prompt(input.userMessageId));
+    expect((await (await status()).json()).items[0].payload).toEqual(prompt(input.userMessageId));
+    expect((await store.listChats(workspace.id)).chats).toMatchObject([{ id: input.chatId, speed, fast: speed === "fast" }]);
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, "prompt-outbox-v1,prompt-speed-v1")).json();
+    expect(batch.prompts[0].payload).toEqual(input);
+  });
+
+  it.each(["fast", "off"])("refuses an explicit %s before an older worker can run it", async speed => {
+    const input = prompt(undefined, { speed });
+    const sent = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": "prompt-speed-v1" }, body: JSON.stringify(input) });
+    expect(sent.status).toBe(201);
+    const released = JSON.parse(readFileSync(new URL("../client-contracts/released/worker-0.1.32.json", import.meta.url), "utf8"));
+    const features = released.headers["X-Zeros-Worker-Features"];
+    expect(features).toContain("prompt-outbox-v1");
+    expect(features).not.toContain("prompt-speed-v1");
+    const batch = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(batch.prompts).toEqual([]);
+    const item = (await (await status()).json()).items[0];
+    expect(item).toMatchObject({ state: "failed", payload: prompt(input.userMessageId) });
+    expect(item.payload).not.toHaveProperty("speed");
+    expect((await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].begun_at).toBeNull();
+    const next = prompt();
+    expect((await submit(next)).status).toBe(201);
+    const followup = await (await worker("pull", { waitMs: 0 }, boot, token, features)).json();
+    expect(followup.prompts[0].payload).toEqual(next);
   });
 
   it("commits before replying, replays the original receipt after a lost reply, and rejects a changed payload", async () => {
@@ -643,6 +718,102 @@ suite("durable cloud prompt delivery", () => {
     });
   });
 
+  const targetedStop = (expectedSequence?: unknown, expectedUserMessageId?: unknown, features = "prompt-stop-target-v1") =>
+    app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/stop`, { method: "POST",
+      headers: { "content-type": "application/json", "X-Zeros-Client-Features": features },
+      body: JSON.stringify({ chatId: "native-chat", throughEpoch: "0", expectedSequence, expectedUserMessageId }) });
+
+  it("requires an exact opt-in and both receipt identifiers, leaving untargeted Stop unchanged", async () => {
+    const first = prompt(), id = first.userMessageId;
+    expect((await submit(first)).status).toBe(201);
+    for (const features of ["", "prompt-stop-target-v10"]) expect((await targetedStop("1", id, features)).status).toBe(400);
+    for (const invalid of [undefined, 1, "0", "01", "-1", null, "9223372036854775808"]) expect((await targetedStop(invalid, id)).status).toBe(400);
+    for (const invalid of [undefined, "", null]) expect((await targetedStop("1", invalid)).status).toBe(400);
+    expect((await (await status()).json()).items[0].state).toBe("queued");
+    expect(await (await targetedStop("1", id)).json()).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
+    expect(await (await targetedStop()).json()).toEqual({ chatId: "native-chat", epoch: "1" });
+  });
+
+  it("protects the latest delivered steer until the underlying turn ends, even after compaction", async () => {
+    const begin = async (input: ReturnType<typeof prompt>) => {
+      expect((await submit(input)).status).toBe(201);
+      const { deliveryId } = await inbox(), turn = { userMessageId: input.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...turn, deliveryId })).status).toBe(200);
+      return turn;
+    };
+    const first = await begin(prompt());
+    const second = await begin(prompt(undefined, { mode: "steer" }));
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await worker("outcome", { ...second, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET payload=NULL,payload_bytes=0 WHERE workspace_id=$1 AND state='completed'", [workspace.id]);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect(await (await targetedStop("2", second.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await (await status()).json()).items[0].cancelRequested).toBe(true);
+  });
+
+  it("keeps a replacement chat's first message safe from a retried Stop with the same numbers", async () => {
+    const first = prompt(), next = prompt();
+    const request = (id: string) => targetedStop("1", id);
+    expect((await submit(first)).status).toBe(201);
+    expect(await (await request(first.userMessageId)).json()).toMatchObject({ result: "stopped" });
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=now() WHERE workspace_id=$1", [workspace.id]);
+    await pool.query("UPDATE cloud_v2_chats SET deleted_at=NULL WHERE workspace_id=$1", [workspace.id]);
+    expect(await (await submit(next)).json()).toMatchObject({ receipt: { epoch: "0", sequence: "1" } });
+    const unbound = await targetedStop("1");
+    expect(unbound.status).toBe(400);
+    expect(await unbound.json()).toMatchObject({ error: { code: "invalid_request" } });
+    expect(await (await request(first.userMessageId)).json()).toEqual({ chatId: "native-chat", epoch: "0", result: "newer_turn" });
+    expect((await pull()).prompts[0]?.payload).toEqual(next);
+    expect(await (await request(next.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+  });
+
+  it("still closes the chat to agents when an agent stopped the same turn first", async () => {
+    const chatId = "native-chat", first = prompt();
+    expect((await submit(first)).status).toBe(201);
+    await store.prompts.stop(workspace.id, creator, chatId, "0", undefined, "agent");
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "1", result: "already_finished" });
+    const send = () => store.prompts.enqueueApi(workspace.id, creator, { chatId, userMessageId: randomUUID(), agentId: "codex",
+      message: "Continue", senderCredential: { kind: "workspace_token", credentialId: randomUUID() } });
+    await expect(send()).rejects.toMatchObject({ code: "stopped_by_person" });
+    expect((await submit()).status).toBe(201);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "1", result: "newer_turn" });
+    await send();
+  });
+
+  it("stops only a pending target, and a retry of the Stop never consumes a later send", async () => {
+    const first = prompt(), newer = prompt();
+    const result = async (sequence: string) => (await targetedStop(sequence,
+      sequence === "1" ? first.userMessageId : newer.userMessageId, "other-v1, prompt-stop-target-v1")).json();
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "0", result: "already_finished" });
+    expect((await submit(first)).status).toBe(201);
+    expect(await result("2")).toMatchObject({ epoch: "0", result: "already_finished" });
+    expect(await result("1")).toEqual({ chatId: "native-chat", epoch: "1", result: "stopped" });
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "already_finished" });
+    expect((await submit(newer)).status).toBe(201);
+    expect(await result("1")).toMatchObject({ epoch: "1", result: "newer_turn" });
+    expect(await result("2")).toMatchObject({ epoch: "1", result: "already_finished" });
+    expect((await pull()).prompts.map(item => item.payload)).toEqual([newer]);
+  });
+
+  it("does not advance the epoch after the targeted turn completes or when another already runs", async () => {
+    const dispatch = async () => {
+      expect((await submit()).status).toBe(201);
+      const item = await inbox(), input = { userMessageId: item.receipt.userMessageId, dispatchId: randomUUID() };
+      expect((await worker("begin", { ...input, deliveryId: item.deliveryId })).status).toBe(200);
+      return input;
+    };
+    const first = await dispatch();
+    expect((await worker("outcome", { ...first, state: "completed" })).status).toBe(200);
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "already_finished" });
+    const second = await dispatch();
+    expect(await (await targetedStop("1", first.userMessageId)).json()).toMatchObject({ epoch: "0", result: "newer_turn" });
+    expect((await pull()).stops).toEqual([]);
+    expect((await (await status()).json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: false });
+    expect(await (await targetedStop("2", second.userMessageId)).json()).toMatchObject({ epoch: "1", result: "stopped" });
+    expect((await pull()).stops).toEqual([{ chatId: "native-chat", epoch: "1" }]);
+  });
+
   it("compacts old terminal payloads while retaining idempotency and pending payloads", async () => {
     const input = prompt(); expect((await submit(input)).status).toBe(201);
     await stop();
@@ -698,6 +869,7 @@ suite("durable cloud prompt delivery", () => {
     expect((await read("prompt-start-failed-v1")).map(item => [item.state, item.cancelCause])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
     expect((await read("prompt-start-failed-v1, prompt-cancel-cause-v1")).map(item => [item.state, item.cancelCause]))
       .toEqual([["cancelled", "user"], ["cancelled", "idle_stop"]]);
+    expect((await read("prompt-stopper-v1")).map(item => item.stoppedByUserId)).toEqual([creator, null]);
   });
 
   it("keeps the first cause of a cancellation, and names none for a Stop the worker relays", async () => {
@@ -707,6 +879,9 @@ suite("durable cloud prompt delivery", () => {
     const item = await inbox();
     expect((await worker("begin", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: randomUUID() })).status).toBe(200);
     await stop("1");
+    const pending = await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      { headers: { "X-Zeros-Client-Features": "prompt-stopper-v1" } });
+    expect((await pending.json()).items[1]).toMatchObject({ state: "dispatching", cancelRequested: true, stoppedByUserId: null });
     // The automatic stop that follows leaves the person's Stop as the cause.
     await withSystemTx(pool, async tx => {
       await tx.query("SELECT set_config('app.prompt_cancel_cause','worker_silent',true)");

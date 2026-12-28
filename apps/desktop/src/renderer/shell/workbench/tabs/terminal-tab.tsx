@@ -1576,7 +1576,7 @@ function RunActionStatusCopy({
         className="invisible col-start-1 row-start-1 min-w-0"
         aria-hidden="true"
       >
-        <span className="block truncate font-mono">{action.command}</span>
+        <span className="block truncate font-code">{action.command}</span>
       </span>
       {Object.values(RUN_LAST_RUN_COPY).map((copy) => (
         <span
@@ -1595,7 +1595,7 @@ function RunActionStatusCopy({
           {outcome ? (
             RUN_LAST_RUN_COPY[outcome]
           ) : (
-            <span className="block truncate font-mono">{action.command}</span>
+            <span className="block truncate font-code">{action.command}</span>
           )}
         </span>
       ) : !failed ? (

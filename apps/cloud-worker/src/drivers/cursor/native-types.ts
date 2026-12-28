@@ -22,6 +22,7 @@ export interface NativeSend {
 }
 export interface NativeAgent {
   agentId: string;
+  summarize?(): Promise<NativeRun>;
   send(message: SDKUserMessage, options: NativeSend, native?: NativeCallOptions): Promise<NativeRun>;
   close(): void;
   getUsage(): Promise<unknown>;
@@ -34,7 +35,7 @@ export interface NativeSDK {
   resume(id: string, options: AgentOptions, native?: NativeCallOptions): Promise<NativeAgent>;
 }
 export interface OpenParams { botParent?: BotMode; cwd: string; nativeSessionId?: string; model: string; effort?: string; fast?: boolean; context?: string; mcpServers?: DriverMcpServers; modeId?: "agent" | "plan" }
-export interface PromptParams { turnId: string; content: SDKUserMessage; model: string; effort?: string; fast?: boolean; context?: string; modeId?: "agent" | "plan" }
+export interface PromptParams { frozenSpeed?: "fast" | "off"; turnId: string; content: SDKUserMessage; model: string; effort?: string; fast?: boolean; context?: string; modeId?: "agent" | "plan" }
 export type HostEvent = { t: "event"; turnId: string; kind: "started" | "delta" | "step" | "message" | "connection" | "result" | "error"; value: unknown };
 export type HostRequest = { id: number; method: string; params: unknown };
 export type HostResponse = { t: "reply"; id: number; value?: unknown; error?: string; errorDetail?: HostErrorDetail };

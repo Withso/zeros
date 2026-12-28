@@ -47,8 +47,8 @@ export async function runDesignBesideCardsSmoke({ page, check }) {
   const shot = async (name) => {
     if (process.env.DESIGN_BESIDE_CARDS_SHOTS) await page.screenshot({ path: `${process.env.DESIGN_BESIDE_CARDS_SHOTS}/${name}.png` });
   };
-  const open = async () => {
-    await page.goto(`${origin}/${HARNESS}?newDesignTab&panelClosed&layoutGestures`, { waitUntil: "networkidle" });
+  const open = async (flags = "&layoutGestures") => {
+    await page.goto(`${origin}/${HARNESS}?newDesignTab&panelClosed${flags}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
   };
 
@@ -232,5 +232,58 @@ export async function runDesignBesideCardsSmoke({ page, check }) {
   await page.setViewportSize({ width: 620, height: 640 });
   await expect.poll(async () => { const at = await box(beside("Transition")); return at.x >= 0 && at.y >= 0 && at.bottom <= 640; }).toBe(true);
   check("a narrow tab keeps all of it in view", true);
+
+  // Little room: what is changed and the small icons stay free.
+  const styled = async ({ width, height, flags, zoom, panX, panY, nodeId }) => {
+    await page.setViewportSize({ width, height });
+    await open(flags);
+    await view("view", { zoom, panX, panY });
+    await select(nodeId);
+    await press("s");
+    await expect(style).not.toHaveAttribute("data-aside", "");
+    await page.waitForTimeout(300);
+  };
+  const icons = page.locator("[data-design-selection-tools]");
+  await styled({ width: 1000, height: 640, flags: "", zoom: 0.45, panX: 60, panY: 90, nodeId: "home-heading" });
+  const usual = await box(icons);
+  await edit(style, "Edit color").click();
+  await shown("Color");
+  const narrow = [await box(beside("Color")), await box(icons), await layer()];
+  check("the small icons make way for a card that would cover them", !apart(usual, narrow[0]) && apart(narrow[0], narrow[1]) && apart(narrow[1], narrow[2]), JSON.stringify([usual, narrow]));
+  await shot("7-narrow");
+  await page.keyboard.press("Escape");
+  await expect(beside()).toHaveCount(0);
+  await expect.poll(async () => near((await box(icons)).y, usual.y)).toBe(true);
+  check("and come back when it closes", true);
+
+  await styled({ width: 1000, height: 800, zoom: 2, panX: 120, panY: -50, nodeId: "home-heading" });
+  const line = await box(fill), large = await layer();
+  await fill.click();
+  await shown("Fill");
+  const lower = await box(beside("Fill"));
+  check("the card goes a little lower to leave the end of the layer free", lower.x < large.right && line.middle - 20 < large.bottom && apart(lower, large) && lower.y - line.middle < 120, JSON.stringify([line, large, lower]));
+  await shot("8-lower");
+
+  await styled({ width: 1300, height: 640, zoom: 0.45, panX: 60, panY: 220, nodeId: "home-heading" });
+  await fill.click();
+  await shown("Fill");
+  const film = async (act) => {
+    await beside("Fill").evaluate((element) => {
+      const tops = window.__tops = [], until = performance.now() + 600;
+      const note = () => { tops.push(element.getBoundingClientRect().y); if (performance.now() < until) requestAnimationFrame(note); };
+      note();
+    });
+    await act();
+    await page.waitForTimeout(700);
+    const tops = await page.evaluate(() => window.__tops), start = tops[0], end = tops.at(-1);
+    return { start, end, between: tops.filter((top) => Math.abs(top - start) > 1 && Math.abs(top - end) > 1).length };
+  };
+  const tab = (name) => beside("Fill").getByText(name, { exact: true }).first();
+  const up = await film(() => tab("Gradient").click()), down = await film(() => tab("Solid").click());
+  check("at the lower edge it glides up when it gets taller, and back", up.start - up.end > 20 && up.between > 0 && near(down.end, up.start) && down.between > 0, JSON.stringify([up, down]));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const calm = await film(() => tab("Gradient").click());
+  check("and stands there at once for people who want less motion", near(calm.end, up.end) && calm.between === 0, JSON.stringify(calm));
+  await page.emulateMedia({ reducedMotion: null });
   await page.setViewportSize({ width: 1440, height: 900 });
 }
