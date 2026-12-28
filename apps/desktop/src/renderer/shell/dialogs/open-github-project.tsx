@@ -101,11 +101,15 @@ async function existingCopy(parentFolder: string, url: string): Promise<string |
 }
 
 export function OpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
+  if (useOrganizationCloudPaused()) return null;
+  return <ActiveOpenGithubProjectDialog {...props} />;
+}
+
+function ActiveOpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
-  const paused = useOrganizationCloudPaused();
   const scope = JSON.stringify([me?.user.id, organization?.id]);
-  const clone = useLocalClone(props.open && !paused && (props.local || !cloudOrganizationFor(organization)));
+  const clone = useLocalClone(props.open && (props.local || !cloudOrganizationFor(organization)));
   const previous = useRef(scope);
   useEffect(() => {
     if (scope !== previous.current) clone.hide();
@@ -125,7 +129,6 @@ export function OpenGithubProjectDialog(props: OpenGithubProjectDialogProps) {
       }
     }).catch(() => {});
   }, []);
-  if (paused) return null;
   return <ScopedOpenGithubProjectDialog key={scope} {...props} clone={clone} />;
 }
 
