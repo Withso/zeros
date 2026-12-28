@@ -573,6 +573,22 @@ async function readBundle(location: string): Promise<SavedOpenApp | null> {
 async function renamedBundle(row: SavedOpenApp, uncertain: () => void): Promise<string | null> {
   const parents = new Set([path.dirname(row.path)]);
   if (row.foundPath) parents.add(path.dirname(row.foundPath));
+  // Foundation reports both missing and unreadable folders as failed scans.
+  // A missing folder only confirms absence if its volume is still present.
+  for (const parent of parents) {
+    try {
+      await access(parent);
+    } catch (error) {
+      parents.delete(parent);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        uncertain();
+        continue;
+      }
+      const volume = parent.match(/^\/Volumes\/[^/]+/)?.[0];
+      if (volume) await access(volume).catch(uncertain);
+    }
+  }
+  if (!parents.size) return null;
   const candidate = (await execFileText("/usr/bin/osascript", [
     "-l", "JavaScript", "-e",
     `ObjC.import("Foundation");
@@ -646,8 +662,9 @@ export const chooseOpenApp: CommandHandler = async (_, event): Promise<OpenAppCh
     const saved = registrations();
     if (isAdded(row)) {
       const named = OPEN_APPS.find(spec => usualPaths(spec).includes(location));
-      if (named && !saved.some(entry => entry.id === named.id) &&
-          (await bounded(probeApp(named)))?.appPath === location) {
+      const picked = named && saved.find(entry => entry.id === named.id);
+      if (named && (!picked || await locate(picked) === undefined) &&
+          (await bounded(probeApp(named, picked)))?.appPath === location) {
         return { app: await publicRow(row, named) };
       }
     }
