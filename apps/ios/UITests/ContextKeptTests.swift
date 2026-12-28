@@ -18,6 +18,7 @@ final class ContextKeptTests: SessionAsksCase {
         let app = open()
         for visit in 1...2 {
             press(app.buttons["More"].firstMatch)
+            openDetailsMenu(app)
             press(app.buttons["Context and limits"].firstMatch)
             let usage = element(app, "context-chat")
             XCTAssertTrue(eventually(10) { usage.exists && usage.label.contains("62%") }, "Missing usage on visit \(visit)")

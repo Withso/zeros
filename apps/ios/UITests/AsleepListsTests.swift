@@ -38,6 +38,7 @@ final class AsleepListsTests: SessionAsksCase {
     @MainActor func testToolsForViewer() {
         let app = open("-fixture-view-only")
         press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
         press(app.buttons["Tools"].firstMatch)
         XCTAssertTrue(words(app, "The workspace is asleep").waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Start"].exists)
