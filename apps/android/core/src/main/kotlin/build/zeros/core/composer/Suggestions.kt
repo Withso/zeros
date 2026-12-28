@@ -34,6 +34,8 @@ public sealed interface SuggestionList {
     /** The best one is the last: it stands lowest, closest to the thumb. */
     public data class Rows(
         val rows: List<Suggestion>,
+        /** The contents can change without the names changing. */
+        val filesRevision: Long = 0,
     ) : SuggestionList
 
     public data object NothingFound : SuggestionList
@@ -79,6 +81,7 @@ public class Suggestions(
         set(value) {
             if (field == value) return
             field = value
+            filesRevision++
             known.clear()
             files.forget()
             skills.forget()
@@ -110,6 +113,7 @@ public class Suggestions(
     /** Files that some answer named, for a first list while the next answer is on its way. */
     private val known = LinkedHashMap<String, PathEntry>()
 
+    private var filesRevision = 0L
     private var watching = false
 
     public fun watchFiles(changes: Flow<Unit> = emptyFlow()) {
@@ -119,6 +123,7 @@ public class Suggestions(
     }
 
     internal fun filesChanged() {
+        filesRevision++
         files.forget()
         known.clear()
         preload()
@@ -293,11 +298,34 @@ public class Suggestions(
         needsWorkspace: Boolean = true,
     ): SuggestionList =
         when {
-            best.isNotEmpty() -> SuggestionList.Rows(best.asReversed())
-            needsWorkspace && source.state.value == LinkState.Asleep -> SuggestionList.Asleep
-            answer.hasFailed -> SuggestionList.Unreachable
-            answer.value != null -> SuggestionList.NothingFound
-            else -> SuggestionList.Loading
+            best.isNotEmpty() -> {
+                SuggestionList.Rows(
+                    best.asReversed(),
+                    if (typed?.sign ==
+                        Sign.At
+                    ) {
+                        filesRevision
+                    } else {
+                        0
+                    },
+                )
+            }
+
+            needsWorkspace && source.state.value == LinkState.Asleep -> {
+                SuggestionList.Asleep
+            }
+
+            answer.hasFailed -> {
+                SuggestionList.Unreachable
+            }
+
+            answer.value != null -> {
+                SuggestionList.NothingFound
+            }
+
+            else -> {
+                SuggestionList.Loading
+            }
         }
 
     private fun learn(

@@ -37,6 +37,7 @@ import build.zeros.core.composer.fromChat
 import build.zeros.core.composer.pick
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
+import build.zeros.core.composer.sizes
 import build.zeros.core.composer.typedAt
 import build.zeros.core.send.followedBy
 import kotlinx.coroutines.CoroutineScope
@@ -507,6 +508,8 @@ public class Composer internal constructor(
     override fun show(tab: CommandTab): Unit = suggestions.show(tab)
 
     override fun loadListAgain(): Unit = suggestions.tryAgain()
+
+    override suspend fun sizes(visible: List<String>): Map<String, Long> = suggestions.place.sizes(desk.link, visible)
 
     override fun startWorkspace(): Unit = session.startWorkspace()
 

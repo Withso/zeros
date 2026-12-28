@@ -58,7 +58,7 @@ public data class SuggestionPlace(
     val repositories: Map<String, String> = emptyMap(),
 ) {
     /** The name that the Mac gives a workspace of Cloud. */
-    private val key: String
+    internal val key: String
         get() = "cloud://$organizationId/$workspaceId".lowercase()
 
     /** Up to [MOST_PATHS] files, the best ones for [query] first. */
