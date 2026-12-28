@@ -88,6 +88,25 @@ describe("control-plane MCP network boundary", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("forwards normalized headers without relying on the optional iterable API", async () => {
+    const fixture = bufferedResponse(0, true);
+    // The worker typechecks this module with Node headers and no DOM.Iterable.
+    class CallbackHeaders extends Headers {
+      constructor(init?: HeadersInit) {
+        super(init);
+        Object.defineProperty(this, Symbol.iterator, { value: undefined });
+      }
+    }
+    vi.stubGlobal("Headers", CallbackHeaders);
+    try {
+      const response = await safeMcpFetch("https://example.test/mcp", {
+        headers: [["X-Example", "one"], ["x-example", "two"], ["Accept", "application/json"]],
+      }, { request: fixture.request, lookup: async () => [{ address: "8.8.8.8", family: 4 }] });
+      await response.text();
+      expect(fixture.request.mock.calls[0]?.[1]).toMatchObject({ headers: { "x-example": "one, two", accept: "application/json" } });
+    } finally { vi.unstubAllGlobals(); fixture.close(); }
+  });
+
   it.each(["cancel", "abort"])("pins validated DNS in the real request options and closes the source socket on %s", async action => {
     let sourceClosed = false;
     const controller = new AbortController();
