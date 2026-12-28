@@ -5,7 +5,7 @@ extension SessionModel {
     /// The setup's place above the message field: a line while it runs, a card when it failed.
     var setupStage: SetupWork.Stage? {
         guard canWrite, let stage = work.setup.stage else { return nil }
-        return stage == .failed && wroteSinceSetup ? nil : stage
+        return stage == .failed && !work.setup.retried && wroteSinceSetup ? nil : stage
     }
 
     /// As every card about a trouble, the setup's goes with the next message. A chat started later never shows it.
@@ -19,14 +19,13 @@ extension SessionModel {
 
     func showSetup() { present("setup") { SessionSetupSheet(model: self) } }
 
-    /// Gives the agent what the setup printed. The server runs a setup only once.
     func repairSetup() {
         let setup = work.setup
         guard !setup.giving else { return }
         setup.giving = true
         Task {
             defer { setup.giving = false }
-            if await hand(over: await setup.task()) { setup.handOver() }
+            if await setup.retryNeedsAgent(), await hand(over: await setup.task()) { setup.handOver() }
         }
     }
 }
@@ -39,7 +38,10 @@ struct SessionSetupLine: SessionDockCard {
 
     var body: some View {
         switch model.setupStage {
-        case .running(let since): running(since)
+        case .running(let since):
+            running(since).task(id: since) {
+                if model.work.setup.retried { await model.work.setup.follow() }
+            }
         case .failed: failed
         case nil: EmptyView()
         }

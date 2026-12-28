@@ -51,6 +51,7 @@ nonisolated extension SessionSample {
     /// The chat that those messages were written in, each with a short answer, to jump about in.
     private static var longChat: SessionSample {
         var sample = idleChat
+        for index in asked.indices { sample.senders["asked-\(index)"] = FixtureTransport.account.accountID }
         sample.messages = asked.enumerated().flatMap { index, message in
             [Message.user(message.text, id: "asked-\(index)"),
              .agent("Done, and checked on an iPhone. This is answer \(index + 1).\n\n" + (1...6).map { "- Step \($0) of it" }.joined(separator: "\n"))]

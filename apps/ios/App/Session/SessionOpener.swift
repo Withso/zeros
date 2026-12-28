@@ -35,7 +35,10 @@ struct SessionOpener: View {
     /// that comes in the same update never shows. From Home it does, and there it has to be the same update, for a chat that
     /// comes while this screen slides in would end the slide.
     var waits = false
-    let open: (ChatCacheKey) -> Void
+    let open: (ChatCacheKey, Bool) -> Void
+    @State private var focused = false
+    @State private var choosing: Task<Void, Never>?
+    private var draft: OpeningDraft { workspaces.openingDraft(key) }
     @State private var retryOnFailure = false
     @State private var safeBottom = BottomGap.ofWindow
     @Environment(\.scenePhase) private var scenePhase
@@ -107,10 +110,24 @@ struct SessionOpener: View {
             retryIfNeeded()
         }
         .onChange(of: failed) { retryIfNeeded() }
-        .onDisappear { retryOnFailure = false }
+        .onDisappear { retryOnFailure = false; choosing?.cancel() }
         .onChange(of: next, initial: true) { _, next in
             if next != nil { retryOnFailure = false }
-            if waits { Task { go(to: next) } } else { go(to: next) }
+            choosing?.cancel()
+            if waits || !draft.text.isBlank {
+                choosing = Task {
+                    guard !Task.isCancelled, let chat = destination(next) else { return }
+                    if !draft.text.isBlank, scope.mayWrite(in: key), !workspaces.isClosed(chat),
+                       let composer = scope.chats.store(for: chat)?.composer {
+                        await composer.load()
+                        guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
+                        if scope.mayWrite(in: key), !workspaces.isClosed(chat) { draft.move(to: composer) }
+                    }
+                    open(chat, focused)
+                }
+            } else if let chat = destination(next) {
+                open(chat, focused)
+            }
         }
     }
 
@@ -120,11 +137,11 @@ struct SessionOpener: View {
         Task { await workspaces.openWorkspace(key) }
     }
 
-    private func go(to next: Next?) {
+    private func destination(_ next: Next?) -> ChatCacheKey? {
         switch next {
-        case .chat(let id): open(ChatCacheKey(workspace: key, chatID: id))
-        case .first: if let chat = workspaces.startSession(in: key) { open(chat) }
-        case nil: break
+        case .chat(let id): ChatCacheKey(workspace: key, chatID: id)
+        case .first: workspaces.startSession(in: key)
+        case nil: nil
         }
     }
 
@@ -133,25 +150,58 @@ struct SessionOpener: View {
     }
 
     private var field: some View {
-        SessionFieldPlace()
-            .padding(.horizontal, SessionMetrics.dockMargin)
+        SessionFieldPlace(draft: draft, focused: $focused, workspace: key.workspaceID)
+            .padding(.horizontal, focused ? ComposerSize.openMargin : SessionMetrics.dockMargin)
             .padding(.top, SessionMetrics.dockGap)
             .padding(.bottom, BottomGap.of(safeBottom))
     }
 }
 
-/// The message field at rest, before there is a chat to write to.
+/// The same text input and selection as in a chat. No message can leave until there is a destination.
 private struct SessionFieldPlace: View {
+    @Bindable var draft: OpeningDraft
+    @Binding var focused: Bool
+    let workspace: String
+
     var body: some View {
-        HStack(spacing: 10) {
-            ComposerRoundFace(image: "lucide-plus", side: ComposerSize.closedButton).composerTouch(ComposerSize.closedButton)
-            Text("Send follow up").font(.body).foregroundStyle(ZerosColor.secondary)
-                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            ComposerRoundFace(image: "lucide-mic", side: ComposerSize.closedButton).composerTouch(ComposerSize.closedButton)
+        if focused {
+            VStack(spacing: 0) {
+                ComposerTextView(text: $draft.text, selection: $draft.selection, isEditing: $focused,
+                                 placeholder: String(localized: "Send follow up"), workspace: workspace,
+                                 pillMenu: { _, _ in nil }, key: { _ in false }, pastes: { _ in },
+                                 pastesLong: { _ in }, overflows: { _ in })
+                    .padding(.top, 14)
+                HStack(spacing: 10) {
+                    ComposerRoundFace(image: "lucide-plus").composerTouch(ComposerSize.button).accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    ComposerRoundFace(image: "lucide-mic", filled: false).composerTouch(ComposerSize.button).accessibilityHidden(true)
+                    ComposerSendButton(face: .send, isOn: false, side: ComposerSize.button) {}
+                }
+                .padding(.top, SessionField.barGap).padding([.horizontal, .bottom], SessionField.barEdge)
+            }
+            .glassEffect(.board, in: .rect(cornerRadius: ComposerSize.openCorner, style: .continuous))
+        } else {
+            HStack(spacing: 10) {
+                ComposerRoundFace(image: "lucide-plus", side: ComposerSize.closedButton)
+                    .composerTouch(ComposerSize.closedButton).accessibilityHidden(true)
+                Button { focused = true } label: {
+                    Text(verbatim: draft.text.isBlank ? String(localized: "Send follow up") : draft.text.copied)
+                        .font(.body).foregroundStyle(draft.text.isBlank ? ZerosColor.secondary : ZerosColor.ink)
+                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: ComposerSize.closedHeight, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Message")
+                .accessibilityIdentifier("composer-field")
+                if draft.text.isBlank {
+                    ComposerRoundFace(image: "lucide-mic", side: ComposerSize.closedButton)
+                        .composerTouch(ComposerSize.closedButton).accessibilityHidden(true)
+                } else {
+                    ComposerSendButton(face: .send, isOn: false, side: ComposerSize.closedButton) {}
+                }
+            }
+            .padding(.horizontal, 10)
+            .glassEffect(.board, in: .capsule)
         }
-        .padding(.horizontal, 10)
-        .frame(minHeight: ComposerSize.closedHeight)
-        .glassEffect(.board, in: .capsule)
-        .accessibilityHidden(true)
     }
 }

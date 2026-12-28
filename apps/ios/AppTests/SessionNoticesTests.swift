@@ -450,11 +450,54 @@ import ZerosCore
         #expect(model.work.setup.info?.command == "pnpm install && pnpm prepare")
     }
 
+    @Test func setupRetryUsesTheFailedAttemptAndNeverAlsoSendsAMessage() async throws {
+        let model = try await open("setup-failed")
+        await model.store.sender.load()
+        let row = try #require(model.row), prior = try #require(row.setup?.startedAt)
+        var calls = 0
+        model.workspaces.ask = { _, op, params in
+            if op == "workspace.setupInfo" {
+                return ["hasCommand": true, "state": "passed", "log": "All set", "truncated": false]
+            }
+            #expect(op == "workspace.rerunSetup")
+            #expect(params["repository"] == .string(row.repository))
+            #expect(params["expectedStartedAt"] == .integer(Int64(prior)))
+            calls += 1
+            return ["startedAt": .integer(Int64(prior + 1000))]
+        }
+        model.repairSetup()
+        model.repairSetup()
+        while model.work.setup.giving { await Task.yield() }
+        await model.work.setup.read()
+        #expect(calls == 1)
+        #expect(model.store.sender.queue.isEmpty)
+        #expect(model.setupStage == nil)
+    }
+
+    @Test func setupBusyOrALostAnswerNeverHandsTheLogToTheAgent() async throws {
+        for error in [WorkspaceRequestFailure.refused(code: "SETUP_BUSY", message: "Busy"), .noAnswer(mayHaveRun: true)] {
+            let model = try await open("setup-failed")
+            await model.store.sender.load()
+            model.workspaces.ask = { _, _, _ in throw error }
+            model.repairSetup()
+            while model.work.setup.giving { await Task.yield() }
+            #expect(model.store.sender.queue.isEmpty)
+            #expect(model.setupStage == .failed)
+        }
+    }
+
     @Test func tryingAgainGivesTheAgentWhatItPrintedAndTheCardGoes() async throws {
         // The agent works, so the task waits its turn like any message.
         let model = try await open("setup-failed")
         await model.workspaces.loadAgentOptions(model.workspace)
         await model.store.sender.load()
+        let ask = model.workspaces.ask
+        model.workspaces.ask = { workspace, op, params in
+            if op == "workspace.rerunSetup" {
+                throw WorkspaceRequestFailure.refused(code: "CLOUD_V2_UNSUPPORTED", message: "Unsupported")
+            }
+            return try await ask(workspace, op, params)
+        }
         model.repairSetup()
         while model.work.setup.giving { await Task.yield() }
         #expect(model.setupStage == nil && model.work.problem == nil)

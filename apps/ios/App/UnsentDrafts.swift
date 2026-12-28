@@ -8,6 +8,7 @@ import ZerosCore
 final class UnsentDrafts {
     /// The workspaces with one, by lowercase id.
     private(set) var workspaces: Set<String> = []
+    private var marked: [String: Set<String>] = [:]
     /// By lowercase workspace id, then chat. An empty text was cleared before the saved copy was read.
     @ObservationIgnored private var texts: [String: [String: String]] = [:]
     @ObservationIgnored private var files: [String: Set<String>] = [:]
@@ -41,9 +42,7 @@ final class UnsentDrafts {
     }
 
     func chatIDs(in workspace: String) -> Set<String> {
-        let id = workspace.lowercased()
-        let written = (texts[id] ?? [:]).filter { Self.says($0.value) }.keys
-        return Set(written).union(files[id] ?? [])
+        marked[workspace.lowercased()] ?? []
     }
 
     /// A first message, including one with only a photo, has no place in the server's list yet.
@@ -112,7 +111,10 @@ final class UnsentDrafts {
     }
 
     private func count(_ id: String) {
-        let some = files[id]?.isEmpty == false || texts[id]?.values.contains(where: Self.says) == true
+        let written = (texts[id] ?? [:]).filter { Self.says($0.value) }.keys
+        let chats = Set(written).union(files[id] ?? [])
+        if chats != chatIDs(in: id) { marked[id] = chats.isEmpty ? nil : chats }
+        let some = !chats.isEmpty
         guard some != workspaces.contains(id) else { return }
         if some { workspaces.insert(id) } else { workspaces.remove(id) }
     }

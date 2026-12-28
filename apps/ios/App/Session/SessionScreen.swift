@@ -10,8 +10,10 @@ struct SessionScreen: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
-         select: @escaping (ChatCacheKey) -> Void) {
-        _model = State(initialValue: SessionModel(store: store, scope: scope, showStatus: showStatus, select: select))
+         select: @escaping (ChatCacheKey) -> Void, focused: Bool = false) {
+        let session = SessionModel(store: store, scope: scope, showStatus: showStatus, select: select)
+        session.fieldFocused = focused && session.canWrite
+        _model = State(initialValue: session)
     }
 
     private var store: ChatStore { model.store }

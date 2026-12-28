@@ -26,7 +26,7 @@ struct OpeningControl: View {
     let online: Bool
 
     var body: some View {
-        if FixtureTransport.openingReconnect || FixtureTransport.openingNews || FixtureTransport.populated || FixtureTransport.openingDeleted {
+        if FixtureTransport.holdsList || FixtureTransport.openingReconnect || FixtureTransport.openingNews || FixtureTransport.populated || FixtureTransport.openingDeleted {
             let replies = OpeningReplies.shared
             Button(action: replies.advance) { Color.clear.frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
@@ -51,6 +51,11 @@ extension FixtureTransport {
 
     @MainActor static func openingRequest(list: Bool) async throws {
         let replies = OpeningReplies.shared
+        if holdsList, list {
+            replies.reads += 1
+            await replies.wait(for: 1)
+            if listExample == "failure" { throw URLError(.timedOut) }
+        }
         if openingNews { await replies.wait(for: 1) }
         if populated { await replies.wait(for: 2) }
         guard openingReconnect, list == ProcessInfo.processInfo.arguments.contains("-fixture-opening-miss") else { return }

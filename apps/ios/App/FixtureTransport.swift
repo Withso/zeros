@@ -13,6 +13,8 @@ actor FixtureTransport: ShellTransport {
     static let photoGate = AsyncStream<Void>.makeStream()
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
+    var listScenario = FixtureTransport.listExample
+    var listNames: [String: String] = [:]
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
@@ -113,6 +115,7 @@ actor FixtureTransport: ShellTransport {
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
         if Self.changeCount { revisited["github"] = nil }
+        listWorkspace(&revisited)
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -314,7 +317,12 @@ actor FixtureTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
-        if workspace.workspaceID == Self.writableID { try await Self.openingRequest(list: true) }
+        if workspace.workspaceID == Self.writableID {
+            if listScenario == "opening", Self.openingCache != nil {
+                try await seedListDraft(in: workspace)
+            }
+            try await Self.openingRequest(list: true)
+        }
         return try sessionList(workspace)
     }
 
@@ -364,6 +372,7 @@ actor FixtureTransport: ShellTransport {
         for key in closedChats where key.workspace == workspace {
             if let index = chats.firstIndex(where: { $0["id"] as? String == key.chatID }) { chats[index]["archived"] = true }
         }
+        listChats(&chats)
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
@@ -376,7 +385,7 @@ actor FixtureTransport: ShellTransport {
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
-        let listed = (started.map { ["id": $0, "title": ""] } + chats).map { chat -> [String: Any] in
+        let listed = (started.map { ["id": $0, "title": listNames[$0] ?? (listScenario == "named" ? "My title" : "")] } + chats).map { chat -> [String: Any] in
             let more = written.count { $0.workspace == workspace.workspaceID && $0.chat == chat["id"] as? String }
             guard more > 0 else { return chat }
             let held = chat["historyCache"] as? [String: Int] ?? [:]
@@ -406,6 +415,7 @@ actor FixtureTransport: ShellTransport {
         if FixtureTrouble.chosen?.cause != nil, let actor = Self.sharedActor, messages.contains("request") {
             return ["request": actor]
         }
+        if ["mine", "held"].contains(listScenario ?? "") { return try listSenders(messages) }
         guard Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
         return messages.contains("opening") ? ["opening": actor] : [:]
     }
@@ -471,6 +481,7 @@ actor FixtureTransport: ShellTransport {
                 return ["index": 0, "msgId": "plan-1", "kind": "text", "createdAt": 1700000000000,
                         "payload": #"{"role":"user","text":"What changed in the notebook?","turnSummary":{"status":"cancelled","endedAt":1700000000020}}"#]
             }
+            if key.chatID == "chat-1", let item = try listRow(index) { return item }
             if let steerStatus, key.chatID == "chat-7" {
                 if index == 0, steerStatus == "disconnected" { throw URLError(.networkConnectionLost) }
                 if index == 500 {
@@ -698,6 +709,7 @@ actor FixtureTransport: ShellTransport {
     private var reportedMissingLogin = false
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if listScenario == "refused" { return .refused("model_unavailable") }
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
@@ -842,6 +854,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
+        if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
             guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }

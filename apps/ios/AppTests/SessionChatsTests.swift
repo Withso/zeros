@@ -306,6 +306,16 @@ import ZerosCore
         #expect(await place.model.workspaces.memberName("u3") == nil)
     }
 
+    @Test func theSavedMessageListLeavesOutHiddenHistory() async throws {
+        let place = try await Place("chats-idle") {
+            $0.messages = [.user("Keep this", id: "real"), .user("Boundary", ["resumeBoundary": true]),
+                           .user("Private note", ["localNote": ["id": "note"]]), .user("Quiet", ["display": "quiet"]),
+                           .user("Withdrawn", ["retracted": true])]
+        }
+        await place.model.store.open()
+        #expect(SessionOwnMessage.held(in: place.model.page).map(\.id) == ["real"])
+    }
+
     @Test func yourMessagesComeFromTheServerElseFromWhatIsHeld() async throws {
         let place = try await Place("own-messages"), model = place.model
         let sent = try await model.workspaces.sentMessages(model.key).map(SessionOwnMessage.init)

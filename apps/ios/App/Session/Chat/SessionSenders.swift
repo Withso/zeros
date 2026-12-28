@@ -102,19 +102,26 @@ final class SessionSenderBook {
         self.now = now
     }
 
-    /// The names over these messages, or nil when there is nothing new to say.
-    func look(up messages: [String]) async -> [String: String]? {
+    /// The message list only needs the IDs, even when no member names are available.
+    @discardableResult func identify(_ messages: [String]) async -> Bool {
         let time = now()
         let open = messages.filter { id in
             people[id] == nil && asked[id].map { time.timeIntervalSince($0) >= Self.rest } ?? true
         }
-        guard !open.isEmpty else { return nil }
+        guard !open.isEmpty else { return false }
         for id in open { asked[id] = time }
         for start in stride(from: 0, to: open.count, by: Self.most) {
             let some = Array(open[start..<min(start + Self.most, open.count)])
+            if Task.isCancelled { return false }
             guard let found = try? await reads.senders(key, of: some) else { continue }
             people.merge(found) { $1 }
         }
+        return true
+    }
+
+    /// The names over these messages, or nil when there is nothing new to say.
+    func look(up messages: [String]) async -> [String: String]? {
+        guard await identify(messages) else { return nil }
         let me = key.workspace.account.accountID
         guard people.values.contains(where: { $0 != me }) else { return nil }
         if names == nil || people.values.contains(where: { $0 != me && names?[$0] == nil }) {
