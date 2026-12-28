@@ -91,14 +91,15 @@ internal class SampleApp(
     private val phone get() = active.value
 
     /** Only the server and the saved records survive an ended process. */
-    fun resetPhone() {
+    fun resetPhone(restore: StateRestorationTester? = null) {
         compose.runOnIdle {
             scope.cancel()
             account = lazy { newScope() }
             active = lazy { newPhone() }
-            generation++
+            if (restore == null) generation++
             phone.start()
         }
+        restore?.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
     }
 

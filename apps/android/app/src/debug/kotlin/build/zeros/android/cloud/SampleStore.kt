@@ -28,6 +28,13 @@ internal class SampleStore :
     private var record: AuthRecord? = WireJson.decodeFromString(AuthRecord.serializer(), SIGNED_IN)
     private var me: MeResponse? = WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me())
     private val reads = mutableMapOf<Pair<SavedReadOwner, String>, SavedRead>()
+
+    fun forgetRooms(id: String) {
+        reads.keys.removeAll { (owner, name) ->
+            name == "rooms" && (owner as? SavedReadOwner.Workspace)?.address?.workspaceId == id
+        }
+    }
+
     private val chats = mutableMapOf<ChatAddress, Transcript>()
     private val drafts = mutableMapOf<ChatAddress, String>()
 

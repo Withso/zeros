@@ -6,6 +6,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,9 +37,11 @@ abstract class AboveFlow {
     private val scope = MainScope()
     private val scenes = SampleScenes(app.cloud, scope)
 
+    internal open val restoration: StateRestorationTester? = null
+
     @Before
     fun openHome() {
-        app.start()
+        app.start(restoration)
         waitFor(hasText(workspace.name))
     }
 

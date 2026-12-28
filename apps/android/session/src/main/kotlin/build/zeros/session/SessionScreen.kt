@@ -56,6 +56,7 @@ import build.zeros.core.rooms.RoomsMark
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.rooms.bookmark
 import build.zeros.core.send.StopState
 import build.zeros.core.send.named
 import build.zeros.core.transcripts.sideChat
@@ -85,6 +86,7 @@ import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -107,36 +109,63 @@ public fun SessionScreen(
     var visits by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(listOf<Pair<String, String>>()) }
     var current by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(workspaceId) }
     val scope = rememberCoroutineScope()
-    var navigating by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<Job?>(null) }
     val back: () -> Unit = {
+        pending?.cancel()
+        pending = null
         val previous = visits.lastOrNull()
         if (previous == null) {
             onBack()
-        } else if (!navigating) {
-            navigating = true
-            scope.launch {
-                home.rooms.open(previous.first).visit(previous.second)
-                current = previous.first
-                visits = visits.dropLast(1)
-                navigating = false
-            }
+        } else {
+            if (previous.first !in home.ended.value) home.rooms.open(previous.first).returnTo(previous.second)
+            current = previous.first
+            visits = visits.dropLast(1)
         }
     }
-    BackHandler(visits.isNotEmpty(), back)
+    BackHandler(visits.isNotEmpty() || pending?.isActive == true, back)
     val kept = rememberSaveableStateHolder()
     key(current) {
         kept.SaveableStateProvider(current) {
-            WorkspaceSession(home, current, connection, fields, host, back) { from, tile ->
-                if (!navigating) {
-                    navigating = true
+            WorkspaceSession(home, current, connection, fields, host, back) { from, tile, chat ->
+                pending?.cancel()
+                val source = current
+                val original = home.rooms.open(source)
+                val room = original.state.value.current ?: return@WorkspaceSession
+                if (room.id != from) return@WorkspaceSession
+                pending =
                     scope.launch {
-                        if (home.rooms.open(tile.workspaceId).visit(tile.chatId)) {
-                            visits = visits + (current to from)
-                            current = tile.workspaceId
+                        val target = home.rooms.open(tile.workspaceId)
+                        val available = tile.workspaceId !in home.ended.value && target.visit(tile.chatId)
+                        pending = null
+                        if (source != current) return@launch
+                        if (original !== target && original.state.value.current
+                                ?.id != from
+                        ) {
+                            return@launch
                         }
-                        navigating = false
+                        when {
+                            tile.workspaceId in home.ended.value || target.state.value.isGone -> {
+                                chat.say(R.string.chat_gone)
+                            }
+
+                            available -> {
+                                visits = visits + (source to room.bookmark())
+                                current = tile.workspaceId
+                            }
+
+                            !target.state.value.isMissed -> {
+                                chat.say(R.string.chat_gone)
+                            }
+
+                            connection == Connection.Offline -> {
+                                chat.say(R.string.chat_offline)
+                            }
+
+                            else -> {
+                                chat.say(R.string.chat_missed)
+                            }
+                        }
                     }
-                }
             }
         }
     }
@@ -150,7 +179,7 @@ private fun WorkspaceSession(
     fields: SessionFields,
     host: String,
     onBack: () -> Unit,
-    onChat: (String, TileContent.Chat) -> Unit,
+    onChat: (String, TileContent.Chat, OpenedChat) -> Unit,
 ) {
     val rooms = remember(home, workspaceId) { home.rooms.open(workspaceId) }
     val sessions by rooms.state.collectAsState()
@@ -289,9 +318,9 @@ private fun WorkspaceSession(
             requests.field = field
             requests.opened = live
             requests.review = around::openReview
-            requests.visit = { onChat(room.id, it) }
+            requests.visit = { onChat(room.id, it, live) }
         }
-        if (field != null) ShowOpened(field, live, around) { onChat(room.id, it) }
+        if (field != null) ShowOpened(field, live, around) { onChat(room.id, it, live) }
         front.Follow(live, field?.composer)
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating

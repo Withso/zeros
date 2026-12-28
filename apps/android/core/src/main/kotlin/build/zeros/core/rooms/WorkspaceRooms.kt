@@ -122,6 +122,7 @@ public class WorkspaceRooms internal constructor(
     /** What [currentId] names was picked before the workspace was on screen. */
     private var isPicked = false
     private var currentId: String? = null
+    private var returning: Room? = null
     private var replacedChat: String? = null
 
     /** The one that was on screen last is at the end. */
@@ -221,22 +222,49 @@ public class WorkspaceRooms internal constructor(
 
     /** Puts a session on screen. One that no list has yet is asked for, and one that doesn't exist is left again. */
     public fun show(id: String) {
+        scope.launch { pick(id) }
+    }
+
+    /** A shortcut counts as an explicit choice even when it opens the workspace already on screen. */
+    public fun arriveAt(
+        id: String,
+        onSelected: () -> Unit,
+    ) {
         scope.launch {
-            isPicked = !isShown
-            present(id)
-            if (chats != null) askForMissing()
+            pick(id)
+            isPicked = true
+            onSelected()
         }
     }
 
-    /** Select before switching workspaces, so the previous chat never receives input meant for this one. */
-    public suspend fun visit(id: String): Boolean =
-        awaited {
-            if (state.value.room(id) == null) reading.fromNow()
+    private fun pick(id: String) {
+        isPicked = !isShown
+        present(id)
+        if (chats != null) askForMissing()
+    }
+
+    /** Going back never waits for a list. A known room always wins over the saved one. */
+    public fun returnTo(bookmark: String) {
+        val previous = WireJson.decodeFromString<ReturnRoom>(bookmark).room()
+        scope.launch {
+            if (hasEnded || previous.id in vanished.value || previous.id in dropped.value) return@launch
+            returning = previous
+            pick(previous.id)
+        }
+    }
+
+    /** A shared read may outlive the tap. Select only if the caller is still waiting. */
+    public suspend fun visit(id: String): Boolean {
+        val caller = currentCoroutineContext()
+        return awaited {
+            restoring.join()
+            if (state.value.room(id) == null && !state.value.isGone) reading.fromNow()
             if (isOver || state.value.isGone || state.value.room(id) == null) return@awaited false
-            isPicked = !isShown
-            present(id)
+            caller.ensureActive()
+            pick(id)
             true
         }
+    }
 
     private fun askForMissing() {
         val id = currentId?.takeIf { isMissing(it) } ?: return
@@ -430,6 +458,7 @@ public class WorkspaceRooms internal constructor(
                 waiting.withdrawSend(ChatAddress(address, id))
             }
         }
+        returning = null
         chats = next
         readAt = clock.instant()
         isFresh = true
@@ -486,6 +515,7 @@ public class WorkspaceRooms internal constructor(
 
     /** The access to the workspace ended, so its sessions go from this phone too. */
     private fun forgetAll() {
+        returning = null
         chats = null
         readAt = null
         isFresh = false
@@ -969,7 +999,9 @@ public class WorkspaceRooms internal constructor(
 
     /** One that is on screen although no list has it, such as a new one before the first list is here. */
     private fun single(id: String): Room? =
-        (sent[id] ?: chats?.get(id))?.let(::room) ?: drafts[id]?.let { room(id, it) }
+        (sent[id] ?: chats?.get(id))?.let(::room)
+            ?: drafts[id]?.let { room(id, it) }
+            ?: returning?.takeIf { it.id == id && chats == null }
 
     private fun room(
         id: String,
