@@ -36,8 +36,8 @@ const pass = (over: Partial<Parameters<typeof deleteChatLeftovers>[0]> = {}) =>
   deleteChatLeftovers({ signal: new AbortController().signal, finishErasures: () => new ChatErasures().start(), idle: () => true, idleCheckMs: 1, ...over });
 type Origin = { workspaceId?: string; folder?: string };
 /** What deleting a chat did until now. `turn` and `undo` are what it can still say about where it belonged. */
-const leave = (id: string, { turn, undo, messages = [say(`${id}-1`, "zebrafish")] }: { turn?: Origin; undo?: string; messages?: ReturnType<typeof say>[] } = {}) => {
-  upsertChat(chat(id, turn?.folder ?? undo ?? "/somewhere"));
+const leave = (id: string, { folder, turn, undo, messages = [say(`${id}-1`, "zebrafish")] }: { folder?: string; turn?: Origin; undo?: string; messages?: ReturnType<typeof say>[] } = {}) => {
+  upsertChat(chat(id, folder ?? turn?.folder ?? undo ?? "/somewhere"));
   upsertChatMessagesBulk(id, messages);
   if (turn) startTurn({ chatId: id, turnId: "t", workspaceId: turn.workspaceId ?? null, folder: turn.folder ?? null, agentId: null, summary: null, startedAt: 1, preSnapshot: null });
   if (undo) saveResetUndo({ resetId: `${id}-undo`, chatId: id, folder: undo, snapshot: null, postSnapshot: null, resetPaths: [], cutOrd: null, messages: [], turns: [], createdAt: 1 });
@@ -84,8 +84,8 @@ it("removes what earlier deletions left behind, and only that", async () => {
 it("removes the chats of a repository that is no longer in Zeros, and their file copies", async () => {
   leave("turn", { turn: { workspaceId: "local-main", folder: repo } });
   leave("newer", { turn: { workspaceId: repo, folder: path.join(repo, "docs") } });
-  leave("undo", { undo: repo });
-  for (const id of ["turn", "newer", "undo"]) copy(id);
+  leave("turn-and-undo", { turn: { workspaceId: "local-main", folder: repo }, undo: repo });
+  for (const id of ["turn", "newer", "turn-and-undo"]) copy(id);
   removeRepoByRoot(repo);
   await pass();
   expect(texts()).toEqual([]);
@@ -123,6 +123,36 @@ it("keeps the chat of a workspace that is still in a removed repository", async 
   removeRepoByRoot(repo);
   await pass();
   expect(texts()).toEqual(["live"]);
+});
+
+it("keeps the chat of a repository in a subfolder when the one around it is removed", async () => {
+  const app = path.join(repo, "packages", "app");
+  mkdirSync(app, { recursive: true });
+  upsertRepoByRoot({ repoRoot: app });
+  // Records name the Git root, which is the outer repository. The first turn of this chat was reset, so only Undo knows it.
+  leave("reset", { folder: app, undo: repo });
+  leave("turn", { folder: app, turn: { workspaceId: "local-main", folder: repo } });
+  for (const id of ["reset", "turn"]) copy(id);
+  removeRepoByRoot(repo);
+  await pass();
+  expect(texts()).toEqual(["reset", "turn"]);
+  expect(copies()).toEqual(["reset", "turn"]);
+  expect(console.log).toHaveBeenCalledWith("[Zeros] leftovers of deleted chats: removed=0 kept=2");
+});
+
+it("keeps a chat that only Undo knows, also without another repository in the folder", async () => {
+  leave("undo", { undo: repo });
+  removeRepoByRoot(repo);
+  await pass();
+  expect(texts()).toEqual(["undo"]);
+});
+
+it("keeps the chat of a removed repository that has a workspace inside", async () => {
+  insertWorkspace({ ...workspace("inside"), path: path.join(repo, "worktrees", "inside") });
+  leave("outer", { turn: { workspaceId: "local-main", folder: repo } });
+  removeRepoByRoot(repo);
+  await pass();
+  expect(texts()).toEqual(["outer"]);
 });
 
 it("goes on where it was interrupted, and runs only once", async () => {

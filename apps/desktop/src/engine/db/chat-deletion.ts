@@ -208,13 +208,14 @@ export function pendingChatErasures(): string[] {
     .all() as { key: string }[]).map(({ key }) => key.slice(NOTE.length));
 }
 
-/** Where a deleted chat belonged, by its own records. Null unless every one of them names a workspace or a repository
- *  that is no longer in Zeros; else the folders of the repositories that can hold its file copies. */
+/** Where a deleted chat belonged, by its own records. Null unless it has a turn, and every record names a workspace or
+ *  a repository that is no longer in Zeros; else the folders of the repositories that can hold its file copies. */
 function goneOwner(chatId: string): string[] | null {
   const db = openZerosDb();
-  const records = db.prepare(`SELECT workspace_id AS id, folder FROM turns WHERE chat_id = @chatId
-    UNION SELECT NULL, folder FROM reset_undo WHERE chat_id = @chatId`).all({ chatId }) as { id: string | null; folder: string | null }[];
-  if (!records.length) return null;
+  const records = db.prepare(`SELECT 1 AS turn, workspace_id AS id, folder FROM turns WHERE chat_id = @chatId
+    UNION SELECT 0, NULL, folder FROM reset_undo WHERE chat_id = @chatId`).all({ chatId }) as { turn: number; id: string | null; folder: string | null }[];
+  // Undo only knows the Git root, which can be a repository around the one of the chat.
+  if (!records.some((record) => record.turn)) return null;
   const inside = (folder: string, roots: readonly string[]) => roots.some((root) => `${folder}/`.startsWith(root === "/" ? root : `${root}/`));
   const workspaces = db.prepare("SELECT id, path, repo_root AS root FROM workspaces").all() as { id: string; path: string; root: string }[];
   const repositories = db.prepare("SELECT root_path AS root, hidden FROM repos WHERE root_path IS NOT NULL").all() as { root: string; hidden: number }[];
@@ -224,7 +225,8 @@ function goneOwner(chatId: string): string[] | null {
     // A repository's own folder has its path for an id, or one that every repository shared.
     const workspace = id && id !== "local-main" && !path.isAbsolute(id) ? id : null;
     const places = [folder, workspace ? null : id].filter((place): place is string => !!place && path.isAbsolute(place)).map(spelling);
-    if (places.some((place) => inside(place, live))) return false;
+    // A turn names the Git root too, so a live folder inside can be where the chat was.
+    if (places.some((place) => inside(place, live) || live.some((folder) => inside(folder, [place])))) return false;
     // A folder alone can be one that the workspace had before, so it only counts in a repository that was removed.
     return workspace ? !workspaces.some((row) => row.id === workspace) : places.length > 0 && places.every((place) => inside(place, removed));
   });

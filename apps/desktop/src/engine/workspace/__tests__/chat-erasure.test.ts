@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { hideChatsForErasure } from "../../db/chat-deletion";
 import { getChat, listChats, upsertChat, type ChatRow } from "../../db/chats";
 import { openZerosDb } from "../../db/database";
 import { searchMessages, upsertChatMessage, windowChatMessages } from "../../db/messages";
@@ -361,6 +362,42 @@ describe("chats of a removed repository or workspace", () => {
     expect(await copies(repoRoot)).toEqual(["gone"]);
     await new WorkspaceService(repoRoot).chatErasures.start();
     expect(await copies(repoRoot)).toEqual([]);
+    expect(notes()).toBe(0);
+  });
+
+  it.each([
+    ["its settings", "config", "[broken", false],
+    ["the repository", "HEAD", "", false],
+    ["the repository behind a link", "HEAD", "", true],
+  ])("tries again for a chat in a subfolder when Git cannot read %s for a moment", async (_name, name, damage, linked) => {
+    const file = path.join(repoRoot, ".git", name), healthy = await readFile(file, "utf8");
+    const docs = path.join(repoRoot, "docs"), link = path.join(base, "link");
+    await mkdir(docs);
+    await symlink(docs, link);
+    await used("gone", docs);
+    // After a reset no turn names the repository any more, and the note knows only the subfolder.
+    openZerosDb().exec("DELETE FROM turns");
+    hideChatsForErasure([{ chatId: "gone", roots: [linked ? link : docs] }]);
+    await writeFile(file, damage);
+    await settled();
+    expect(found()).toEqual([]);
+    expect(notes()).toBe(1);
+    await writeFile(file, healthy);
+    expect(await copies(repoRoot)).toEqual(["gone"]);
+    await new WorkspaceService(repoRoot).chatErasures.start();
+    expect(await copies(repoRoot)).toEqual([]);
+    expect(notes()).toBe(0);
+  });
+
+  it("is done for a worktree inside another repository when its own repository is gone", async () => {
+    const worktree = path.join(repoRoot, "worktrees", "old");
+    await mkdir(worktree, { recursive: true });
+    await writeFile(path.join(worktree, ".git"), `gitdir: ${path.join(base, "gone", ".git", "worktrees", "old")}\n`);
+    upsertChat(row("gone", worktree));
+    upsertChatMessage("gone", text("gone-1", "zebrafish"));
+    hideChatsForErasure([{ chatId: "gone", roots: [worktree] }]);
+    await settled();
+    expect(found()).toEqual([]);
     expect(notes()).toBe(0);
   });
 

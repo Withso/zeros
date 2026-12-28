@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import {
@@ -8,13 +8,19 @@ import { deleteChatsSnapshotRefs, isNoRepository } from "../git/turns-git";
 
 const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
 
-/** Git also says "not a repository" about one that it cannot read, so the disk is asked too. */
+/** Git also says "not a repository" about one that it cannot read, so the disk is asked too: like Git, in the real
+ *  folder and the ones above it, up to a link to a repository elsewhere. */
 function hasRepository(folder: string): boolean {
   try {
-    const entry = path.join(folder, ".git");
-    if (statSync(entry).isDirectory()) return true;
-    const linked = /^gitdir: (.+)$/m.exec(readFileSync(entry, "utf8"))?.[1];
-    return !linked || !!statSync(path.resolve(folder, linked));
+    for (let at = realpathSync(folder); ; at = path.dirname(at)) {
+      const entry = path.join(at, ".git"), found = statSync(entry, { throwIfNoEntry: false });
+      if (found?.isDirectory()) return true;
+      if (found) {
+        const linked = /^gitdir: (.+)$/m.exec(readFileSync(entry, "utf8"))?.[1];
+        return !linked || !!statSync(path.resolve(at, linked));
+      }
+      if (at === path.dirname(at)) return false;
+    }
   } catch (error) {
     return !isMissing(error);
   }
