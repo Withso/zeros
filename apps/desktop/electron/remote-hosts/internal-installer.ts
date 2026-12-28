@@ -1,4 +1,4 @@
-import { exchangeInstallation, interruptedExchange, tryInstallation } from "../../src/engine/host/installation-exchange";
+import { candidate, exchangeInstallation, interruptedExchange, stageInstallationFile, tryInstallation } from "../../src/engine/host/installation-exchange";
 import { transitionFile } from "../../../../scripts/internal-release/standalone.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
@@ -25,12 +25,12 @@ import { WINDOWS_START } from "../../src/engine/host/service-definition";
 import { assertWindowsStorage, createPrivateWindowsProfile } from "../../src/engine/host/windows-profile";
 import { syncDirectory } from "./controller-identity";
 import { checkHostInstallation, lockHostInstallation } from "./host-install";
-import { readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_EVERY_MS, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
+import { automaticUpdatesOff, READY, readUpdateFile, removeUpdateFile, UPDATE_ENDED, UPDATE_EVERY_MS, UPDATE_FEED, UPDATE_FILES, UPDATE_REQUEST, UPDATE_RESULT, writeUpdateFile } from "../../src/engine/host/update-files";
 import { HostVersionSchema, type HostUpdateOutcome } from "@zeros/protocol/remote-host-update";
 import { builtPlace, INSTALL_FOLDER } from "../../src/cli-place";
 import { PENDING_UPDATE, UPDATE_ID, type UpdateBuild } from "../../src/engine/host/update-record";
 import {
-  automaticUpdatesOff, checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
+  checkPendingUninstall, clearPending, recordServiceStop, serviceAwareUpdate,
   UpdateRefused, type PublishedVersion,
 } from "./internal-service-update";
 
@@ -465,7 +465,6 @@ function releases(root: string, source: string) {
 }
 
 const POLICY = "update-policy.json";
-const READY = ".update-ready";
 const policy = z.discriminatedUnion("enabled", [
   z.strictObject({ enabled: z.literal(false), port: z.int().optional(), feed: z.string().optional() }),
   z.strictObject({
@@ -576,6 +575,11 @@ async function automaticUpdate(root: string) {
       const version = serviceAwareUpdate(root, () => { throw unavailable(); },
         { releases: releases(root, join(root, READY)), recoverOnly: true });
       return console.log(`Recovered ${called(root, version)}`);
+    }
+    // After a reboot the exit hook itself may never have run.
+    if (lstatSync(join(root, waitingFile("restart")), { throwIfNoEntry: false })) {
+      resumeServices(root);
+      return;
     }
     const pressed = !!readUpdateFile(root, UPDATE_REQUEST);
     try { await installNewest(root, pressed); } catch (error) {
@@ -750,7 +754,7 @@ function installUser() {
     try {
       check(base, true);
       check(root, true);
-      if (!windows && read(join(root, launcher), 64 * 1024).includes("# zeros-exchange ")) finishInstallation(root);
+      if (!windows && read(join(root, launcher), 64 * 1024).includes("# zeros-exchange ")) finishInstallation(root, source);
       const { latest } = installedVersions(root);
       bootstrap(root, null, read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
       current = latest;
@@ -874,7 +878,7 @@ function replaceInstallation(root: string) {
   } finally { unlock(); }
 }
 
-function finishInstallation(root: string) {
+function finishInstallation(root: string, source?: string) {
   const unlock = updateLock(root);
   try {
     const held = lockHostInstallation(root, false);
@@ -886,19 +890,67 @@ function finishInstallation(root: string) {
       const { versions } = installedVersions(root);
       if (!versions.includes(target) || lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) throw unavailable();
       const dir = join(root, "build-" + target);
-      if (inspect(dir, true).version !== target) throw unavailable();
+      const build = inspect(dir, true);
+      if (build.version !== target) throw unavailable();
       const files = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
       if (!files) throw unavailable();
       const after = { node: files.find(f => f.name === runtime)!.digest, program: files.find(f => f.name === "manager.cjs")!.digest };
       if (current !== transitionFile(process.platform, before, after, target)) throw unavailable();
+      // Re-running the install line can supply a missing staging file.
+      // Never mix a different release's bootstrap into an active exchange.
+      if (source && read(join(source, "release.json"), RECORD_LIMIT).equals(build.record)) {
+        const support = bootstrap(source, () => build.record, read(join(source, "manager.cjs"), 8 * 1024 * 1024));
+        for (const file of files) {
+          try { candidate(root, file); } catch {
+            held.owned();
+            stageInstallationFile(root, file.name, checked(source, file));
+          }
+        }
+        held.owned();
+        stageInstallationFile(root, "bootstrap.json", support[0]!.data);
+      }
       exchangeInstallation({ root, files, versions, target, before, owned: held.owned });
     } finally { held.lock.release(); }
+  } finally { unlock(); }
+}
+
+function resumeServices(root: string) {
+  if (lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) throw unavailable();
+  serviceAwareUpdate(root, () => { throw unavailable(); }, { installationFiles: true, recoverOnly: true });
+}
+
+/** systemd's exit hook and the detached Mac parent outlive the worker.
+ * An explicit stop may get the update lock first. Let it finish recording
+ * that choice before reading the list of services to bring back. */
+function restoreInstallation(root: string) {
+  const until = performance.now() + 60_000;
+  let unlock;
+  for (;;) {
+    try { unlock = updateLock(root); break; } catch (error) {
+      if (!(error instanceof UpdateRefused) || performance.now() >= until) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    }
+  }
+  try {
+    resumeServices(root);
+    if (basename(__filename) === waitingFile("restart-program")) unlinkSync(__filename);
   } finally { unlock(); }
 }
 
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
+  if (standalone && action === "--restore-installation" && args.length === 1 && basename(__filename) === waitingFile("restart-program"))
+    return restoreInstallation(dirname(__filename));
+  if (standalone && !windows && action === "--exchange-installation" && args.length === 2 && dest === "--supervise" &&
+      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs")) {
+    const child = spawnSync(process.execPath, ["--no-global-search-paths", __filename, action], { stdio: "inherit" });
+    if (child.status !== 0) {
+      restoreInstallation(dirname(__filename));
+      process.exitCode = child.status ?? 1;
+    }
+    return;
+  }
   if (standalone && !windows && action === "--exchange-installation" && args.length === 1 &&
       (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
     return replaceInstallation(dirname(__filename));

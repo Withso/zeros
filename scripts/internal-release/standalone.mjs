@@ -24,9 +24,9 @@ unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE
 ${target ? `# zeros-exchange ${target} ${nodeHash} ${managerHash}
 manager="$base/${waitingFile("manager.cjs")}"
 if [ ! -f "$manager" ]; then manager="$base/zeros.cjs"; fi
-verify "$manager" "${next.program}" "${next.program}" || exit 1
+verify "$manager" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
 "$base/node" --no-global-search-paths "$manager" --finish-installation
-verify "$base/node" "${next.node}" "${next.node}" && verify "$base/zeros.cjs" "${next.program}" "${next.program}" || exit 1
+verify "$base/node" "${next.node}" "${next.node}" && verify "$base/zeros.cjs" "${next.program}" "${next.program}" || { echo "Cannot verify the Zeros launcher." >&2; exit 1; }
 ` : ""}exec "$base/node" --no-global-search-paths "$base/${script}" ${installing ? 'install "$1" "$base"' : '"$@"'}
 `;
 }

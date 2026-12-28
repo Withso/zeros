@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readPrivateFile, removePrivateFile } from "./private-file";
 import { transitionFile } from "../../../../../scripts/internal-release/standalone.mjs";
 import { waitingFile, type ExchangeFile } from "../../../../../scripts/internal-release/exchange-files.mjs";
 
@@ -85,8 +86,8 @@ export function exchangeInstallation({ root, files, versions, target = versions.
     move("transition", start);
   }
   // The launcher now carries the recovery state, including after a power cut.
-  const attempt = join(root, waitingFile("attempt"));
-  if (lstatSync(attempt, { throwIfNoEntry: false })) unlinkSync(attempt);
+  removePrivateFile(root, waitingFile("attempt"));
+  removePrivateFile(root, waitingFile("download"));
   for (const name of [runtime, program, ...(process.platform === "win32" ? ["zeros-start.exe"] : []), "NODE-LICENSE", "bootstrap.json", start]) {
     if (lstatSync(join(root, waitingFile(name)), { throwIfNoEntry: false })) move(name, installed(name));
   }
@@ -94,38 +95,48 @@ export function exchangeInstallation({ root, files, versions, target = versions.
 
 type Fetch = (name: string, limit: number) => Promise<Buffer>;
 
-/** The caller holds the update lock. Interrupted downloads belong to the
- * previous attempt, even if the installed version has since changed. */
+/** A busy service can defer publication for days. Reuse each file only
+ * against the current signed pins, even if the installed version changed. */
 export async function stageExchange(root: string, files: ExchangeFile[], release: Buffer, load: () => Promise<Fetch>,
   space?: number): Promise<boolean> {
   const start = process.platform === "win32" ? "zeros.cmd" : "zeros";
-  const missing = new Set<string>();
+  const missing = new Set<string>(), ready = new Set<string>();
   let required = 1024 * 1024;
-  for (const name of [...files.map(file => file.name), "bootstrap.json", "transition"]) {
-    const path = join(root, waitingFile(name));
-    if (lstatSync(path, { throwIfNoEntry: false })) unlinkSync(path);
-  }
+  removePrivateFile(root, waitingFile("transition"));
   for (const file of files) {
     const path = join(root, installed(file.name));
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid installation file.");
-    if (!stat || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest) {
-      missing.add(file.name);
-      required += file.bytes;
+    if (!stat || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest) missing.add(file.name);
+    const waiting = join(root, waitingFile(file.name));
+    if (lstatSync(waiting, { throwIfNoEntry: false })) {
+      try { candidate(root, file); ready.add(file.name); } catch { unlinkSync(waiting); }
     }
+    if (missing.has(file.name) && !ready.has(file.name)) required += file.bytes;
   }
   if (!missing.size) return false;
+  // The bootstrap signs the list itself. This receipt avoids another fetch
+  // only. The trial still checks its signature and every file before use.
+  const receipt = (bootstrap: Buffer) => digest(release) + digest(bootstrap);
+  if ([...missing].every(name => ready.has(name)) && ready.has(start)) {
+    try {
+      const bootstrap = readPrivateFile(root, waitingFile("bootstrap.json"), 16 * 1024);
+      if (bootstrap && readPrivateFile(root, waitingFile("download"), 128) === receipt(Buffer.from(bootstrap))) return true;
+    } catch { /* Replace an incomplete receipt or record below. */ }
+  }
   const disk = statfsSync(root);
   if ((space ?? disk.bavail * disk.bsize) < required) throw Error("Not enough space for installation files.");
   const fetch = await load();
   if (!(await fetch("release.json", 64 * 1024)).equals(release)) throw Error("Package list has moved on.");
   for (const file of files) {
-    if (!missing.has(file.name) && file.name !== start) continue;
+    if (ready.has(file.name) || (!missing.has(file.name) && file.name !== start)) continue;
     const data = missing.has(file.name) ? await fetch(file.name, file.bytes) : readFileSync(join(root, start));
     if (data.length !== file.bytes || digest(data) !== file.digest) throw Error("Damaged installation download.");
     stageInstallationFile(root, file.name, data);
   }
-  stageInstallationFile(root, "bootstrap.json", await fetch("bootstrap.json", 16 * 1024));
+  const bootstrap = await fetch("bootstrap.json", 16 * 1024);
+  stageInstallationFile(root, "bootstrap.json", bootstrap);
+  stageInstallationFile(root, "download", Buffer.from(receipt(bootstrap)));
   syncFolder(root);
   return true;
 }

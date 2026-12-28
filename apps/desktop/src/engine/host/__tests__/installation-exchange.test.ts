@@ -54,3 +54,13 @@ it.runIf(process.platform !== "win32")("discards stale staging and retries from 
   await expect(stage()).resolves.toBe(true);
   expect(readFileSync(slot, "utf8")).toBe("manager.cjs");
 });
+
+it.skipIf(process.platform === "win32")("reuses the valid part of a download and replaces only a damaged file", async () => {
+  const { root, stage, fetch } = fixture();
+  await stage();
+  fetch.mockClear();
+  writeFileSync(join(root, waitingFile("zeros")), "wrong");
+  await stage();
+  expect(fetch.mock.calls.map(([name]) => name)).toEqual(["release.json", "zeros", "bootstrap.json"]);
+  expect(readFileSync(join(root, waitingFile("zeros")), "utf8")).toBe("zeros");
+});

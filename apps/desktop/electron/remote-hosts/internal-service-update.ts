@@ -3,10 +3,12 @@
 // stopped first and started again afterwards, on the new version.
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { waitingFile } from "../../../../scripts/internal-release/exchange-files.mjs";
+import { stageInstallationFile } from "../../src/engine/host/installation-exchange";
 import { mirrorServiceFolder } from "../../src/engine/host/mirror-service-paths";
 import { readPrivateFile, removePrivateFile, writePrivateFile } from "../../src/engine/host/private-file";
 import { canonicalHostPath, hostProfileLayout } from "../../src/engine/host/profile";
@@ -15,7 +17,6 @@ import {
   UPDATE_ID, UPDATE_WAIT, UpdateRecordError, type PendingUpdate, type RestoreStep, type UpdateBuild,
 } from "../../src/engine/host/update-record";
 import { installedServices, serviceCommand, type ServiceInventoryDeps } from "../../src/engine/host/service-inventory";
-import { updatesOff } from "../../src/engine/host/update-files";
 import { syncDirectory } from "./controller-identity";
 import { moveBack, planRestore } from "./database-restore";
 
@@ -155,14 +156,34 @@ function serviceSettings(target: Target) {
   }).passthrough().parse(config);
 }
 
+// Replacing zeros.cjs changes the installation identity used by ordinary
+// updates. This record instead binds the directory and each service to its
+// original registration. Both filenames must pass the oldest installer's checks.
+const restartFile = waitingFile("restart");
+const restarts = z.array(z.strictObject({ label: z.string(), identity: z.string(), manual: z.boolean() }));
+type Restarts = z.infer<typeof restarts>;
+const restartIdentity = (root: string, target: Target, evidence: Evidence) =>
+  recordHash(JSON.stringify([root, inodeOf(root, true), target.label, target.node, target.folder, evidence.identity]));
+function readRestarts(root: string): Restarts {
+  return restarts.parse(JSON.parse(readPrivateFile(root, restartFile, MAX_UPDATE_RECORD) ?? "[]"));
+}
+function saveRestarts(root: string, entries: Restarts) {
+  const bytes = Buffer.from(JSON.stringify(entries));
+  if (bytes.length > MAX_UPDATE_RECORD) throw recoveryError();
+  stageInstallationFile(root, "restart-write", bytes);
+  renameSync(join(root, waitingFile("restart-write")), join(root, restartFile));
+  if (process.platform !== "win32") syncDirectory(root);
+}
+
 // An explicit stop still means "stay stopped" when the updater already stopped the supervisor.
 export function recordServiceStop(root: string, args: string[]) {
   const pending = loadPending(root);
-  if (!pending) return;
+  const entries = pending?.services ?? readRestarts(root);
+  if (!entries.length) return;
   const flag = (name: string) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
   const profile = flag("--profile"), folder = flag("--folder");
   for (const target of servicesOf(root, {})) {
-    const item = pending.services.find(entry => entry.label === target.label);
+    const item = entries.find(entry => entry.label === target.label);
     if (!item || (target.host ? "host" : "mirror") !== args[0]) continue;
     if (target.host) {
       if (!profile || canonicalHostPath(profile) !== target.folder) continue;
@@ -173,6 +194,13 @@ export function recordServiceStop(root: string, args: string[]) {
       if (config.workspaceId !== flag("--cloud")?.toLowerCase() || (!same(canonicalHostPath(folder)) && !same(resolve(folder)))) continue;
     }
     item.manual = true;
+    if (!pending) {
+      try { saveRestarts(root, entries); } catch (error) {
+        removePrivateFile(root, restartFile);
+        throw error;
+      }
+      continue;
+    }
     try { savePending(root, pending); } catch (error) {
       // A later retry must not mistake a failed manual-stop write for permission to restart.
       removePrivateFile(root, UPDATE_ID);
@@ -211,11 +239,6 @@ function servicesOf(root: string, deps: ServiceUpdateDeps): Target[] {
       ...(kind.says ? { says: kind.says } : {}),
     }];
   }));
-}
-
-/** Whether the organization of a host here turned updates by themselves off. They share one installation, so one no is enough. */
-export function automaticUpdatesOff(root: string, deps: ServiceUpdateDeps = {}): boolean {
-  return servicesOf(root, deps).some(target => target.host && updatesOff(target.folder));
 }
 
 // Hold the update lock through recovery and health checks. Only publication and rollback
@@ -288,6 +311,10 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   };
   const releases = deps.releases;
   const pending = releases && loadPending(root);
+  const restoring = deps.installationFiles && deps.recoverOnly;
+  const entries = deps.installationFiles ? readRestarts(root) : [];
+  if (restoring && !entries.length) return 0;
+  if (entries.length && !restoring) throw recoveryError();
   const inventory = servicesOf(root, deps);
   let installed: UpdateBuild | undefined;
   const before = new Map<Target, Evidence>();
@@ -316,6 +343,7 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
   }
   let journal = pending;
   const clear = () => {
+    if (entries.length) removePrivateFile(root, restartFile);
     if (journal) {
       clearPending(root);
       journal = null;
@@ -420,6 +448,24 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     return new UpdateRefused(`The ${target.name} stays stopped: its data from before the update could not be put back. ` +
       `It is in ${made.map(name => join(target.data, name)).join(", ")}. Check the folder's permissions, then run the update again.`, 8);
   };
+  if (restoring) {
+    for (const entry of entries) {
+      if (entry.manual) continue;
+      const matches = inventory.filter(target => target.label === entry.label);
+      const target = matches[0];
+      if (matches.length !== 1 || !target) throw recoveryError();
+      const evidence = inspect(target);
+      if (!evidence || restartIdentity(root, target, evidence) !== entry.identity) throw recoveryError();
+      const state = stateOf(target);
+      if (state === "unknown") throw recoveryError();
+      if (state === "stopped") {
+        before.set(target, evidence);
+        stopped.push(target);
+      }
+    }
+    restore(stopped);
+    return 0;
+  }
   let published: PublishedVersion;
   if (pending && releases && installed) {
     if (installed.version === pending.from.version) {
@@ -452,7 +498,13 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
       journal = { format: 2, id: randomUUID(), installation: installationIdentity(root), from, to, phase: "stopping", services: [] };
     }
     for (const target of running) {
-      try { deps.beforeStop?.(); } catch (error) {
+      try {
+        deps.beforeStop?.();
+        if (deps.installationFiles) {
+          entries.push({ label: target.label, identity: restartIdentity(root, target, before.get(target)!), manual: false });
+          saveRestarts(root, entries);
+        }
+      } catch (error) {
         restore(stopped);
         throw error;
       }

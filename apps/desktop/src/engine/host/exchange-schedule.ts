@@ -1,7 +1,9 @@
-import { spawn } from "node:child_process";
+import childProcess from "node:child_process";
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { exchangeList, waitingFile } from "../../../../../scripts/internal-release/exchange-files.mjs";
+import { createHash } from "node:crypto";
+import { systemdArg } from "./service-definition";
 import { builtPlace } from "../../cli-place";
 import type { HostUpdateDeps } from "./host-update";
 import { candidate, interruptedExchange, stageExchange, stageInstallationFile } from "./installation-exchange";
@@ -9,14 +11,27 @@ import { hostProfileLayout } from "./profile";
 import { acquireHostProfileLock, HostProfileBusyError } from "./profile-lock";
 import { listing, type Fetch } from "./release-feed";
 import { PENDING_UPDATE } from "./update-record";
-import { UPDATE_REQUEST } from "./update-files";
+import type { ServiceInventoryDeps } from "./service-inventory";
+import { automaticUpdatesOff, READY, UPDATE_REQUEST } from "./update-files";
 import { readPrivateFile } from "./private-file";
 
 const DAY = 24 * 3600_000, MINUTE = 60_000;
 const report = () => console.error("The installation files could not be updated. Zeros will try again.");
 const launchWorker = (node: string, program: string, verb: string) => {
-  const child = spawn(node, ["--no-global-search-paths", program, verb], { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "inherit"] });
+  const root = dirname(program);
+  const options = { detached: true, windowsHide: true, stdio: ["ignore", "ignore", "inherit"] as ["ignore", "ignore", "inherit"] };
+  const args = ["--no-global-search-paths", program, verb];
+  // A detached process is still in the host's systemd control group. Only
+  // the short-lived systemd-run client may be killed when that group ends.
+  const unit = "build.zeros.exchange." + createHash("sha256").update(root).digest("hex").slice(0, 16);
+  const restore = [join(root, "node"), "--no-global-search-paths", join(root, waitingFile("restart-program")), "--restore-installation"];
+  const child = process.platform === "linux"
+    ? childProcess.spawn("/usr/bin/systemd-run", ["--user", "--collect", "--quiet", "--unit=" + unit,
+      ...(verb === "--exchange-installation" ? ["--property=ExecStopPost=" + restore.map(systemdArg).join(" ")] : []),
+      "--", node, ...args], options)
+    : childProcess.spawn(node, verb === "--exchange-installation" ? [...args, "--supervise"] : args, options);
   child.once("error", report);
+  child.once("exit", code => { if (code) report(); });
   child.unref();
 };
 
@@ -24,7 +39,7 @@ type Host = Pick<HostUpdateDeps, "installation" | "idle" | "quiet" | "managed">;
 
 /** A released host has already been checked by the installation program.
  * Capture its pins at startup. A version without an exchange has no timer. */
-export function startExchanges(host: Host, load?: () => Promise<Fetch>, launch = launchWorker): (() => void) | undefined {
+export function startExchanges(host: Host, load?: () => Promise<Fetch>, launch = launchWorker, inventory?: ServiceInventoryDeps): (() => void) | undefined {
   if (process.platform === "win32" || (!builtPlace && !load)) return;
   const { root, version } = host.installation, dir = join(root, "build-" + version);
   try {
@@ -47,15 +62,16 @@ export function startExchanges(host: Host, load?: () => Promise<Fetch>, launch =
           if (readdirSync(root).some(name => /^build-\d+$/.test(name) && Number(name.slice(6)) > version)) { stopped = true; return; }
           const start = readFileSync(join(root, "zeros"), "utf8");
           const recovery = interruptedExchange(start);
+          const age = Date.now() - Number(readPrivateFile(root, slot, 64));
+          if (age >= 0 && age < DAY) { delay = DAY - age; return; }
           if (!recovery) {
-            const last = Number(readPrivateFile(root, slot, 64));
-            const age = Date.now() - last;
-            if (age >= 0 && age < DAY) { delay = DAY - age; return; }
             const policy = JSON.parse(readPrivateFile(root, "update-policy.json", 4096) ?? '{"enabled":true}');
             if (!policy.enabled || (policy.hourUTC !== undefined && policy.hourUTC !== new Date().getUTCHours()) ||
-              Date.parse(policy.deferUntil) > Date.now()) return;
-            delay = DAY;
-            stageInstallationFile(root, "attempt", Buffer.from(String(Date.now())));
+              Date.parse(policy.deferUntil) > Date.now() || existsSync(join(root, READY)) || automaticUpdatesOff(root, inventory)) return;
+          }
+          delay = DAY;
+          stageInstallationFile(root, "attempt", Buffer.from(String(Date.now())));
+          if (!recovery) {
             const changed = await stageExchange(root, pins, release,
               load ?? (() => listing(new URL(builtPlace!.packages), AbortSignal.timeout(30 * MINUTE))));
             if (!changed) { unlinkSync(join(root, slot)); stopped = true; return; }
@@ -65,7 +81,10 @@ export function startExchanges(host: Host, load?: () => Promise<Fetch>, launch =
             ? exchangeList(readFileSync(join(root, "build-" + recovery.target, "zeros.cjs")), process.platform) : pins;
           if (!active) return;
           const path = (name: string) => candidate(root, active.find(file => file.name === name)!);
-          command = [path("node"), path("manager.cjs"), recovery ? "--finish-installation" : "--exchange-installation"];
+          const program = path("manager.cjs");
+          // The original staging slot disappears in the middle of the exchange.
+          if (!recovery && process.platform === "linux") stageInstallationFile(root, "restart-program", readFileSync(program));
+          command = [path("node"), program, recovery ? "--finish-installation" : "--exchange-installation"];
         } finally { lock.release(); }
         // The worker takes the lock again and rechecks the installed version before stopping anything.
         if (command && !stopped) launch(...command);
