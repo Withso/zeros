@@ -260,11 +260,11 @@ public class Composer internal constructor(
                     } else {
                         { words, rest -> changing.asked.onSave(words, selected, rest) }
                     }
-                val send = { ready: Draft -> go(tapped.changed, ready, deliver) }
+                val send = { ready: Draft, left: Words -> go(tapped.changed, ready, left, deliver) }
                 if (now.sendState == SendState.Waiting) {
                     desk.waitFor(tapped, draft, now, session::startWorkspace, send)
                 } else {
-                    send(now)
+                    send(now, Words())
                 }
             }
         }
@@ -274,14 +274,13 @@ public class Composer internal constructor(
     private fun go(
         changed: String?,
         ready: Draft,
+        left: Words,
         deliver: suspend (Draft, String?) -> Boolean,
     ) {
         if (ready.sendState != SendState.Ready) return
         val current = draft.of(changed) ?: return
         val sent = ready.copy(revision = null).send()
         val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
-        // A replacement can start with the very same text. Consume only the original words object.
-        val left = if (current.words === ready.words) Words() else current.words
         val rest =
             current.copy(
                 words = left,

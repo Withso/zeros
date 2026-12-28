@@ -510,7 +510,13 @@ class AnswerFlowTest : AboveFlow() {
     @Test
     fun retypingTheSameStartDuringUploadKeepsTheWholeSentence() = finishUpload("Already approved again")
 
-    private fun finishUpload(next: String) {
+    @Test
+    fun appendingDuringUploadLeavesOnlyTheNewWords() = finishUpload(" second question", append = true)
+
+    private fun finishUpload(
+        next: String,
+        append: Boolean = false,
+    ) {
         val write = app.cloud.operations.getValue("attachment.write")
         app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
         val otherApp = OtherApp(compose.activity.cacheDir)
@@ -530,8 +536,12 @@ class AnswerFlowTest : AboveFlow() {
         addToChat()
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
         assertEquals(0, prompts.size)
-        field.performTextReplacement("")
-        field.performTextReplacement(next)
+        if (append) {
+            field.performTextInput(next)
+        } else {
+            field.performTextReplacement("")
+            field.performTextReplacement(next)
+        }
         compose.runOnIdle { app.cloud.operations["attachment.write"] = write }
         compose.mainClock.advanceTimeBy(4000)
         compose.waitForIdle()
