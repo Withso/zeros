@@ -187,12 +187,17 @@ class WholeScreensTest {
         waitFor(hasText("Asleep", substring = true))
         send("Good morning")
         app.closeKeyboard()
+
         fun posts() = app.cloud.requests.filter { it.method == "POST" && it.path.endsWith("/prompts") }
         app.waitUntil { posts().isNotEmpty() }
         assertEquals("0.1.0", posts().single().body.text("expectedStopCount"))
         app.waitUntil { workspace.state == WorkspaceState.Starting }
         check("087", hasText("Waiting for the workspace"))
-        assertEquals(listOf("Good morning"), app.cloud.prompts.sent.map { it.text })
+        assertEquals(
+            listOf("Good morning"),
+            app.cloud.prompts.sent
+                .map { it.text },
+        )
         assertEquals(1, posts().size)
         assertTrue(app.cloud.requests.none { it.path.endsWith("/start") })
     }

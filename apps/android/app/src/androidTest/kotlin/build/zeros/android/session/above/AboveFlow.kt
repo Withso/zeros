@@ -1,6 +1,7 @@
 package build.zeros.android.session.above
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasClickAction
@@ -111,6 +112,16 @@ abstract class AboveFlow {
         val row = hasText(name) and isToggleable()
         waitFor(row)
         waitUntilGone(isToggleable() and !hasText(name))
+        // The keyboard moves the button independently of the sheet lifting the search results.
+        var previous: Pair<Rect, Rect>? = null
+        app.waitUntil {
+            val result = compose.onNode(row).fetchSemanticsNode().boundsInRoot
+            val button = compose.onNodeWithText("Add 1 chat").fetchSemanticsNode().boundsInRoot
+            val current = result to button
+            val still = current == previous
+            previous = current
+            still && !result.isEmpty && !button.isEmpty && result.bottom <= button.top
+        }
         compose.onNode(row).performClick().assertIsOn()
         waitFor(hasText("Add 1 chat") and isEnabled())
         press("Add 1 chat")
