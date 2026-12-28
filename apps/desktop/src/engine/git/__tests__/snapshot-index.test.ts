@@ -21,7 +21,7 @@ describe("snapshot index reuse", () => {
   const git = async (...args: string[]) =>
     (await exec("git", args, { cwd: root })).stdout;
   const capture = (name: string, forceAddPaths?: string[]) =>
-    snapshotWorkingTree(root, `refs/zeros/test/${name}`, { forceAddPaths });
+    snapshotWorkingTree(root, `refs/zeros/test/${name}`, { largeFiles: "keep", forceAddPaths });
   const contents = (commit: string | null, file: string) => {
     expect(commit).toMatch(/^[0-9a-f]{40,64}$/);
     return git("show", `${commit}:${file}`);
@@ -74,6 +74,7 @@ describe("snapshot index reuse", () => {
     expect(await git("for-each-ref", "refs/zeros")).toBe("");
     let reused: boolean | undefined;
     const snapshot = await snapshotWorkingTree(root, "refs/zeros/test/first", {
+      largeFiles: "keep",
       onTiming: (timings) => { reused = timings.reusedIndex; },
     });
     expect(reused).toBe(true);
@@ -85,7 +86,7 @@ describe("snapshot index reuse", () => {
     controller.abort();
     expect(await warmSnapshotIndex(root, controller.signal)).toBe(false);
     let reused: boolean | undefined;
-    await snapshotWorkingTree(root, "refs/zeros/test/after-abort", { onTiming: (timings) => { reused = timings.reusedIndex; } });
+    await snapshotWorkingTree(root, "refs/zeros/test/after-abort", { largeFiles: "keep", onTiming: (timings) => { reused = timings.reusedIndex; } });
     expect(reused).toBe(false);
   });
 
@@ -200,6 +201,7 @@ describe("snapshot index reuse", () => {
       root,
       "refs/zeros/test/archive",
       {
+        largeFiles: "keep",
         forceAddPaths: [".private"],
         excludePaths: ["settings.local.toml"],
       },
@@ -310,6 +312,7 @@ describe("snapshot index reuse", () => {
     const baseline = await gitCommands.runGit(root, ["write-tree"], { env });
     let reused = true;
     const snapshot = await snapshotWorkingTree(root, "refs/zeros/test/after", {
+      largeFiles: "keep",
       onTiming: (timing) => {
         reused = timing.reusedIndex;
       },
@@ -329,6 +332,7 @@ describe("snapshot index reuse", () => {
     await capture("before");
     let reused = true;
     await snapshotWorkingTree(root, "refs/zeros/test/after", {
+      largeFiles: "keep",
       onTiming: (timing) => {
         reused = timing.reusedIndex;
       },
@@ -391,7 +395,7 @@ describe("snapshot index reuse", () => {
     const [a, b, c] = await Promise.all([
       capture("a"),
       capture("b"),
-      snapshotWorkingTree(sibling, "refs/zeros/test/sibling"),
+      snapshotWorkingTree(sibling, "refs/zeros/test/sibling", { largeFiles: "keep" }),
     ]);
     expect(await contents(a, "kept.txt")).toBe("committed\n");
     expect(await contents(b, "kept.txt")).toBe("committed\n");

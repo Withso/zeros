@@ -29,7 +29,7 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { turnListing, newlyTracked, turnAdd, checkTurnFiles, regularTurnBlob, type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
@@ -175,9 +175,15 @@ export async function snapshotWorkingTree(
   cwd: string,
   ref: string,
   opts: {
+    largeFiles: "keep" | SkippedFile[];
+    beforeUntracked?: string[];
+    preSnapshot?: string | null;
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
+    /** Confirmed unreadable files and unborn repositories, excluded before Git reads them. */
+    omitPaths?: readonly string[];
+    omitForcedPaths?: readonly string[];
     keepContext?: boolean;
     /** The exact files to add to HEAD's, instead of every file Git doesn't ignore. A caller that must leave out a Git
      *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
@@ -189,9 +195,11 @@ export async function snapshotWorkingTree(
     onTiming?: (timings: SnapshotTimings) => void;
     /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
     warmOnly?: boolean;
+    /** Ephemeral copy for checking Undo or an intermediate reset. */
+    treeOnly?: boolean;
     /** Abandons the capture (its Git processes are killed). */
     signal?: AbortSignal;
-  } = {},
+  },
 ): Promise<string | null> {
   const timings: SnapshotTimings = {
     seedMs: 0,
@@ -201,9 +209,34 @@ export async function snapshotWorkingTree(
     reusedIndex: false,
   };
   const seedStartedAt = Date.now();
-  // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
-  const cached = !opts.newFiles && !opts.unchangedPaths?.length;
+  // A previous turn's tree may still track a now ignored file or a directory
+  // that became a gitlink. Safety copies must discover both from scratch.
+  const cached = !opts.treeOnly && !ref.startsWith("refs/zeros/resets/") &&
+    !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length;
   try {
+    const skipped = opts.largeFiles;
+    // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
+    const raw: Buffer[] = [];
+    const listing = skipped === "keep" ? undefined : runGit(cwd,
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z"],
+      { binary: true, signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ bytes, stderr }) => {
+        if (stderr || !bytes) return;
+        const tracked: string[] = [], others: string[] = [];
+        for (const entry of turnListing(bytes, raw)) {
+          if (entry) (entry.startsWith("? ") ? others : tracked).push(entry.slice(2));
+        }
+        return { tracked, others };
+      }).catch(() => undefined);
+    const checking = listing && skipped !== "keep" ? listing.then(async files => {
+      if (!files) return null;
+      if (opts.preSnapshot) {
+        const added = await runGit(cwd, ["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z", opts.preSnapshot, "--"], { signal: opts.signal });
+        for (const name of newlyTracked(files.tracked, opts.beforeUntracked ?? [], added.stdout)) files.others.push(name);
+      } else if (opts.beforeUntracked) {
+        for (const name of files.others) opts.beforeUntracked.push(name);
+      }
+      return checkTurnFiles(files.others, skipped, opts.preSnapshot ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)));
+    }).catch(() => null) : [];
     const dir = await gitDir(cwd);
     if (!dir) return null;
     const scratch = nodePath.join(
@@ -214,7 +247,7 @@ export async function snapshotWorkingTree(
     );
     const env = { ...SNAPSHOT_ENV, GIT_INDEX_FILE: scratch };
     try {
-      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
+      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts, listing?.then(files => files?.tracked));
       timings.reusedIndex = indexCache.reused;
       // A warm is only worth its hashing when a later capture may reuse it.
       if (opts.warmOnly && !indexCache.cacheable) return null;
@@ -270,11 +303,31 @@ export async function snapshotWorkingTree(
           await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
       };
       await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
-      await runGit(cwd, ["add", opts.newFiles ? "-u" : "-A"], { env, signal: opts.signal });
+      const excluded = await checking;
+      if (!excluded) return null;
+      // A small untracked file can still be present in the warmed index after growing.
+      await updateIndex(["--force-remove"], excluded);
+      const omit = [...opts.omitPaths ?? [], ...excluded];
+      const { args, input } = turnAdd(omit, raw);
+      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length || raw.length ? args : [])];
+      let blocked: string | undefined;
+      try {
+        await runGit(cwd, add, { env, input, signal: opts.signal, mapErrorCode: stderr => {
+          blocked = snapshotObstacle(stderr);
+          return undefined;
+        } });
+      } catch (error) {
+        // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
+        if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
+        if (skipped !== "keep") skipped.push({ path: blocked });
+        const retry = turnAdd([...omit, blocked], raw);
+        await runGit(cwd, ["add", "-A", ...retry.args], { env, input: retry.input, signal: opts.signal, timeoutMs: 3_000 });
+      }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
+      const skipForced = [...opts.omitForcedPaths ?? opts.omitPaths ?? [], ...excluded];
       for (const candidate of opts.forceAddPaths ?? []) {
         if (!candidate || nodePath.isAbsolute(candidate)) continue;
         const normalized = nodePath.normalize(candidate);
@@ -290,6 +343,7 @@ export async function snapshotWorkingTree(
           continue;
         }
         const gitPath = normalized.split(nodePath.sep).join("/");
+        if (skipForced.some(name => gitPath === name || gitPath.startsWith(name + "/"))) continue;
         forcedPathspecs.push(`:(literal)${gitPath}`);
       }
       // Keep argv comfortably below platform limits for broad include files.
@@ -302,6 +356,7 @@ export async function snapshotWorkingTree(
             "-A",
             "--",
             ...forcedPathspecs.slice(offset, offset + 100),
+            ...skipForced.map(name => `:(exclude,literal)${name}`),
           ],
           { env, signal: opts.signal },
         );
@@ -328,6 +383,7 @@ export async function snapshotWorkingTree(
       const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
       if (!tree) return null;
+      if (opts.treeOnly) return tree;
       if (opts.warmOnly) {
         // Only the engine's own stat cache is wanted: no commit, no ref.
         await indexCache.publish(tree).catch(() => {});
@@ -346,7 +402,7 @@ export async function snapshotWorkingTree(
       await runGit(cwd, ["update-ref", ref, commit]);
       // A failed publication never becomes the source of another snapshot.
       // Cache allocation is optional; the durable ref already owns the tree.
-      if (cached) await indexCache.publish(tree).catch(() => {});
+      if (cached && !blocked) await indexCache.publish(tree).catch(() => {});
       timings.writeMs = Date.now() - writeStartedAt;
       return commit;
     } finally {
@@ -394,7 +450,7 @@ async function dropUntrackedContext(
  *  hashing every file while the user waits. Writes no commit and no ref; the
  *  cache's own validation still decides whether a later capture may reuse it. */
 export async function warmSnapshotIndex(cwd: string, signal?: AbortSignal): Promise<boolean> {
-  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true, signal })) !== null;
+  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { largeFiles: [], warmOnly: true, signal })) !== null;
 }
 
 /** Best-effort delete of snapshot refs (on reset cleanup / chat delete). */
@@ -707,13 +763,8 @@ export async function blobOid(
   rev: string,
   path: string,
 ): Promise<string | null> {
-  try {
-    const { stdout } = await runGit(cwd, ["rev-parse", `${rev}:${path}`]);
-    const oid = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
-  } catch {
-    return null;
-  }
+  const { stdout } = await runGit(cwd, ["ls-tree", "-z", rev, "--", `:(literal)${path}`]);
+  return regularTurnBlob(stdout);
 }
 
 /** The blob OID of `path`'s stage-0 INDEX entry, or null when the path isn't in
@@ -735,11 +786,10 @@ async function indexBlobOid(cwd: string, path: string): Promise<string | null> {
 async function diskBlobOid(cwd: string, path: string): Promise<string | null> {
   const contents = await readTurnFile(cwd, path);
   if (!contents) return null;
-  {
-    const { stdout } = await runGit(cwd, ["hash-object", `--path=${path}`, "--stdin"], { input: contents });
-    const oid = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
-  }
+  const { stdout } = await runGit(cwd, ["hash-object", `--path=${path}`, "--stdin"], { input: contents });
+  const oid = stdout.trim();
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw new Error("Invalid file hash");
+  return oid;
 }
 
 function turnPath(cwd: string, relative: string): string {
@@ -1000,7 +1050,7 @@ async function mergeText(
 
 // ── Reset (per-path restore) ─────────────────────────────
 
-function resetHost(cwd: string, chatId: string): TurnResetHost {
+function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>): TurnResetHost {
   const available = new Map<string, Promise<boolean>>();
   return {
     snapshotAvailable: revision => {
@@ -1009,6 +1059,13 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
       return checking;
     },
     blobOid: (revision, path) => blobOid(cwd, revision, path),
+    canReset: async path => {
+      try {
+        const info = await fs.lstat(turnPath(cwd, path));
+        if (identities?.has(`${info.dev}:${info.ino}`)) return false;
+        return info.isFile();
+      } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    },
     diskBlobOid: path => diskBlobOid(cwd, path),
     indexBlobOid: path => indexBlobOid(cwd, path),
     restore: (path, revision, expected) => restoreTurnPath(cwd, path, revision, expected),
@@ -1034,7 +1091,7 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
       }
       return true;
     },
-    snapshot: phase => snapshotWorkingTree(cwd, resetRef(chatId, resetStamp(phase))),
+    snapshot: (phase, largeFiles = []) => snapshotWorkingTree(cwd, phase === "check" ? "" : resetRef(chatId, resetStamp(phase)), { largeFiles, treeOnly: phase === "check" }),
     prune: () => pruneResetSnapshots(cwd, chatId, RESET_SNAPSHOT_KEEP),
   };
 }
@@ -1043,10 +1100,10 @@ export function applyTurnReset(cwd: string, chatId: string, paths: string[], tar
   return applySharedTurnReset(resetHost(cwd, chatId), paths, targetCommit, baseCommit);
 }
 
-export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[]) {
-  return applySharedTurnSpanReset(resetHost(cwd, chatId), steps);
+export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[], identities?: ReadonlySet<string>) {
+  return applySharedTurnSpanReset(resetHost(cwd, chatId, identities), steps);
 }
 
-export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null) {
-  return undoSharedTurnReset(resetHost(cwd, ""), snapshot, paths, mergeBase);
+export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null, identities?: ReadonlySet<string>) {
+  return undoSharedTurnReset(resetHost(cwd, "", identities), snapshot, paths, mergeBase);
 }

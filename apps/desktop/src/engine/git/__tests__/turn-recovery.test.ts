@@ -8,7 +8,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import type { SkippedFile } from "@zeros/protocol/turns";
+import { truncate, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -90,9 +91,25 @@ describe("turn-recovery (crash janitor)", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("keeps the pre-check after a crash, without backfilling a shrunken file as an addition", async () => {
+    const file = path.join(root, "a.txt");
+    await writeFile(file, "");
+    await truncate(file, 50_000_001);
+    const skippedFiles: SkippedFile[] = [];
+    const preSnapshot = await snapshotWorkingTree(root, snapshotRef("c1", "u1", "pre"), { largeFiles: skippedFiles });
+    startTurn({ chatId: "c1", turnId: "u1", workspaceId: "w1", folder: root, agentId: "claude",
+      summary: "edit", startedAt: 1000, preSnapshot, skippedFiles });
+    persistedTurnTranscript("c1", "u1");
+    await writeFile(file, "small");
+    expect(await settleOrphanRunningTurns(9000)).toBe(1);
+    await repairUnattributedFinishedTurns();
+    expect(getTurn("c1", "u1")?.files).toMatchObject([{ path: "a.txt", status: "modified", tooLarge: true }]);
+    expect(getTurn("c1", "u1", { resettableOnly: true })?.files).toEqual([]);
+  });
+
   it("settles a crashed turn WITH its authored files (reset stays able to revert them)", async () => {
     await writeFile(path.join(root, "a.txt"), "one\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c1", "u1", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c1", "u1", "pre"), { largeFiles: [] });
     startTurn({
       chatId: "c1",
       turnId: "u1",
@@ -145,7 +162,7 @@ describe("turn-recovery (crash janitor)", () => {
 
   it("repairs a finished turn whose shell patch escaped file attribution", async () => {
     await writeFile(path.join(root, "a.txt"), "one\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c3", "u3", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c3", "u3", "pre"), { largeFiles: [] });
     startTurn({
       chatId: "c3",
       turnId: "u3",
@@ -199,6 +216,7 @@ describe("turn-recovery (crash janitor)", () => {
     const post = await snapshotWorkingTree(
       root,
       snapshotRef("c3", "u3", "post"),
+      { largeFiles: [] },
     );
     finishTurn("c3", "u3", {
       endedAt: 2000,
@@ -226,7 +244,7 @@ describe("turn-recovery (crash janitor)", () => {
     async (timing) => {
       const chatId = "chat", turnId = "turn";
       const capture = (phase: "pre" | "post" | "observed") =>
-        snapshotWorkingTree(root, snapshotRef(chatId, turnId, phase));
+        snapshotWorkingTree(root, snapshotRef(chatId, turnId, phase), { largeFiles: [] });
       const bracketed = timing === "a literal bracketed filename";
       const editedPath = bracketed ? "routes/[id].tsx" : "a.txt";
       if (bracketed) await mkdir(path.join(root, "routes"));
@@ -268,7 +286,7 @@ describe("turn-recovery (crash janitor)", () => {
   // purpose) is the canonical member of that backlog.
   it("does not re-read a row it already examined and left alone", async () => {
     await writeFile(path.join(root, "a.txt"), "one\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c4", "u4", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c4", "u4", "pre"), { largeFiles: [] });
     startTurn({
       chatId: "c4",
       turnId: "u4",
@@ -302,6 +320,7 @@ describe("turn-recovery (crash janitor)", () => {
       postSnapshot: await snapshotWorkingTree(
         root,
         snapshotRef("c4", "u4", "post"),
+        { largeFiles: [] },
       ),
       files: [],
     });
@@ -342,7 +361,7 @@ describe("turn-recovery (crash janitor)", () => {
     await writeFile(path.join(root, "b.txt"), "one\n");
     await exec("git", ["add", "."], { cwd: root });
     await exec("git", ["commit", "-q", "-m", "b"], { cwd: root });
-    const pre = await snapshotWorkingTree(root, snapshotRef("c5", "u5", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c5", "u5", "pre"), { largeFiles: [] });
     startTurn({
       chatId: "c5",
       turnId: "u5",
@@ -364,6 +383,7 @@ describe("turn-recovery (crash janitor)", () => {
       postSnapshot: await snapshotWorkingTree(
         root,
         snapshotRef("c5", "u5", "post"),
+        { largeFiles: [] },
       ),
       files: [],
     });

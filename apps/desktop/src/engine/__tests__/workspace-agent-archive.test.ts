@@ -30,6 +30,8 @@ interface TurnContext {
   root: string;
   workspaceId: string | null;
   startIndex: number;
+  startedAt: number;
+  skippedFiles: { path: string }[];
   pre: string | null;
   isGit: boolean;
 }
@@ -213,7 +215,7 @@ describe("workspace archive agent retirement", () => {
     startTurn({ chatId: "running-chat", turnId: "running-turn", workspaceId: owners[0].id,
       folder: owners[0].path, agentId: "claude", summary: "Current prompt", startedAt: Date.now(), preSnapshot: null });
     const snapshot: TurnContext = { sessionId: "running-session", chatId: "running-chat", turnId: "running-turn",
-      workspaceId: owners[0].id, folder: owners[0].path, root: owners[0].path, startIndex: 0, pre: null, isGit: false };
+      workspaceId: owners[0].id, folder: owners[0].path, root: owners[0].path, startIndex: 0, startedAt: Date.now(), pre: null, skippedFiles: [], isGit: false };
     const running: PromptContext = { sessionId: "running-session", agentId: "claude", chatId: "running-chat",
       turnId: "running-turn", promptId: "running-prompt", startedAt: Date.now(), lastActivityAt: Date.now(), turnSnapshot: snapshot };
     const sibling: PromptContext = { ...running, sessionId: "sibling-session", chatId: "sibling-chat", turnSnapshot: undefined };

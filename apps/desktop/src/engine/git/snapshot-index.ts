@@ -81,14 +81,15 @@ async function context(
   gitDir: string,
   previousPaths: readonly string[],
   indexFile?: string,
+  trackedPaths?: Promise<string[] | undefined>,
 ): Promise<IndexContext | null> {
   const [configuration, tracked, common, head] = await Promise.all([
     runGit(cwd, ["config", "--null", "--list", "--includes"]),
-    runGit(
+    trackedPaths ?? runGit(
       cwd,
       ["ls-files", "--cached", "-z"],
       indexFile ? { env: { GIT_INDEX_FILE: indexFile } } : {},
-    ),
+    ).then(({ stdout }) => stdout.split("\0")),
     readFile(path.join(gitDir, "commondir"), "utf8").catch((error) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
       throw error;
@@ -124,11 +125,15 @@ async function context(
 
   const paths = new Set(previousPaths);
   paths.add(path.join(cwd, ".gitattributes"));
-  for (const file of tracked.stdout.split("\0")) {
+  if (!tracked) return null;
+  let lastDirectory: string | undefined;
+  for (const file of tracked) {
     if (!file) continue;
-    if (path.posix.isAbsolute(file) || file.split("/").includes(".."))
+    if (path.posix.isAbsolute(file) || /(^|\/)\.\.(\/|$)/.test(file))
       return null;
     let directory = path.posix.dirname(file);
+    if (lastDirectory === directory) continue;
+    lastDirectory = directory;
     while (directory !== ".") {
       paths.add(path.join(cwd, directory, ".gitattributes"));
       if (paths.size > MAX_ATTRIBUTE_DIRECTORIES) return null;
@@ -284,6 +289,7 @@ export async function prepareSnapshotIndex(
   gitDir: string,
   scratch: string,
   rules: SnapshotRules = {},
+  trackedPaths?: Promise<string[] | undefined>,
 ): Promise<SnapshotIndexCache> {
   const cold: SnapshotIndexCache = {
     reused: false,
@@ -304,6 +310,7 @@ export async function prepareSnapshotIndex(
       root,
       metadata,
       previous?.attributePaths ?? [],
+      undefined, trackedPaths,
     );
     if (!before) return cold;
     const reused = previous?.signature === before.signature;

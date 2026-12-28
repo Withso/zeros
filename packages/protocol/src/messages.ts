@@ -1222,6 +1222,7 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   context?: { archiveInUse: true } | { unpushedHead: string } | {
     /** Submodules with files or commits an archive can't keep. Answer with `confirmedSubmodules`. */
     unsavedSubmodules: string[];
+    archiveLoss?: import("./remote-archive").ArchiveLoss;
   } | {
     /** Local only: GitHub over SSH was blocked and HTTPS can be offered. Answer with `git.githubHttps`. */
     githubHttpsOffer: string;

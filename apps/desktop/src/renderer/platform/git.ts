@@ -100,7 +100,7 @@ import {
   bridgeWorkspaceListSnapshot,
   type WorkspaceListSnapshot,
   bridgeWorkspaceDelete,
-  bridgeWorkspaceArchive,
+  bridgeWorkspaceArchive, type WorkspaceArchiveArgs,
   bridgeWorkspaceSetMode,
   bridgeWorkspaceSetStatus,
   bridgeWorkspaceReassignLocalOrganization,
@@ -1050,6 +1050,10 @@ export async function workspaceListSnapshot(
 }
 
 /** See create-journal rows hidden from lists to distinguish provisioning from rollback. */
+export async function workspaceArchiveCheck(args: WorkspaceArchiveArgs): Promise<void> {
+  await bridgeWorkspaceGet(requireBridge("check the workspace"), args.workspaceId, args);
+}
+
 export async function workspaceGet(workspaceId: string): Promise<Workspace> {
   return bridgeWorkspaceGet(requireBridge("read the workspace"), workspaceId);
 }
@@ -1208,10 +1212,7 @@ export interface RestoreResult {
 }
 
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
-export async function workspaceArchive(args: {
-  workspaceId: string;
-  keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
-}): Promise<ArchiveResult> {
+export async function workspaceArchive(args: WorkspaceArchiveArgs): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,
     ...args,

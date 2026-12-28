@@ -566,7 +566,10 @@ export class RemoteHostBridge implements RemoteRouter {
     hosts: () => this.live() ? this.hosts.values() : [],
     connected: hostId => this.connectedHost(hostId),
     list: (hostId, archived) => this.listed(hostId, archived),
-    offers: async hostId => hostOffers(await this.deps.commands.operations(hostId)),
+    offers: async hostId => {
+      const listed = await this.deps.commands.operations(hostId);
+      return { operations: hostOffers(listed), archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+    },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
     saved: () => [...this.hosts.values()].some(host => host.savesHistory) ? this.history({ do: "list" }, result => result) : Promise.resolve(null),
@@ -1499,14 +1502,19 @@ export class RemoteHostBridge implements RemoteRouter {
   }
 
   /** Or what that computer asks before it stops or loses anything there. */
-  async archiveWorkspace(key: string, params: z.infer<typeof RemoteWorkspaceArchiveParamsSchema>): Promise<RemoteWorkspaceArchiveResult> {
-    const target = workspaceTarget(key), left = this.rows.leaving(target.hostId, target.workspaceId);
+  async archiveWorkspace(key: string, params: z.infer<typeof RemoteWorkspaceArchiveParamsSchema>, allowUnchecked = false): Promise<RemoteWorkspaceArchiveResult | null> {
+    const target = workspaceTarget(key);
+    const details = this.rows.archiveDetails(target.hostId) ??
+      takesRevision(await this.deps.commands.operations(target.hostId), "workspace.archive", 2);
+    // Never send a check-only request to a host that might treat it as Archive.
+    if (!details && (!allowUnchecked || params.checkOnly)) return null;
+    const left = params.checkOnly ? undefined : this.rows.leaving(target.hostId, target.workspaceId);
     let archivedAt: number | null = null;
     try {
-      const result = await this.followed(target, "workspace.archive", params, RemoteWorkspaceArchiveResultSchema);
+      const result = await this.followed(target, "workspace.archive", details ? { ...params, details: true } : params, RemoteWorkspaceArchiveResultSchema);
       if ("archivedAt" in result) archivedAt = result.archivedAt;
       return result;
-    } finally { left(archivedAt); }
+    } finally { left?.(archivedAt); }
   }
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {

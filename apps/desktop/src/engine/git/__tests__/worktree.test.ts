@@ -3336,7 +3336,7 @@ printf ran > '${sentinel}'
     await writeFile(path.join(created.path, "WIP.txt"), "must survive\n");
     const snapshot = await snapshotWorkingTree(
       created.path,
-      archiveSnapshotRef(created.workspaceId),
+      archiveSnapshotRef(created.workspaceId), { largeFiles: "keep" },
     );
     expect(snapshot).toBeTruthy();
     const archivedHead = (

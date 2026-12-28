@@ -51,7 +51,7 @@ import {
   turnHistoryCursorSchema,
 } from "@zeros/protocol/changes-history";
 import { historyDiff, listHistoryCommitLinks, listHistoryTurns } from "../git/history-diff";
-import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
 import {
   getPrInlineReview,
   getPrReviewDiff,
@@ -287,6 +287,7 @@ import {
   type DetectedTool,
 } from "../git";
 import {
+  checkWorkspaceArchive,
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
@@ -297,6 +298,7 @@ import {
   repositoryRemovalWorkspaces,
   verifyRemovalOwner,
 } from "../git/worktree";
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { removalChangeCount } from "../git/diff";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
@@ -439,6 +441,7 @@ import {
   deleteTurnsFrom,
   deleteTurnsForChat,
   getRawTurnsFrom,
+  toTurnRow,
   reinsertTurns,
 } from "../db/turns";
 import {
@@ -1494,6 +1497,16 @@ const strArr = (p: Params, k: string): string[] =>
 interface DesignTerritoryTransitionTarget {
   workspaceId: string;
   designDirectory: string;
+}
+
+function archiveAnswers(params: Params) {
+  return {
+    keepBranch: optBool(params, "keepBranch"),
+    confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+    confirmedLoss: ArchiveLossSchema.safeParse(params.confirmedLoss).data,
+    confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
+      ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+  };
 }
 
 export class WorkspaceService {
@@ -4689,6 +4702,8 @@ export class WorkspaceService {
         return { ok: true, imported: rows.length };
       }
       case "workspace.get":
+        if (params.archiveCheck === true && hostLocalResources)
+          await checkWorkspaceArchive({ workspaceId: reqStr(params, "workspaceId"), stashUncommitted: true, ...archiveAnswers(params) });
         return getWorkspace(reqStr(params, "workspaceId"));
       case "workspace.rename": {
         if (!hostLocalResources) {
@@ -5864,10 +5879,7 @@ export class WorkspaceService {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
             archiveInUse: this.workspaceArchiveInUse,
-            keepBranch: optBool(params, "keepBranch"),
-            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
-            confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
-              ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+            ...archiveAnswers(params),
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
@@ -6099,10 +6111,13 @@ export class WorkspaceService {
           throw new GitError({ code: "VALIDATION_FAILED", message: "turns.commits requires full commit SHAs" });
         return { commits: await listHistoryCommitLinks(reqStr(params, "workspaceId"), shas) };
       }
-      case "turns.get":
-        return {
-          turn: getTurn(reqStr(params, "chatId"), reqStr(params, "turnId")),
-        };
+      case "turns.get": {
+        const chatId = reqStr(params, "chatId");
+        const turn = getTurn(chatId, reqStr(params, "turnId"));
+        return turn && params.resetScope === true
+          ? { turn, resetCount: resetCount(listTurnsForChat(chatId, { resettableOnly: true }), turn.ord) }
+          : { turn };
+      }
       case "turns.diff": {
         const turn = getTurn(
           reqStr(params, "chatId"),
@@ -6112,7 +6127,7 @@ export class WorkspaceService {
           return { patch: "" };
         }
         const only = optStr(params, "path");
-        const paths = only ? [only] : turn.files.map((f) => f.path);
+        const paths = turn.files.filter(file => !file.tooLarge && (!only || file.path === only)).map(file => file.path);
         return {
           patch: await turnPatch(
             turn.folder,
@@ -6143,7 +6158,7 @@ export class WorkspaceService {
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
           const chatTurns = listTurnsForChat(chatId, { resettableOnly: true });
-          const span = chatTurns.filter((t) => t.ord >= turn.ord);
+          const span = resettableSpan(chatTurns.filter((t) => t.ord >= turn.ord));
           const authored = [
             ...new Set(span.flatMap((t) => t.files.map((f) => f.path))),
           ];
@@ -6180,6 +6195,7 @@ export class WorkspaceService {
                   preSnapshot: item.preSnapshot,
                   postSnapshot: item.postSnapshot,
                 })),
+              skippedIdentities(span),
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
@@ -6200,7 +6216,7 @@ export class WorkspaceService {
               folder: folder || null,
               snapshot: fileResult.preResetSnapshot,
               postSnapshot: fileResult.postResetSnapshot,
-              resetPaths: authored,
+              resetPaths: fileResult.undoPaths ?? [],
               cutOrd: captured?.cutOrd ?? null,
               messages: captured?.rows ?? [],
               turns: capturedTurns,
@@ -6260,6 +6276,8 @@ export class WorkspaceService {
                   rec.snapshot,
                   rec.resetPaths,
                   rec.postSnapshot,
+                  skippedIdentities(rec.turns.length ? rec.turns.map(row => toTurnRow(row, true))
+                    : listTurnsForChat(rec.chatId, { resettableOnly: true })),
                 )
               : [];
           // 2) Transcript — re-insert the stashed messages + turns ONLY when the
