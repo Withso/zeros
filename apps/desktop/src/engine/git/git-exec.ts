@@ -40,6 +40,8 @@ import {
 } from "./github-https-fallback";
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
+import { withGitActivity } from "./temporary-packs";
+import { runGitTransfer } from "./git-transfer";
 import { gitProcessOptions } from "./git-process-options";
 import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
 import { effectiveGitDirectory, withWorkspaceCeiling } from "./workspace-ceiling";
@@ -103,6 +105,7 @@ export function runGitProbeSync(
 }
 
 export interface RunFileOptions {
+  transferIdleMs?: number;
   beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
@@ -246,6 +249,10 @@ export async function runFile(
   args: string[],
   opts: RunFileOptions = {},
 ): Promise<RunFileResult> {
+  return withGitActivity(() => runFileInner(command, args, opts));
+}
+
+async function runFileInner(command: string, args: string[], opts: RunFileOptions): Promise<RunFileResult> {
   const childEnv = opts.env ?? process.env;
   if (hasLocalDevelopmentEnvironment(childEnv)) {
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
@@ -276,6 +283,7 @@ export async function runFile(
       : new DOMException("The operation was aborted", "AbortError");
   }
   opts.beforeSpawn?.();
+  if (opts.transferIdleMs) return runGitTransfer(command, args, opts.cwd, opts.env, opts.transferIdleMs, opts.signal);
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -394,6 +402,7 @@ export async function runFile(
 }
 
 export interface RunGitOptions {
+  transferIdleMs?: number;
   /** Revalidate at each dispatch, including retries after index lock contention. */
   beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
@@ -2088,6 +2097,7 @@ export async function runGit(
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(opts.transferIdleMs ? ["-c", "http.lowSpeedLimit=1", "-c", `http.lowSpeedTime=${Math.ceil(opts.transferIdleMs / 1000)}`] : []),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
@@ -2095,6 +2105,7 @@ export async function runGit(
     ];
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+      ...(opts.transferIdleMs ? { LC_ALL: "C" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
       ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
@@ -2111,6 +2122,7 @@ export async function runGit(
         const result = await runFile("git", childArgs, {
           cwd,
           beforeSpawn: opts.beforeSpawn,
+          transferIdleMs: opts.transferIdleMs,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates

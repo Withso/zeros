@@ -17,6 +17,8 @@ import type { ProcessMetricsSnapshot } from "../platform/process-metrics";
 
 const params = new URLSearchParams(location.search);
 const hoverCards = params.has("hover-cards");
+const baseRetry = params.get("older-base");
+let behind = 0;
 const shortcutHarness = params.has("shortcuts");
 let shortcutCloudRows: () => readonly Workspace[] = () => [];
 const legacyMainFolder = params.has("legacy-main")
@@ -122,6 +124,10 @@ const changeLines: Record<string, { additions: number; deletions: number }> = {
   "ws-paris-mumbai-city-docs": { additions: 87, deletions: 0 },
   "ws-atlanta": { additions: 12, deletions: 3 },
 };
+if (baseRetry) {
+  delete changeLines["ws-atlanta"];
+  rows.forEach((row, i) => { row.createdAt = Date.now() - (i ? 11 + i : 0) * 60_000; });
+}
 if (params.has("dashboard")) {
   const epoch = Number(sessionStorage.getItem("fixture:dashboard-epoch")) || Date.now();
   sessionStorage.setItem("fixture:dashboard-epoch", String(epoch));
@@ -420,6 +426,16 @@ const fixtureBridge = {
   }) => {
     requests.push(message);
     let result: unknown = {};
+    if (baseRetry && message.op === "workspace.baseRefresh") {
+      if (message.params?.retry && baseRetry === "has-work") behind = 3;
+      result = message.params?.retry && baseRetry !== "offline" ? { state: baseRetry }
+        : { state: "failed", days: 3, name: "atlanta", branch: "main" };
+    }
+    if (baseRetry && message.op === "git.status") {
+      result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null,
+        summary: { branch: "zeros/atlanta", base: { ref: "origin/main", ahead: 0, behind } } };
+    }
+    if (baseRetry && message.op === "git.changeCounts") result = { all: 0, staged: 0, unstaged: 0, uncommitted: 0 };
     if (shortcutHarness && message.op === "git.status") {
       result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
     }
@@ -554,8 +570,8 @@ setActiveBridge(fixtureBridge);
 // PR buttons and Dashboard recovery observe the provider's connection as well
 // as the request singleton. Give those scenarios the connected Local transport.
 const { BridgeProvider } = await import("../platform/bridge/use-bridge");
-const { Fragment, useCallback, useState } = await import("react");
-const withBridge = hoverCards || createFlow || params.has("dashboard");
+const { Fragment, useCallback, useEffect, useState } = await import("react");
+const withBridge = !!baseRetry || hoverCards || createFlow || params.has("dashboard");
 const FixtureBridgeProvider = withBridge ? BridgeProvider : Fragment;
 if (withBridge) {
   const { RuntimeClient: FixtureRuntimeClient } = await import("../platform/bridge/ws-client");
@@ -614,7 +630,7 @@ const { AddProjectProvider, useAddProject } =
 const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { AuthContext } = await import("../features/auth/auth-context");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
-const { Toaster } = await import("sonner");
+const { Toaster } = baseRetry ? await import("../shared/ui/primitives/elements/toast") : await import("sonner");
 const { setHomeSidebarWidth } = await import("../shell/home-sidebar-width");
 const { triggerGitRefresh } = await import("../shell/use-git-refresh-key");
 
@@ -639,11 +655,12 @@ const chats = rows.map(
         "ws-missing": "Recover workspace files",
       }[row.id] ?? row.branch.replace("zeros/", "")) : "Chat",
       createdAt: 1,
-      updatedAt: hoverCards ? Date.now() - 29 * 60_000 : params.has("dashboard") ? row.lastActiveAt ?? row.createdAt : 1,
+      updatedAt: baseRetry ? row.createdAt : hoverCards ? Date.now() - 29 * 60_000 : params.has("dashboard") ? row.lastActiveAt ?? row.createdAt : 1,
       archived: false,
       messages: [],
     }) as unknown as ChatThread,
 );
+if (baseRetry) chats[0].title = "Filter the sidebar by status";
 if (shortcutHarness) {
   for (const chat of [...chats]) {
     chat.title = "First chat";
@@ -683,14 +700,15 @@ const sessions = {
           id: `${id}-prompt`,
           kind: "text",
           role: "user",
-          text: "Move the workspace navigation into a sidebar.",
+          text: baseRetry ? "Add a status filter to the sidebar so I can see only the workspaces that need me."
+            : "Move the workspace navigation into a sidebar.",
           createdAt: 1,
         },
         {
           id: `${id}-reply`,
           kind: "text",
           role: "agent",
-          text: [
+          text: baseRetry ? "I’ll check how the sidebar reads workspace status." : [
             "The sidebar now lists every workspace under its repository.",
             "The transcript and the composer share one centred column.",
           ].join("\n\n"),
@@ -961,7 +979,20 @@ function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbenc
     revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
 }
 
+if (baseRetry) {
+  await sessions.hydrateChat(chats[0].id);
+  useWorkspaceStore.getState().dispatch({
+    type: "OPEN_WORKSPACE", folder: rows[0].path, repoRoot: rows[0].repoRoot, chatId: chats[0].id,
+  });
+}
+
 function Harness() {
+  useEffect(() => {
+    if (!baseRetry) return;
+    const row = rows[0];
+    void import("../shell/workspace-base-toast").then(({ observeBaseRefresh }) =>
+      observeBaseRefresh({ workspaceId: row.id, path: row.path, baseRefresh: "fixture" }));
+  }, []);
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
   const toggleWorkbench = useCallback(() => setWorkbenchCollapsed(value => !value), []);
   const { openProject, openGithubProject, quickStart } = useAddProject();

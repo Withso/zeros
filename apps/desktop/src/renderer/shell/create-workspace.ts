@@ -223,6 +223,7 @@ export async function createWorkspaceForProject(args: {
     });
     createdHere();
     trackWorkspaceOpened({ isWorktree: true, status: created.status });
+    if (created?.baseRefresh) void import("./workspace-base-toast").then(({ observeBaseRefresh }) => observeBaseRefresh(created)).catch(() => {});
     notifyWorkspacesChanged(project.repoSlug);
     // Await an authoritative refresh so the real row is committed to the
     // single source BEFORE the pending placeholder drops — otherwise the strip

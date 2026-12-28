@@ -8,7 +8,8 @@
 // are environment-fragile (git wrappers), ref movement is not.
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { execFile } from "node:child_process";
+import { createServer, type Socket } from "node:net";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +17,9 @@ import path from "node:path";
 
 import {
   detectRemoteDefaultBranch,
+  downloadDefaultBase,
+  fetchBaseBranch,
+  claimBaseWarning,
   fetchRemote,
   resetFetchFreshness,
 } from "../default-branch";
@@ -148,4 +152,49 @@ describe("fetchRemote freshness memo", () => {
     expect(await fetchRemote(otherClone, "origin")).toBe(true);
     expect(await originMainSha(otherClone)).toBe(newTip);
   });
+});
+
+it("keeps the real fetch alive after create returns, then clears the outage for the next create", async () => {
+  const before = await originMainSha(repoRoot);
+  const next = await advanceRemote("delayed");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const clients = new Set<Socket>();
+  const server = createServer(client => {
+    clients.add(client);
+    client.on("error", () => client.destroy());
+    client.once("data", async () => {
+      // Hold the Git protocol greeting until the foreground budget has passed.
+      await gate;
+      if (client.destroyed) return;
+      const pack = spawn("git", ["upload-pack", bareRemote], { stdio: ["pipe", "pipe", "ignore"] });
+      pack.stdin.on("error", () => client.destroy());
+      client.pipe(pack.stdin);
+      pack.stdout.pipe(client);
+      client.once("close", () => pack.stdin.end());
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Missing test server port");
+    await git(repoRoot, ["remote", "set-url", "origin", `git://127.0.0.1:${addr.port}/example`]);
+    expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(true);
+    expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(false);
+    const download = await downloadDefaultBase(repoRoot, "origin", "main", true, Date.now() + 200);
+    expect(download.refreshed).toBe(false);
+    expect(await originMainSha(repoRoot)).toBe(before);
+    const joined = fetchBaseBranch(repoRoot, "origin", "main", true);
+    release();
+    expect(await download.result).toEqual({ branch: "main", refreshed: true });
+    expect(await joined).toEqual(await download.result);
+    expect(await originMainSha(repoRoot)).toBe(next);
+    expect((await fetchBaseBranch(repoRoot, "origin", "main", true)).refreshed).toBe(true);
+    expect(clients.size).toBe(1);
+    expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(true);
+  } finally {
+    release();
+    for (const socket of clients) socket.destroy();
+    server.close();
+  }
 });

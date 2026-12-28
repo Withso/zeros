@@ -2660,6 +2660,7 @@ printf ran > '${sentinel}'
     ).stdout.trim();
     expect(localHead).not.toBe(remoteTip); // repoRoot is behind the remote
 
+    await execFileAsync("git", ["-C", other, "push", "-q", "origin", "HEAD:refs/heads/unrelated", "HEAD:refs/tags/unrelated"]);
     const ws = await createWorkspace({ repoRoot });
     const wtHead = (
       await execFileAsync("git", ["-C", ws.path, "rev-parse", "HEAD"])
@@ -2667,8 +2668,66 @@ printf ran > '${sentinel}'
     expect(wtHead).toBe(remoteTip); // fetched the new tip and forked from it
     expect(wtHead).not.toBe(localHead); // NOT the stale local checkout
     expect(existsSync(path.join(ws.path, "remote-only.txt"))).toBe(true);
+    expect((await execFileAsync("git", ["-C", repoRoot, "for-each-ref", "refs/remotes/origin/unrelated", "refs/tags/unrelated"])).stdout).toBe("");
     // Persisted baseBranch is the plain branch name, never "origin/main".
     expect(getWorkspace(ws.workspaceId).baseBranch).toBe("main");
+  });
+
+  it.each(["clean", "untracked", "committed", "staged", "replaced"] as const)("retries an old offline start with %s work", async kind => {
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    const origin = path.join(workdir, "remote"), saved = path.join(workdir, "offline");
+    const start = await git(repoRoot, "rev-parse", "HEAD");
+    const ref = "refs/remotes/origin/main";
+    await git(repoRoot, "update-ref", "-d", ref);
+    await execFileAsync("git", ["update-ref", ref, start], { cwd: repoRoot,
+      env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
+    await git(repoRoot, "commit", "--allow-empty", "-qm", "new main");
+    const tip = await git(repoRoot, "rev-parse", "HEAD");
+    await git(repoRoot, "push", "-q", origin, "main");
+    await rename(origin, saved);
+    const ws = await createWorkspace({ repoRoot });
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+    expect(ws.baseRefresh).toBeTruthy();
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    const read = (retry = false) => workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, retry);
+    expect(await read()).toMatchObject({ state: "failed", branch: "main", days: 3 });
+    expect(await read(true)).toMatchObject({ state: "failed" });
+    const other = await createWorkspace({ repoRoot });
+    expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toEqual({ state: "quiet" });
+    if (kind === "replaced") {
+      await rename(ws.path, ws.path + "-moved");
+      await git(repoRoot, "clone", "-q", saved, ws.path);
+      await git(ws.path, "switch", "-qc", ws.branch, start);
+    } else if (kind !== "clean") {
+      await writeFile(path.join(ws.path, "work"), "mine");
+      if (kind !== "untracked") await git(ws.path, "add", "work");
+      if (kind === "committed") await git(ws.path, "commit", "-qm", "mine");
+    }
+    const before = await git(ws.path, "rev-parse", "HEAD");
+    await rename(saved, origin);
+    const expected = { state: kind === "clean" ? "updated" : "has-work" };
+    expect(await Promise.all([read(true), read(true)])).toEqual([expected, expected]);
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(kind === "clean" ? tip : before);
+    if (kind === "replaced") return;
+    if (kind !== "clean") expect(await readFile(path.join(ws.path, "work"), "utf8")).toBe("mine");
+    expect((await status(ws.workspaceId, { includeSummary: true })).summary?.base?.behind).toBe(kind === "clean" ? 0 : 1);
+  });
+
+  it("stays quiet for a recent offline base, an explicit branch, and an unrelated fallback", async () => {
+    await rename(path.join(workdir, "remote"), path.join(workdir, "offline"));
+    const recent = await createWorkspace({ repoRoot });
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    expect(await workspaceBaseRefresh(recent.workspaceId, recent.baseRefresh!, false)).toEqual({ state: "quiet" });
+    expect((await createWorkspace({ repoRoot, baseBranch: "refs/heads/main" })).baseRefresh).toBeUndefined();
+    await execFileAsync("git", ["-C", repoRoot, "branch", "-m", "unrelated"]);
+    await execFileAsync("git", ["-C", repoRoot, "update-ref", "-d", "refs/remotes/origin/main"]);
+    expect((await createWorkspace({ repoRoot })).baseRefresh).toBeUndefined();
+  });
+
+  it("discovers a renamed default even with a stale local remote HEAD", async () => {
+    const origin = path.join(workdir, "remote");
+    await execFileAsync("git", ["-C", origin, "branch", "-m", "main", "trunk"]);
+    expect(getWorkspace((await createWorkspace({ repoRoot })).workspaceId).baseBranch).toBe("trunk");
   });
 
   it("falls back to the local branch when the repo has no remote", async () => {
