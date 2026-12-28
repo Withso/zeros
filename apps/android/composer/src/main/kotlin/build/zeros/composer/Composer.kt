@@ -603,7 +603,13 @@ public class Composer internal constructor(
         ) {
             return
         }
-        choose(current.copy(speed = if (isOn) PromptSpeed.Fast else PromptSpeed.Off))
+        val speed =
+            when {
+                isOn -> PromptSpeed.Fast
+                session.usesFast -> PromptSpeed.Off
+                else -> null
+            }
+        choose(current.copy(speed = speed))
     }
 
     override fun loadAgents(): Unit = desk.agents.load()
@@ -637,6 +643,15 @@ public class Composer internal constructor(
 
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
+        val choice = selected() ?: return null
+        // Once Off was accepted, later messages need no speed feature. An edit keeps its own selection.
+        if (choice.speed == PromptSpeed.Off && draft.changing.value == null && !session.usesFast) {
+            return choice.copy(speed = null)
+        }
+        return choice
+    }
+
+    private fun selected(): AgentChoice? {
         val news = session.news.value
         val edit = draft.changing.value
         val pinned = draft.now.choice.takeIf { news.agent == null && edit == null }

@@ -110,14 +110,113 @@ class FastFlowTest : AboveFlow() {
         assertEquals("off", prompts.last().body.text("speed"))
     }
 
-    @Test
-    fun takingBackFastOnARefusedMessageIsAnExplicitEdit() {
-        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+    private val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+    private val attempts get() = app.cloud.requests.filter { it.route == route }
+
+    private fun refuseSpeeds() {
         val take = app.cloud.routes.getValue(route)
         app.cloud.routes[route] = {
+            assertTrue(it.hasFeature("prompt-speed-v1"))
             if ("speed" in it.body) throw SampleRefusal(503, "prompt_speed_unavailable")
             take(it)
         }
+    }
+
+    @Test
+    fun turningFastOnThenOffDoesNotAskForSpeed() {
+        refuseSpeeds()
+        models()
+        toggle()
+        toggle()
+        compose.pressBack()
+        send("As before")
+        app.waitUntil { attempts.isNotEmpty() }
+        assertTrue("speed" !in attempts.single().body)
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("As before", prompts.single().text)
+    }
+
+    @Test
+    fun turningFastOffInAnEditWithdrawsTheRefusedChoice() {
+        refuseSpeeds()
+        models()
+        toggle()
+        compose.pressBack()
+        send("Keep these words")
+        waitFor(hasText("Couldn’t be sent"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        assertTrue(prompts.isEmpty())
+        press("Save")
+        app.waitUntil { attempts.size == 2 }
+        assertEquals(listOf("fast", null), attempts.map { it.body.text("speed") })
+        assertTrue("speed" !in attempts.last().body)
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("Keep these words", prompts.single().text)
+    }
+
+    @Test
+    fun aChatThatRanFastNeedsAnExplicitOffEvenDuringAnOutage() {
+        chat.speed = "fast"
+        refuseSpeeds()
+        models()
+        toggle()
+        compose.pressBack()
+        send("Standard")
+        waitFor(hasText("Couldn’t be sent"))
+        assertEquals("off", attempts.single().body.text("speed"))
+        press("Try again")
+        app.waitUntil { attempts.size == 2 }
+        assertEquals(attempts.first().body, attempts.last().body)
+        assertTrue(prompts.isEmpty())
+    }
+
+    @Test
+    fun afterOffWasAcceptedTheNextMessageNeedsNoSpeed() {
+        models()
+        toggle()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Standard")
+        app.waitUntil { prompts.size == 2 && chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        refuseSpeeds()
+        send("Still standard")
+        app.waitUntil { attempts.size == 3 }
+        assertEquals(listOf("fast", "off", null), attempts.map { it.body.text("speed") })
+        app.waitUntil { prompts.size == 3 }
+    }
+
+    @Test
+    fun aFastReceiptCountsBeforeHistoryCatchesUp() {
+        models()
+        toggle()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        refuseSpeeds()
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Standard")
+        waitFor(hasText("Couldn’t be sent"))
+        assertEquals(listOf("fast", "off"), attempts.map { it.body.text("speed") })
+        assertEquals("First", prompts.single().text)
+    }
+
+    @Test
+    fun takingBackFastOnARefusedMessageIsAnExplicitEdit() {
+        refuseSpeeds()
         models()
         toggle()
         compose.pressBack()
@@ -137,12 +236,8 @@ class FastFlowTest : AboveFlow() {
 
     @Test
     fun unavailableSpeedWaitsForTryAgainWithTheSameWordsAndSpeed() {
-        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
         val take = app.cloud.routes.getValue(route)
-        app.cloud.routes[route] = {
-            assertTrue(it.hasFeature("prompt-speed-v1"))
-            throw SampleRefusal(503, "prompt_speed_unavailable")
-        }
+        refuseSpeeds()
         models()
         toggle()
         compose.pressBack()
@@ -150,7 +245,11 @@ class FastFlowTest : AboveFlow() {
         waitFor(hasText("Couldn’t be sent"))
         compose.mainClock.advanceTimeBy(31000)
         assertTrue(prompts.isEmpty())
-        val first = app.cloud.requests.single { it.route == route }
+        val first = attempts.single()
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        compose.onNodeWithContentDescription("Fast").assertDoesNotExist()
         app.cloud.routes[route] = take
         press("Try again")
         app.waitUntil { prompts.size == 1 }

@@ -37,7 +37,9 @@ class SendingTest {
             assertEquals(listOf("quick: Refused"), phone.card)
             phone.start()
             assertEquals(listOf("refused"), phone.server.asked)
+            assertNull(phone.state.lastAcceptedSpeed)
             phone.tap { retry("m1") }
+            assertEquals(PromptSpeed.Fast, phone.state.lastAcceptedSpeed)
             assertTrue(""""speed":"fast"""" in phone.server["quick"].body)
             assertEquals(listOf("quick"), phone.server.texts)
             phone.begin("quick")
@@ -45,6 +47,11 @@ class SendingTest {
             phone.wait(1.minutes)
             phone.start()
             assertEquals(PromptSpeed.Fast, phone.state.sentSpeeds["m1"])
+            assertEquals(PromptSpeed.Fast, phone.state.lastAcceptedSpeed)
+            phone.tap { send(MessageContent("standard"), OPTIONS.copy(speed = PromptSpeed.Off)) }
+            assertEquals(PromptSpeed.Off, phone.state.lastAcceptedSpeed)
+            phone.start()
+            assertEquals(PromptSpeed.Off, phone.state.lastAcceptedSpeed)
         }
 
     @Test

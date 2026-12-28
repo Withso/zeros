@@ -58,6 +58,7 @@ public data class SendQueue internal constructor(
     /** Once a turn ends, its id still identifies this phone as the writer. */
     internal val finishedIds: Set<String> = emptySet(),
     internal val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
+    internal val lastAcceptedSpeed: PromptSpeed? = null,
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -192,7 +193,12 @@ public data class SendQueue internal constructor(
         val delivered =
             message.copy(state = State.Delivered, receipt = receipt, deliveredAt = at, problem = null, agent = null)
         val (before, after) = (messages - message).partition { it.state == State.Delivered }
-        val queue = copy(messages = before + delivered + after)
+        // A plan answer carries no speed and doesn't change the chat's choice.
+        val queue =
+            copy(
+                messages = before + delivered + after,
+                lastAcceptedSpeed = if (message.planReview == null) message.options.speed else lastAcceptedSpeed,
+            )
         return if (message.isStopped && !delivered.hasSlipped) queue.withStoppedTurns(listOf(id)) else queue
     }
 

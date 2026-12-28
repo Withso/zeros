@@ -32,6 +32,7 @@ import build.zeros.core.rooms.RoomState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.QueuedMessage
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
@@ -216,6 +217,14 @@ internal class OpenSession(
             else -> null
         }
     }
+
+    override val usesFast: Boolean
+        get() =
+            rooms.state.value
+                .room(chat.chatId)
+                ?.last
+                ?.speed == PromptSpeed.Fast ||
+                desk.sender.state.value.lastAcceptedSpeed == PromptSpeed.Fast
 
     override val asked: String? get() = above.seen
 

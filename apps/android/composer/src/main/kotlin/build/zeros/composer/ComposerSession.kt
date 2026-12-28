@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.StateFlow
 public interface ComposerSession {
     public val news: StateFlow<SessionNews>
 
+    /** A pending choice alone doesn't establish that the chat uses Fast. */
+    public val usesFast: Boolean get() = false
+
     /** What the agent asks on the screen now, so what the person says next answers it. */
     public val asked: String?
 

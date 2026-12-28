@@ -777,6 +777,7 @@ public class ChatSender internal constructor(
                 ends = ends,
                 hasUnreadable = queue.unreadable.any(),
                 sentSpeeds = queue.sentSpeeds,
+                lastAcceptedSpeed = queue.lastAcceptedSpeed,
             )
     }
 

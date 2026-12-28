@@ -141,6 +141,8 @@ public data class SendState(
     val hasUnreadable: Boolean = false,
     /** Local requests only. The history of a run is authoritative when it names a speed. */
     val sentSpeeds: Map<String, PromptSpeed> = emptyMap(),
+    /** A receipt can arrive before the workspace publishes the chat's new speed. */
+    val lastAcceptedSpeed: PromptSpeed? = null,
 )
 
 /** Something waits here that the server doesn't have. */
