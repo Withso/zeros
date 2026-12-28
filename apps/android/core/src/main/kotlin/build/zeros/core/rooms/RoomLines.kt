@@ -205,8 +205,11 @@ internal class RoomLines(
         val messages = transcript.messages.takeLast(TAIL)
         val line = RoomLine.of(transcript.revision, messages)
         val before = lines[id]
-        val turn = transcript.latestOpening()?.let { TurnRecord.of(it, emptyList()) }
-        val end = turn?.takeIf { it.status?.known == TurnStatus.Completed && !it.isStopped }?.endedAt?.toEpochMilli()
+        val end =
+            transcript.openings().firstNotNullOfOrNull { message ->
+                val turn = TurnRecord.of(message, emptyList())
+                turn?.takeIf { it.status?.known == TurnStatus.Completed && !it.isStopped }?.endedAt?.toEpochMilli()
+            }
         val seen = before?.completedAt
         if (end != null && seen != null && end > seen) finished(id)
         // A long stretch of thoughts and helpers says nothing new, so what was said before that still counts.

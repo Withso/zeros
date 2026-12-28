@@ -174,6 +174,7 @@ class ChatsAppTest {
         app.resetPhone {
             app.cloud.say(snapshots, SampleMessages.person("Test the changes"), SampleMessages.agent("Tests passed"))
             app.cloud.git.endTurn(snapshots, SampleChanges.redesign)
+            app.cloud.say(snapshots, SampleMessages.person("later", turn = "cancelled"))
         }
         waitForHome()
         enter()
