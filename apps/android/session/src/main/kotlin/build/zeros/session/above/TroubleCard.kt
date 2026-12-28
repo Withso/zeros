@@ -69,7 +69,7 @@ public fun TroubleCard(
                 )
             }
 
-            trouble is Trouble.UsageLimit -> {
+            trouble is Trouble.UsageLimit && trouble.until != null -> {
                 Action.Continue.word
             }
 
