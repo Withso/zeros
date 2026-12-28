@@ -103,7 +103,7 @@ struct SessionFileTrouble: View {
         QuietScreen(line: "\(line)") {
             if failure == .asleep {
                 if isStarting || model.canWrite {
-                    QuietButton(title: refused ? "Try again" : "Start", busy: isStarting) { Task { await start() } }
+                    QuietButton(title: refused ? "Try again" : model.wakeTitle, busy: isStarting) { Task { await start() } }
                         .accessibilityIdentifier("file-start")
                 }
             } else if failure.canRetry {
@@ -117,7 +117,7 @@ struct SessionFileTrouble: View {
 
     private var line: LocalizedStringResource {
         guard failure == .asleep else { return words }
-        return isStarting ? "Starting the workspace" : refused ? "The workspace didn’t start" : words
+        return isStarting ? model.wakingLine : refused ? "The workspace didn’t start" : words
     }
 
     private func start() async {

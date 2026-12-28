@@ -96,6 +96,7 @@ final class ComposerTextInput: UITextView {
         if text != agreed.text {
             agreed.text = text
             field.text = text
+            field.typed()
         }
         if selection != agreed.selection {
             agreed.selection = selection
