@@ -420,6 +420,40 @@ struct AttachmentUploadsTests {
         }
     }
 
+    enum AfterExpiration: CaseIterable { case alreadyActive, send, retry }
+
+    @MainActor @Test(arguments: AfterExpiration.allCases)
+    func foregroundWorkNeverNeedsATripOutOfTheApp(_ action: AfterExpiration) async throws {
+        let bench = Bench(), transfer = Transfer()
+        transfer.foreground = action == .alreadyActive
+        let file = try await bench.item("file", bytes(mebibyte + 3))
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            try await transfer.answer(params)
+        }, sleep: { _ in }, begin: { _, expire in
+            transfer.starts += 1
+            transfer.expire = expire
+            return transfer
+        }, updated: { await bench.heard.hear($0) })
+        await uploads.add([file])
+        await uploads.settled()
+        #expect(transfer.finished == [false])
+        if action != .alreadyActive {
+            #expect(await bench.heard.last("file")?.state == .waiting)
+            transfer.foreground = true
+            switch action {
+            case .send: await uploads.sending(["file"], userInitiated: true)
+            case .retry: await uploads.retry("file")
+            case .alreadyActive: break
+            }
+            await uploads.settled()
+            await uploads.sending([])
+        }
+        #expect(transfer.starts == (action == .alreadyActive ? 1 : 2))
+        #expect(transfer.probes == (action == .alreadyActive ? 1 : 2))
+        #expect(transfer.offsets == [0, mebibyte])
+        #expect(await bench.heard.last("file")?.state == .uploaded(path: "file.bin", absolutePath: "/work/file.bin"))
+    }
+
     @MainActor @Test func expirationLeavesThePartUntilThePhoneComesBack() async throws {
         let bench = Bench(), transfer = Transfer()
         let item = try await bench.item("file", bytes(mebibyte + 3))

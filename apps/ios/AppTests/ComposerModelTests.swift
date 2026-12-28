@@ -213,6 +213,30 @@ import ZerosCore
         return SessionModel(store: store, scope: scope)
     }
 
+    enum UploadTap: CaseIterable { case send, resume, retryMessage, retryTile }
+
+    @Test(arguments: UploadTap.allCases)
+    func aTapInTheChatClearsAnExpiredUploadPause(_ tap: UploadTap) async throws {
+        let session = try await writing(), sender = session.store.sender, composer = session.composer
+        await composer.load()
+        session.scope.chats.connectivity(online: false)
+        try await sender.send("first", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        composer.uploadTaskEnded(active: false)
+        try #require(composer.uploadsPaused)
+        switch tap {
+        case .send:
+            composer.text = ComposerText("second")
+            session.send()
+        case .resume: await sender.resume()
+        case .retryMessage: await sender.retry(id)
+        case .retryTile:
+            composer.show(ComposerText("retry"), [item("one", .failed)])
+            composer.retry("one")
+        }
+        #expect(!composer.uploadsPaused)
+    }
+
     @Test func sendKeepsWhatWasThereWhenTappedWhileAFileUploads() async throws {
         let session = try await writing(), store = session.store, composer = store.composer
         composer.show(ComposerText("one"), [item("one", .uploading(sent: 2))])
