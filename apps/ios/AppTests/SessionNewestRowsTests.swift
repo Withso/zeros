@@ -96,6 +96,54 @@ struct SessionNewestRowsTests {
         #expect(texts(SessionNewestRows(window: live).over(saved)) == ["All checks passed."])
     }
 
+    @Test func aSavedCorrectionAndWithdrawalKeepTheFollowingTurn() throws {
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 4],
+            "messages": .array([Self.row("m0", "total 5"), Self.row("m1", "withdrawn"), Self.row("m2", "yes")]),
+        ])))
+        let saved = try history(["total 6", "", "yes", "next question", "next answer"])
+        var rows = saved.rows
+        rows[1] = try JSONDecoder().decode(CloudIndexedMessage.self, from: Data(#"""
+            {"index":1,"msgId":"m1","kind":"text","createdAt":1,
+             "payload":"{\"role\":\"agent\",\"text\":\"\",\"retracted\":true}"}
+            """#.utf8))
+        let corrected = TranscriptSnapshot(revision: 8, messageCount: 5, rows: rows, historyState: nil)
+        #expect(SessionNewestRows(window: live).over(corrected) == corrected)
+    }
+
+    @Test func aPartialHistoryKeepsItsOpenerAndTheAnswerAfterALongWindow() throws {
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 600],
+            "messages": .array((3...600).map { Self.row("m\($0)", "row \($0)") }),
+        ])))
+        let all = try history((0...601).map { "row \($0)" })
+        let opener = try JSONDecoder().decode(CloudMessageRow.self, from: JSONEncoder().encode(Self.row("m3", "row 3")))
+        let saved = TranscriptSnapshot(revision: 9, messageCount: 602, rows: all.rows.filter { $0.key >= 102 },
+                                       historyState: nil, turnOpenings: [102: opener])
+        let shown = SessionNewestRows(window: live).over(saved)
+        #expect(shown.rows[601]?.msgId == "m601")
+        #expect(shown.turnOpenings[102]?.msgId == "m3")
+    }
+
+    @Test func aMovingWindowKeepsItsConnectionToTheSavedChat() throws {
+        let messages = (0...41).map { Self.row("m\($0)", "row \($0)") }
+        let first = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 41], "messages": .array(Array(messages.dropLast())),
+        ])))
+        let delta = try #require(first.taking(.object([
+            "messageFeed": ["epoch": "run", "sequence": 42], "ids": .array((2...41).map { .string("m\($0)") }),
+            "messages": .array([messages[41]]),
+        ])))
+        let full = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 42], "messages": .array(Array(messages.dropFirst(2))),
+        ]), after: first))
+        let saved = try history(["row 0"])
+        for next in [delta, full] {
+            let shown = SessionNewestRows(window: next, isHeard: true).over(saved)
+            #expect(texts(shown) == (0...41).map { "row \($0)" })
+        }
+    }
+
     @Test func anEarlierWindowCannotUndoAnEditOnAnotherPhone() throws {
         let saved = try history(["go", "the new request", "the new answer"], afterEdit: 2)
         let live = try #require(TranscriptLiveWindow(.object([
