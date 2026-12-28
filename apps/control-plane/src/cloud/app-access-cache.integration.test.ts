@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../test-organization-plan.js";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -44,6 +45,24 @@ suite("app-room authority verdicts for the relay", () => {
     }, { timeout: 5_000 });
     return entry!;
   };
+
+  it("bounds the relay snapshot and its extended window at a plan write, start and end", async () => {
+    const access = await setup();
+    const key = appAccessKey(f.workspace.id);
+    const entry = await keep(access);
+    expect(access.cache.still(key, entry)).toBe(true);
+    const edges = await schedulePlan(pool, f);
+    await vi.waitFor(() => expect(access.cache.still(key, entry)).toBe(false), { timeout: 800 });
+    for (const edge of edges) {
+      const kept = await keep(access);
+      const snapshot = await f.cp.store.appAccessSnapshot(f.workspace.id, []);
+      expect(snapshot!.validUntil).toBeLessThanOrEqual(edge.getTime() + 2);
+      expect(access.cache.still(key, kept)).toBe(true);
+      await crossBoundary(edge);
+      expect(access.cache.still(key, kept)).toBe(false);
+    }
+    expect(await keep(access)).toBeDefined();
+  });
 
   it("reads the snapshot and its clock bounds in one transaction, bounded by the session's expiry", async () => {
     const access = await setup();
@@ -131,7 +150,7 @@ suite("app-room authority verdicts for the relay", () => {
     try {
       await pool.query("ALTER TABLE auth_sessions DISABLE TRIGGER security_stream_session_shortened");
       await vi.waitFor(() => expect(access.cache.healthy()).toBe(false), { timeout: 10_000 });
-      expect(errors.join("\n")).toContain("app-access-cache disabled: 9 of 10 app access triggers");
+      expect(errors.join("\n")).toContain("app-access-cache disabled: 10 of 11 app access triggers");
     } finally { await pool.query("ALTER TABLE auth_sessions ENABLE TRIGGER security_stream_session_shortened"); }
     await vi.waitFor(() => expect(access.cache.healthy()).toBe(true), { timeout: 10_000 });
   });

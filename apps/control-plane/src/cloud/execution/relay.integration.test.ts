@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../../test-organization-plan.js";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import pg from "pg";
@@ -56,6 +57,29 @@ database("activated relay authority through real sockets, routes and PostgreSQL"
     return { ws, open: frames.filter(value => value.t === "open").at(-1) };
   };
   const closed = (ws: WebSocket) => new Promise<{ code: number; reason: string }>(resolve => ws.once("close", (code, reason) => resolve({ code, reason: String(reason) })));
+
+  it("reloads an open room on a plan notice and both clock edges without the app cache", async () => {
+    const { ws } = await connect();
+    const snapshot = vi.spyOn(f.cp.store, "appAccessSnapshot");
+    const read = async (id: string) => {
+      ws.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id, op: "file.read", params: { path: "fixture" } }));
+      await expect.poll(() => frames.some(frame => frame.t === "frame" && frame.frame.id === id)).toBe(true);
+    };
+    await read("warm");
+    snapshot.mockClear();
+    await read("repeat");
+    expect(snapshot).not.toHaveBeenCalled();
+    const edges = await schedulePlan(pool, f);
+    await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce(), { timeout: 800 });
+    for (const edge of edges) {
+      await read("before-" + edge.getTime());
+      expect(snapshot).toHaveBeenCalledOnce();
+      await crossBoundary(edge);
+      snapshot.mockClear();
+      await read("after-" + edge.getTime());
+      expect(snapshot).toHaveBeenCalledOnce();
+    }
+  });
 
   it("authors member identity, fences forwarded mutations and refuses legacy sends", async () => {
     const { ws, open } = await connect();

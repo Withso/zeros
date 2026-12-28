@@ -1,3 +1,4 @@
+import { crossBoundary, schedulePlan } from "../../test-organization-plan.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -44,6 +45,24 @@ database("in-memory execution token verdicts", () => {
     }
     throw new Error(`still allowed after ${ms} ms`);
   };
+
+  it("rechecks an execution token on a plan write, start and end", async () => {
+    const { proxy } = await turn();
+    const check = () => f.cp.execution.cachedTokenContext("proxy", { token: proxy });
+    await check();
+    expect(await transactions(check)).toBe(0);
+    const access = await f.cp.execution.proxyAccess(proxy);
+    const invalidated = vi.spyOn(f.cp.execution.authorizations!, "invalidate");
+    const edges = await schedulePlan(pool, f);
+    await vi.waitFor(() => expect(invalidated).toHaveBeenCalledWith({ organizationId: f.organizationId }), { timeout: 800 });
+    for (const edge of edges) {
+      expect(await transactions(check)).toBe(1);
+      expect(await transactions(check)).toBe(0);
+      expect(await access.check()).toBe(edge.getTime());
+      await crossBoundary(edge);
+    }
+    expect(await transactions(check)).toBe(1);
+  });
 
   it("serves a repeated proxy check from memory and refuses it as soon as the turn ends", async () => {
     const { proxy, end } = await turn();
@@ -187,6 +206,9 @@ database("in-memory execution token verdicts", () => {
 
 // The fence, context and hint triggers on the token check's inputs, as `pg_get_triggerdef` prints them after 0255.
 const PINNED_TRIGGERS = [
+  "CREATE TRIGGER zz_cloud_v2_authorization AFTER INSERT OR DELETE OR UPDATE ON organization_plans FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
+  "CREATE TRIGGER zz_cloud_v2_authorization_join AFTER INSERT ON organization_members FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
+  "CREATE TRIGGER zz_cloud_v2_authorization_places AFTER UPDATE OF role, created_at ON organization_members FOR EACH ROW WHEN (((old.role IS DISTINCT FROM new.role) OR (old.created_at IS DISTINCT FROM new.created_at))) EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
   // 0297: account-stream wakes. Each also drops execution-token verdicts for its scope early, which only costs a reload.
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER UPDATE OF deleted_at, cloud_workspaces_allowed ON organizations FOR EACH ROW WHEN (((old.deleted_at IS DISTINCT FROM new.deleted_at) OR (old.cloud_workspaces_allowed IS DISTINCT FROM new.cloud_workspaces_allowed))) EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'id')",
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER DELETE OR UPDATE OF org_id, user_id ON organization_members FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
