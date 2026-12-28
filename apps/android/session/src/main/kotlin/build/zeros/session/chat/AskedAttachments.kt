@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -39,6 +40,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.composer.R as ComposerR
 
 /** What was sent with a message, above its words: pictures side by side, then files below each other. */
 @Composable
@@ -137,22 +139,35 @@ private fun SentFile(
             .clip(RoundedCornerShape(14.dp))
             .background(ZerosColors.bg3)
             .border(1.dp, ZerosColors.composerBorder, RoundedCornerShape(14.dp))
-            .then(if (file.path == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
-            .heightIn(min = 64.dp)
+            .then(
+                if (file.path == null &&
+                    file.chat == null
+                ) {
+                    Modifier
+                } else {
+                    Modifier.clickable(role = Role.Button, onClick = onOpen)
+                },
+            ).heightIn(min = 64.dp)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         Arrangement.spacedBy(10.dp),
         Alignment.CenterVertically,
     ) {
-        TileSign(TileContent.File(file.name, file.mimeType, file.size ?: 0L, ""))
+        TileSign(file.chat ?: TileContent.File(file.name, file.mimeType, file.size ?: 0L, ""))
         Column(Modifier.weight(1f, fill = false)) {
             Text(
-                file.name.withShortWords(),
+                (file.chat?.title ?: file.name).withShortWords(),
                 color = ZerosColors.fg1,
                 overflow = TextOverflow.MiddleEllipsis,
                 maxLines = 1,
                 style = ZerosType.text.copy(fontSize = 14.5.sp),
             )
-            file.size?.let { Text(fileSize(it), color = ZerosColors.fg3, style = SizeStyle) }
+            val detail =
+                if (file.chat != null) {
+                    stringResource(ComposerR.string.composer_tile_chat)
+                } else {
+                    file.size?.let { fileSize(it) }
+                }
+            if (detail != null) Text(detail, color = ZerosColors.fg3, style = SizeStyle)
         }
     }
 }

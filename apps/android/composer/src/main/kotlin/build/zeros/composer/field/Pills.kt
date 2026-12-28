@@ -319,13 +319,19 @@ internal class PillSigns(
 internal fun rememberPills(words: WrittenWords): Pills {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
+    val signs = rememberSigns(measurer)
+    return remember(words, density, measurer, signs) { Pills(words, density, measurer, signs) }
+}
+
+@Composable
+internal fun rememberSigns(measurer: TextMeasurer): PillSigns {
     val style = signStyle(9.dp)
     val file = painterResource(R.drawable.ic_composer_file)
     val folder = painterResource(R.drawable.ic_composer_folder)
     val skill = painterResource(R.drawable.ic_composer_book)
     val command = painterResource(R.drawable.ic_composer_command)
     val pullRequest = painterResource(R.drawable.ic_composer_pull_request)
-    return remember(words, density, measurer) {
-        Pills(words, density, measurer, PillSigns(measurer, style, file, folder, skill, command, pullRequest))
+    return remember(measurer, style, file, folder, skill, command, pullRequest) {
+        PillSigns(measurer, style, file, folder, skill, command, pullRequest)
     }
 }

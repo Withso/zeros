@@ -46,6 +46,7 @@ import build.zeros.core.sharedCheckoutPath
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.turns.Asked
+import build.zeros.core.turns.editable
 import build.zeros.design.ZerosBack
 import build.zeros.session.above.AboveActions
 import build.zeros.session.above.AboveCards
@@ -244,7 +245,8 @@ internal class SessionCards(
     }
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft.copy(expectedRevision = session.revision))
+    fun change(asked: Asked): Unit =
+        sayAgain(asked.id, asked.asDraft.copy(words = asked.editable, expectedRevision = session.revision))
 
     private fun sayAgain(
         id: String,

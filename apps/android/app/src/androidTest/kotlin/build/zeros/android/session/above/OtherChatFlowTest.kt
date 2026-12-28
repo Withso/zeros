@@ -39,5 +39,19 @@ class OtherChatFlowTest : AboveFlow() {
         waitFor(hasText("Docs cleanup"))
         assertFalse(app.cloud.isConnected(app.cloud.asleep))
         assertTrue(prompts.isEmpty())
+
+        press("Send")
+        app.waitUntil { prompts.isNotEmpty() }
+        waitFor(hasText("Send follow up"))
+        compose.runOnIdle { app.cloud.prompts.finished(chat) }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Docs cleanup"))
+        compose.onNodeWithText("Docs cleanup").performClick()
+        waitFor(hasText("remove the pages that nothing links to"))
+        compose.pressBack()
+        waitFor(hasText("read this one"))
+        assertFalse(app.cloud.isConnected(app.cloud.asleep))
     }
 }

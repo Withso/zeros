@@ -1,6 +1,7 @@
 package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
+import build.zeros.core.composer.TileContent
 import build.zeros.core.markdown.Block
 import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Stopped
@@ -27,6 +28,7 @@ public data class Asked(
      */
     val canChange: Boolean = true,
     val handoff: Handoff? = null,
+    val names: List<NamedPart> = emptyList(),
 ) : ChatItem
 
 public data class Author(
@@ -177,6 +179,7 @@ public data class Attachment(
     val path: String? = null,
     /** Names the file on the server. */
     val attachmentId: String? = null,
+    val chat: TileContent.Chat? = null,
 ) {
     public enum class Kind { Image, Text, File }
 }

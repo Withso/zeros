@@ -57,7 +57,7 @@ import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.send.StopState
-import build.zeros.core.send.asked
+import build.zeros.core.send.named
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
@@ -246,7 +246,8 @@ private fun WorkspaceSession(
                         isWorking = room.state == RoomState.Working,
                         isAskingPerson = room.state == RoomState.NeedsYou,
                         showsInBetween = around.showsInBetween,
-                        outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
+                        outgoing = remember(sending.outgoing) { sending.outgoing.map { it.named } },
+                        sentNames = sending.sentNames,
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
                         unknownWriter = unknown,
@@ -288,6 +289,7 @@ private fun WorkspaceSession(
             requests.field = field
             requests.opened = live
             requests.review = around::openReview
+            requests.visit = { onChat(room.id, it) }
         }
         if (field != null) ShowOpened(field, live, around) { onChat(room.id, it) }
         front.Follow(live, field?.composer)
@@ -599,6 +601,9 @@ private class Requests(
     var field: SessionField? = null
     lateinit var opened: OpenedChat
     var review: (String) -> Boolean = { false }
+    var visit: (TileContent.Chat) -> Unit = {}
+
+    override fun openChat(tile: TileContent.Chat): Unit = visit(tile)
 
     override fun openReview(url: String): Boolean = review(url)
 

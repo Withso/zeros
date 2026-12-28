@@ -763,6 +763,11 @@ public class ChatSender internal constructor(
                 pendingChoice = queue.handoff?.choice,
                 rows = rows,
                 outgoing = outgoing,
+                sentNames =
+                    queue.sentNames +
+                        queue.messages.filterNot { it.isHere }.mapNotNull { message ->
+                            message.content.sentNames?.let { message.id to it }
+                        },
                 isPaused = queue.isPaused,
                 isFull = queue.isFull,
                 isUpdating = updating,

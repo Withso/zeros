@@ -98,7 +98,7 @@ internal class FeedReader(
                         val author =
                             entry.from?.ifBlank { null }?.let { Author(it) }
                                 ?: state.authors.senderOf(row.id, state.sentIds, null, state.unknownWriter)
-                        put(
+                        val asked =
                             Asked(
                                 id = row.id,
                                 text = entry.text,
@@ -107,8 +107,9 @@ internal class FeedReader(
                                 author = author,
                                 canChange = entry.canChange && author == null,
                                 handoff = entry.handoff,
-                            ),
-                        )
+                                names = entry.names,
+                            )
+                        put(state.sentNames[row.id]?.applyTo(asked) ?: asked)
                     }
 
                     else -> {

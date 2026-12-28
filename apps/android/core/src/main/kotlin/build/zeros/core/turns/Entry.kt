@@ -29,6 +29,7 @@ internal sealed interface Entry {
         /** The title of the chat whose agent wrote it, which may be blank. Null if no agent did. */
         val from: String? = null,
         val handoff: Handoff? = null,
+        val names: List<NamedPart> = emptyList(),
     ) : Entry {
         override val parent: String? get() = null
 
