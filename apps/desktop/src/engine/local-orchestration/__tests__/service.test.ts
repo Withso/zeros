@@ -2679,4 +2679,116 @@ describe("project Drive through Local chat admission", () => {
     await write("MEMORY.md", "conflicting");
     expect(ok<{ beside: string[] }>(await run("status")).beside).toHaveLength(1);
   }, 30000);
+  async function sharedFile(file = "a.md", data = "one\n") {
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const writer = { who: "agent" as const, author: "codex", chatId: "other" };
+    const save = (text: string, base: string | null = null) =>
+      store.save(drive, file, Buffer.from(text), base, writer, crypto.randomUUID());
+    const head = (await save(data)).newest!;
+    return { store, drive, head, save };
+  }
+  it("captures a pending edit before deleting and removes the local copy immediately", async () => {
+    const { store, drive, head } = await sharedFile();
+    ok(await run("get", "a.md"));
+    fs.writeFileSync(path.join(folder, "a.md"), "edited");
+    expect(ok(await run("delete", "a.md"))).toMatchObject({ result: "deleted" });
+    expect(fs.existsSync(path.join(folder, "a.md"))).toBe(false);
+    await finish!();
+    finish = undefined;
+    expect(store.list(drive)).toEqual([]);
+    expect(String(await store.read(store.history(head.file_id)[1].id))).toBe("edited");
+  });
+  it("keeps unseen changes and names the last writer until get", async () => {
+    const { save, head, store, drive } = await sharedFile();
+    ok(await run("get", "a.md"));
+    await save("new", head.id);
+    expect(ok(await run("delete", "a.md"))).toMatchObject({
+      result: "kept",
+      message: expect.stringMatching(/codex.*get/),
+    });
+    expect(store.byPath(drive, "a.md")?.number).toBe(2);
+    ok(await run("get", "a.md"));
+    expect(ok(await run("delete", "a.md"))).toMatchObject({ result: "deleted" });
+  });
+  it("requires a copy before replacing shared memory and reports the replaced version", async () => {
+    const { store, drive, head } = await sharedFile("MEMORY.md");
+    fs.writeFileSync(path.join(workspace, "n.md"), "mine");
+    const save = () => run("save", "n.md", "--as", "MEMORY.md");
+    const refused = await save();
+    expect(refused.ok).toBe(false);
+    expect(JSON.stringify(refused)).toMatch(/version 1.*codex.*get/);
+    expect(store.list(drive)).toEqual([head]);
+    ok(await run("get", "MEMORY.md"));
+    expect(ok(await save())).toMatchObject({ replaced: { version: 1, who: "codex" } });
+  });
+  it("names both files and identifies the submitted bytes on conflict", async () => {
+    const { store, drive, head, save } = await sharedFile();
+    ok(await run("get", "a.md"));
+    await save("theirs", head.id);
+    fs.writeFileSync(path.join(workspace, "n.md"), "mine");
+    const result = ok<{ path: string; otherPath: string; result: string }>(await run("save", "n.md", "--as", "a.md"));
+    expect(result.result).toBe("both");
+    for (const [file, body] of [
+      [result.path, "mine"],
+      [result.otherPath, "theirs"],
+    ]) {
+      expect(String(await store.read(store.byPath(drive, file)!.id))).toBe(body);
+    }
+  });
+  it.each([1_500_000, 2])(
+    "forgets a removed on-demand copy (%i bytes) without deleting the shared file",
+    async (size) => {
+      fs.writeFileSync(path.join(workspace, "big.bin"), Buffer.alloc(size, size === 2 ? 0 : 1));
+      ok(await run("save", "big.bin"));
+      ok(await run("get", "big.bin"));
+      fs.rmSync(path.join(folder, "big.bin"));
+      await finish!();
+      finish = undefined;
+      const { openDriveStore } = await import("../../drive/store");
+      const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+      expect(openDriveStore()!.byPath(drive, "big.bin")?.number).toBe(1);
+    },
+  );
+  it("accepts workspace and Drive paths consistently and refuses escapes", async () => {
+    fs.writeFileSync(path.join(workspace, "a.md"), "one");
+    ok(await run("save", "./a.md", "--as", ".context/drive/docs/a.md"));
+    ok(await run("save", path.join(workspace, "a.md"), "--as", path.join(folder, "docs/b.md")));
+    for (const base of [".context/drive", "./", folder]) {
+      const file = base.replace(/\/$/, "") + "/docs/a.md";
+      ok(await run("get", file));
+      ok(await run("history", file));
+      expect(ok(await run("list", path.dirname(file)))).toMatchObject({
+        files: [{ path: "docs/a.md" }, { path: "docs/b.md" }],
+      });
+    }
+    for (const file of [path.join(workspace + "-other", "a.md"), ".context/drive/../a.md", "./../a.md"])
+      expect((await run("get", file)).ok).toBe(false);
+  });
+  it("skips large bodies and bounds heading reads while matching names", async () => {
+    const { store } = await sharedFile("large.txt", "needle".repeat(200000));
+    await sharedFile("small.txt", "opening\n" + "x".repeat(70000) + "\n# Too late");
+    const read = vi.spyOn(store, "read");
+    try {
+      expect(ok(await run("list"))).toMatchObject({ files: [{ path: "large.txt" }, { firstLine: "opening" }] });
+      expect(read).not.toHaveBeenCalled();
+      expect(ok(await run("search", "large"))).toEqual({ hits: [{ path: "large.txt" }] });
+      expect(ok(await run("search", "needle"))).toEqual({ hits: [] });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+    }
+  });
+  it("explains a key refusal in both save and status", async () => {
+    const secret = "-----BEGIN PRIVATE" + " KEY-----\n";
+    fs.writeFileSync(path.join(workspace, "k.md"), secret);
+    const result = await run("save", "k.md");
+    fs.writeFileSync(path.join(folder, "k.md"), secret);
+    const { driveFolders } = await import("../../drive/folders");
+    await driveFolders()!.open(null, workspace, { end: true });
+    const { refused } = ok<{ refused: { reason: string }[] }>(await run("status"));
+    expect(refused[0].reason).toMatch(/key.*Remove/);
+    expect(JSON.stringify(result)).toContain(refused[0].reason);
+  });
 });

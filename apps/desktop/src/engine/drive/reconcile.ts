@@ -57,9 +57,6 @@ export class Reconciler {
       .all(place.key, place.drive) as Copy[];
     return new Map(rows.map((c) => [pathKey(c.path), c]));
   }
-  private forget(place: Place, file: string) {
-    this.db.prepare("DELETE FROM drive_copies WHERE place=? AND file_id=?").run(place.key, file);
-  }
   release(key: string) {
     this.missing.delete(key);
     this.db.prepare("DELETE FROM drive_copies WHERE place=?").run(key);
@@ -222,7 +219,7 @@ export class Reconciler {
       if (files.has(name)) continue;
       if (reset || [...protectedPaths].some((path) => name === path || name.startsWith(path + "/"))) {
         missing.delete(name);
-        if (!opts.removing) this.forget(place, copy.file_id);
+        if (!opts.removing) this.store.forgetCopy(key, copy.file_id);
         continue;
       }
       const since = missing.get(name);
@@ -232,12 +229,18 @@ export class Reconciler {
         this.revisit(place, 5050 - (Date.now() - first));
         continue;
       }
+      // Removing a file fetched on demand only evicts that workspace's copy.
+      if (place.workspace && !(await this.output(place, copy))) {
+        this.store.forgetCopy(key, copy.file_id);
+        missing.delete(name);
+        continue;
+      }
       if ((await readMark(root))?.id !== drive) break;
       if (
         (await this.store.delete(drive, copy.file_id, copy.version_id, opts.writer, randomUUID())).result === "deleted"
       )
         result.changed = true;
-      this.forget(place, copy.file_id);
+      this.store.forgetCopy(key, copy.file_id);
       missing.delete(name);
     }
     if (!opts.removing) {
@@ -255,7 +258,7 @@ export class Reconciler {
             await this.store.read(accepted.get(name)!);
             await publish(root, item.path, null, item.stat, () => !opts.busy());
             if (!opts.busy()) {
-              this.forget(place, copy.file_id);
+              this.store.forgetCopy(key, copy.file_id);
               files.delete(name);
               accepted.delete(name);
             }
@@ -284,9 +287,9 @@ export class Reconciler {
     this.remember(key, refused);
     return result;
   }
-  private async output(place: Place, entry: Entry) {
+  private async output(place: Place, entry: Entry | Copy) {
     if (place.workspace && entry.bytes > maxTextBytes) return;
-    const data = await this.store.read(entry.id);
+    const data = await this.store.read("version_id" in entry ? entry.version_id : entry.id);
     if (place.workspace && (data.includes(0) || !isUtf8(data))) return;
     return data;
   }

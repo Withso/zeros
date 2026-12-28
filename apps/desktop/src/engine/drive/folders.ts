@@ -7,7 +7,7 @@ import { openDriveStore, type DriveStore, type Writer } from "./store";
 import { relativeDrive, type Place, absent, prepare, readMark } from "./folder-io";
 import { runDriveCommand, type DriveCommand } from "./commands";
 import { LocalOrchestrationError, LOCAL_MUTATING_COMMANDS } from "@zeros/protocol/local-orchestration";
-import { DriveError } from "./names";
+import { DriveError, explanation, Refusal } from "./names";
 import { driveGuide } from "./instructions";
 import { lstat } from "node:fs/promises";
 import { watchFinder } from "./watch";
@@ -290,7 +290,11 @@ export class DriveFolders {
       if (error instanceof LocalOrchestrationError) throw error;
       throw new LocalOrchestrationError(
         "UNAVAILABLE",
-        error instanceof DriveError ? error.message : "Could not complete the Drive command.",
+        error instanceof Refusal
+          ? explanation(error.code)
+          : error instanceof DriveError
+            ? error.message
+            : "Could not complete the Drive command.",
       );
     }
   }

@@ -4,7 +4,7 @@ import { copyFile, lstat, open, readdir, mkdir, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { excludeLocalGitPath } from "../git/local-path-exclude";
-import { checkPath, DriveError, maxBytes, maxFiles, pathKey } from "./names";
+import { checkPath, DriveError, Refusal, maxBytes, maxFiles, pathKey } from "./names";
 
 export const mark = ".zeros-drive";
 export const relativeDrive = ".context/drive";
@@ -19,7 +19,11 @@ export type Place = {
 export type Seen = { path: string; stat: Stats };
 export const absent = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 export const reason = (error: unknown) =>
-  error instanceof DriveError ? error.message : "Could not read or write this file.";
+  error instanceof Refusal
+    ? error.code
+    : error instanceof DriveError
+      ? error.message
+      : "Could not read or write this file.";
 export const same = (a: Stats, b: Stats) =>
   a.isFile() &&
   b.isFile() &&

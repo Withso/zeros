@@ -836,6 +836,9 @@ it.each(["codex", "claude", "cursor"])(
       const guide = await instruction();
       expect(guide).toContain("Read .context/drive/MEMORY.md first");
       expect(guide).toContain(".context/drive/AGENTS.md");
+      expect(guide).toContain("when you may write files");
+      expect(guide).toContain("normal file tools");
+      expect(guide).toContain("already in the Drive");
       expect(guide).toContain("8 KB");
       expect(guide).not.toContain("INERT_SHARED_CONTENT");
       expect(guide).not.toContain("suggest adding it");
