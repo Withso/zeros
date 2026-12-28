@@ -9,9 +9,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
@@ -988,11 +991,20 @@ class AnswerFlowTest : AboveFlow() {
         picture("composer-022-big")
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
-        compose.onNodeWithText("Full access").assertIsDisplayed()
+        compose.onNodeWithText("Full access").assertIsNotDisplayed()
+        press("Add photos or files")
+        val mode = hasText("Full access") and hasAnySibling(hasText("Changes files and runs commands"))
+        compose
+            .onNode(mode, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Can this still be read?", prompts.single().shown)
+        assertEquals("Review words", Base64.getDecoder().decode(lastFile().text("blob")).decodeToString())
     }
 
     @Test
