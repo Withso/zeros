@@ -141,6 +141,15 @@ public enum class PermissionMode {
     FullAccess,
 }
 
+@Serializable
+public enum class PromptSpeed {
+    @SerialName("off")
+    Off,
+
+    @SerialName("fast")
+    Fast,
+}
+
 /** What a message runs with. Null leaves it to the server. */
 @Serializable
 public data class SendOptions(
@@ -148,6 +157,7 @@ public data class SendOptions(
     val model: String? = null,
     val effort: String? = null,
     val permissionMode: PermissionMode? = null,
+    val speed: PromptSpeed? = null,
 )
 
 @Serializable

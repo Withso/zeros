@@ -75,6 +75,18 @@ class UploadsTest {
     private fun phone(test: suspend TestScope.(Phone) -> Unit) = runTest { test(Phone(this)) }
 
     @Test
+    fun `a saved message can resume with only its tiles and recover a lost receipt`() =
+        phone { phone ->
+            val tile = phone.files.tile("one", size = 3)
+            val path = ".context/attachments/one/one.bin"
+            phone.workspace.files[path] = phone.files.places.getValue("/files/one")
+            phone.uploads.resume("queued", listOf(tile))
+            runCurrent()
+            phone.assertArrived(tile)
+            phone.assertAsked("one?")
+        }
+
+    @Test
     fun `a file goes up in pieces and says how far it is`() =
         phone { phone ->
             val film = phone.files.tile("film", size = 10)

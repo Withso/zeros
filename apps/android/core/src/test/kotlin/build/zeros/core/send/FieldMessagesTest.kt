@@ -1,5 +1,7 @@
 package build.zeros.core.send
 
+import build.zeros.core.AgentId
+import build.zeros.core.WireJson
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
@@ -27,6 +29,19 @@ class FieldMessagesTest {
     private val quote = Tile("two", TileContent.Quote("m1", "It is already in the app."), TileState.Ready())
 
     private fun draft(vararg tiles: Tile) = Draft(Words("Like this"), tiles.asList())
+
+    @Test
+    fun `the saved message distinguishes no choice from turning Fast off`() {
+        val old = """{"agent":"claude"}"""
+        val options = WireJson.decodeFromString<SendOptions>(old)
+        assertNull(options.speed)
+        assertEquals(old, WireJson.encodeToString(options))
+        for (speed in PromptSpeed.entries) {
+            val queued = QueuedMessage("one", MessageContent("hello"), SendOptions(AgentId.Claude, speed = speed), 1)
+            val saved = WireJson.encodeToString(queued)
+            assertEquals(speed, WireJson.decodeFromString<QueuedMessage>(saved).options.speed)
+        }
+    }
 
     @Test
     fun `a message that waits comes back into the field with all of its tiles`() =

@@ -97,6 +97,14 @@ public class Uploads(
         fill()
     }
 
+    /** A saved message needs only its tiles. The workspace confirms how much arrived, even after a lost reply. */
+    public fun resume(
+        message: String,
+        tiles: List<Tile>,
+    ) {
+        keep(message, tiles, tiles.mapTo(mutableSetOf()) { it.id })
+    }
+
     /** A person tries a failed one again. It goes on where it stopped. */
     public fun retry(tileId: String) {
         val upload = uploads[tileId] ?: return
