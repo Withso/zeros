@@ -7241,12 +7241,12 @@ export class AgentGateway {
     }
   }
 
-  async cancel(agentId: string, sessionId: string): Promise<void> {
+  async cancel(agentId: string, sessionId: string, intent?: { foregroundPrompt: boolean }): Promise<void> {
     for (const prompt of this.promptCancellations.get(sessionId) ?? []) prompt.abort();
     this.sessionTools.cancel(sessionId);
     this.mcpApprovalBroker?.cancelExecution(sessionId);
     const adapter = this.adapterForSession(sessionId, agentId);
-    await adapter.cancel({ sessionId });
+    await adapter.cancel({ sessionId, ...intent });
   }
 
   async stopBackgroundTask(

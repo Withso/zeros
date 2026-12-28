@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, parseCloudScopedId, parseCloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState } from "../background-task-state";
 import * as lifecycle from "../session-reload-lifecycle";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
 import { invalidateTranscriptRequest } from "../transcript-retention";
@@ -119,7 +119,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
   const context = vm.createContext({
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
-    ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
+    ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState, agentSessionHasActiveWork,
     WorkspaceRuntimeClient: RecoveryBridge, lastUserPrompt, classifyRpcError, Error,
     reconcileChatMessagesRef: { current: reconcile },
     closeActivityForSession, closeRouteForSession, invalidateTranscriptRequest, canSwitchPristineChat, BLANK,
@@ -183,6 +183,24 @@ it("fences a failed Stop preparation across an account change and return", async
   h.account.value += 2; migration.reject(new Error("Private message storage is unavailable"));
   await result;
   expect(h.slot()).toBe(before);
+});
+
+it.each([CLOUD, "/personal/project", "/organization/project"])("keeps Claude commands until their owner confirms Stop in %s", async cwd => {
+  const h = harness(cwd);
+  const store = useSessionsStore.getState();
+  const command = { taskId: "dev", name: "npm run dev", taskType: "local_bash", startedAt: 1, updatedAt: 1 };
+  store.patchSession(CHAT, { agentId: "claude", backgroundTasks: [command], backgroundActivity: { state: "running", startedAt: 42 } });
+  const stopping = h.cancel();
+  h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT,
+    commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
+  await stopping;
+  expect(h.slot().backgroundTasks).toEqual(cwd === CLOUD ? [] : [command]);
+  expect(h.slot().backgroundActivity).toBeNull();
+  expect(h.slot().lastStopReason).toBe("cancelled");
+  if (cwd !== CLOUD) {
+    store.applyBridgeUpdate({ sessionId: "execution-1", update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false } });
+    expect(h.slot().backgroundTasks).toEqual([]);
+  }
 });
 
 it.each([CLOUD, "/personal/project", "/organization/project"])("stops the %s transcript-pill spinner with the same immediate presentation", async cwd => {

@@ -1304,7 +1304,7 @@ function makeScriptedQuery(
 /** A single persistent query whose output can be advanced one SDK frame at a
  * time. This models autonomous/synthetic work that starts while the query is
  * idle, followed by a user send that the CLI leaves queued for the next turn. */
-function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: unknown) => Promise<unknown>; inputGate?: Promise<void>; setModel?: (model: string) => Promise<void>; setPermissionMode?: (mode: string) => Promise<void>; getContextUsage?: (options?: ContextUsageOptions) => Promise<ContextUsage> }) {
+function makePushableQuery(opts?: { stopTask?: (id: string) => Promise<void>; ignoreAbort?: boolean; interrupt?: (input: unknown) => Promise<unknown>; inputGate?: Promise<void>; setModel?: (model: string) => Promise<void>; setPermissionMode?: (mode: string) => Promise<void>; getContextUsage?: (options?: ContextUsageOptions) => Promise<ContextUsage> }) {
   const inputsSeen: Msg[] = [];
   const output: Msg[] = [];
   const captured: Array<Record<string, unknown>> = [];
@@ -1358,7 +1358,7 @@ function makePushableQuery(opts?: { ignoreAbort?: boolean; interrupt?: (input: u
       if (streamFailure) throw streamFailure;
     })() as unknown as Record<string, unknown>;
     query.interrupt = opts?.interrupt ?? (async () => stop());
-    query.stopTask = async () => {};
+    query.stopTask = opts?.stopTask ?? (async () => {});
     query.setPermissionMode = async (mode: string) => { control.modes.push(mode); await opts?.setPermissionMode?.(mode); };
     query.setModel = async (model: string) => { control.models.push(model); await opts?.setModel?.(model); };
     query.applyFlagSettings = async (settings: Record<string, unknown>) => { control.flags.push(settings); };
@@ -7757,6 +7757,84 @@ describe("ClaudeSdkAdapter.steer", () => {
     await turn;
     await adapter.dispose();
   });
+
+  it.each(["kept", "preparing", "finished during Stop", "refused", "timed out", "host", "background only", "quit"])(
+    "tracks a shell command through a Claude interrupt (%s)", async (scenario) => {
+      vi.useFakeTimers();
+      const emitted: SessionNotification[] = [];
+      const stopTask = vi.fn(async (_id: string) => {});
+      let acknowledge!: () => void;
+      const interrupt = vi.fn(async () => {
+        await new Promise<void>(resolve => { acknowledge = resolve; });
+        if (scenario === "refused") throw new Error("interrupt refused");
+        return { still_queued: [], cancelled: [] };
+      });
+      const live = makePushableQuery({ interrupt, stopTask });
+      const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, []), ...(scenario === "host" ? { onHost: true as const } : {}) },
+        { queryFn: live.queryFn });
+      const snapshot = () => emitted.map(n => n.update).filter(u => u.sessionUpdate === "background_tasks_update").at(-1)!;
+      const records = () => emitted.map(n => n.update).filter(u =>
+        (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") && u.kind === "background_task");
+      try {
+        const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+        const prompt = (text: string) => adapter.prompt({ sessionId, prompt: [textBlock(text)] });
+        const first = prompt("start the server");
+        await flushMicrotasks();
+        const init = { ...initMsg("server"), capabilities: ["interrupt_cancel_queued_v1"] };
+        const shell = { task_id: "dev", task_type: "local_bash", run_id: "run-1" };
+        const level = { type: "system", subtype: "background_tasks_changed", tasks: [shell] };
+        live.push(init, { type: "assistant", message: { id: "launch", role: "assistant", content: [
+          { type: "tool_use", id: "bash", name: "Bash", input: { command: "npm run dev", run_in_background: true } },
+        ] } }, { type: "system", subtype: "task_started", ...shell, tool_use_id: "bash", is_backgrounded: true },
+        level, resultOk("server"));
+        await first;
+        const original = snapshot().tasks[0];
+        expect(original).toMatchObject({ taskId: "dev", command: "npm run dev" });
+        const turn = scenario === "background only" || scenario === "preparing" ? null : prompt("edit the login page");
+        await flushMicrotasks();
+        if (turn) live.push(init);
+        await flushMicrotasks();
+        const stopping = adapter.cancel({ sessionId, foregroundPrompt: scenario === "preparing" });
+        const duplicate = adapter.cancel({ sessionId });
+        if (scenario === "finished during Stop") {
+          live.push({ type: "system", subtype: "task_notification", ...shell, status: "completed" }, level);
+          await flushMicrotasks();
+        }
+        if (scenario === "timed out") await vi.advanceTimersByTimeAsync(5_000);
+        else acknowledge();
+        await Promise.all([stopping, duplicate]);
+        expect(interrupt).toHaveBeenCalledTimes(1);
+        if (turn) {
+          live.push(resultOk("server"));
+          await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
+        }
+        if (scenario === "kept" || scenario === "preparing" || scenario === "quit") {
+          expect(snapshot()).toMatchObject({ tasks: [original], waiting: false, activity: null });
+          expect(records()).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(40 * 60_000);
+          expect(live.control.closes).toBe(0);
+          if (scenario === "kept") {
+            const target = { sessionId, taskId: "dev" };
+            stopTask.mockRejectedValueOnce(new Error("not stopped"));
+            await expect(adapter.stopBackgroundTask(target)).rejects.toThrow();
+            expect(snapshot().tasks).toEqual([original]);
+            await adapter.stopBackgroundTask(target);
+            expect(stopTask).toHaveBeenLastCalledWith("dev");
+            live.push({ type: "system", subtype: "task_updated", ...shell, patch: { status: "killed" } }, level);
+            await flushMicrotasks();
+            await vi.advanceTimersByTimeAsync(30 * 60_000);
+          } else await adapter.dispose();
+        }
+        expect(snapshot().tasks).toEqual([]);
+        expect(records().at(-1)).toMatchObject({ rawOutput: { status:
+          scenario === "finished during Stop" ? "completed" : "stopped" } });
+        if (["kept", "refused", "timed out", "quit"].includes(scenario)) expect(live.control.closes).toBe(1);
+      } finally {
+        await adapter.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("cancels queued native steering and returns its ownership using the interrupt receipt", async () => {
     const interrupt = vi.fn(async () => ({ still_queued: [], cancelled: [live.inputsSeen[1]!.uuid] }));
