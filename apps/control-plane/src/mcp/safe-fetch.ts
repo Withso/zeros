@@ -62,8 +62,10 @@ export async function safeMcpFetch(input: string | URL | Request, init: RequestI
     signal.throwIfAborted();
     const address = answers[0]!;
     const response = await new Promise<Response>((yes, no) => {
+      const requestHeaders: Record<string, string> = Object.create(null);
+      headers.forEach((value, name) => { requestHeaders[name] = value; });
       const req = (options.request ?? httpsRequest)(url, {
-        method: incoming.method, headers: Object.fromEntries(headers), signal, agent: false,
+        method: incoming.method, headers: requestHeaders, signal, agent: false,
         // TLS still authenticates the original host; lookup pins the IP.
         lookup: ((_host: string, lookupOptions: { all?: boolean }, callback: (...args: unknown[]) => void) =>
           lookupOptions.all ? callback(null, [address]) : callback(null, address.address, address.family)) as never,
