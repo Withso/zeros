@@ -338,32 +338,32 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   /** Boat answers the save at once and finishes it in the background. */
   async saveSnapshot(sandboxId: string, name: string): Promise<void> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
-    await this.client.request("/named-snapshots", { method: "POST", body: { sandboxId: this.id(sandboxId), name } });
+    let joiningSave = false;
+    try {
+      await this.client.request("/saved-snapshots", { method: "POST", body: { sandboxId: this.id(sandboxId), name } });
+    } catch (error) {
+      if (!(error instanceof CloudProviderError) || error.code !== "computer_snapshot_save_in_progress") throw error;
+      joiningSave = true;
+    }
     for (const deadline = Date.now() + SNAPSHOT_SAVE_MS; Date.now() < deadline;) {
-      const { status } = NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot;
-      if (status === "ready") return;
-      if (status === "failed") throw Object.assign(new Error("snapshot save failed"), { code: "computer_snapshot_failed" });
+      const { snapshot } = NamedSnapshot.parse(await this.client.request(`/saved-snapshots/${name}`, { method: "GET" }));
+      // A name can be reused. Joining an existing save must never publish another builder's disk.
+      if (snapshot.status === "failed" || (joiningSave && snapshot.status === "ready" && (snapshot.name !== name || snapshot.sourceSandboxId !== sandboxId)))
+        throw Object.assign(new Error("snapshot save failed"), { code: "computer_snapshot_failed" });
+      if (snapshot.status === "ready") return;
       await this.sleep(5000);
     }
     throw Object.assign(new Error("snapshot save timed out"), { code: "computer_snapshot_timeout" });
   }
 
-  /** GET /named-snapshots/<name>: "ready" when it can start a machine, 404 when it does not exist
-   * (read on Alpha for this account's own snapshots; unverified for one another Boat organization saved). */
   async snapshotExists(name: string): Promise<boolean> {
-    if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
-    try {
-      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready";
-    } catch (error) {
-      if (notFound(error)) return false;
-      throw error;
-    }
+    return await this.snapshotState(name) === "present";
   }
 
   async snapshotState(name: string): Promise<"present" | "absent" | "unknown"> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
     try {
-      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready" ? "present" : "unknown";
+      return NamedSnapshot.parse(await this.client.request(`/saved-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready" ? "present" : "unknown";
     } catch (error) {
       if (notFound(error)) return "absent";
       throw error;
@@ -371,7 +371,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   }
 
   async listNamedSnapshots(): Promise<BoatNamedSnapshotList> {
-    const listed = NamedSnapshots.parse(await this.client.request("/named-snapshots", { method: "GET" }));
+    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET" }));
     return {
       snapshots: listed.snapshots.map(snapshot => ({ name: snapshot.name, status: snapshot.status, createdAt: snapshot.createdAt ?? null })),
       allowance: listed.allowance ? { included: listed.allowance.included, used: listed.allowance.used, extra: listed.allowance.extra,
@@ -382,7 +382,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   async deleteSnapshot(name: string): Promise<void> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
     try {
-      await this.client.request(`/named-snapshots/${name}`, { method: "DELETE", confirmDelete: name });
+      await this.client.request(`/saved-snapshots/${name}`, { method: "DELETE", confirmDelete: name });
     } catch (error) {
       if (!notFound(error)) throw error;
     }
