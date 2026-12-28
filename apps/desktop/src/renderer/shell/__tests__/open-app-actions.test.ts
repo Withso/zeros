@@ -21,12 +21,10 @@ it("keeps added rows out of the old cache so older readers fall back to Finder",
   const legacy = JSON.parse(localStorage.getItem("zeros-open-in-detected-apps")!);
   expect(resolveOpenInDefault(legacy, getOpenInDefaultId()).id).toBe("finder");
 });
-it("opens the initiating folder and sets the default even after a switch", async () => {
+it("opens the initiating folder and sets the default when the picker resolves", async () => {
   let finish!: (value: unknown) => void;
   invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  let folder = "/original";
-  const pending = addAppAndOpen(folder);
-  folder = "/second";
+  const pending = addAppAndOpen("/original");
   finish({ app });
   await pending;
   expect(invoke).toHaveBeenCalledWith("open_in_app", { path: "/original", appId: app.id });
