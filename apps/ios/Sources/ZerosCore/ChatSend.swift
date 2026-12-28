@@ -168,7 +168,7 @@ public enum CloudSendOutcome: Sendable, Equatable {
         // Maintenance and a stale session answer before the message is saved.
         case 401, 426: self = .neverLeft
         case 503 where code == "maintenance": self = .maintenance
-        case 503 where code == "agent_credentials_unavailable": self = .refused(code!)
+        case 503 where code == "agent_credentials_unavailable" || code == "prompt_speed_unavailable": self = .refused(code!)
         default: self = .lost
         }
     }
@@ -213,12 +213,14 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
     public let agent: CloudAgentID
     public let model: String?
     public let effort: String?
+    public let speed: CloudPromptSpeed?
     public let permissionMode: CloudPromptPermissionMode?
     public let preamble: String?
     public let sideChatBreaks: [Int]?
 
     public init(target: Target, text: ComposerText, items: [ComposerItem], agent: CloudAgentID, model: String?,
-                effort: String?, permissionMode: CloudPromptPermissionMode?, preamble: String?, sideChatBreaks: [Int]? = nil) {
+                effort: String?, speed: CloudPromptSpeed? = nil, permissionMode: CloudPromptPermissionMode?,
+                preamble: String?, sideChatBreaks: [Int]? = nil) {
         id = UUID().uuidString.lowercased()
         self.target = target
         self.text = text
@@ -226,6 +228,7 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
         self.agent = agent
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.permissionMode = permissionMode
         self.preamble = preamble
         self.sideChatBreaks = sideChatBreaks
@@ -469,9 +472,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
     }
 
-    private struct Prompt: Decodable, Equatable { let prompt: CloudJSONValue }
+    private struct Prompt: Decodable, Equatable {
+        let prompt: CloudJSONValue
+        let speed: String?
+    }
 
-    /// Whether the server has these words and files. The agent, the model and Send now may differ.
+    /// Whether the server has these words, files and speed. The agent, the model and Send now may differ.
     private static func isSame(_ held: CloudStoredPrompt?, _ body: Data) -> Bool {
         guard let held = held.flatMap({ try? JSONEncoder().encode($0) }) else { return false }
         let prompts = [held, body].map { try? JSONDecoder().decode(Prompt.self, from: $0) }

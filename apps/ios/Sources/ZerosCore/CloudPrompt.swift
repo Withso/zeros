@@ -300,6 +300,8 @@ public struct CloudPromptBubbleValue<Format: CloudPromptFormat>: Codable, Sendab
     }
 }
 
+public enum CloudPromptSpeed: String, Codable, Sendable { case off, fast }
+
 public enum CloudPromptMode: String, Codable, Sendable {
     case prompt
     case steer
@@ -333,6 +335,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     public let agentId: Format.Agent
     public let model: String?
     public let effort: String?
+    public let speed: Format.Speed?
     public let mode: Format.Mode?
     public let permissionMode: Format.PermissionMode?
     public let planReview: CloudPromptPlanReviewValue<Format>?
@@ -342,7 +345,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
     public let bubble: CloudPromptBubbleValue<Format>?
 
     public init(chatId: String, userMessageId: String, agentId: Format.Agent, model: String? = nil,
-                effort: String? = nil, mode: Format.Mode? = nil, permissionMode: Format.PermissionMode? = nil,
+                effort: String? = nil, speed: Format.Speed? = nil, mode: Format.Mode? = nil, permissionMode: Format.PermissionMode? = nil,
                 planReview: CloudPromptPlanReviewValue<Format>? = nil, prompt: [Format.Content], startedAt: Int,
                 bubble: CloudPromptBubbleValue<Format>? = nil) {
         self.chatId = chatId
@@ -350,6 +353,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
         self.agentId = agentId
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.mode = mode
         self.permissionMode = permissionMode
         self.planReview = planReview
@@ -362,7 +366,7 @@ public struct CloudPromptBodyValue<Format: CloudPromptFormat>: Codable, Sendable
 extension CloudPromptBodyValue {
     /// The same request under another id, for a message that the server took and never ran.
     public func renamed(_ id: String, startedAt: Int) -> Self {
-        Self(chatId: chatId, userMessageId: id, agentId: agentId, model: model, effort: effort, mode: mode,
+        Self(chatId: chatId, userMessageId: id, agentId: agentId, model: model, effort: effort, speed: speed, mode: mode,
              permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
     }
 }
@@ -370,7 +374,7 @@ extension CloudPromptBodyValue {
 extension CloudPromptBodyValue where Format.Mode == CloudPromptMode {
     /// The same request, as a steer of the chat's running turn.
     public var steering: Self {
-        Self(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, mode: .steer,
+        Self(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, speed: speed, mode: .steer,
              permissionMode: permissionMode, planReview: planReview, prompt: prompt, startedAt: startedAt, bubble: bubble)
     }
 }
@@ -420,7 +424,7 @@ public struct CloudPromptStatus: Codable, Sendable {
     public let begun: Bool
 
     /// Asks the server for the last three: it leaves them out for an app that doesn't know them.
-    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
+    static let features = "prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-speed-v1"
 
     private enum CodingKeys: String, CodingKey {
         case receipt

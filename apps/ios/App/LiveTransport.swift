@@ -72,8 +72,9 @@ actor LiveTransport: ShellTransport {
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         let options: CloudAgentOptions
         do {
-            options = try await read(.agentOptions, URLRequest(url: workspace(key).appending(component: "agent-options")),
-                                     key.account)
+            var request = URLRequest(url: try workspace(key).appending(component: "agent-options"))
+            request.setValue("prompt-speed-v1, plan-usage-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+            options = try await read(.agentOptions, request, key.account)
         } catch let error as AuthHTTPError where error.status == 404 {
             // A server before this route answers 404, as one does for a workspace you can't reach; either way the chat
             // keeps its own agent and a send is judged by the server.
@@ -158,10 +159,7 @@ actor LiveTransport: ShellTransport {
     /// Posts the saved bytes as they are. Nothing here retries: the caller decides from what the answer proved.
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
         do {
-            var request = try URLRequest(url: workspace(key.workspace).appending(component: "prompts"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = body
+            let request = try CloudPendingSend.request(to: workspace(key.workspace).appending(component: "prompts"), body: body)
             let data = try await auth.cloudRead(request, owner: key.workspace.account, route: .send)
             guard let reply = try? JSONDecoder().decode(CloudPromptReply.self, from: data),
                   reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }

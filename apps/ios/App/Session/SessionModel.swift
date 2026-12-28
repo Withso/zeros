@@ -133,7 +133,7 @@ final class SessionModel {
 
     /// Puts a waiting message into the field with its pills and files. What stands there comes back afterwards.
     func edit(queued id: String, _ request: CloudPromptRequest) {
-        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort,
+        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort, speed: request.speed,
                                  permissionMode: request.permissionMode?.rawValue ?? "")
         editing = SessionEditing(message: .queued(id: id), choice: choice)
         fieldFocused = true

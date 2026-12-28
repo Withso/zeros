@@ -204,7 +204,7 @@ extension SessionModel {
         }
         store.screen = self
         store.submit(WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
-                                   agent: options.agent, model: options.model, effort: options.effort,
+                                   agent: options.agent, model: options.model, effort: options.effort, speed: options.speed,
                                    permissionMode: options.permissionMode, preamble: store.sender.preamble?.text,
                                    sideChatBreaks: store.sender.preamble?.breaks))
     }
@@ -225,7 +225,7 @@ extension SessionModel {
             choose(menu.isPlan ? ComposerAgentMenu.planOff : .mode(CloudPromptPermissionMode.plan.rawValue))
         case .ultracode: choose(.effort("ultracode"))
         case .showTools: showTools()
-        // Claude does it when it reads the words. Nothing turns Fast on in Cloud yet.
+        // Leave typed commands for the provider.
         case .compact, .fast: return false
         }
         return true
@@ -234,7 +234,7 @@ extension SessionModel {
 
 private extension WaitingUpload {
     @MainActor var edit: SessionEditing? {
-        let choice = AgentChoice(agent: agent.rawValue, model: model ?? "", effort: effort,
+        let choice = AgentChoice(agent: agent.rawValue, model: model ?? "", effort: effort, speed: speed,
                                  permissionMode: permissionMode?.rawValue ?? "")
         switch target {
         case .queued(let id, let picked): return SessionEditing(message: .queued(id: id), choice: choice, picked: picked)
@@ -261,7 +261,7 @@ extension ChatStore {
         let waits = resuming || upload.items.contains { if case .uploaded = $0.state { false } else { true } }
         composer.send(upload: waits ? upload : nil) { [weak self] content in
             guard let self, screen?.desk.blocksWriting != true else { throw SendError.notSaved }
-            let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+            let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort, speed: upload.speed,
                                        permissionMode: upload.permissionMode)
             var options = selected
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })

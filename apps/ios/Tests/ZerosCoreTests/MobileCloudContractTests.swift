@@ -26,7 +26,7 @@ struct MobileCloudContractTests {
         for (request, features) in try [
             (next.request(to: endpoint), title),
             (CloudPromptListQuery(chatId: "chat-42").request(to: endpoint),
-             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"),
+             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-speed-v1"),
         ] {
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
@@ -112,6 +112,20 @@ struct MobileCloudContractTests {
         #expect(replay.value(forHTTPHeaderField: "Idempotency-Key") == nil)
         let decoded = try JSONDecoder().decode(CloudPromptRequest.self, from: #require(replay.httpBody))
         #expect(decoded.startedAt == 1_790_000_000_000 && decoded.userMessageId == original.userMessageId)
+    }
+
+    @Test func speedTravelsWithTheMessageAndItsUploads() throws {
+        let draft = WaitingUpload(target: .message, text: ComposerText("Hello"), items: [], agent: .claude, model: "opus",
+                                  effort: nil, speed: .fast, permissionMode: nil, preamble: nil)
+        let saved = try JSONDecoder().decode(WaitingUpload.self, from: JSONEncoder().encode(draft))
+        let message = CloudPromptRequest(chatId: "chat", userMessageId: "one", agentId: saved.agent, model: saved.model,
+                                         speed: saved.speed, prompt: [.text(text: "Hello", annotations: nil)], startedAt: 1)
+        let pending = try CloudPendingSend(message.steering.renamed("two", startedAt: 2))
+        let sent = try pending.request(to: #require(URL(string: "https://example.test/prompts")))
+        #expect(sent.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "workspace-title-code-points, prompt-speed-v1")
+        let fields = try JSONSerialization.jsonObject(with: pending.body) as? [String: Any]
+        #expect(fields?["speed"] as? String == "fast")
+        #expect(CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") == .refused("prompt_speed_unavailable"))
     }
 
     private func prompt(chat: String = "chat", message: String = "message", review: String? = nil,

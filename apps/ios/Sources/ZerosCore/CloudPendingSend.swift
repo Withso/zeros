@@ -18,7 +18,13 @@ public struct CloudPendingSend: Codable, Sendable {
     }
 
     public func request(to endpoint: URL) -> URLRequest {
-        var request = CloudWorkspaceAPI.request(to: endpoint)
+        Self.request(to: endpoint, body: body)
+    }
+
+    public static func request(to endpoint: URL, body: Data) -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.setValue("prompt-speed-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        CloudWorkspaceAPI.setCapabilities(on: &request)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body

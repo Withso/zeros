@@ -10,6 +10,7 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
         /// Ordered low to high; empty when the model takes no effort.
         public let effortLevels: [String]
         public let defaultEffort: String?
+        public let supportsFast: Bool?
     }
 
     public struct Usage: Codable, Sendable, Equatable {
@@ -53,12 +54,14 @@ public struct AgentChoice: Sendable, Equatable {
     public var agent: String
     public var model: String
     public var effort: String?
+    public var speed: CloudPromptSpeed?
     public var permissionMode: String
 
-    public init(agent: String, model: String, effort: String? = nil, permissionMode: String) {
+    public init(agent: String, model: String, effort: String? = nil, speed: CloudPromptSpeed? = nil, permissionMode: String) {
         self.agent = agent
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.permissionMode = permissionMode
     }
 }
@@ -95,7 +98,9 @@ extension CloudAgentOptions {
         let effort = model.effortLevels.first { keepsModel && $0 == preferred?.effort }
             ?? model.defaultEffort.flatMap { model.effortLevels.contains($0) ? $0 : nil }
         let mode = permissionModes.first { $0.id == preferred?.permissionMode }?.id ?? defaultPermissionMode
-        return AgentChoice(agent: agent.id, model: model.id, effort: effort, permissionMode: mode)
+        // An unspecified speed can inherit a previous Fast run on the worker.
+        let speed: CloudPromptSpeed? = model.supportsFast == true ? (keepsModel ? preferred?.speed ?? .off : .off) : nil
+        return AgentChoice(agent: agent.id, model: model.id, effort: effort, speed: speed, permissionMode: mode)
     }
 
     /// A chat keeps the agent it started with: the server refuses another one (chat_agent_mismatch). With a saved
