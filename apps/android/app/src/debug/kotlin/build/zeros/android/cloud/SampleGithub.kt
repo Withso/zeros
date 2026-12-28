@@ -60,6 +60,7 @@ internal class SampleGithub(
 
     init {
         open(cloud.running, SamplePull.redesign(cloud.running))
+        cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { throw SampleRefusal(404, "not_found") }
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/github"] = { answer(cloud.workspace(it), it) }
         cloud.routes["GET /v1/cloud-v2/organizations/{id}/repository-behavior"] = { behavior() }
     }
@@ -231,6 +232,7 @@ internal class SamplePull(
 
     /** The [baseBranch] changed the same lines since. */
     var hasConflicts = false
+    var optional = emptySet<String>()
 
     /** How it was merged. Null as long as it isn't. */
     var mergedBy: String? = null
@@ -240,7 +242,9 @@ internal class SamplePull(
     var mergeCommit: String? = null
         private set
 
-    val isReady: Boolean get() = mergedAt == null && !hasConflicts && checks.all { it.conclusion == "success" }
+    val isReady: Boolean get() =
+        mergedAt == null && !hasConflicts &&
+            checks.all { it.name in optional || it.conclusion == "success" }
 
     /** A check that runs since [ago]. */
     fun start(
@@ -374,6 +378,8 @@ internal class SamplePull(
 
                     hasConflicts -> "dirty"
 
+                    isReady && checks.any { it.conclusion == "failure" } -> "unstable"
+
                     isReady -> "clean"
 
                     // Every check is one that the branch requires.
@@ -419,7 +425,7 @@ internal class SamplePull(
             put("startedAt", startedAt.toEpochMilli())
             put("completedAt", endedAt?.toEpochMilli())
             put("rerunnable", true)
-            put("required", true)
+            put("required", name !in optional)
             reason?.let { put("reason", it) }
         }
 

@@ -41,9 +41,7 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
-import build.zeros.core.pulls.MergedPullRequest
 import build.zeros.core.pulls.PullRequestPageState
-import build.zeros.core.pulls.merged
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -55,6 +53,7 @@ import build.zeros.core.rooms.SetupRun
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
 import build.zeros.core.transcripts.TranscriptUse
+import build.zeros.core.turns.Merge
 import build.zeros.session.WhileStarted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -233,16 +232,34 @@ public class WorkspaceDesk internal constructor(
         )
     }
 
-    /** The pull request of the branch once it was merged, for its line between the messages. */
     @Composable
-    public fun merged(): MergedPullRequest? {
-        val merged = pull()?.pull?.merged
-        val page = around?.pullRequest?.collectAsState()?.value
-        // Wherever it was merged, the workspace knows that it was, but not when.
-        if (merged == null && page != null && workspace?.pullRequestPlace()?.known?.state == "merged") {
-            WhileStarted(page) { page.refresh() }
+    internal fun merges(): List<Merge> {
+        val opened = around ?: return emptyList()
+        val place = workspace?.pullRequestPlace() ?: return emptyList()
+        val page = opened.pullRequest.collectAsState().value
+        val records by opened.merges.collectAsState()
+        WhileStarted(opened, place.repository, place.known?.number, place.known?.state) {
+            opened.refreshMerges(place.repository)
         }
-        return merged
+        // Wherever it was merged, the workspace knows that it was, but not when.
+        if (page != null && place.known?.state == "merged") {
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+        return remember(records, place.repository) {
+            records
+                .filter {
+                    it.repository.equals(
+                        place.repository,
+                        ignoreCase = true,
+                    )
+                }.map { Merge(it.number, it.mergedAt) }
+        }
     }
 
     @Composable
@@ -259,6 +276,18 @@ public class WorkspaceDesk internal constructor(
     @Composable
     public fun Asleep() {
         around?.let { WorkspaceAsleepPage(it.sleep) }
+    }
+
+    internal fun openReview(url: String): Boolean {
+        val place = workspace?.pullRequestPlace() ?: return false
+        val page = around?.pullRequest?.value ?: return false
+        val pull = page.state.value.pull
+        val number = place.known?.number ?: pull?.number ?: return false
+        if (pull != null && (pull.number != number || pull.repository != place.repository)) return false
+        val address = url.substringBefore('#').substringBefore('?').removeSuffix("/")
+        if (!address.equals("https://github.com/${place.repository}/pull/$number", ignoreCase = true)) return false
+        openPullRequest()
+        return true
     }
 
     public fun openPullRequest(): Unit = open(DeskPage.PullRequest)

@@ -76,6 +76,36 @@ internal class LocalBranch(
 
     private val isAwake: Boolean get() = wakefulness.value == Wakefulness.Awake
 
+    suspend fun conflicts(revision: PullRequestRevision): List<String>? {
+        if (!isAwake) return null
+        val result =
+            computer.ask(
+                "git.mergePreview",
+                buildJsonObject {
+                    put("workspaceId", workspaceId)
+                    put("baseSha", revision.base)
+                    put("headSha", revision.head)
+                },
+            )
+        val preview =
+            try {
+                WireJson.decodeFromJsonElement(Preview.serializer(), result)
+            } catch (_: IllegalArgumentException) {
+                return null
+            }
+        return preview.files?.takeIf {
+            preview.state == "conflicts" && preview.baseSha == revision.base && preview.headSha == revision.head
+        }
+    }
+
+    @Serializable
+    private class Preview(
+        val state: String,
+        val baseSha: String?,
+        val headSha: String?,
+        val files: List<String>?,
+    )
+
     private suspend fun ask(): BranchGap? =
         coroutineScope {
             val status = async { ask("git.status", Status.serializer()) }

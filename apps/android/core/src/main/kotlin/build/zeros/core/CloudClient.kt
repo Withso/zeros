@@ -12,6 +12,8 @@ import build.zeros.core.chat.MessagePage
 import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.link.LinkTicket
+import build.zeros.core.pulls.MERGED_PULLS
+import build.zeros.core.pulls.MergedPage
 import build.zeros.core.send.Posted
 import build.zeros.core.send.PromptList
 import build.zeros.core.send.PromptReply
@@ -294,6 +296,17 @@ public class CloudClient(
         path: String,
         reply: DeserializationStrategy<T>,
     ): T = get("$organizations/${encoded(organizationId)}/$path", reply)
+
+    internal suspend fun merged(
+        workspace: WorkspaceAddress,
+        repository: String,
+        before: Int?,
+    ): MergedPage {
+        val path = "$workspaces/${encoded(workspace.workspaceId)}/github/merged-pulls"
+        val url = "$path?repository=${encoded(repository)}" + (before?.let { "&before=$it" } ?: "")
+        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, $MERGED_PULLS")
+        return ask(HttpRequest("GET", url, headers), MergedPage.serializer())
+    }
 
     internal fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 

@@ -58,7 +58,6 @@ import build.zeros.core.send.asked
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
-import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
 import build.zeros.session.above.ViewerCard
@@ -206,7 +205,7 @@ public fun SessionScreen(
                             } else {
                                 remember(known.asks) { known.asks.messageIds }
                             },
-                        merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
+                        merges = around.merges(),
                     ),
                 requests = requests,
             )
@@ -219,6 +218,7 @@ public fun SessionScreen(
         SideEffect {
             requests.field = field
             requests.opened = live
+            requests.review = around::openReview
         }
         if (field != null) ShowOpened(field, live, around)
         front.Follow(live, field?.composer)
@@ -452,6 +452,10 @@ private class Requests(
 ) : ChatRequests {
     var field: SessionField? = null
     lateinit var opened: OpenedChat
+    var review: (String) -> Boolean = { false }
+
+    override fun openReview(url: String): Boolean = review(url)
+
 
     override fun change(asked: Asked) {
         field?.change(asked)

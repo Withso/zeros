@@ -419,6 +419,30 @@ class ChangesAppTest {
     }
 
     @Test
+    fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
+        allowPullRequest(running)
+        val answer = CompletableDeferred<Unit>()
+        val github = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        open()
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        app.cloud.sleep(running)
+        tap(LEAD)
+        waitFor("The workspace is asleep")
+        compose.pressBack()
+        waitFor(BRANCH)
+        answer.complete(Unit)
+        waitWithout("Create PR")
+        compose.waitForIdle()
+        text(BRANCH).assertIsDisplayed()
+        assertFalse(isStartAsked())
+        assertEquals(0, sent.size)
+    }
+
+    @Test
     fun noPullRequestIsOfferedWhileNothingCanBeSent() {
         app.canSend = false
         allowPullRequest(running)

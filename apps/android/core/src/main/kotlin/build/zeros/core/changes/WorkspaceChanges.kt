@@ -5,6 +5,7 @@ import build.zeros.core.CloudFailure
 import build.zeros.core.Workspace
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
+import build.zeros.core.pulls.MergeRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -111,10 +112,44 @@ public class WorkspaceChanges(
     private var askedFile: FileKey? = null
 
     /** What the last read was about. */
-    private var baseBranch = workspace.value.baseBranch
+    private var checkout = workspace.value
+    private val baseBranch get() = checkout.baseBranch
+    private var generation = 0L
+
+    private fun sameCheckout(): Boolean {
+        val current = workspace.value
+        return checkout.repository == current.repository && checkout.checkoutPath == current.checkoutPath &&
+            checkout.branch == current.branch && checkout.baseBranch == current.baseBranch
+    }
+
     private var wasAwake = false
 
+    private data class AfterMerge(
+        val repository: String,
+        val branch: String,
+        val number: Int,
+        val head: String?,
+    )
+
+    private var records = emptyList<MergeRecord>()
+    private var hasNewWork = false
+    private var afterMerge = currentMerge()
     private var hasChanges: Boolean? = null
+
+    internal fun merged(items: List<MergeRecord>) {
+        records = items
+        surroundingsChanged()
+    }
+
+    private fun currentMerge(): AfterMerge? {
+        val current = workspace.value
+        val review = current.mainPullRequest ?: return null
+        val number = review.number ?: return null
+        val record = records.find { it.number == number && it.repository.equals(current.repository, ignoreCase = true) }
+        if (review.state != "merged" && record == null) return null
+        return AfterMerge(current.repository, current.branch, number, record?.headSha)
+    }
+
     private var isAsking = false
     private var refusal: PullRequestRefusal? = null
 
@@ -239,7 +274,11 @@ public class WorkspaceChanges(
             refusal = null
             publish()
             try {
-                val result = job.write(instructions)
+                val began = generation
+                val result =
+                    job.write(instructions) {
+                        began == generation && sameCheckout() && mayOffer(hasChanges)
+                    }
                 refusal = result.refusal
                 result.job?.let { mutableOutcome.value = JobOutcome(give(it), createsPullRequest = true) }
             } finally {
@@ -293,12 +332,21 @@ public class WorkspaceChanges(
     }
 
     private fun surroundingsChanged() {
-        val isSameBase = baseBranch == workspace.value.baseBranch
-        val isSame = isSameBase && wasAwake == isAwake
-        baseBranch = workspace.value.baseBranch
+        val same = sameCheckout()
+        val merge = currentMerge()
+        val isSame = same && wasAwake == isAwake && merge == afterMerge
+        // A visible cached list cannot authorize a new job after sleep or a checkout change.
+        if (!isSame) {
+            generation++
+            hasNewWork = false
+            hasChanges = null
+        }
+        afterMerge = merge
+        checkout = workspace.value
         wasAwake = isAwake
-        if (!isSameBase) {
-            lists -= Comparison.WholeBranch
+        if (!same) {
+            lists.clear()
+            failures.clear()
             contents.clear()
         }
         if (comparison !in comparisons) comparisons.firstOrNull()?.let { comparison = it }
@@ -350,7 +398,15 @@ public class WorkspaceChanges(
             }
         }
         readFile()
-        if (asked != Comparison.WholeBranch && mayOffer(hasChanges = true)) {
+        val merged = afterMerge
+        if (merged != null && workspace.value.capabilities.githubPullRequests == 1) {
+            hasNewWork =
+                try {
+                    git.hasWorkAfter(merged.head)
+                } catch (_: CloudFailure) {
+                    false
+                }
+        } else if (asked != Comparison.WholeBranch && mayOffer(hasChanges = true)) {
             // Without an answer the button stays as it was.
             hasChanges =
                 try {
@@ -417,8 +473,11 @@ public class WorkspaceChanges(
             isAwake = isAwake,
             isWorking = isWorking.value,
             canUsePullRequests = workspace.value.capabilities.githubPullRequests == 1,
-            number = workspace.value.mainPullRequest?.number,
-            hasChanges = hasChanges,
+            number =
+                workspace.value.mainPullRequest
+                    ?.number
+                    .takeUnless { afterMerge != null && hasNewWork },
+            hasChanges = if (afterMerge != null) hasNewWork else hasChanges,
         )
 
     private fun publish() {

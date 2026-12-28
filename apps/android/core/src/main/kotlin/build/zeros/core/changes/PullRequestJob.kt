@@ -78,7 +78,10 @@ internal class PullRequestJob(
     private val git: WorkspaceGit,
     private val client: CloudClient,
 ) {
-    suspend fun write(instructions: suspend () -> String?): PullRequestAnswer {
+    suspend fun write(
+        instructions: suspend () -> String?,
+        stillCurrent: () -> Boolean,
+    ): PullRequestAnswer {
         val asked = workspace.value
         // The agent uses the same connection. Without access it would only fail after all the work.
         val access =
@@ -93,7 +96,7 @@ internal class PullRequestJob(
             )
         }
         val authority = access.authority
-        if (access.result.state != "ok" || !authority.isAbout(asked)) {
+        if (access.result.state != "ok" || !authority.isAbout(asked) || !stillCurrent()) {
             return PullRequestAnswer(refusal = PullRequestRefusal.NotVerified)
         }
         // Whatever can't be read, the agent is told that nobody knows it.
@@ -105,7 +108,9 @@ internal class PullRequestJob(
             }
         status?.firstPushRefusal?.let { return PullRequestAnswer(refusal = it) }
         val extra = instructions()?.trim().orEmpty().ifEmpty { null }
-        if (!authority.isAbout(workspace.value)) return PullRequestAnswer(refusal = PullRequestRefusal.NotVerified)
+        if (!stillCurrent() || !authority.isAbout(workspace.value)) {
+            return PullRequestAnswer(refusal = PullRequestRefusal.NotVerified)
+        }
         val steps =
             pullRequestText(
                 branch = asked.branch,
