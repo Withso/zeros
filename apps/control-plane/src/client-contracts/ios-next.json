@@ -4292,7 +4292,7 @@
     {
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-stopper-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.list",
@@ -4684,6 +4684,16 @@
                 },
                 "state": {
                   "type": "string"
+                },
+                "stoppedByUserId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -4721,11 +4731,13 @@
     {
       "body": {
         "chatId": "{chatId}",
+        "expectedSequence": "1",
+        "expectedUserMessageId": "{requestId}",
         "throughEpoch": "0"
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, prompt-stop-target-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "prompts.stop",
@@ -4738,6 +4750,16 @@
           },
           "epoch": {
             "type": "string"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -4756,7 +4778,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.sessions",
@@ -4855,7 +4877,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.range",
@@ -5060,7 +5082,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.since",
@@ -5234,7 +5256,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, interaction-result-v1, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "history.prompts",
@@ -5307,7 +5329,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "chats.rename",
@@ -5321,6 +5343,16 @@
                 "anyOf": [
                   {
                     "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"
@@ -5359,7 +5391,7 @@
       },
       "headers": {
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-closed-at-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "chats.close",
@@ -5373,6 +5405,16 @@
                 "anyOf": [
                   {
                     "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
                   },
                   {
                     "type": "null"

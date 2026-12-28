@@ -143,7 +143,8 @@ import ZerosCore
                 _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
             },
             entry("prompts.stop", CloudPromptStopReply.self) {
-                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0"))
+                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0",
+                                                         expectedSequence: "1", expectedUserMessageId: Self.request))
             },
             entry("history.sessions", CloudHistoryReply<CloudChatListResult>.self) { _ = try await transport.sessions(key) },
             entry("history.range", CloudHistoryReply<TranscriptRange>.self) {
