@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { CodeView, PatchDiff, type CodeViewHandle } from "@pierre/diffs/react";
 import {
   getSingularPatch,
@@ -28,6 +28,7 @@ import {
 import { ReviewFeedback } from "./review-feedback";
 import { syncConflictRowsStyle } from "./merge-conflict-pierre";
 import { labelReviewGutter, REVIEW_GUTTER_CSS } from "./review-pierre-options";
+import { useDiffSelection } from "./use-diff-selection";
 import { useInlineReview } from "./use-inline-review";
 import type { CodeReviewController } from "./use-code-review";
 
@@ -193,6 +194,15 @@ function ReviewedCodeView({
     retained,
     active,
   ]);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  const container = useCallback(
+    (element: HTMLDivElement | null) => {
+      setScroller(element);
+      onScroller?.(element);
+    },
+    [onScroller],
+  );
+  const selectionRedrawn = useDiffSelection({ active, view, scroller, items, layout: diffStyle });
   const options = useMemo(() => {
     const shared = zerosCodeViewOptions<ReviewAnnotationPayload>({
       diffStyle,
@@ -209,9 +219,10 @@ function ReviewedCodeView({
         finishDiffRender(node);
         labelReviewGutter(node);
         syncConflictRowsStyle(node, conflictRows);
+        selectionRedrawn();
       },
     };
-  }, [diffStyle, theme, fontRevision, snapshot.kind, inline.options, conflictRows]);
+  }, [diffStyle, theme, fontRevision, snapshot.kind, inline.options, conflictRows, selectionRedrawn]);
   return (
     <div
       data-reviewed-code-view
@@ -228,7 +239,7 @@ function ReviewedCodeView({
         ref={view}
         items={items}
         options={options}
-        containerRef={onScroller}
+        containerRef={container}
         renderAnnotation={inline.renderAnnotation}
         renderCodeViewFooter={() => (
           <>
