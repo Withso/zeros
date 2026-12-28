@@ -52,8 +52,8 @@ public interface AboveActions : QueueActions {
     /** Sends the message once more that the phone had no room for. */
     public fun saveAgain()
 
-    /** Goes into the message field, with [words] in it where nothing stands there yet. */
-    public fun write(words: String?)
+    /** Focuses the message field. Returns true if the empty field took over [words]. */
+    public fun write(words: String?): Boolean
 
     /** Leaves the message field, and what stands in it stays there. */
     public fun stopWriting()
@@ -89,10 +89,13 @@ public fun AboveCards(
     clock: () -> Instant = Instant::now,
 ) {
     // Until the workspace has told all that waits, one that isn't there can still come back.
-    LaunchedEffect(state.asks.waiting, state.asks.isComplete) {
-        if (state.asks.isComplete) above.drafts.keep(state.asks.waiting)
+    LaunchedEffect(state.asks.cards, state.asks.isComplete) {
+        if (state.asks.isComplete) above.drafts.keep(state.asks.cards)
     }
-    val front = state.asks.waiting.firstOrNull()
+    val front =
+        state.asks.cards
+            .firstOrNull()
+            ?.takeIf { it.mayAnswer }
     LaunchedEffect(front?.ask?.id to front?.shownAt) {
         delay(STILL)
         above.seen = front?.ask?.id
@@ -104,7 +107,7 @@ public fun AboveCards(
     val share by animateFloatAsState(if (isShared) BESIDE_LIST else HALF, tween(IN))
     val listShare by animateFloatAsState(if (isShared) LIST else HALF, tween(IN))
     Column(modifier) {
-        val waiting = state.asks.waiting
+        val waiting = state.asks.cards
         CompositionLocalProvider(LocalCardShare provides share) {
             AbovePlace(waiting.firstOrNull()?.takeIf { AboveCard.Asks in cards }) { front ->
                 key(front.ask.id) {
@@ -148,6 +151,10 @@ private fun AskedCard(
     root: String?,
     clock: () -> Instant,
 ) {
+    if (!waiting.mayAnswer) {
+        OtherTurn(waiting.ask, root)
+        return
+    }
     val id = waiting.ask.id
     val onAnswer: (Answer) -> Unit = { actions.answer(id, it) }
     val onRetry = { actions.answerAgain(id) }
@@ -166,7 +173,7 @@ private fun AskedCard(
                     draft = draft,
                     onAnswer = onAnswer,
                     onRetry = onRetry,
-                    onWrite = { actions.write(draft.words) },
+                    onWrite = { if (actions.write(draft.words)) draft.editingInField() },
                     onOpen = actions::stopWriting,
                     clock = clock,
                 )

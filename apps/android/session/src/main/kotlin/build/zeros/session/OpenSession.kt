@@ -117,11 +117,8 @@ internal class OpenSession(
         scope.launch {
             desk.events.collect {
                 // Words come back also when nobody looks.
-                if (it is DeskEvent.Returned) {
-                    giveBack(Draft(Words(it.text), handoff = it.handoff))
-                } else {
-                    asking.send(it)
-                }
+                if (it is DeskEvent.Returned) giveBack(Draft(Words(it.text), handoff = it.handoff))
+                asking.send(it)
             }
         }
     }
@@ -130,7 +127,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState()
+    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -144,7 +141,15 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                above.asksForWords(desk.asks.waiting.firstOrNull()).map { it to desk.send.isFull }
+                above
+                    .asksForWords(
+                        desk.asks.waiting
+                            .firstOrNull()
+                            ?.takeIf { it.mayAnswer },
+                    ).map {
+                        it to
+                            desk.send.isFull
+                    }
             },
         ) { state, commands, compact, stop, (asksForWords, isFull) ->
             news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
@@ -192,6 +197,7 @@ internal class OpenSession(
         val front =
             desk.asks.waiting
                 .firstOrNull()
+                ?.takeIf { it.mayAnswer }
                 ?.ask
         val waiting = desk.send.rows.filter { it.reason == WaitReason.Workspace }
         return when {
@@ -226,7 +232,7 @@ internal class OpenSession(
                     val front =
                         desk.state.value.asks.waiting
                             .firstOrNull()
-                            ?.takeIf { it.ask.id == asked && it.delivery !is Delivery.Answering }
+                            ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
                     val answer = content.answer
                     if (front != null && answer != null &&
                         above.take(answer, front) { desk.answer(front.ask.id, it) }

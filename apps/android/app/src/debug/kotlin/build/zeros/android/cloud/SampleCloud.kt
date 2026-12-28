@@ -322,6 +322,13 @@ internal class SampleCloud(
     }
 
     /** The person answers what [chat] asks on another device. */
+    fun declineElsewhere(chat: SampleChat) {
+        val decline = buildJsonObject { put("outcome", "declined") }
+        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, decline) }
+    }
+
+    var loseNextApprovalReceipt = false
+
     fun answerElsewhere(chat: SampleChat) {
         asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, ANSWERED) }
         status(chat, LiveState.Working)
@@ -424,6 +431,7 @@ internal class SampleCloud(
             val stream = SampleStream(received(request))
             try {
                 open(stream, protocols)
+                request.onProtocol?.invoke(protocols.find { it == "zeros.cloud.v2.explicit-wake" })
             } catch (refusal: SampleRefusal) {
                 throw StreamRefused(refusal.reply())
             }
@@ -699,7 +707,7 @@ internal class SampleCloud(
     private fun connect(request: SampleRequest): JsonObject {
         val workspace = workspace(request)
         when {
-            workspace.isViewOnly -> throw SampleRefusal(CONFLICT, "workspace_read_only")
+            !workspace.canWrite -> throw SampleRefusal(CONFLICT, "workspace_read_only")
             workspace.state != WorkspaceState.Running -> throw SampleRefusal(CONFLICT, "cloud_workspace_not_running")
         }
         val ticket = "ticket.${UUID.randomUUID()}"
@@ -801,7 +809,13 @@ internal class SampleCloud(
             return
         }
         val chat = workspace(request).chats.first { it.id == ask.text("chatId") }
-        settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED)
+        val loseReceipt = key == "permissionId" && loseNextApprovalReceipt
+        val winning = frame.text("id").takeIf { loseReceipt }
+        settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED, winning)
+        if (loseReceipt) {
+            loseNextApprovalReceipt = false
+            return
+        }
         tell("WORKSPACE_RESPONSE", to = frame) {
             put("op", frame.getValue("type"))
             putJsonObject("result") { put("accepted", true) }
@@ -816,6 +830,7 @@ internal class SampleCloud(
         chat: SampleChat,
         ask: JsonObject,
         outcome: JsonElement,
+        winning: String? = null,
     ) {
         asks -= ask
         val isQuestion = "questionId" in ask
@@ -827,10 +842,17 @@ internal class SampleCloud(
                 put("agentId", chat.agentId)
                 put("chatId", chat.id)
                 put(key, ask.getValue(key))
+                if (winning != null) {
+                    putJsonObject("result") {
+                        put("reason", "answered")
+                        put("replyId", winning)
+                    }
+                }
                 if (isQuestion) {
                     put("outcome", outcome)
                 } else {
-                    putSession(chat)
+                    put("sessionId", request?.text("sessionId") ?: "session-${chat.id}")
+                    put("executionId", request?.text("executionId") ?: "execution-${chat.id}")
                 }
             }
         }

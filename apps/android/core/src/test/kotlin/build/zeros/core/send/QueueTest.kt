@@ -23,6 +23,14 @@ import kotlin.time.Duration.Companion.seconds
 
 /** What waits on the phone, and everything a person does with it. */
 class QueueTest {
+    @Test
+    fun anEarlierBuildsScheduledRetryRequiresAnotherTap() {
+        val retry = QueuedMessage("retry", MessageContent("Continue"), OPTIONS, 1, notBefore = 2)
+        val restored = SendQueue(messages = listOf(retry)).restored()
+        assertNull(restored.next(isBusy = false))
+        assertEquals(QueuedMessage.State.NotSent, restored.messages.single().state)
+    }
+
     private fun phone(
         sends: Boolean = true,
         test: suspend (SendPhone) -> Unit,

@@ -24,6 +24,28 @@ import kotlin.test.assertNull
 
 /** Each trouble by itself. [TroubleOrderTest] has what happens when several come together. */
 class TroubleTest {
+    @Test
+    fun `a full context can offer compact only with the current capability`() {
+        val input = facts { prompt("u7", "failed", agent = "cursor") }
+        val history = checkNotNull(input.transcript)
+        val row = history.messages.single().copy(contextFull = true)
+        val marked = input.copy(transcript = history.copy(messages = listOf(row)))
+        val unavailable = Trouble.TooLong("u7", false, listOf(Action.NewChat))
+        assertEquals(unavailable, trouble(marked))
+        assertEquals(unavailable, trouble(marked.copy(canCompact = false)))
+        assertEquals(Trouble.TooLong("u7", true, listOf(Action.Compact)), trouble(marked.copy(canCompact = true)))
+        val full = facts { prompt("u7", stopReason = "prompt_too_long") }
+        assertEquals(unavailable, trouble(full.copy(canCompact = false)))
+    }
+
+    @Test
+    fun `only a marked failure of this turn offers another model`() {
+        val overloaded = end("u7", TurnEnd.State.Failed).copy(modelOverloaded = true)
+        assertIs<Trouble.ModelUnavailable>(ended(overloaded, "failed"))
+        assertNull(ended(overloaded.copy(state = ServerValue.Known(TurnEnd.State.Completed)), "completed"))
+        assertIs<Trouble.StoppedWorking>(ended(overloaded.copy(modelOverloaded = false), "failed"))
+    }
+
     private val claude: ServerValue<AgentId> = ServerValue.Known(AgentId.Claude)
 
     private fun facts(build: TroubledChat.() -> Unit) =
@@ -263,7 +285,7 @@ class TroubleTest {
         val compact = Trouble.TooLong("u7", true, listOf(Action.Compact))
         assertNull(tooLong { tool("compaction", "in_progress", at = later) }, "the chat shows that by itself")
         assertEquals(stopped(), tooLong { tool("compaction", at = later) })
-        assertEquals(compact, tooLong { tool("compaction", "failed", at = later) })
+        assertEquals(compact.copy(failed = true), tooLong { tool("compaction", "failed", at = later) })
         assertEquals(compact, tooLong { tool("compaction") }, "the agent tried before it gave up")
         val asleep = workspace(WorkspaceState.Stopped)
         assertEquals(compact, tooLong(workspace = asleep) { tool("compaction", "in_progress", at = later) })

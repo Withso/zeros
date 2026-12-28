@@ -32,6 +32,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
+import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.viewerAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
@@ -43,7 +45,6 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
-import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
@@ -56,9 +57,9 @@ import build.zeros.core.send.asked
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
-import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.session.above.ViewerCard
 import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
@@ -73,8 +74,10 @@ import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
@@ -152,6 +155,21 @@ public fun SessionScreen(
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
+        val reading = rights?.isViewOnly == true && !room.isClosed
+        val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
+        val viewerAsk =
+            if (reading || otherPlan) {
+                val asks =
+                    remember(chat, desk) {
+                        val history = chat.state.map { it.transcript }.distinctUntilChanged()
+                        combine(history, desk.hiddenPlans) { transcript, hidden ->
+                            transcript?.viewerAsk(hidden)
+                        }.flowOn(Dispatchers.Default)
+                    }
+                asks.collectAsState(initial = null).value
+            } else {
+                null
+            }
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
@@ -179,8 +197,15 @@ public fun SessionScreen(
                         stopped = known.stopped.takeIf { canWrite },
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
-                        inCards = remember(known.asks) { known.asks.messageIds },
-                        merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
+                        planResults = known.planResults,
+                        viewerPlan = viewerAsk as? ViewerAsk.Review,
+                        inCards =
+                            if (reading) {
+                                setOfNotNull(viewerAsk?.id)
+                            } else {
+                                remember(known.asks) { known.asks.messageIds }
+                            },
+                        merges = around.merges(),
                     ),
                 requests = requests,
             )
@@ -193,6 +218,7 @@ public fun SessionScreen(
         SideEffect {
             requests.field = field
             requests.opened = live
+            requests.review = around::openReview
         }
         if (field != null) ShowOpened(field, live, around)
         front.Follow(live, field?.composer)
@@ -227,9 +253,10 @@ public fun SessionScreen(
                     notice = field?.notice ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
+                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
+                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
@@ -402,20 +429,8 @@ private fun OpenedChat.show(
         }
 
         is Pill.PullRequest -> {
-            val place = desk.workspace?.pullRequestPlace()
-            val pull =
-                desk.around
-                    ?.pullRequest
-                    ?.value
-                    ?.state
-                    ?.value
-                    ?.pull
-            val number = pull?.number ?: place?.known?.number
-            val repository = pull?.repository ?: place?.repository
-            val here =
-                number == pill.number &&
-                    "https://github.com/$repository/pull/$number".equals(pill.url, ignoreCase = true)
-            if (here) desk.openPullRequest() else phone.open(pill.url)
+            val here = desk.openReview(pill.url)
+            if (!here) phone.open(pill.url)
             here
         }
 
@@ -433,6 +448,9 @@ private class Requests(
 ) : ChatRequests {
     var field: SessionField? = null
     lateinit var opened: OpenedChat
+    var review: (String) -> Boolean = { false }
+
+    override fun openReview(url: String): Boolean = review(url)
 
     override fun change(asked: Asked) {
         field?.change(asked)

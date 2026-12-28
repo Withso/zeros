@@ -65,6 +65,10 @@ public data class Message(
     val payload: String,
     /** In milliseconds. */
     val createdAt: Long,
+    /** Negotiated history evidence stays separate from the provider payload. */
+    val permission: JsonObject? = null,
+    val result: JsonObject? = null,
+    val contextFull: Boolean? = null,
 )
 
 internal val Message.isByPerson: Boolean get() = byPerson != null
@@ -93,6 +97,7 @@ public data class TurnOpening(
     val kind: String,
     val payload: String,
     val createdAt: Long,
+    val contextFull: Boolean? = null,
 )
 
 /** Where a session was cut. What the person sent before that is no longer part of it. */
@@ -185,3 +190,12 @@ internal class HistoryReply<T>(
         val organizationId: String,
     )
 }
+
+/** Keep server evidence with the revision it describes, outside the provider payload. */
+@Serializable
+public data class CachedState(
+    val revision: Long,
+    val beforeEpoch: String?,
+    val missing: Boolean = false,
+    val evidence: Map<Int, Message> = emptyMap(),
+)

@@ -1,5 +1,8 @@
 package build.zeros.android.session.workspace
 
+import android.app.Activity
+import android.app.Instrumentation.ActivityResult
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.SemanticsMatcher
@@ -18,8 +21,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.intent.IntentStubberRegistry
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleChange
@@ -177,6 +182,259 @@ class PullsAppTest {
         compose.waitForIdle()
         val picture = compose.onAllNodes(isRoot())[0].captureToImage().asAndroidBitmap()
         Screenshots.save(picture, "app-pulls-$name")
+    }
+
+    @Test
+    fun chatReviewDoesNotFollowAReplacedNumber() {
+        val url = "https://github.com/${running.repository}/pull/412"
+        val pages = mutableListOf<String?>()
+        IntentStubberRegistry.load {
+            if (it.action != Intent.ACTION_VIEW) return@load null
+            pages += it.dataString
+            ActivityResult(Activity.RESULT_CANCELED, null)
+        }
+        try {
+            app.cloud.say(running.chats.first(), SampleMessages.person(url))
+            open()
+            waitFor(url)
+            github.open(running, SamplePull(413, running, "Replacement"))
+            text(url).performFirstLinkClick()
+            app.waitUntil { pages.isNotEmpty() || isThere("Replacement") }
+            assertEquals(listOf(url), pages)
+            text("Replacement").assertDoesNotExist()
+        } finally {
+            IntentStubberRegistry.reset()
+        }
+    }
+
+    @Test
+    fun chatReviewDiscoversANewNumberOnce() {
+        allowPullRequest()
+        val url = "https://github.com/${running.repository}/pull/412"
+        app.cloud.say(running.chats.first(), SampleMessages.person(url))
+        open()
+        waitFor(url)
+        text(url).performFirstLinkClick()
+        letTimePass()
+        compose.waitForIdle()
+        assertEquals(1, count("gh.prSync"))
+        waitFor(BRANCHES)
+    }
+
+    @Test
+    fun chatReviewChecksTheWorkAfterVerificationEvenAfterBack() {
+        allowPullRequest()
+        mergeOnTheMac()
+        val access = hold(GITHUB) { isAbout(it, "gh.repoAccess") }
+        open()
+        waitFor(LINE)
+        openChanges()
+        tap("Create PR")
+        app.waitUntil { count("gh.repoAccess") == 1 }
+        compose.pressBack()
+        waitForSession()
+        compose.runOnIdle {
+            app.cloud.git.commit(running)
+            access.complete(Unit)
+        }
+        letTimePass()
+        compose.waitForIdle()
+        assertTrue(sent.isEmpty())
+        button("More").performClick()
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        text("Create PR").assertDoesNotExist()
+    }
+
+    @Test
+    fun chatReviewRecoversTheMergeHeadFromChanges() {
+        allowPullRequest()
+        mergeOnTheMac()
+        app.cloud.git.commit(running)
+        val answer = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request ->
+            if (isAbout(request, "gh.prGet") && count("gh.prGet") == 1) {
+                throw SampleRefusal(BAD_GATEWAY, "github_unavailable")
+            }
+            answer(request)
+        }
+        app.cloud.operations["git.log"] = { _, _ ->
+            buildJsonObject {
+                putJsonArray("commits") {
+                    addJsonObject {
+                        put("sha", "child")
+                        putJsonArray("parents") { add(JsonPrimitive(pull.head)) }
+                    }
+                }
+            }
+        }
+        open()
+        app.waitUntil { count("gh.prGet") > 0 }
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        letTimePass()
+        compose.waitForIdle()
+        assertTrue(count("gh.prGet") >= 2)
+        waitFor("Create PR")
+    }
+
+    @Test
+    fun chatReviewOptionalFailureIsNamedInItsSheet() {
+        pull.optional = setOf(SamplePull.SIMULATOR)
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor("3 of 5")
+        compose.onNode(hasText(SamplePull.SIMULATOR) and hasText("Optional · failed after 3m 12s")).performClick()
+        waitFor("Error: Process completed with exit code 1.")
+        text("Optional · 2 of 51 tests failed.").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatReviewTruncatedConflictsDoNotInventAnExactCount() {
+        pull.hasConflicts = true
+        app.cloud.operations["git.mergePreview"] = { _, _ ->
+            buildJsonObject {
+                put("state", "conflicts")
+                put("headSha", pull.head)
+                put("baseSha", pull.base)
+                put("truncated", true)
+                putJsonArray("files") { repeat(100) { add(JsonPrimitive("ios/File$it.swift")) } }
+            }
+        }
+        open()
+        openPage()
+        waitFor("Conflicts with main")
+        letTimePass()
+        text("File0.swift and more files were changed on both sides.").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatReviewKeepsMergeBesideAnOptionalFailure() {
+        becomeReady()
+        pull.optional = setOf(SamplePull.SIMULATOR)
+        pull.failOnSimulator()
+        open()
+        openPage()
+        waitFor("4 of 5")
+        text("Merge").assertIsEnabled()
+        text("1 check failed").assertIsDisplayed()
+        save("session-113-optional")
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
+    fun chatReviewNamesConflictsFromTheExactRevision() {
+        pull.failOnSimulator()
+        pull.pass(SamplePull.ANDROID, java.time.Duration.ofSeconds(242))
+        pull.hasConflicts = true
+        app.cloud.operations["git.mergePreview"] = { _, params ->
+            assertEquals(pull.head, params.text("headSha"))
+            assertEquals(pull.base, params.text("baseSha"))
+            buildJsonObject {
+                put("state", "conflicts")
+                put("headSha", pull.head)
+                put("baseSha", pull.base)
+                put("truncated", false)
+                putJsonArray("files") { add(JsonPrimitive("ios/ActivityLead.swift")) }
+            }
+        }
+        open()
+        openPage()
+        waitFor("Conflicts with main")
+        letTimePass()
+        text("ActivityLead.swift was changed on both sides.").assertIsDisplayed()
+        save("session-113")
+    }
+
+    @Test
+    fun chatReviewOpensFromEitherSpeaker() {
+        val url = "https://github.com/${running.repository}/pull/412"
+        app.cloud.say(
+            running.chats.first(),
+            SampleMessages.person("Review $url"),
+            SampleMessages.agent("See [the change]($url)."),
+        )
+        open()
+        waitFor("See the change.")
+        save("session-015")
+        for (line in listOf("Review $url", "See the change.")) {
+            text(line).performFirstLinkClick()
+            waitFor(BRANCHES)
+            compose.pressBack()
+            waitForSession()
+        }
+    }
+
+    @Test
+    fun chatReviewLeavesOtherLinksInTheBrowser() {
+        val url = "https://github.com/another/project/pull/412"
+        val elsewhere = "https://github.com/${running.repository}/pull/413"
+        val pages = mutableListOf<String?>()
+        IntentStubberRegistry.load {
+            if (it.action != Intent.ACTION_VIEW) return@load null
+            pages += it.dataString
+            ActivityResult(Activity.RESULT_CANCELED, null)
+        }
+        try {
+            app.cloud.say(
+                running.chats.first(),
+                SampleMessages.person(url),
+                SampleMessages.agent("[Elsewhere]($elsewhere)"),
+            )
+            open()
+            waitFor("Elsewhere")
+            text(url).performFirstLinkClick()
+            text("Elsewhere").performFirstLinkClick()
+            assertEquals(listOf(url, elsewhere), pages)
+        } finally {
+            IntentStubberRegistry.reset()
+        }
+    }
+
+    @Test
+    fun chatReviewOffersAnotherRequestAfterNewWork() {
+        allowPullRequest()
+        mergeOnTheMac()
+        open()
+        waitFor(LINE)
+        save("session-115")
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        letTimePass()
+        text("Create PR").assertIsEnabled()
+        app.cloud.git.commit(running)
+        letTimePass()
+        waitWithout("Create PR")
+    }
+
+    @Test
+    fun chatReviewRemembersAnOlderMergeOnAnotherBranch() {
+        pull.merge()
+        app.cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { request ->
+            assertTrue("merged-pulls-v1" in request.headers["X-Zeros-Client-Features"].orEmpty())
+            buildJsonObject {
+                putJsonArray("items") {
+                    addJsonObject {
+                        put("repository", running.repository)
+                        put("number", 411)
+                        put("mergedAt", checkNotNull(pull.mergedAt).toEpochMilli())
+                        put("headSha", pull.head)
+                    }
+                }
+                put("nextBefore", JsonNull)
+            }
+        }
+        open()
+        waitFor(BOX)
+        letTimePass()
+        text("Pull request #411 merged").assertIsDisplayed()
     }
 
     // Looking.
@@ -539,6 +797,7 @@ class PullsAppTest {
         waitFor("thanks, archive it tomorrow")
         assertTrue(top(BOX) < top(LINE) && top(LINE) < top("thanks, archive it tomorrow"))
         save("line")
+        save("session-115-line")
     }
 
     /** The last turn of the drawing, with one above it. */

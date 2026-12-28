@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.Transcript
 import build.zeros.core.trouble.Stopped
@@ -123,6 +124,8 @@ class DecisionsTest {
         chat.plan("completed")
         assertEquals("plan Run stream: Yes", chat.sketch(LiveState(isWorking = true))[1])
         chat.plan("failed")
+        assertEquals(listOf("> plan it", "[Used 1]"), chat.sketch())
+        chat.plan("failed", """{"message":"Denied"}""")
         assertEquals(listOf("> plan it", "plan Run stream: No"), chat.sketch())
     }
 
@@ -139,14 +142,16 @@ class DecisionsTest {
     }
 
     @Test
-    fun `the plan of Codex is a card once the person wrote again`() {
+    fun `only the recorded response folds a Codex plan`() {
         val chat = Saved()
         chat.person("plan it")
         chat.codexPlan()
         assertEquals("answer: # Run stream\n\n1. Look", chat.sketch()[1])
         assertEquals(listOf("> plan it"), chat.sketch(LiveState(inCards = setOf("plan"))))
         chat.person("leave the gallery out")
-        assertEquals(listOf("> plan it", "plan Run stream: No", "> leave the gallery out"), chat.sketch())
+        assertTrue(chat.sketch().none { it.startsWith("plan ") })
+        val state = LiveState(planResults = mapOf("plan" to PlanResult(false, "ask-2")))
+        assertEquals(listOf("> plan it", "plan Run stream: No", "> leave the gallery out"), chat.sketch(state))
     }
 
     @Test
@@ -157,9 +162,10 @@ class DecisionsTest {
         val yes = "Implement the approved plan."
         for ((words, sign) in listOf(yes to "Yes", "leave it" to "No", yes to "Yes")) {
             chat.person(words)
-            assertEquals("plan Run stream: $sign", chat.sketch()[1])
+            val state = LiveState(planResults = mapOf("plan" to PlanResult(sign == "Yes", "ask-2")))
+            assertEquals("plan Run stream: $sign", chat.sketch(state)[1])
             chat.takesBack()
-            assertEquals("answer: # Run stream\n\n1. Look", chat.sketch()[1])
+            assertEquals("answer: # Run stream\n\n1. Look", chat.sketch(state)[1])
         }
     }
 

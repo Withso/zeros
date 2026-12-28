@@ -29,6 +29,22 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatTest {
+    @Test
+    fun disconnectedWhileGettingOpeningKeepsTheDownloadedPage() =
+        phone { p ->
+            p.history.add(401)
+            p.history.edit(0, """{"role":"user","text":"Original"}""")
+            p.history.edit(1, """{"role":"user","text":"Also","steeredTurnId":"message-0"}""")
+            p.history.omitOpening = true
+            p.history.afterNext = {
+                p.history.afterNext = { p.history.isOnline = false }
+            }
+            p.chat.refresh()
+            assertEquals(400, p.shown?.size)
+            assertEquals(p.state.transcript, p.saved.saved[CHAT])
+            assertNotNull(p.state.failure)
+        }
+
     /** One session on a phone, and the app started on it again and again. */
     private class Phone(
         private val test: TestScope,
@@ -65,6 +81,18 @@ class ChatTest {
     }
 
     private fun phone(test: suspend TestScope.(Phone) -> Unit) = runTest { test(Phone(this)) }
+
+    @Test
+    fun `a page starting with a steer finds the actual opening`() =
+        phone { phone ->
+            phone.history.add(401)
+            phone.history.edit(0, """{"role":"user","text":"Original"}""")
+            phone.history.edit(1, """{"role":"user","text":"Also","steeredTurnId":"message-0"}""")
+            phone.history.omitOpening = true
+            phone.chat.refresh()
+            phone.assertShows()
+            assertEquals("message-0", phone.shown?.first()?.id)
+        }
 
     @Test
     fun `a session opens with its newest messages and goes back page by page`() =

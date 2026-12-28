@@ -14,6 +14,8 @@ import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.LocalBranch
+import build.zeros.core.pulls.MergeHistory
+import build.zeros.core.pulls.MergeRecord
 import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPlace
 import build.zeros.core.pulls.RepositoryInstructions
@@ -63,6 +65,7 @@ public class OpenWorkspace internal constructor(
     /** What the person's settings of the repository add to the jobs for an agent. */
     public val instructions: RepositoryInstructions,
     private val page: PullPages,
+    private val history: MergeHistory,
     private val scope: CoroutineScope,
 ) {
     /**
@@ -70,6 +73,10 @@ public class OpenWorkspace internal constructor(
      * less. Null for a workspace that can't be opened.
      */
     public val pullRequest: StateFlow<PullRequestPage?> get() = page.state
+
+    public suspend fun refreshMerges(repository: String): Unit = history.read(repository)
+
+    public val merges: StateFlow<List<MergeRecord>> get() = history.state
 
     /** All checkouts share the same page per repository. Only the visible page polls GitHub. */
     public val pullRequests: StateFlow<Map<String, PullRequestPage>> get() = page.pages
@@ -202,7 +209,9 @@ public class OpenWorkspaces internal constructor(
                 parsing = parsing,
             )
         scope.launch { link.frames.collect { frame -> heard(frame, changes) } }
+        val history = MergeHistory(address, client, account, saved, scope, clock, changes::merged)
         return OpenWorkspace(
+            history = history,
             sleep = sleep,
             changes = changes,
             search = RoomSearch(client, address, rooms(known.id).state, scope),
@@ -217,7 +226,7 @@ public class OpenWorkspaces internal constructor(
                     { place, isViewOnly ->
                         val local =
                             LocalBranch(known.id, link.computer { place.askedRepository }, sleep.state, link.news)
-                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local)
+                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local, history)
                     },
                     scope,
                 ),

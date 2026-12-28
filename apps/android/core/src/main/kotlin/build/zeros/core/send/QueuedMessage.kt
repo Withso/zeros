@@ -109,6 +109,9 @@ public data class QueuedMessage(
     internal val isCut: Boolean = false,
     /** What it was called when the server ended it before an agent had it. */
     internal val earlierIds: List<String> = emptyList(),
+    /** Only read from queues saved by the build that scheduled retries. */
+    internal val notBefore: Long? = null,
+    internal val isRetry: Boolean = false,
 ) {
     @Serializable
     public enum class State {

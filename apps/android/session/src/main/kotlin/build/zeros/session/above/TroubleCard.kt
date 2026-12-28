@@ -57,6 +57,26 @@ public fun TroubleCard(
     // A tool holds nothing up for long, so it isn't red. It is the only one a person puts away.
     val isTool = trouble is Trouble.ToolSignIn
     val action = trouble.actions.firstOrNull { it != Action.Dismiss }
+    val label =
+        when {
+            action == null -> {
+                null
+            }
+
+            trouble is Trouble.TooLong && trouble.failed && action == Action.Compact -> {
+                stringResource(
+                    R.string.chat_try_again,
+                )
+            }
+
+            trouble is Trouble.UsageLimit && trouble.until != null -> {
+                Action.Continue.word
+            }
+
+            else -> {
+                action.word
+            }
+        }
     AboveLines(trouble, modifier, listOfNotNull(words.title, words.note).joinToString()) {
         if (words.isOfMessage && names.message != null) {
             CardLine(
@@ -65,7 +85,7 @@ public fun TroubleCard(
                 red = RedPart.Note,
                 titleLines = 1,
                 icon = R.drawable.ic_above_alert,
-                action = action?.word,
+                action = label,
                 onAction = { action?.let(onAction) },
                 content = menu?.takeIf { more.isNotEmpty() }?.let { { MoreButton(more, it) } },
             )
@@ -74,7 +94,7 @@ public fun TroubleCard(
                 title = words.title,
                 note = words.note,
                 red = if (isTool) null else RedPart.Title,
-                action = action?.word,
+                action = label,
                 onAction = { action?.let(onAction) },
                 onClose = if (isTool) ({ onAction(Action.Dismiss) }) else null,
             )
@@ -155,7 +175,8 @@ private fun Trouble.words(
         }
 
         is Trouble.TooLong -> {
-            TroubleWords(stringResource(R.string.above_trouble_too_long))
+            val title = if (failed) R.string.above_compact_failed else R.string.above_trouble_too_long
+            TroubleWords(stringResource(title))
         }
 
         is Trouble.CutOff -> {

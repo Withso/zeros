@@ -57,7 +57,7 @@ internal class QuestionReader(
             chatId = chatId,
             agent = agent,
             executionId = executionId,
-            items = specs.map { item(it) ?: return null },
+            items = specs.map { questionItem(it) ?: return null },
             agentWaits = agentWaits,
             skipsAt = deadline.takeUnless { agentWaits },
             stopsAt = deadline.takeIf { agentWaits },
@@ -65,49 +65,6 @@ internal class QuestionReader(
         )
 
     /** Null for one without any way to answer. */
-    private fun item(spec: JsonObject): Question.Item? {
-        val several = spec.flag("multiSelect") == true
-        val defaults = spec.texts("defaultOptionIds")
-        val options = options(spec)
-        val recommended = options.filter { it.words("label")?.isRecommended == true }.mapNotNull { it.text("id") }
-        val chosen = if (several) defaults else defaults.ifEmpty { recommended }.take(1)
-        val takesWords = spec.flag("allowOther") ?: options.isEmpty()
-        if (options.isEmpty() && !takesWords) return null
-        return Question.Item(
-            id = spec.text("id").orEmpty(),
-            prompt = spec.text("prompt").orEmpty(),
-            header = spec.words("header"),
-            options =
-                options.map { option ->
-                    val optionId = option.text("id").orEmpty()
-                    Question.Option(
-                        id = optionId,
-                        label = option.words("label")?.plainLabel ?: optionId,
-                        description = option.words("description"),
-                        preview = option.words("preview"),
-                        isRecommended = optionId in defaults || optionId in recommended,
-                        isPreselected = optionId in chosen,
-                        isExclusive = option.flag("exclusive") == true,
-                        link =
-                            option
-                                .child("externalAction")
-                                ?.takeIf { it.text("kind") == "open-url" }
-                                ?.words("url")
-                                ?.takeIf { it.startsWith("https://") },
-                    )
-                },
-            takesSeveral = several,
-            takesWords = takesWords,
-            isSecret = spec.flag("secret") == true,
-            suggestion = spec.text("defaultFreeText")?.takeIf { takesWords && it.isNotEmpty() },
-            takesEmptyWords = spec.flag("allowEmptyFreeText") == true,
-            keepsBlanks = spec.flag("preserveFreeText") == true,
-        )
-    }
-
-    private fun options(spec: JsonObject): List<JsonObject> =
-        spec.children("options").filter { it.text("id") != null }.distinctBy { it.text("id") }
-
     private fun form(id: String): Form? {
         val head = request.child("mcpForm") ?: return null
         return Form(
@@ -213,3 +170,46 @@ internal class QuestionReader(
         const val LONGEST_WAIT = 24L * 60 * 60 * 1000
     }
 }
+
+internal fun questionItem(spec: JsonObject): Question.Item? {
+    val several = spec.flag("multiSelect") == true
+    val defaults = spec.texts("defaultOptionIds")
+    val options = options(spec)
+    val recommended = options.filter { it.words("label")?.isRecommended == true }.mapNotNull { it.text("id") }
+    val chosen = if (several) defaults else defaults.ifEmpty { recommended }.take(1)
+    val takesWords = spec.flag("allowOther") ?: options.isEmpty()
+    if (options.isEmpty() && !takesWords) return null
+    return Question.Item(
+        id = spec.text("id").orEmpty(),
+        prompt = spec.text("prompt").orEmpty(),
+        header = spec.words("header"),
+        options =
+            options.map { option ->
+                val optionId = option.text("id").orEmpty()
+                Question.Option(
+                    id = optionId,
+                    label = option.words("label")?.plainLabel ?: optionId,
+                    description = option.words("description"),
+                    preview = option.words("preview"),
+                    isRecommended = optionId in defaults || optionId in recommended,
+                    isPreselected = optionId in chosen,
+                    isExclusive = option.flag("exclusive") == true,
+                    link =
+                        option
+                            .child("externalAction")
+                            ?.takeIf { it.text("kind") == "open-url" }
+                            ?.words("url")
+                            ?.takeIf { it.startsWith("https://") },
+                )
+            },
+        takesSeveral = several,
+        takesWords = takesWords,
+        isSecret = spec.flag("secret") == true,
+        suggestion = spec.text("defaultFreeText")?.takeIf { takesWords && it.isNotEmpty() },
+        takesEmptyWords = spec.flag("allowEmptyFreeText") == true,
+        keepsBlanks = spec.flag("preserveFreeText") == true,
+    )
+}
+
+private fun options(spec: JsonObject): List<JsonObject> =
+    spec.children("options").filter { it.text("id") != null }.distinctBy { it.text("id") }

@@ -3,6 +3,7 @@ package build.zeros.core.turns
 import build.zeros.core.asks.Answered
 import build.zeros.core.asks.Answered.Outcome
 import build.zeros.core.asks.AnsweredQuestions
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Message
 
 /**
@@ -13,10 +14,11 @@ internal fun decisionOf(
     message: Message,
     entry: Entry,
     reply: Message?,
+    result: PlanResult?,
 ): Answered? {
     // Everything else is not read a second time.
     if (!entry.asksPerson) return null
-    return when (val answered = AnsweredQuestions.read(message, reply)) {
+    return when (val answered = AnsweredQuestions.read(message, reply, result)) {
         is Answered.Questions -> answered.takeIf { it.items.isNotEmpty() }
 
         // Without a yes or a no nobody decided it, so it is a step like others.

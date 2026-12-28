@@ -33,6 +33,7 @@ public data class Approval(
     val deny: Choice,
     /** It wants a deliberate answer: no is the safe one, and there is no lasting choice. */
     val isExplicit: Boolean,
+    internal val chatCommand: String? = null,
 ) : Ask {
     public val once: Choice? get() = choices.find { it.isOnce }
 
@@ -108,8 +109,10 @@ public data class Approval(
         /** The server's words for it. A choice that isn't once or a plain no means just what they say. */
         val name: String?,
         val kind: ServerValue<Kind>,
-        /** It also decides about later asks. False for Claude's `Allow for this chat`: only the Mac remembers that. */
+        /** It also decides about later asks. The workspace or this phone can remember it. */
         val lasts: Boolean,
+        /** True only for a command this phone can match again within this chat. */
+        val rememberedHere: Boolean = false,
     ) {
         public val isOnce: Boolean get() = kind == ServerValue.Known(Kind.Once)
     }

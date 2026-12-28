@@ -13,6 +13,8 @@ public class HttpRequest(
     public val body: ByteArray? = null,
     /** How long the answer may take, for a request whose answer is known to take longer than others. */
     public val patience: Duration? = null,
+    /** The protocol actually selected on a socket upgrade, before its first message. */
+    public val onProtocol: ((String?) -> Unit)? = null,
 ) {
     override fun toString(): String = "$method request"
 }

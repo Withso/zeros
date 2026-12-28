@@ -128,6 +128,15 @@ class ApprovalCardTest {
     }
 
     @Test
+    fun aServerSessionPolicyKeepsItsOwnName() {
+        val rule = choice("acceptForSession", "Approve for session", Kind.Always)
+        show(merge.copy(choices = listOf(ONCE, rule)))
+        stage.icon("More choices").performClick()
+        assertShows("Approve for session")
+        compose.onNodeWithText("Allow for this chat").assertDoesNotExist()
+    }
+
+    @Test
     fun moreWaysToAllow() {
         show(merge)
         stage.icon("More choices").performClick()
@@ -639,7 +648,7 @@ class ApprovalCardTest {
         ) = Choice(id, name, ServerValue.Known(kind), lasts)
 
         val ONCE = choice("allow_once", "Allow once", Kind.Once, lasts = false)
-        val SESSION = choice("acceptForSession", "Approve for session", Kind.Always)
+        val SESSION = choice("allow_always", "Allow for this chat", Kind.Always).copy(rememberedHere = true)
         val PROJECT = choice("allow_project", "Allow for this workspace", Kind.Workspace)
         val DENY = choice("reject_once", "Deny", Kind.Deny, lasts = false)
 

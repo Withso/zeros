@@ -73,6 +73,7 @@ internal class SampleGithub(
 
     init {
         open(cloud.running, SamplePull.redesign(cloud.running))
+        cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { throw SampleRefusal(404, "not_found") }
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/github"] = { answer(cloud.workspace(it), it) }
         cloud.routes["GET /v1/cloud-v2/organizations/{id}/repository-behavior"] = { behavior() }
     }
@@ -109,8 +110,8 @@ internal class SampleGithub(
         workspace: SampleWorkspace,
         sent: SampleRequest,
     ): JsonObject {
-        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
         val request = sent.body
+        if (!workspace.canWrite) throw SampleRefusal(CONFLICT, "workspace_read_only")
         val name = request.text("op")
         if (name == "gh.prInlineReview") validateInline(request, workspace)
         val answer = answers[name]
@@ -339,6 +340,7 @@ internal class SamplePull(
 
     /** The [baseBranch] changed the same lines since. */
     var hasConflicts = false
+    var optional = emptySet<String>()
 
     /** How it was merged. Null as long as it isn't. */
     var mergedBy: String? = null
@@ -349,7 +351,8 @@ internal class SamplePull(
         private set
 
     val isReady: Boolean get() =
-        mergedAt == null && !hasConflicts && checks.all { it.conclusion == "success" } &&
+        mergedAt == null && !hasConflicts &&
+            checks.all { it.name in optional || it.conclusion == "success" } &&
             reviews.filter { it.kind == "review" && it.state != "commented" }.associateBy { it.author }.values.none {
                 it.state ==
                     "changes_requested"
@@ -590,6 +593,8 @@ internal class SamplePull(
 
                     hasConflicts -> "dirty"
 
+                    isReady && checks.any { it.conclusion == "failure" } -> "unstable"
+
                     isReady -> "clean"
 
                     // Every check is one that the branch requires.
@@ -635,7 +640,7 @@ internal class SamplePull(
             put("startedAt", startedAt.toEpochMilli())
             put("completedAt", endedAt?.toEpochMilli())
             put("rerunnable", true)
-            put("required", true)
+            put("required", name !in optional)
             reason?.let { put("reason", it) }
         }
 

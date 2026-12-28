@@ -230,6 +230,7 @@ public class ChatSender internal constructor(
                     createdAt = clock.millis(),
                     planReview = planReview,
                     replaces = replaces,
+                    isRetry = isRetry,
                 )
             when {
                 content.isEmpty -> return@here SendResult.Empty
@@ -241,7 +242,7 @@ public class ChatSender internal constructor(
             if (stop == StopState.Failed) stop = StopState.Idle
             val saved =
                 change(submitted = submitted) {
-                    val next = it.with(message, place, isRetry)
+                    val next = it.with(message, place)
                     if (unavailable) {
                         next.notSent(
                             checkNotNull(next[id]),
@@ -781,7 +782,10 @@ public class ChatSender internal constructor(
     private suspend fun QueuedMessage.encoded(): EncodedPrompt {
         body?.let { return EncodedPrompt(it) }
         val selected = content.copy(handoff = content.handoff ?: queue.handoff)
-        if (selected.handoff == null) return EncodedPrompt(request().encodedWithComments(selected, MOST_BYTES))
+        if (selected.handoff == null) {
+            if (isRetry) return request().encodedWithHandoff(selected, MOST_BYTES)
+            return EncodedPrompt(request().encodedWithComments(selected, MOST_BYTES))
+        }
         return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
     }
 
@@ -797,11 +801,7 @@ public class ChatSender internal constructor(
                 if (!isNext) return@change it
                 val sending = it.sending(message.id, body)
                 val retry = encoded.localRetry ?: return@change sending
-                val words =
-                    message.content.bubble
-                        ?.retryText
-                        ?.takeUnless { it == message.content.text }
-                sending.copy(localRetry = LocalRetry(message.id, retry, words, message.content.isContinuation))
+                sending.copy(localRetry = retry)
             }
         if (!isSaved) {
             trying.end()
@@ -1354,7 +1354,7 @@ public class ChatSender internal constructor(
             // The optional retry copy can be omitted when the final body is fitted.
             val request = request()
             val required =
-                if (content.handoff == null) {
+                if (content.handoff == null && !isRetry) {
                     request
                 } else {
                     request.copy(bubble = request.bubble?.copy(retryText = null))

@@ -5,6 +5,7 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
@@ -28,15 +29,17 @@ internal data class PutAway(
     data class OfChat(
         val tools: List<Tool> = emptyList(),
         val plans: List<String> = emptyList(),
+        val results: Map<String, PlanResult> = emptyMap(),
         /** The notes to a plan that went into the queue, so none goes twice. */
         val notes: List<String> = emptyList(),
     )
 
-    /** A tool that wasn't signed in to. The key says nothing about the time, so this counts for one turn. */
+    /** A hint stays dismissed in this chat. A wait belongs to just one turn. */
     @Serializable
     data class Tool(
         val turnId: String,
         val key: String,
+        val waiting: Boolean = key.endsWith(":wait"),
     )
 
     fun of(chatId: String): OfChat = chats[chatId] ?: OfChat()
@@ -45,7 +48,7 @@ internal data class PutAway(
     fun keys(
         chatId: String,
         turnId: String?,
-    ): Set<String> = troubles.toSet() + of(chatId).tools.filter { it.turnId == turnId }.map { it.key }
+    ): Set<String> = troubles.toSet() + of(chatId).tools.filter { !it.waiting || it.turnId == turnId }.map { it.key }
 
     fun with(
         trouble: Trouble.Dismissible,
@@ -55,7 +58,17 @@ internal data class PutAway(
         when {
             trouble !is Trouble.ToolSignIn -> copy(troubles = troubles.and(trouble.key))
             turnId == null -> this
-            else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key))) }
+            else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key, trouble.isWaiting))) }
+        }
+
+    fun withResult(
+        chatId: String,
+        planId: String,
+        result: PlanResult,
+    ): PutAway =
+        changed(chatId) {
+            val results = (it.results - planId).entries.toList().takeLast(MOST - 1)
+            it.copy(results = results.associate { row -> row.key to row.value } + (planId to result))
         }
 
     fun withPlans(
@@ -75,8 +88,25 @@ internal data class PutAway(
     ): PutAway {
         val next = change(of(chatId))
         if (next == of(chatId)) return this
-        val others = (chats - chatId).entries.toList().takeLast(MOST - 1)
-        return copy(chats = others.associate { it.key to it.value } + (chatId to next))
+        val others = chats - chatId
+        val recent =
+            others.keys
+                .toList()
+                .takeLast(MOST - 1)
+                .toSet()
+        val kept =
+            buildMap {
+                for ((id, chat) in others) {
+                    if (id in recent) {
+                        put(id, chat)
+                    } else {
+                        val hints = chat.tools.filterNot { it.waiting }
+                        if (hints.isNotEmpty()) put(id, OfChat(tools = hints))
+                    }
+                }
+                put(chatId, next)
+            }
+        return copy(chats = kept)
     }
 
     private fun <T> List<T>.and(item: T): List<T> = (this - item + item).takeLast(MOST)

@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.MergeOffer
 import build.zeros.core.pulls.PullRequestCheck
@@ -108,6 +109,7 @@ public fun PullRequestPage(
     isAgentWorking: Boolean = false,
     /** Nothing can be sent from here, so no agent can be asked to fix anything. */
     isFixHidden: Boolean = false,
+    conflictsTruncated: Boolean = false,
     now: () -> Instant = Instant::now,
     comments: PullCommentActions? = null,
 ) {
@@ -167,9 +169,10 @@ public fun PullRequestPage(
                 }
             },
         ) {
+            val conflicts = conflictingFiles?.let { ConflictFiles(it, conflictsTruncated) }
             PullBody(
                 shown,
-                conflictingFiles,
+                conflicts,
                 now,
                 actions,
                 commentRows,
@@ -238,7 +241,7 @@ private fun checkSaver(pull: PullRequestDetails?) =
 @Composable
 private fun PullBody(
     state: PullRequestPageState,
-    conflictingFiles: List<String>?,
+    conflictingFiles: ConflictFiles?,
     now: () -> Instant,
     actions: PullRequestActions,
     commentRows: CommentRows,
@@ -476,7 +479,7 @@ private fun StandingChip(standing: PullRequestStanding) {
 @Composable
 private fun Conflicts(
     pull: PullRequestDetails,
-    files: List<String>?,
+    files: ConflictFiles?,
 ) {
     Column(
         Modifier
@@ -502,15 +505,16 @@ private fun Conflicts(
                 style = ConflictTitle,
             )
         }
-        if (!files.isNullOrEmpty()) {
+        if (files != null && files.paths.isNotEmpty()) {
             Text(conflictWords(files).withShortWords(), color = ZerosColors.fg2, style = ZerosType.small)
         }
     }
 }
 
 @Composable
-private fun conflictWords(files: List<String>): String {
-    val names = files.map { it.substringAfterLast('/') }
+private fun conflictWords(files: ConflictFiles): String {
+    val names = files.paths.map { it.substringAfterLast('/') }
+    if (files.truncated) return stringResource(R.string.workspace_pull_conflict_truncated, names.first())
     return when (names.size) {
         1 -> {
             stringResource(R.string.workspace_pull_conflict_one, names[0])
