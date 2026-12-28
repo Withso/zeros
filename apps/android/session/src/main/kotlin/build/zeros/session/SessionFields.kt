@@ -79,10 +79,24 @@ public class SessionFields(
         work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         sessions.clear()
         this.home = home
-        home.attachDrafts(composers.drafts) { chat, draft ->
-            composers.upload(chat.workspace, home.composerLink(chat.workspace.workspaceId), draft)
+        follow(home, work)
+    }
+
+    /** Keep uploads and unsent-file ownership alive without changing the session on screen. */
+    public suspend fun deliver(
+        home: OrganizationHome,
+        run: suspend () -> Unit,
+    ) {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            if (home === this@SessionFields.home) return@withContext run()
+            val delivery = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
+            try {
+                follow(home, delivery)
+                run()
+            } finally {
+                delivery.cancel()
+            }
         }
-        follow(home)
     }
 
     /** A refused row and its replacement field must change owners in the same store transaction. */
@@ -120,7 +134,13 @@ public class SessionFields(
     }
 
     /** The phone keeps nothing for messages that arrived and for workspaces that this account lost. */
-    private fun follow(home: OrganizationHome) {
+    private fun follow(
+        home: OrganizationHome,
+        work: CoroutineScope,
+    ) {
+        home.attachDrafts(composers.drafts) { chat, draft ->
+            composers.upload(chat.workspace, home.composerLink(chat.workspace.workspaceId), draft)
+        }
         work.launch(start = CoroutineStart.UNDISPATCHED) {
             home.settled.collect { composers.letGo(it.asDraft) }
         }

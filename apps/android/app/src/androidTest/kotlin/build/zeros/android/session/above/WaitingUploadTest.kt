@@ -150,6 +150,38 @@ class WaitingUploadTest : AboveFlow() {
     }
 
     @Test
+    fun leavingWithAQueuedFileSchedulesTheOtherOrganization() {
+        val other = "44444444-4444-4444-8444-444444444444"
+        app.cloud.routes["GET /v1/me"] = { SampleAccount.me(other) }
+        val account = AccountKey("alpha", SampleAccount.ID)
+        var scheduled = 0
+        val work = DeliveryWork(app.sends) { scheduled++ }
+        app.queue = work
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        assertEquals(1, scheduled)
+        app.home.enter(other)
+        app.waitUntil { home.organizationId == other }
+        compose.waitForIdle()
+        assertEquals(2, scheduled)
+        app.resetPhone()
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.organization?.id == other }
+        compose.runOnIdle { app.cloud.isOnline = true }
+        val delivery =
+            CoroutineScope(Dispatchers.IO).launch {
+                work.drainAll(account, app.home, app.fields)
+            }
+        app.waitUntil { delivery.isCompleted }
+        assertEquals(listOf("Read this"), texts)
+        assertEquals(other, home.organizationId)
+    }
+
+    @Test
     fun noBytesLeaveAfterARemoteStop() = stoppedBeforeUpload(false)
 
     @Test

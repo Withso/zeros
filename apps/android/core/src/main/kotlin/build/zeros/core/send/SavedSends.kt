@@ -56,6 +56,12 @@ public class NewDraft(
  * says so when it fails, because a message must never be lost.
  */
 public interface SavedSends {
+    /** Leaving the organization ends foreground delivery even if the queue itself didn't change. */
+    public suspend fun leaving(
+        account: AccountKey,
+        organizationId: String,
+    ) {}
+
     /** Null if there is nothing. Throws [java.io.IOException] if it can't be read now. */
     public suspend fun sendQueue(
         account: AccountKey,

@@ -13,10 +13,13 @@ import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.SignInState
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.send.SavedSends
 import build.zeros.core.send.SendQueueChange
 import build.zeros.core.send.needsDelivery
+import build.zeros.session.SessionFields
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import kotlin.time.Duration.Companion.minutes
@@ -64,6 +68,43 @@ internal class DeliveryWork(
             saved.save(account, chat, change).also { if (it) revision.value++ }
         }
 
+    override suspend fun leaving(
+        account: AccountKey,
+        organizationId: String,
+    ) {
+        if (!BuildConfig.SENDS) return
+        try {
+            if (writes.withLock { saved.needsDelivery(account, organizationId) }) schedule()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            // The work scheduled at admission still owns the saved queue.
+        }
+    }
+
+    /** A long turn in one organization must not use up every worker run. */
+    suspend fun drainAll(
+        account: AccountKey,
+        home: AccountHome,
+        fields: SessionFields,
+    ): Boolean {
+        var complete = true
+        val pending =
+            home.organizations.value.filter { organization ->
+                writes.withLock { saved.needsDelivery(account, organization.id) }
+            }
+        for (organization in pending) {
+            val id = organization.id
+            val done =
+                withTimeoutOrNull(3.minutes / pending.size) {
+                    home.deliver(id) { serving ->
+                        fields.deliver(serving) { drain(account, id) }
+                    }
+                }
+            if (done == null) complete = false
+        }
+        return complete
+    }
+
     suspend fun drain(
         account: AccountKey,
         organization: String,
@@ -90,17 +131,17 @@ class DeliveryWorker(
                 if (auth is SignInState.Closed) return@withTimeoutOrNull Result.retry()
                 if (auth !is SignInState.SignedIn) return@withTimeoutOrNull Result.success()
                 val id = auth.me.user.id
-                val home = app.account.first { it?.home?.accountId == id }!!.home
-                val place = home.place.first { it !is AccountPlace.Opening }
-                if (place is AccountPlace.Inside) {
-                    val updates = launch { home.stayLive() }
-                    try {
-                        app.delivery.drain(AccountKey(app.config.environment, id), place.organization.id)
-                    } finally {
-                        updates.cancel()
-                    }
+                val signedIn = app.account.first { it?.home?.accountId == id }!!
+                val home = signedIn.home
+                home.place.first { it !is AccountPlace.Opening }
+                val fields = withContext(Dispatchers.Main.immediate) { signedIn.fields }
+                val updates = launch { home.stayLive() }
+                try {
+                    val done = app.delivery.drainAll(AccountKey(app.config.environment, id), home, fields)
+                    if (done) Result.success() else Result.retry()
+                } finally {
+                    updates.cancel()
                 }
-                Result.success()
             } ?: Result.retry()
         } catch (_: AuthFailure) {
             Result.retry()
