@@ -130,11 +130,11 @@ describe("a controller's session capabilities", () => {
   });
 
   it("names more than eight in two announcements, sent together, and does without the second on a computer from before", async () => {
-    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options", "chat-rewinds"]);
+    expect(APP_SESSION_CAPABILITIES.slice(REMOTE_SESSION_CAPABILITIES_AT_ONCE)).toEqual(["questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus"]);
     const { h, sent, connect } = await setup();
     const session = await connect({ announce: APP_SESSION_CAPABILITIES });
     expect(capabilityReads(sent).map(frame => (frame.request as { params: { announce: string[] } }).params.announce))
-      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options", "chat-rewinds"]]);
+      .toEqual([APP_SESSION_CAPABILITIES.slice(0, 8), ["questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus"]]);
     expect(session.agentSessions).toBe(true);
     expect(h.transport.showsQuestions(() => true)).toBe(true);
     session.close();
@@ -532,4 +532,51 @@ it("sends only the observed chat, turn and task after the host accepts provider 
   expect(await session.operate("AGENT_STOP_BACKGROUND_TASK", destination, task))
     .toMatchObject({ ok: true, result: { ...task, stopped: true } });
   expect(await session.operate("AGENT_COMPACT", destination, turn)).toMatchObject({ ok: true, result: { ...turn, started: true } });
+});
+
+it("negotiates focus before snapshot and replay, keeping questions and completion live on an unseen chat", async () => {
+  const { h, connect, sent } = await setup();
+  const events: RemoteHostEventView[] = [];
+  const options: ConnectOptions = { announce: APP_SESSION_CAPABILITIES, focus: () => [], onEvent: e => events.push(e) };
+  const first = await connect(options);
+  expect(sent.map(f => f.type).slice(-2)).toEqual(["chat-focus", "snapshot"]);
+  const { workspaceId } = (await first.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const dest = workspaceDestination(workspaceId), chatId = crypto.randomUUID();
+  await first.operate("chats.upsert", dest, { chat: { chatId } });
+  const { turnId } = (await first.operate("AGENT_PROMPT", dest, { chatId, prompt: "go" })).result as { turnId: string };
+  const write = () => h.port.emit({ kind: "text", turnId, text: "offscreen" });
+  write(); write();
+  h.port.open.set("ask", { turnId, kind: "question" });
+  h.port.emit({ kind: "question", turnId, providerRequestId: "ask", prompt: "Which?" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("question");
+  expect(events.filter(e => e.kind !== "message").map(e => e.kind)).toEqual(["deferred", "question"]);
+  first.close();
+  await first.ended;
+  events.length = 0;
+  write(); write();
+  const second = await connect(options);
+  expect(second.mode).toBe("replayed");
+  expect(sent.map(f => f.type).slice(-3)).toEqual(["chat-focus", "resume", "pending"]);
+  expect(events.map(e => e.kind)).toEqual(["deferred"]);
+  await second.focus([{ workspaceId, chatId }]);
+  write();
+  await second.focus([]);
+  write();
+  await second.focus(null);
+  write();
+  h.port.emit({ kind: "done", turnId, stopReason: "end_turn" });
+  await expect.poll(() => events.at(-1)?.kind).toBe("done");
+  expect(events.map(e => e.kind)).toEqual(["deferred", "text", "deferred", "text", "done"]);
+});
+
+it("leaves a previous computer and an app without a selection on the full stream", async () => {
+  for (const older of [true, false]) {
+    const { h, connect, sent } = await setup(older ? { host: { sessionCapabilities: ["agent-sessions"] } } : {});
+    const events: RemoteHostEventView[] = [];
+    const session = await connect({ announce: APP_SESSION_CAPABILITIES, ...(older && { focus: () => [] }), onEvent: e => events.push(e) });
+    await failedTurn(h, session);
+    await expect.poll(() => events.at(-1)?.kind).toBe("done");
+    expect(sent.some(f => f.type === "chat-focus")).toBe(false);
+    expect(events.some(e => e.kind === "update")).toBe(true);
+  }
 });

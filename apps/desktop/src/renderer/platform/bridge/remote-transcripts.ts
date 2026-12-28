@@ -44,6 +44,7 @@ interface Chat {
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
   waiting: TurnEvent[];
   unread: boolean;
+  omissions?: number;
   /** The messages whose files aren't known yet, by the operation that sent them. */
   bare: string[];
   dressing?: Promise<void>;
@@ -109,6 +110,14 @@ export class RemoteTranscripts {
     const chat = this.chats.get(key);
     // What it held isn't the chat any more.
     if (received.kind === "rewound") return void this.chats.delete(key);
+    if (received.kind === "deferred") {
+      if (chat) {
+        chat.omissions = (chat.omissions ?? 0) + 1;
+        chat.unread = true;
+        chat.waiting = [];
+      }
+      return;
+    }
     const event = recordedEvent(received);
     if (!chat || !event) return;
     if (chat.replayed) return void this.chats.delete(key);
@@ -130,10 +139,12 @@ export class RemoteTranscripts {
   }
 
   private async catchUp(host: PanelHost, chatId: string, chat: Chat, drop: () => void): Promise<void> {
+    const { omissions } = chat;
     const before = chat.waiting.length;
     const newest = await readWindow(host, chatId);
     const arrived = chat.waiting.length;
     const { entries, steps } = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
+    if (chat.omissions !== omissions) return;
     const recorded = countRecorded(entries, chat.waiting, before, arrived);
     for (const step of steps) this.add(chat, step);
     // The next entry is numbered after what was taken back.
