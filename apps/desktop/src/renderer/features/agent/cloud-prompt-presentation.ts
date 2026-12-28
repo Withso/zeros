@@ -63,7 +63,11 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     if (active) activeId ??= payload.userMessageId;
     if (pending) pendingCount++;
     if (pending && entry.cancelRequested) stopping = true;
-    const queued = unavailable && pending && !active && presentation?.endedAt === undefined;
+    // A second dispatched prompt can still be waiting inside Codex. Its own
+    // acceptance or native row ends that wait, including after a reload.
+    const steering = payload.agentId === "codex" && payload.mode === "steer" &&
+      activeId !== undefined && activeId !== payload.userMessageId && state !== "accepted";
+    const queued = pending && presentation?.endedAt === undefined && (unavailable && !active || steering);
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
       // A failed receipt names no reason. One whose turn began ran on an agent, whose own notice, when present in the
       // turn, names the real reason; one refused before any agent ran (or not said) was never delivered.
@@ -92,7 +96,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
       equal(old.recoveryFailure, row.recoveryFailure) && equal(old.attachments, row.attachments) && equal(old.segments, row.segments) ? old : row;
   });
   const cancelled = ordered.find(entry => entry.cancelRequested && !promptTerminal(entry.state));
-  const view: CloudPromptView = { rows, states, ...(Object.keys(epochs).length ? { epochs } : {}), activeId, pendingId, pending: pendingEntries, presentations, pendingCount, waiting: rows.some(row => row.queued),
+  const view: CloudPromptView = { rows, states, ...(Object.keys(epochs).length ? { epochs } : {}), activeId, pendingId, pending: pendingEntries, presentations, pendingCount, waiting: unavailable && rows.some(row => row.queued),
     stopId: record.stop?.id ?? (stopping ? cancelled?.presentation?.operationId ?? `outbox-stop:${record.epoch}` : undefined),
     stopTurnId: record.stop?.turnId ?? cancelled?.payload.userMessageId,
     stopState: record.stop?.state, stopRequestedAt: record.stop?.requestedAt ?? cancelled?.presentation?.endedAt };
@@ -121,7 +125,7 @@ function currentPromptView(slot: AgentSessionState, view: CloudPromptView): Clou
   const activeId = current.find(row => view.states[row.id] === "dispatching" || view.states[row.id] === "accepted")?.id;
   const pending = view.pending && Object.fromEntries(Object.entries(view.pending).filter(([id]) => !retired(id)));
   const pendingId = pending ? current.find(row => pending[row.id])?.id : view.pendingId && !retired(view.pendingId) ? view.pendingId : undefined;
-  return { ...view, rows, activeId, pendingId, waiting: current.some(row => row.queued),
+  return { ...view, rows, activeId, pendingId, waiting: view.waiting && current.some(row => row.queued),
     ...(pending ? { pending, pendingCount: Object.keys(pending).length } : {}) };
 }
 

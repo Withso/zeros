@@ -148,6 +148,18 @@ describe("McpGateway Ask", () => {
     expect(backend.calls).toEqual([]);
   });
 
+  it("reports a Cursor approval wait interrupted by its client as unanswered", async () => {
+    const { backend, gateway, callers } = await setup({ toolPermissions: { tools: { delete_issue: "ask" } } },
+      async () => { throw new DOMException("The client stopped waiting", "AbortError"); });
+    const client = await agent(gateway.url, callers.mint(gateway.url, { agentId: "cursor", executionId: "chat-a" }));
+    cleanups.push(() => client.close());
+    const result = await client.callTool({ name: "Linear__delete_issue", arguments: {} }) as TextResult;
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toContain("no answer");
+    expect(result.content[0]!.text).not.toContain("declined");
+    expect(backend.calls).toEqual([]);
+  });
+
   it("refuses an Ask call from a client that isn't a Zeros chat instead of running it", async () => {
     const { backend, gateway, asked } = await setup({ toolPermissions: { tools: { create_issue: "ask" } } }, async () => "allow_once");
     const client = await agent(gateway.url, gateway.authorization);

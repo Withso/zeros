@@ -16,6 +16,8 @@ import { blobBase64 } from "../../shared/lib/blob-base64";
 /** What the shared panels ask a workspace runtime, answered with what a host offers. A request only partly answerable is refused as a whole. */
 
 export interface PanelHost {
+  /** Agent named in this host's workspace snapshot, if available. */
+  chatAgentId?(chatId: string): string | null | undefined;
   target: RemoteWorkspaceTarget;
   /** Rejects with the host's refusal, or once access changed. */
   read<T>(operation: string, params?: Record<string, unknown>): Promise<T>;

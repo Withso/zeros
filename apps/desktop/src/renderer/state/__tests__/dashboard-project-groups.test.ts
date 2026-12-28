@@ -34,11 +34,11 @@ describe("lists name one repository once", () => {
 
   it("name a cloud repository after its named project only while no Local clone is joined", () => {
     const named = { ...cloud, cloudProjectName: "Zeros App" };
-    const bySlug = new Map([[named.repoSlug, named]]);
+    const byOwner = new Map([[named.repoSlug, named]]);
     // A lone side has no group, so this also stands for the lookup being off.
     const lookup = projectGroupLookup([named]);
     expect(dashboardRowBuilder([named], [], new Map(), lookup)(cloudRow)).toMatchObject({ project: named, repoName: "Zeros App" });
-    expect(dashboardPendingRepository({ repoSlug: named.repoSlug }, bySlug, lookup)).toEqual({ project: named, repoName: "Zeros App" });
+    expect(dashboardPendingRepository(named, byOwner, lookup)).toEqual({ project: named, repoName: "Zeros App" });
     expect(workspacePaletteEntries([cloudRow], [named], "all", lookup)[0].detail).toContain("Zeros App");
     const joined = [local, named];
     expect(dashboardRowBuilder(joined, [], new Map(), projectGroupLookup(joined))(cloudRow)).toMatchObject({ project: local, repoName: "Zeros" });
@@ -74,12 +74,24 @@ describe("lists name one repository once", () => {
   it("name a pending create as its row will be named once it lands", () => {
     const clone = { ...local, name: "zz-vlater-batch2-folder", repoRoot: "/repos/zz-vlater-batch2-folder" };
     const joined = [clone, cloud];
-    const bySlug = new Map(joined.map(project => [project.repoSlug, project]));
+    const byOwner = new Map([[clone.repoRoot, clone], [cloud.repoSlug, cloud]]);
     const lookup = projectGroupLookup(joined);
     const landed = dashboardRowBuilder(joined, [], new Map(), lookup)(cloudRow);
-    expect(dashboardPendingRepository({ repoSlug: cloud.repoSlug }, bySlug, lookup)).toEqual({ project: landed.project, repoName: landed.repoName });
-    expect(dashboardPendingRepository({ repoSlug: clone.repoSlug }, bySlug, lookup)).toEqual({ project: clone, repoName: "zeros" });
-    expect(dashboardPendingRepository({ repoSlug: "unknown", repository: { name: "fixture", originUrl: "" } }, bySlug, lookup))
+    expect(dashboardPendingRepository(cloud, byOwner, lookup)).toEqual({ project: landed.project, repoName: landed.repoName });
+    expect(dashboardPendingRepository(clone, byOwner, lookup)).toEqual({ project: clone, repoName: "zeros" });
+    expect(dashboardPendingRepository({ repoRoot: "", repoSlug: "unknown", repository: { name: "fixture", originUrl: "" } }, byOwner, lookup))
       .toEqual({ project: null, repoName: "fixture" });
   });
+});
+
+it("resolves Local rows to their own folder regardless of duplicate slug order", () => {
+  const other = { ...local, id: "other", name: "Other", repoRoot: "/other/zeros", originUrl: null };
+  const row = { ...cloudRow, placement: "local", id: "ws_copy", path: "/worktree",
+    repoRoot: local.repoRoot, repoSlug: local.repoSlug } as Workspace;
+  for (const copies of [[local, other], [other, local]]) {
+    expect(dashboardRowBuilder(copies, [], new Map())(row).project).toBe(local);
+    const byRoot = new Map(copies.map(p => [p.repoRoot, p]));
+    expect(dashboardPendingRepository(row, byRoot).project).toBe(local);
+    expect(workspacePaletteEntries([row], copies, "all")[0].detail).toContain(local.name);
+  }
 });

@@ -602,8 +602,9 @@ export class RuntimeClient {
     };
   }
 
-  send(msg: Partial<BridgeMessage> & { type: string }): void {
-    if (!this.isOpen()) return;
+  /** False when this fire-and-forget message never reached an open socket. */
+  send(msg: Partial<BridgeMessage> & { type: string }): boolean | void {
+    if (!this.isOpen()) return false;
 
     const envelope = {
       id: createMessageId(),
@@ -611,7 +612,7 @@ export class RuntimeClient {
       timestamp: Date.now(),
       ...msg,
     };
-    this.rawSend(envelope);
+    return this.rawSend(envelope);
   }
 
   /** Only the Local bridge can revoke relay-device authority on sign-out; the next Local sign-in reseeds the owner. */
@@ -916,10 +917,10 @@ export class RuntimeClient {
     return this.ws?.readyState === 1 && this.handshakeReady;
   }
 
-  private rawSend(envelope: Record<string, unknown>): void {
-    if (this.ws?.readyState === 1) {
-      this.ws.send(JSON.stringify(envelope));
-    }
+  private rawSend(envelope: Record<string, unknown>): boolean {
+    if (this.ws?.readyState !== 1) return false;
+    this.ws.send(JSON.stringify(envelope));
+    return true;
   }
 
   private onTransportOpen(): void {

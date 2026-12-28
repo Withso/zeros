@@ -2,14 +2,14 @@ import { modeRefusal, PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
 import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
 import { providerFollowUpPolicy } from "./composer-submit-action";
-import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPrompt } from "./local-prompt-recovery";
+import { backfillLocalPromptTranscript, checkPromptTurn, LocalPromptRecoveryError, requestLocalPrompt } from "./local-prompt-recovery";
 // Bridge-connected session actions (ensureSession, sendPrompt, …). Data lives
 // in sessions-store.ts, whose selectors keep one chat's stream from
 // re-rendering another's components.
 
 import { queuedMessagesInSendOrder, QueueHolds, SendQueue, type QueuePauseReason } from "./send-queue";
 import { withoutQueueSkillMetadata } from "./composer-editor/segments";
-import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
+import { localQueueJournal, localQueuedPrompt, restoredLocalQueue, type SteeringAttempt } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { askForNotifications } from "../../platform/notify-ask";
@@ -413,10 +413,7 @@ const ENSURE_SESSION_BACKOFF_MS = [0, 800, 2_000];
  *  permission/question event, question settlement, or user response. */
 const PROMPT_INACTIVITY_TIMEOUT_MS = 30 * 60_000;
 
-/** An absolute per-turn backstop beside the inactivity watchdog, which any
- *  streamed chunk disarms. A half-open transport could otherwise hold the
- *  prompt promise, and the sendingChatsRef lock that blocks every later send,
- *  forever. Far beyond any real turn: a safety net, not a UX cap. */
+/** After six hours of work, check whether Local still owns a live turn. */
 const PROMPT_ABSOLUTE_TIMEOUT_MS = 6 * 60 * 60_000;
 
 /** How long to wait for AGENT_QUESTION_SETTLED, the answer's delivery receipt.
@@ -701,9 +698,12 @@ export function AgentSessionsProvider({
           // resolved. Never render a card or send a duplicate response.
           continue;
         }
+        // An approval can precede the first streamed chunk. Replaying the
+        // prompt after a crash could run the approved action twice.
+        if (chatId) turnProducedOutputRef.current.set(chatId, true);
         const policyOption = chatId ? permissionPolicyOption(policies, p.request) : null;
         if (policyOption) {
-          bridge.send({
+          const sent = bridge.send({
             type: "AGENT_PERMISSION_RESPONSE",
             ...cloudReplyOwnership(chatId ? store.sessions[chatId]?.cwd : undefined, chatId ?? "", p.request),
             permissionId: p.permissionId,
@@ -711,6 +711,10 @@ export function AgentSessionsProvider({
               outcome: { outcome: "selected", optionId: policyOption.optionId },
             },
           });
+          if (!sent) {
+            store.applyBridgePermissionRequest(p.agentId, p.permissionId, p.request);
+            continue;
+          }
           trackAgentPermissionDecided({
             chatId: chatId ?? "",
             agentId: p.agentId,
@@ -1431,12 +1435,9 @@ export function AgentSessionsProvider({
    * editable follow-up queue. */
   const sendQueueRef = useRef(
     new SendQueue<{
-      steerRequest?: {
-        agentId: string;
-        sessionId: string;
-        attemptId: string;
-        turnId?: string;
-      };
+      steerRequest?: SteeringAttempt;
+      steerBatch?: symbol;
+      receiptOnly?: boolean;
       args: Parameters<SessionsActions["sendPrompt"]>;
       cloud?: boolean;
       prepared?: boolean;
@@ -1526,9 +1527,9 @@ export function AgentSessionsProvider({
     const queue = sendQueueRef.current;
     const messages = getStore().sessions[chatId]?.messages ?? [];
     const entries = (queue.get(chatId) ?? [])
-      .filter(entry => !entry.cloud && !entry.steerRequest)
+      .filter(entry => !entry.cloud && (!entry.steerRequest || entry.steerRequest.agentId === "codex"))
       .map(entry => localQueuedPrompt(entry, messages));
-    // The uncertain steer is never saved, so a restored queue holds nothing unconfirmed.
+    // A restored attempt reads its receipt again before deciding whether it is still uncertain.
     const reason = queue.pauseReason(chatId);
     void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
@@ -1554,11 +1555,12 @@ export function AgentSessionsProvider({
     };
     return () => { unsubscribe?.(); queue.onChange = undefined; };
   }, [bridge, publishQueue, saveLocalQueue]);
-  /** A chat let go with its archived workspace keeps what waits in memory, but not the rows. */
+  /** A chat let go with its archived workspace keeps what waits in memory, but not the rows. As in the journal, a Codex
+   * message without its receipt is one of them, and shows that. */
   const showWaiting = useCallback((chatId: string) => {
     const queue = sendQueueRef.current, slot = getStore().sessions[chatId];
     if (slot?.transcriptState !== "resident") return;
-    const waiting = (queue.get(chatId) ?? []).filter(entry => !entry.steerRequest && !queue.isSending(chatId, entry.bubbleId));
+    const waiting = (queue.get(chatId) ?? []).filter(entry => (!entry.steerRequest || entry.steerRequest.agentId === "codex") && !queue.isSending(chatId, entry.bubbleId));
     const { bubbles } = restoredLocalQueue(chatId, waiting.map(entry => localQueuedPrompt(entry, slot.messages)), new Set(slot.messages.map(message => message.id)));
     if (bubbles.length) getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles],
       queuePaused: queue.isPaused(chatId), queuePauseReason: queue.pauseReason(chatId),
@@ -1584,6 +1586,9 @@ export function AgentSessionsProvider({
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
     pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
+    for (const entry of entries) {
+      if (entry.receiptOnly) void steerQueuedRef.current?.(chatId, entry.bubbleId);
+    }
   }, [getStore, isLocalQueueChat, pauseQueue, publishQueue, saveLocalQueue, showWaiting]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
@@ -3440,10 +3445,17 @@ export function AgentSessionsProvider({
             promptAbortRef.current.set(chatId, controller);
             let timer: ReturnType<typeof setTimeout> | null = null;
             let absoluteTimer: ReturnType<typeof setTimeout> | null = null;
+            const localRoute = !isCloudWorkspace(current.cwd) && bridge.executionIdentity?.kind === "local";
+            let checkTurn: (() => ReturnType<typeof checkPromptTurn>) | undefined;
+            let unsubscribe: (() => void) | undefined;
+            let paused = false;
+            let remaining = PROMPT_ABSOLUTE_TIMEOUT_MS;
+            let deadline = 0;
             let settled = false;
 
             const cleanup = () => {
               settled = true;
+              unsubscribe?.();
               if (promptAbortRef.current.get(chatId) === controller) promptAbortRef.current.delete(chatId);
               if (timer) {
                 clearTimeout(timer);
@@ -3479,14 +3491,53 @@ export function AgentSessionsProvider({
               cleanup();
               reject(err);
             };
+            const timeout = () => {
+              controller.abort();
+              finishReject(promptInactivityError());
+            };
             const touchActivity = () => {
-              if (settled) return;
+              if (settled || paused) return;
               if (timer) clearTimeout(timer);
-              timer = setTimeout(() => {
-                const err = promptInactivityError();
-                controller.abort();
-                finishReject(err);
-              }, PROMPT_INACTIVITY_TIMEOUT_MS);
+              timer = setTimeout(timeout, PROMPT_INACTIVITY_TIMEOUT_MS);
+            };
+            const armDeadline = () => {
+              deadline = performance.now() + remaining;
+              absoluteTimer = setTimeout(async () => {
+                if (!checkTurn) return timeout();
+                const checking = absoluteTimer;
+                if (timer) clearTimeout(timer);
+                const observed = await checkTurn().catch(() => null);
+                if (settled || paused || checking !== absoluteTimer) return;
+                if (!ownsPromptTurn() || stoppedByUser() || getStore().sessions[chatId]?.sessionId !== sessionId) {
+                  controller.abort();
+                  return finishReject(new DOMException("Prompt turn superseded", "AbortError"));
+                }
+                if (!observed) return timeout();
+                if (observed !== "running") {
+                  if (localRoute) markRecovery();
+                  finishResolve(observed);
+                  controller.abort();
+                  return;
+                }
+                remaining = 60 * 60_000;
+                armDeadline();
+                touchActivity();
+              }, remaining);
+            };
+            const syncCards = () => {
+              const slot = getStore().sessions[chatId];
+              const waiting = slot?.sessionId === sessionId && (!!slot.pendingPermission ||
+                slot.pendingPermissions.length > 0 || slot.pendingQuestions.some(q => q.request.blocking));
+              if (settled || paused === waiting) return;
+              paused = waiting;
+              if (paused) {
+                remaining = Math.max(0, deadline - performance.now());
+                if (absoluteTimer) clearTimeout(absoluteTimer);
+                if (timer) clearTimeout(timer);
+              } else {
+                armDeadline();
+                touchActivity();
+              }
             };
             const backgroundIdle = (executionId: string) => {
               if (executionId === sessionId) backgroundReleasedAfterDispatch = true;
@@ -3494,21 +3545,23 @@ export function AgentSessionsProvider({
 
             promptActivityRef.current.set(chatId, touchActivity);
             touchActivity();
-            // Set once, never reset by activity, so a half-open transport cannot hold this
-            // promise and the send lock forever (PROMPT_ABSOLUTE_TIMEOUT_MS).
-            absoluteTimer = setTimeout(() => {
-              controller.abort();
-              finishReject(promptInactivityError());
-            }, PROMPT_ABSOLUTE_TIMEOUT_MS);
+            armDeadline();
+            if (localRoute) {
+              unsubscribe = useSessionsStore.subscribe(syncCards);
+              syncCards();
+            }
 
             const selectionRevision = getStore().sessions[chatId]?.modelSelectionRevision ?? 0;
             getStore().patchSession(chatId, { modelSelectionRevisionAtRequest: selectionRevision });
+            const markRecovery = () => {
+              recoveredLocalExecution = sessionId;
+              getStore().patchSession(chatId, { transcriptDirty: true });
+            };
             const send = () => {
               // Mode application can await while another client starts work.
               // The original send must not dispatch over that successor.
               if (!ownsPromptTurn() || stoppedByUser()) return Promise.reject(new DOMException("Prompt turn superseded", "AbortError"));
               backgroundReleasedAfterDispatch = false;
-              const localRoute = !isCloudWorkspace(current.cwd) && bridge.executionIdentity?.kind === "local";
               if (localRoute) {
                 promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
               }
@@ -3530,6 +3583,9 @@ export function AgentSessionsProvider({
                 ...(localBackgroundOverride && localRoute ? { localBackgroundOverride: true as const } : {}),
                 ...(wireBubble ? { bubble: wireBubble } : {}),
               };
+              if (localRoute || isCloudWorkspace(current.cwd)) {
+                checkTurn = () => checkPromptTurn(bridge, request, chatId, controller.signal);
+              }
               return isCloudWorkspace(current.cwd)
                 ? bridge.request<AgentPromptCompleteMessage | AgentPromptFailedMessage>(
                     request, { timeoutMs: 0, signal: controller.signal },
@@ -3539,10 +3595,7 @@ export function AgentSessionsProvider({
                     signal: controller.signal,
                     isCurrent: () => ownsPromptTurn() && !stoppedByUser() &&
                       getStore().sessions[chatId]?.sessionId === sessionId,
-                    onRecovery: () => {
-                      recoveredLocalExecution = sessionId;
-                      getStore().patchSession(chatId, { transcriptDirty: true });
-                    },
+                    onRecovery: markRecovery,
                   });
             };
             const modeSelection = awaitComposerMode(bridge, chatId);
@@ -4929,9 +4982,7 @@ export function AgentSessionsProvider({
             slot.pendingPermissions.some(item => item.permissionId === pending.permissionId), accepted);
         return;
       }
-      if (!bridge) return;
-      bridge.send(reply);
-      accepted();
+      if (bridge?.send(reply)) accepted();
     },
     [answerCloudInteraction, bridge, getStore],
   );
@@ -5617,6 +5668,7 @@ export function AgentSessionsProvider({
       const q = sendQueueRef.current.get(chatId);
       const entry = q?.find((e) => e.bubbleId === messageId);
       if (!entry) return false;
+      const restoring = entry.receiptOnly && !explicit;
       let slot = getStore().sessions[chatId];
       if (entry.cloud && !entry.steerRequest && cloudPrompts.available(chatId)) {
         // The cloud took over while this message waited behind an edit or after Stop. It goes there first.
@@ -5724,7 +5776,7 @@ export function AgentSessionsProvider({
         status: slot.status,
         hasLocalSend: sendingChatsRef.current.has(chatId),
       });
-      if (slot.status !== "streaming")
+      if (!restoring && slot.status !== "streaming")
         prioritizeQueued(chatId, messageId);
       if (
         !entry.steerRequest &&
@@ -5750,7 +5802,7 @@ export function AgentSessionsProvider({
       }
       if (!entry.steerRequest && sendNowAction === "wait") return false;
       if (!slot.sessionId && !entry.steerRequest) return false;
-      resumeQueue(chatId);
+      if (!restoring) resumeQueue(chatId);
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
       const stoppedLocalSteer = () => !isCloudWorkspace(slot.cwd) &&
         cancelledSince(cancelGenerationsRef.current, chatId, generation);
@@ -5838,7 +5890,13 @@ export function AgentSessionsProvider({
                 (current.executionId ?? current.sessionId) !== route.sessionId) return false;
           }
         }
+        if (route.agentId === "codex") {
+          const sibling = sendQueueRef.current.get(chatId)?.find(other => other !== entry &&
+            other.steerRequest?.sessionId === route.sessionId && other.steerRequest.turnId === route.turnId);
+          entry.steerBatch = sibling?.steerBatch ?? Symbol();
+        }
         entry.steerRequest = route;
+        if (!retryingReceipt && route.agentId === "codex") saveLocalQueue(chatId);
         const wireBubble = withoutQueueSkillMetadata(bubble);
         const resp = await bridge.request<
           AgentSteeredMessage | AgentErrorMessage
@@ -5851,6 +5909,7 @@ export function AgentSessionsProvider({
             prompt,
             userMessageId: messageId,
             attemptId: route.attemptId,
+            ...(entry.receiptOnly ? { receiptOnly: true } : {}),
             ...(wireBubble ? { bubble: wireBubble } : {}),
           },
           // This receipt waits for native consumption, which can take longer
@@ -5869,13 +5928,24 @@ export function AgentSessionsProvider({
           return false;
         }
         delete entry.steerRequest;
+        delete entry.receiptOnly;
         const outcome = resp.outcome ?? "delivered";
         if (outcome === "queued") {
           // Native steering was declined: honor Send now at the next turn
           // boundary. A Stop during delivery retains the original FIFO order.
-          if (!cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
-            prioritizeQueued(chatId, messageId);
-          }
+          const promote = !restoring && !cancelledSince(cancelGenerationsRef.current, chatId, generation);
+          if (entry.steerBatch) {
+            // Move overlapping sends together. Moving each reply to the
+            // front independently reverses them when the turn finishes.
+            if (promote) {
+              const queue = sendQueueRef.current.get(chatId)!;
+              sendQueueRef.current.set(chatId, [
+                ...queue.filter(row => row.steerBatch === entry.steerBatch),
+                ...queue.filter(row => row.steerBatch !== entry.steerBatch),
+              ]);
+            }
+            syncQueuedOrder(chatId);
+          } else if (promote) prioritizeQueued(chatId, messageId);
           return true;
         }
         // A transport failure after submission can leave delivery uncertain.
@@ -5941,10 +6011,12 @@ export function AgentSessionsProvider({
       pauseQueue,
       resumeQueue,
       markQueuedDelivery,
+      saveLocalQueue,
       refreshQueuedAttachments,
       flushQueuedPrompt,
       prepareForSend,
       prioritizeQueued,
+      syncQueuedOrder,
     ],
   );
 

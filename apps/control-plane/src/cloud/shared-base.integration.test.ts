@@ -133,6 +133,14 @@ d("cloud v2 shared base builds", () => {
     expect(await sharedBaseState(bases, { channel: "alpha", runtimeSha256: sha256 })).toMatchObject({ state: "ready", name: earlier });
   });
 
+  it.each(["computer_snapshot_credit_required", "computer_snapshot_plan_required"])("records and logs %s", async code => {
+    vi.spyOn(boat, "saveSnapshot").mockRejectedValueOnce(Object.assign(new Error("private-canary"), { code }));
+    expect(await execute()).toMatchObject({ code });
+    expect(await bases.row(NAME)).toMatchObject({ state: "failed", error_code: code });
+    expect(lines).toContainEqual(expect.stringContaining(`code=${code}`));
+    expect(lines.join(" ")).not.toContain("private-canary");
+  });
+
   it("reports each failure by its closed code", async () => {
     const at = (minutes: number) => new Date(Date.now() + minutes * 60 * 60_000);
     boat.refuseNextCreate = true;

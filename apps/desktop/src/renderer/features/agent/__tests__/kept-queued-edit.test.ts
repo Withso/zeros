@@ -11,6 +11,7 @@ import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-ta
 import { CloudPromptHandoff } from "../cloud-prompt-handoff";
 import { setLiveChatDraft, tryRestoreLiveChatDraft } from "../composer-live-drafts";
 import { providerFollowUpPolicy } from "../composer-submit-action";
+import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { setLiveQueuedEdit } from "../live-queued-edits";
 import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import { createMemoryLocalQueueJournal, localQueuedPrompt, restoredLocalQueue } from "../local-queue-journal";
@@ -23,6 +24,7 @@ import * as lifecycle from "../session-reload-lifecycle";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { invalidateTranscriptRequest } from "../transcript-retention";
+import { activeProviderTurnId } from "../turn-grouping";
 import type { AgentSessionState } from "../use-agent-session";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 
@@ -86,7 +88,7 @@ function harness({ folder = "/personal/repo", queued = ["one", "two", "three"], 
     ...Object.fromEntries(["cloudClosesRef", "prebindDirtySessionsRef", "prebindGoalSnapshotsRef", "hydrateInFlightRef", "reconcileInFlightRef", "ensureInFlightRef",
       "loadFlightKeysRef", "loadFlightAdoptOnlyRef", "turnProducedOutputRef", "announcedDirsRef", "promptActivityRef"].map(name => [name, map()])),
     pendingHydratesRef: { current: new Set() }, prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, transcriptRereadsRef: { current: { forget: vi.fn() } },
-    closeActivityForSession, closeRouteForSession, invalidateTranscriptRequest,
+    closeActivityForSession, closeRouteForSession, invalidateTranscriptRequest, activeProviderTurnId, withoutQueueSkillMetadata, awaitComposerMode: () => undefined,
     steerQueuedRef: { current: null }, releaseQueueRef: { current: vi.fn() }, queueMicrotask, setTimeout, console,
     sendPromptRef: { current: (_chatId: string, prompt: string) => {
       const dispatch = takeQueuedPromptDispatch(flush, "chat");
@@ -461,6 +463,70 @@ describe.each([["a local", "/personal/repo"], ["a cloud", CLOUD]])("the workspac
     const rows = h.slot().messages.map(message => [message.id, message.kind === "text" && !!message.queued && message.queuedEditable !== false]);
     expect([rows, h.slot().queuePaused, h.slot().queuePauseReason]).toEqual([[["before", false], ["one", true], ["two", true], ["three", true]], true, "stop"]);
     expect([h.actions.editQueued!("chat", "two", { text: "two, longer" }), h.waiting()]).toEqual([true, ["one", "two", "three"]]);
+  });
+});
+
+describe("Codex hasn't read a message yet while another one is being changed", () => {
+  const codex = (extra: Parameters<typeof harness>[0] = {}) => {
+    const h = harness(extra);
+    useSessionsStore.getState().patchSession("chat", { agentId: "codex" });
+    let reply!: (value: object) => void;
+    const request = vi.fn((_message: object) => new Promise<object>(done => { reply = done; }));
+    (h.context.bridge as { request: unknown }).request = request;
+    return { ...h, request, reply: (value: object) => reply(value) };
+  };
+
+  it("puts it back in front of the edit when the turn ended first, and only the edited one and those after it wait", async () => {
+    const h = codex({ status: "streaming" });
+    h.edit("one", "one, longer");
+    const sending = h.actions.steerQueued!("chat", "two", true);
+    await settled();
+    expect(h.request).toHaveBeenCalledOnce();
+    h.reply({ type: "AGENT_STEERED", outcome: "queued" });
+    expect(await sending).toBe(true);
+    await settled();
+    expect([h.waiting(), h.editing()?.messageId, h.sent]).toEqual([["two", "one", "three"], "one", []]);
+    await h.ends();
+    await h.ends();
+    expect([h.sent, h.waiting()]).toEqual([["two"], ["one", "three"]]);
+  });
+
+  it("sends a changed one with one click, and keeps its new words when they come back unread", async () => {
+    const h = codex({ status: "streaming" });
+    h.edit("two", "two, longer", true);
+    h.actions.editQueued!("chat", "two", { text: "two, longer" });
+    const sending = h.actions.steerQueued!("chat", "two", true);
+    endQueuedEdit("chat"); h.actions.releaseQueue!("chat");
+    await settled();
+    expect(h.request.mock.calls[0]![0]).toMatchObject({ type: "AGENT_STEER", userMessageId: "two", prompt: [{ text: "two, longer" }] });
+    h.reply({ type: "AGENT_STEERED", outcome: "queued" });
+    await sending;
+    await settled();
+    expect([h.queue.get("chat")!.map(entry => entry.args[1]), h.saved()]).toEqual([["two, longer", "one", "three"], undefined]);
+  });
+
+  it("asks what became of it after a restart, and leaves the edit and the stopped queue alone", async () => {
+    const h = codex({ queued: [], read: false });
+    (h.context.steerQueuedRef as { current: unknown }).current = h.actions.steerQueued;
+    await h.journal.write("chat", [
+      { bubbleId: "one", createdAt: 1, text: "one", steerRequest: { agentId: "codex", sessionId: "run", attemptId: "first" } }, { bubbleId: "two", createdAt: 1, text: "two" }], "stop");
+    beginQueuedEdit("chat", { messageId: "two", said: "two", from: doc("two"), draft: draft("two, longer") });
+    await h.actions.restoreLocalQueue!("chat");
+    await settled();
+    expect(h.request.mock.calls.map(call => call[0])).toMatchObject([{ type: "AGENT_STEER", userMessageId: "one", attemptId: "first", receiptOnly: true }]);
+    h.reply({ type: "AGENT_STEERED", outcome: "delivered" });
+    await settled();
+    expect([h.waiting(), h.editing()?.draft.text, h.queue.pauseReason("chat"), h.sent]).toEqual([["two"], "two, longer", "stop", []]);
+  });
+
+  it("lists it again as unconfirmed after its workspace was archived and restored", async () => {
+    const h = codex();
+    h.actions.pauseQueue!("chat", "unconfirmed");
+    Object.assign(h.queue.get("chat")![0]!, { steerRequest: { agentId: "codex", sessionId: "run", attemptId: "first", turnId: "turn" } });
+    useSessionsStore.getState().detachSession("chat");
+    useSessionsStore.getState().setSession("chat", { ...BLANK, agentId: "codex", cwd: "/personal/repo", status: "ready", transcriptState: "resident", messages: [] });
+    await h.actions.restoreLocalQueue!("chat");
+    expect(h.slot().messages.map(message => [message.id, message.kind === "text" && message.queuedDelivery])).toEqual([["one", "unconfirmed"], ["two", undefined], ["three", undefined]]);
   });
 });
 
