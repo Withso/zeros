@@ -9,9 +9,9 @@ const HEIGHT = 120;
 let host: HTMLElement;
 let root: Root;
 
-function Probe({ html, source, live = true, phase }: { html: string; source: string; live?: boolean; phase?: string }) {
+function Probe({ html, source, live = true, phase, paused }: { html: string; source: string; live?: boolean; phase?: string; paused?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useTextReveal(ref, { source, live, turnLive: live, active: true, createdAt: Date.now(), phase });
+  useTextReveal(ref, { source, live, turnLive: live, active: true, createdAt: Date.now(), phase, paused });
   return createElement("div", { ref, className: "zeros-agent-md", dangerouslySetInnerHTML: { __html: html } });
 }
 
@@ -95,5 +95,42 @@ describe("useTextReveal", () => {
     render({ html: "<p>Settled answer.</p>", source: "Settled answer.", live: false });
     expect(observe).not.toHaveBeenCalled();
     expect(rect).not.toHaveBeenCalled();
+  });
+
+  /** Every element with `data-bottom` is 20px high and ends there. */
+  const place = () => vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const bottom = Number(this.getAttribute("data-bottom") ?? HEIGHT);
+    return new DOMRect(0, this.hasAttribute("data-bottom") ? bottom - 20 : 0, 100, this.hasAttribute("data-bottom") ? 20 : HEIGHT);
+  });
+
+  it("shows nothing more while a press is on it, and goes on after", () => {
+    place();
+    const one = '<p data-bottom="20">One.</p><p data-bottom="50">Two</p>';
+    const two = '<p data-bottom="20">One.</p><p data-bottom="50">Two.</p><p data-bottom="80">Three</p>';
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html: one, source: "One.\n\nTwo", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    time.mockReturnValue(2_000);
+    render({ html: two, source: "One.\n\nTwo.\n\nThree", phase: "final_answer", paused: true });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    render({ html: two, source: "One.\n\nTwo.\n\nThree", phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("50.0px");
+  });
+
+  it("puts a list item in reach once its nested list is what counts", () => {
+    place();
+    vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html: '<p data-bottom="20">One.</p><ul><li data-bottom="50">Item</li></ul>', source: "One.\n\n- Item", phase: "final_answer" });
+    const item = prose().querySelector("li")!;
+    expect(item.inert).toBe(true);
+    // The same element grows a nested list, whose items are now the units.
+    const nested = document.createElement("ul");
+    nested.innerHTML = '<li data-bottom="70">Nested</li>';
+    item.append(nested);
+    render({ html: '<p data-bottom="20">One.</p><ul><li data-bottom="50">Item</li></ul>', source: "One.\n\n- Item\n  - Nested", phase: "final_answer" });
+    expect(prose().querySelector("li")).toBe(item);
+    expect(item.inert).toBeFalsy();
+    expect(item.dataset.revealInert).toBeUndefined();
+    expect(nested.querySelector("li")!.inert).toBe(true);
   });
 });

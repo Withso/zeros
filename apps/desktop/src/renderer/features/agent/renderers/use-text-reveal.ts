@@ -65,6 +65,8 @@ interface RevealState {
   /** As of the last render: frames scheduled earlier read these. */
   live: boolean;
   role: RevealRole;
+  /** A press is on the message: what it shows must not move under it. */
+  paused: boolean;
   /** Watches layout while a reveal runs (only then: settled and hidden
    * messages are never observed or measured). */
   watch?: { root: HTMLElement; observer?: ResizeObserver; onLoad: (event: Event) => void } | undefined;
@@ -196,7 +198,9 @@ function paint(root: HTMLElement, state: RevealState, now: number, held: boolean
     // in line steps stays inert until it completes, so a screen reader reads
     // it whole, once, rather than lines that are still being written.
     // Interactive elements and table header rows below the shown part too.
+    const placed = new Set<HTMLElement>();
     const setInert = (el: HTMLElement, hidden: boolean) => {
+      placed.add(el);
       if (hidden === (el.dataset.revealInert !== undefined)) return;
       el.inert = hidden;
       if (hidden) el.dataset.revealInert = "";
@@ -206,6 +210,9 @@ function paint(root: HTMLElement, state: RevealState, now: number, held: boolean
     const top = root.getBoundingClientRect().top;
     for (const el of root.querySelectorAll<HTMLElement>(`${INTERACTIVE_SELECTOR}, thead tr`))
       if (!state.units.some((unit) => unit.el.contains(el))) setInert(el, el.getBoundingClientRect().top - top >= shownY - 0.5);
+    // Elements stay while the text grows, so one can stop being a unit: a list
+    // item whose nested list began. What it holds is placed by itself now.
+    for (const el of root.querySelectorAll<HTMLElement>("[data-reveal-inert]")) if (!placed.has(el)) setInert(el, false);
   }
   return state.fades.length > 0;
 }
@@ -256,7 +263,7 @@ function tick(root: HTMLElement, state: RevealState, now: number): void {
   const pacing = undecided
     ? { stepLines: UNDECIDED_STEP_LINES, lineWaitMs: Infinity }
     : { stepLines: state.lastKind === "code" ? CODE_STEP_LINES : LINE_STEP_LINES };
-  release(rel, state.cuts, now, pacing);
+  if (!state.paused) release(rel, state.cuts, now, pacing);
   if (rel.shownY > before) {
     if (!state.shownAny) {
       // The first release puts the row back in flow, where its lines are
@@ -280,7 +287,7 @@ function tick(root: HTMLElement, state: RevealState, now: number): void {
   // Frames run only while time can change something: a fade, or a release
   // that waits on its stagger or line wait. Lines that need more text wait
   // for the next render (new text or a lifecycle change).
-  if ((fading || (pending && releaseWaitsOnTime(rel, state.cuts, pacing))) && !state.frame) {
+  if ((fading || (pending && !state.paused && releaseWaitsOnTime(rel, state.cuts, pacing))) && !state.frame) {
     state.frame = requestAnimationFrame(() => {
       state.frame = 0;
       // The same clock the fades started on (a frame's timestamp can be
@@ -305,8 +312,9 @@ function tick(root: HTMLElement, state: RevealState, now: number): void {
  *   next unit, it is the answer; by a tool call, an in-between message.
  * - `endedNaturally`: the turn just ended because the agent finished
  *   (turn-end.ts): the layout is final at once and the rest fades in place.
- *   Any other end, or more work after it, shows the message complete at once. */
-export function useTextReveal(rootRef: RefObject<HTMLElement>, { source, live, turnLive, endedNaturally = false, active, createdAt, phase, onHeld }: {
+ *   Any other end, or more work after it, shows the message complete at once.
+ * - `paused`: nothing more is released until the render that ends it. */
+export function useTextReveal(rootRef: RefObject<HTMLElement>, { source, live, turnLive, endedNaturally = false, active, createdAt, phase, paused = false, onHeld }: {
   source: string;
   live: boolean;
   turnLive: boolean;
@@ -314,11 +322,12 @@ export function useTextReveal(rootRef: RefObject<HTMLElement>, { source, live, t
   active: boolean;
   createdAt: number;
   phase?: string | null;
+  paused?: boolean;
   onHeld?: (held: boolean | null) => void;
 }): void {
   const stateRef = useRef<RevealState>({
     release: null, cuts: [], lastKind: null, fades: [], clip: null, inPlace: false,
-    shownAny: false, source: "", started: false, frame: 0, width: 0, live: false, role: "undecided",
+    shownAny: false, source: "", started: false, frame: 0, width: 0, live: false, role: "undecided", paused: false,
     units: [], inertFor: NaN,
   });
 
@@ -327,6 +336,7 @@ export function useTextReveal(rootRef: RefObject<HTMLElement>, { source, live, t
     const state = stateRef.current;
     if (!root) return;
     state.onHeld = onHeld;
+    state.paused = paused;
     update(root, state);
     reportHeld(root, state);
   });

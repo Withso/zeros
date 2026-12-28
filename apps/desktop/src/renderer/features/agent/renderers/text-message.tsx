@@ -70,6 +70,7 @@ import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
 import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
 import { tailClosed } from "./text-reveal";
+import { usePressHold } from "./use-press-hold";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
 import { wakeupDisplayText } from "../wakeup-notice";
@@ -240,13 +241,15 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     const role = mapRole(message.role);
     const onOpenPreview = ctx.attachmentImagesActive === false ? undefined : ctx.openPreviewUrl;
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
-    const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
-    const proseRef = useRef<HTMLDivElement>(null);
-    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
-    const reportHeld = useContext(RevealHeldContext);
     // The live tail message renders everything received and is revealed unit
     // by unit (render first, then reveal); an in-between one appears whole.
     const live = useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id;
+    const press = usePressHold(message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text,
+      live && ctx.attachmentImagesActive !== false);
+    const text = press.shown;
+    const proseRef = useRef<HTMLDivElement>(null);
+    const fileMenu = useChatFileLinkMenu(ctx.attachmentCwd, ctx.attachmentImagesActive !== false);
+    const reportHeld = useContext(RevealHeldContext);
     const liveLocal = !!ctx.liveTextSource && live && ctx.attachmentImagesActive !== false;
     // Chat keeps the answer's single line breaks.
     const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true, formulas: true })
@@ -260,6 +263,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     useTextReveal(proseRef, { source: text, live, turnLive: ctx.isStreaming,
       endedNaturally: !ctx.isStreaming && ctx.turnEndedNaturally === true,
       active: ctx.attachmentImagesActive !== false, createdAt: message.createdAt, phase: message.phase,
+      paused: press.holding,
       onHeld: reportHeld ? (held: boolean | null) => reportHeld(message.id, held) : undefined });
 
     // Drop trailing whitespace from the sent user bubble so a message ending in
@@ -389,6 +393,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     ref={proseRef}
                     className="zeros-agent-md"
                     data-opens-images=""
+                    onPointerDownCapture={press.onPointerDownCapture}
                     onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
                     onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
@@ -421,6 +426,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           workspaceCwd={ctx.attachmentCwd ?? null}
                           workspaceActive={ctx.attachmentImagesActive !== false}
                           openImages
+                          live={live}
                           writing={live && i === segments.length - 1 && !tailClosed(text)}
                         />
                       ),
