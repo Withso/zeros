@@ -93,7 +93,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
                 else { throw SendError.empty }
             } else if !refreshed {
                 let reads = store.transcript.ended
-                await store.open()
+                // A read already in flight can predate the interruption and omit the agent's last step.
+                await store.open(fresh: true)
                 guard store.transcript.ended > reads, !store.transcript.failed, !store.requestedOlder
                 else { throw SendError.empty }
                 refreshed = true
