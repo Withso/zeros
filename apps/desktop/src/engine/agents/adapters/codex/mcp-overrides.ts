@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { GATEWAY_TOOL_TIMEOUT_SEC, MCP_GATEWAY_SERVER_NAME } from "../../gateway/capability";
 import type { McpServerRegistration } from "../../types";
 
 const CODEX_SERVER_NAME = /^[A-Za-z0-9_-]+$/;
@@ -88,7 +89,7 @@ export function buildMcpServerOverrides(
         typeof s.toolTimeoutSec === "number" &&
         Number.isInteger(s.toolTimeoutSec) &&
         s.toolTimeoutSec > 0 &&
-        s.toolTimeoutSec <= 3_600
+        (s.toolTimeoutSec <= 3_600 || (s.name === MCP_GATEWAY_SERVER_NAME && s.toolTimeoutSec === GATEWAY_TOOL_TIMEOUT_SEC))
       ) {
         args.push("-c", `${base}.tool_timeout_sec=${s.toolTimeoutSec}`);
       }

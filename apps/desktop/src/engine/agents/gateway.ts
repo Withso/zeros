@@ -7985,7 +7985,9 @@ export class AgentGateway {
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
       ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
-      ...(this.hostPolicy ? { onHost: true as const } : {}),
+      ...(this.hostPolicy ? { onHost: true as const } : {
+        watchToolApprovals: (id: string, listener: (waiting: boolean) => void) => this.mcpApprovals.watch(id, listener),
+      }),
       ...(this.hostPolicy?.sandboxDenied ? { hostSandboxDenied: this.hostPolicy.sandboxDenied.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.sandboxShown ? { hostSandboxShown: this.hostPolicy.sandboxShown.bind(this.hostPolicy) } : {}),
       ...(this.hostPolicy?.ownRules ? { hostOwnRules: this.hostPolicy.ownRules.bind(this.hostPolicy) } : {}),
