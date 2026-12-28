@@ -45,8 +45,7 @@ nonisolated enum SessionStopLines {
         let marks = SessionStopMarks.marks(turns: grouped, stops: stops, elsewhere: elsewhere)
         var report = Report(lines: marks.mapValues(\.text))
         for turn in grouped where turn.cancelled {
-            if let first = turn.entries.first, let last = turn.entries.last(where: { marks[$0.id] != nil }),
-               marks[last.id] != .byYou {
+            if let first = turn.entries.first, let last = turn.entries.last(where: { marks[$0.id] != nil }) {
                 report.anchors[first.id] = last.id
             }
         }
@@ -82,6 +81,19 @@ nonisolated enum SessionStopLines {
         case .message(let message): times[message.id] ?? message.sentAt
         default: times[item.id]
         }
+    }
+
+    /// The newest user message that visibly joined this opening, including one from another device.
+    static func latestSteer(_ snapshot: TranscriptSnapshot?, into opening: String) -> String? {
+        guard let snapshot else { return nil }
+        for index in snapshot.rows.keys.sorted(by: >) {
+            guard let item = snapshot.rows[index], item.kind == "text" else { continue }
+            if item.msgId == opening { break }
+            guard item.payload.contains("steeredTurnId") else { continue }
+            let row = SessionRow(id: item.msgId, kind: item.kind, payload: item.payload, createdAt: item.createdAt)
+            if row.parent == nil, row.isYours, row.fields["steeredTurnId"]?.text == opening { return item.msgId }
+        }
+        return nil
     }
 
     /// For a turn started elsewhere there may be no local receipt. A follow-up names the message that began it.

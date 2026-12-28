@@ -85,9 +85,15 @@ final class ChatStore {
             let shown = isVisible ? shownRows() : nil
             return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
         }
+        sender.stopSteer = { [weak self] opening in
+            guard let self else { return nil }
+            let shown = isVisible ? shownRows() : nil
+            return SessionStopLines.latestSteer(shown ?? transcript.value?.read.snapshot ?? openingRows, into: opening)
+        }
         sender.refreshStopOpening = { [weak self] tapped in
             guard let self else { return .unavailable }
-            guard !isVisible else { return .current }
+            if isVisible, sender.stopOpening() != nil { return .current }
+            if self.metadata == nil { await self.findSummary(key) }
             // Home can still have the end of the turn the person last saw. A read in flight can be just as old.
             let before = transcript.ended
             await open(fresh: true)
@@ -96,7 +102,8 @@ final class ChatStore {
                   let opening = SessionStopLines.latest(history) else {
                 return .unavailable
             }
-            let started = history.rows.values.first { $0.msgId == opening.id }?.createdAt
+            let latest = SessionStopLines.latestSteer(history, into: opening.id) ?? opening.id
+            let started = history.rows.values.first { $0.msgId == latest }?.createdAt
                 ?? history.turnOpenings.values.first { $0.msgId == opening.id }?.createdAt
             if let started, started > tapped { return .newer }
             return .current

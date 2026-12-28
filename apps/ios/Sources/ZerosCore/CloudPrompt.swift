@@ -563,7 +563,7 @@ public struct CloudPromptStopRequest: Codable, Sendable, Equatable {
         case "newer_turn": return .newerTurn
         case "already_finished": return .alreadyFinished
         case "stopped", nil: return observed > sent ? .epochAdvanced : .readEpochAndOfferStop
-        default: return .readEpochAndOfferStop
+        default: return .newerTurn
         }
     }
 }
