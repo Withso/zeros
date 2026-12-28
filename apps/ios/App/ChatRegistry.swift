@@ -133,6 +133,8 @@ final class ChatStore {
     /// What this chat last ran with, from its summary.
     var lastRun: AgentChoice? {
         guard let agent = savedAgent else { return nil }
+        // A first send can pin the agent before the summary names it. Its old model need not belong to that agent.
+        guard field("agentId") != nil else { return AgentChoice(agent: agent, model: "", permissionMode: "") }
         return AgentChoice(agent: agent, model: field("model") ?? "", effort: field("effort"),
                            permissionMode: field("permissionMode") ?? "")
     }
@@ -157,9 +159,8 @@ final class ChatStore {
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
         guard case .options(let options) = read else {
             if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
-            var options = SendOptions(continuing: metadata)
-            if let agent = savedAgent.flatMap(CloudAgentID.init(rawValue:)) { options.agent = agent }
-            return options
+            if field("agentId") != nil { return SendOptions(continuing: metadata) }
+            return SendOptions(agent: savedAgent.flatMap(CloudAgentID.init(rawValue:)) ?? .claude)
         }
         guard !options.offeredAgents.isEmpty else { return nil }
         return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }

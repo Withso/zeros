@@ -1584,6 +1584,23 @@ import ZerosCore
         #expect(moves == 1)
     }
 
+    @Test func aSecondMessageDoesNotTakeAModelFromASummaryWithoutAnAgent() async throws {
+        // The summary names Opus but no agent. Our first post pins Codex before the summary catches up.
+        let screen = try await screen(agent: "")
+        try await screen.sender.send("one", options: SendOptions(agent: .codex, model: "gpt"))
+        await screen.sender.posting?.value
+        let read = screen.workspaces.agentOptions(screen.store.key.workspace)?.value
+        let next = try #require(screen.store.sendOptions(read))
+        #expect(next.agent == .codex && next.model == "gpt")
+        #expect(screen.store.sendOptions(nil) == SendOptions(agent: .codex))
+
+        let id = try await screen.sender.send(SendContent(text: "two"), options: next)
+        await screen.sender.posting?.value
+        await screen.sender.sendNow(id)
+        #expect(await server.accepted.map(\.said) == ["one", "two"])
+        #expect(screen.desk.queue == nil)
+    }
+
     @Test func anUnreadListPostsTheManualChoiceOnce() async throws {
         let screen = try await screen()
         screen.store.picked = AgentChoice(agent: "claude", model: "retired", permissionMode: "plan")
