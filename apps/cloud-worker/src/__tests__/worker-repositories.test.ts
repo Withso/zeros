@@ -1,4 +1,4 @@
-import { CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_V2_CLIENT_OPERATIONS, CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 // A workspace of several repositories (workspace-repositories-v1): each
 // repository's checkout is prepared on its branch, Git requests go to the
 // repository they name (or whose folder they give), and the project folder
@@ -17,6 +17,8 @@ import type { DesignEngineHost } from "../inbound-bridge";
 import { configureDesignFonts, resetDesignFontsForTests } from "@zeros/design-engine/style-fonts";
 import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { SessionStore } from "../sessions/session-store";
+import { isGitMutation } from "../workspace/git";
+import { WorkspaceService } from "../workspace/service";
 import { WorkspaceScope } from "../workspace/scope";
 import { gitCredential } from "../credentials/broker";
 import { fetchPlannedSubmodules } from "../workspace/submodules";
@@ -34,7 +36,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 async function fixture(options: {
   startup?: SetupRunner; savedWeb?: "succeeded" | "running"; runtimeClock?: () => number;
-  sizes?: boolean; rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
+  single?: boolean; sizes?: boolean; rerun?: boolean; setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean; woken?: boolean; chat?: string; design?: (host: DesignEngineHost) => void } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -101,7 +103,7 @@ async function fixture(options: {
   const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, runtimeClock: options.runtimeClock, drivers: {}, workspaceServices: { watch: false } });
   cleanups.push(() => worker.dispose());
   worker.start();
-  await relay.receive({ ...config, agents: {}, workspace });
+  await relay.receive({ ...config, agents: {}, workspace: options.single ? { ...workspace, root: undefined, repositories: undefined } : workspace });
   const request = async (op: string, params: Record<string, unknown> = {}) => {
     const frame = browserFrame("WORKSPACE_REQUEST", { op, params });
     await relay.request(CLIENT_A, frame);
@@ -165,6 +167,62 @@ it("prepares every repository's checkout and sends each Git request to the repos
   }
   const other = await f.request("git.status", { repository: "acme/other" });
   expect(other).toMatchObject({ type: "WORKSPACE_ERROR" });
+});
+
+const gitChanges = [
+  "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push", "git.pull",
+  "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch",
+  "git.createBranch", "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue",
+  "git.abort", "git.deleteBranch", "git.tagCreate", "git.tagDelete", "git.reset", "git.restore", "git.repoBranchCatalog",
+];
+
+it.each([true, false])("dispatches every checkout change to the selected service (single: %s)", async single => {
+  const { root, request } = await fixture({ single });
+  const service = vi.spyOn(WorkspaceService.prototype, "handle").mockImplementation(async function (this: WorkspaceService) {
+    return { checkout: this.scope.root };
+  });
+  try {
+    for (const op of [...gitChanges, "workspace.prepareGithub", "settings.write", "file.write"]) {
+      const params = single ? { fetch: true } : { fetch: true, repository: "withso/web" };
+      expect(await request(op, params), op).toMatchObject({
+        type: "WORKSPACE_RESPONSE", result: { checkout: join(root, single ? "api" : "web") },
+      });
+    }
+    for (const op of ["git.repoBranchCatalog", "git.status", "file.read"]) {
+      expect(await request(op, { fetch: false }), op).toMatchObject({ result: { checkout: join(root, "api") } });
+    }
+  } finally {
+    service.mockRestore();
+  }
+});
+
+it("requires an explicit repository for each checkout change, even with a folder hint", async () => {
+  const { root, request } = await fixture();
+  const git = async (folder: string, ...args: string[]) =>
+    (await exec("git", args, { cwd: join(root, folder), env: workerChildEnvironment() })).stdout;
+  expect(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status").sort()).toEqual([...gitChanges].sort());
+  expect(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("file."))).toEqual(["file.write"]);
+  expect(gitChanges.every(op => isGitMutation(op, { fetch: true }))).toBe(true);
+  expect(await request("file.write", { path: "readme.txt", content: "new" })).toMatchObject({
+    type: "WORKSPACE_RESPONSE", result: { kind: "error", path: "readme.txt", bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." },
+  });
+  for (const op of [...gitChanges, "workspace.prepareGithub", "settings.write"]) {
+    const reply = await request(op, { fetch: true, paths: ["readme.txt"], folder: join(root, "web") });
+    expect(reply, op).toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", message: "Couldn’t tell which repository this change belongs to. Try again." });
+  }
+  for (const op of ["file.delete", "file.rename"]) {
+    expect(await request(op, { path: "readme.txt", newPath: "new.txt" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  }
+  for (const folder of ["api", "web"]) {
+    expect(await readFile(join(root, folder, "readme.txt"), "utf8")).toBe(`${folder}\n`);
+    expect(await git(folder, "status", "--porcelain")).toBe("");
+  }
+  const repository = "withso/web";
+  expect(await request("file.write", { repository, path: "readme.txt", content: "new" })).toMatchObject({ result: { kind: "success" } });
+  expect(await request("git.stage", { repository, paths: ["readme.txt"] })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  expect(await git("web", "diff", "--cached", "--name-only")).toBe("readme.txt\n");
+  expect(await readFile(join(root, "web", "readme.txt"), "utf8")).toBe("new");
+  expect(await git("api", "status", "--porcelain")).toBe("");
 });
 
 it("reads the project folder's .context folder for a request that names it, and nothing else there", async () => {

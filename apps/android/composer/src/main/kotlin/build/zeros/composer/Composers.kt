@@ -10,6 +10,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.composer.intake.BackgroundUpload
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.IntakeRules
@@ -389,6 +391,12 @@ public fun rememberComposer(
     val activity = LocalActivity.current
     key(composer) {
         LifecycleEventEffect(Lifecycle.Event.ON_START) { composer.loadAgents() }
+        if (composer.state.over == Over.Tools) {
+            val lifecycle = LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(lifecycle, composer.toolsAttempt) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { composer.followTools() }
+            }
+        }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
     }
     DisposableEffect(composer) {

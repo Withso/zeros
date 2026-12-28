@@ -1,9 +1,123 @@
 import { describe, expect, it, vi } from "vitest";
 import { BoatCloudV2Compute } from "./boat.js";
+import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { BoatApiClient } from "./boat-client.js";
 
 describe("cloud v2 Boat compute", () => {
   const client = () => ({ request: vi.fn() });
+
+  const workspace = { kind: "workspace", organizationId: "org-1", workspaceId: "ws-1" } as const;
+  const backup = { ...workspace, kind: "backup-copy" } as const;
+
+  // Every create/fork caller must supply a BoatMachine. Cover the stock, snapshot and fork bodies by kind.
+  const machines = [
+    ["shared base", "stock", { kind: "base-build" }],
+    ["Cloud Computer", "stock", { kind: "computer-build", organizationId: "org-1" }],
+    ["new workspace", "snapshot", workspace],
+    ["workspace from a ready copy", "fork", workspace],
+    ["restore from a backup", "snapshot", workspace],
+    ["restore from a ready copy", "fork", workspace],
+    ["clean rebuild", "snapshot", workspace],
+    ["clean rebuild from a ready copy", "fork", workspace],
+    ["backup retry", "fork", backup],
+    ["recovery", "snapshot", { ...workspace, kind: "recovery" }],
+    ["new ready copy", "snapshot", { kind: "ready-copy", organizationId: "org-1" }],
+    ["renewed ready copy", "fork", { kind: "ready-copy", organizationId: "org-1" }],
+    ["ready copy check", "fork", { kind: "ready-copy-test", organizationId: "org-1" }],
+  ] as const;
+  it.each(machines)("sends only the intended settings for %s", async (_purpose, source, machine) => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", cleanMachines: true });
+    boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    const env = "workspaceId" in machine && source !== "fork" ? { ZEROS_WORKSPACE_ID: machine.workspaceId } : {};
+    if (source === "fork") await compute.fork("bx_source12", { ...machine, key: "key", ttlSeconds: 600 });
+    else await compute.create({ ...machine, key: "key", name: "builder", env, ...(source === "snapshot" ? { from: "saved-one" } : {}) });
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith(source === "fork" ? "/sandboxes/bx_source12/fork" : "/sandboxes", {
+      method: "POST", idempotencyKey: "key", body: {
+        type: "default", ttlSeconds: source === "fork" ? 600 : 86400, monitoring: false, env, noEnv: true,
+        ...(source === "stock" ? {} : { keepFiles: true }), ...(source === "fork" ? {} : { name: "builder" }),
+        ...(source === "snapshot" ? { from: "saved-one" } : {}),
+        labels: { "zeros-channel": "alpha", "zeros-kind": machine.kind, "zeros-request": expect.stringMatching(/^[a-f0-9]{64}$/),
+          ...(machine.kind === "base-build" ? {} : { "zeros-organization": "org-1" }),
+          ...(["workspace", "backup-copy", "recovery"].includes(machine.kind) ? { "zeros-workspace": "ws-1" } : {}) },
+      },
+    });
+  });
+
+  it.each(machines)("limits clean starts to listed organizations for %s", async (_purpose, source, machine) => {
+    const listed = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", cleanMachines: new Set([listed]) });
+    boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    for (const organizationId of [listed, other]) {
+      const target = machine.kind === "base-build" ? machine : { ...machine, organizationId };
+      if (source === "fork") await compute.fork("bx_source12", { ...target, key: organizationId, ttlSeconds: 600 });
+      else await compute.create({ ...target, key: organizationId, name: "builder", env: {}, ...(source === "snapshot" ? { from: "saved-one" } : {}) });
+      const { body } = boat.request.mock.lastCall![1];
+      const enabled = machine.kind !== "base-build" && organizationId === listed;
+      expect(body.noEnv).toBe(enabled ? true : undefined);
+      expect(body.keepFiles).toBe(enabled && source !== "stock" ? true : undefined);
+      expect(body.labels["zeros-organization"]).toBe(machine.kind === "base-build" ? undefined : organizationId);
+    }
+  });
+
+  it("labels both actions by default and leaves the machine environment policy unchanged", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "production" });
+    boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    await compute.create({ ...workspace, key: "ws", name: "machine", from: "saved-one", env: {} });
+    await compute.fork("bx_source12", { ...backup, key: "backup", ttlSeconds: 600 });
+    for (const [, request] of boat.request.mock.calls) {
+      expect(request.body.labels["zeros-channel"]).toBe("production");
+      expect(request.body).not.toHaveProperty("noEnv");
+      expect(request.body).not.toHaveProperty("keepFiles");
+    }
+  });
+
+  it("leaves machine settings and labels to the preview gateway and still extends leases", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true, sandbox: { id: "bx_child123" } }));
+    const client = new BoatApiClient({ preview: { id: "abcd1234", proof: "a".repeat(64) }, fetch: fetcher, timeoutMs: 1000 });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", previewScope: "preview", cleanMachines: true });
+    await compute.create({ ...workspace, key: "ws", name: "machine", from: "saved-one", env: {} });
+    await compute.label("bx_child123", workspace);
+    await client.request("/sandboxes/bx_child123", { method: "PATCH", body: { labels: { "zeros-channel": "preview" } } });
+    await compute.extendLease("bx_child123", 600);
+    expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { type: "default", name: "machine", from: "saved-one", ttlSeconds: 86400, env: {}, monitoring: false },
+      { ttlSeconds: 600 },
+    ]);
+  });
+
+  it("keeps disk files but drops a copy's source variables and labels", async () => {
+    const boat = new FakeBoat(undefined, true);
+    const { sandboxId } = await boat.create({ ...workspace, key: "source", name: "source", env: { ONLY_ON_SOURCE: "yes" } });
+    boat.write(sandboxId, "/home/user/.npmrc", "fixture");
+    await boat.stop(sandboxId);
+    await boat.inspect(sandboxId);
+    const fork = await boat.fork(sandboxId, { ...backup, key: "fork", ttlSeconds: 600 });
+    expect(boat.machine(fork.sandboxId)).toMatchObject({ env: {}, noEnv: true, keepFiles: true,
+      labels: { "zeros-kind": "backup-copy" } });
+    expect(boat.machine(fork.sandboxId)!.env).toEqual({});
+    expect(boat.machine(fork.sandboxId)!.files.get("/home/user/.npmrc")).toBe("fixture");
+  });
+
+  it("labels a resumed machine separately without changing its environment", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat, "default", undefined, { channel: "production" });
+    boat.request.mockResolvedValueOnce({}).mockResolvedValueOnce({ sandbox: { id: "bx_source12", labels: {} } });
+    await compute.resume("bx_source12");
+    await compute.label("bx_source12", workspace);
+    expect(boat.request.mock.calls).toEqual([
+      ["/sandboxes/bx_source12/resume", { method: "POST", body: { ttlSeconds: 86400 } }],
+      ["/sandboxes/bx_source12", { method: "GET" }],
+      ["/sandboxes/bx_source12", { method: "PATCH", body: { labels: {
+        "zeros-channel": "production", "zeros-kind": "workspace", "zeros-organization": "org-1", "zeros-workspace": "ws-1",
+      } } }],
+    ]);
+  });
+
+  it("leaves an existing request label and all other labels intact on wake", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat);
+    boat.request.mockResolvedValueOnce({ sandbox: { id: "bx_source12", labels: { "zeros-request": "opaque", other: "value" } } });
+    await compute.label("bx_source12", workspace);
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/sandboxes/bx_source12", { method: "GET" });
+  });
 
   it("retries each preview workspace's create and fork with one Boat receipt per action and lease", async () => {
     const boat = client();
@@ -14,15 +128,94 @@ describe("cloud v2 Boat compute", () => {
     });
     for (const lease of ["0123456789ab", "fedcba987654"]) {
       const scope = `zeros-dev-ab12cd34-${lease}`;
-      const compute = new BoatCloudV2Compute(boat, undefined, undefined, scope);
-      const input = { key: "same-workspace", name: `${scope}-ws-12345678`, env: {} };
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", previewScope: scope });
+      const input = { ...workspace, key: "same-workspace", name: `${scope}-ws-12345678`, env: {} };
       const created = await compute.create(input);
       expect(await compute.create(input)).toEqual(created);
-      const fork = { key: "same-workspace-fork", ttlSeconds: 600 };
+      const fork = { ...backup, key: "same-workspace-fork", ttlSeconds: 600 };
       const forked = await compute.fork(created.sandboxId, fork);
       expect(await compute.fork(created.sandboxId, fork)).toEqual(forked);
     }
     expect(receipts.size).toBe(4);
+    for (const index of [0, 2, 4, 6]) {
+      expect(boat.request.mock.calls[index]).toEqual(boat.request.mock.calls[index + 1]);
+      expect(boat.request.mock.calls[index]![1].body.labels["zeros-channel"]).toMatch(/^zeros-dev-ab12cd34-/);
+    }
+  });
+
+  it.each(["create", "fork"])("recovers a %s across a setting change by its exact request label", async action => {
+    const fetcher = vi.fn<typeof fetch>();
+    const client = new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher });
+    const before = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha" });
+    const after = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", cleanMachines: true });
+    const request = (compute: BoatCloudV2Compute) => action === "create"
+      ? compute.create({ ...workspace, name: "machine", key: "first-request", env: {} })
+      : compute.fork("bx_source12", { ...backup, key: "first-request", ttlSeconds: 600 });
+    fetcher.mockResolvedValueOnce(Response.json({ ok: true, sandbox: { id: "bx_child123" } }));
+    const receipt = await request(before);
+    const { labels } = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    const machine = { id: receipt.sandboxId, name: action === "create" ? "machine" : "machine fork", labels };
+    const conflict = () => Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 });
+    const list = (sandboxes: unknown[], hasMore = false) => Response.json({ ok: true, sandboxes, pageInfo: { hasMore, nextCursor: null } });
+    fetcher.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(list([machine]));
+    await expect(request(after)).resolves.toEqual(receipt);
+    expect(new URL(String(fetcher.mock.calls[2]![0])).searchParams.get("label")).toBe(`zeros-request=${labels["zeros-request"]}`);
+    // No name-only match, no second key, and even a 404 from the lookup is not a create refusal.
+    for (const reply of [list([]), list([machine, machine]), list([machine], true), list([{ ...machine, labels: {} }]),
+      list([{ ...machine, labels: { ...labels, "zeros-workspace": "different" } }]), Response.json({ ok: false }, { status: 404 })]) {
+      fetcher.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(reply);
+      await expect(request(after)).rejects.toMatchObject({ code: "provider_idempotency_conflict" });
+    }
+    const posts = fetcher.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(posts).toHaveLength(8);
+    expect(posts.every(([, options]) => new Headers(options?.headers).get("idempotency-key") === "first-request")).toBe(true);
+  });
+
+  it("recovers an unlabelled create only after a single, unclaimed, exact match appears", async () => {
+    const fetcher = vi.fn<typeof fetch>(), unclaimed = vi.fn(async () => true), warn = vi.fn();
+    const client = new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", unclaimed, warn });
+    const input = { ...workspace, name: "legacy-name", key: "old-key", env: {}, requestedAt: "2026-12-25T12:00:00.000Z" };
+    const candidate = { name: input.name, id: "bx_child123", labels: {}, createdAt: "2026-12-25T12:00:01.000Z" };
+    const page = (sandboxes: unknown[]) => Response.json({ ok: true, sandboxes, pageInfo: { hasMore: false } });
+    const attempt = (machines: unknown[]) => {
+      fetcher.mockResolvedValueOnce(Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 }))
+        .mockResolvedValueOnce(page([])).mockResolvedValueOnce(page(machines));
+      return compute.create(input);
+    };
+    for (const machines of [[], [{ ...candidate, createdAt: "2026-12-25T11:59:59.000Z" }], [{ ...candidate, name: "legacy-name-other" }],
+      [{ ...candidate, labels: { "zeros-request": "different" } }], [candidate, { ...candidate, id: "bx_sibling1" }]]) {
+      await expect(attempt(machines)).rejects.toMatchObject({ code: "provider_idempotency_conflict" });
+    }
+    expect(unclaimed).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
+    unclaimed.mockResolvedValueOnce(false);
+    await expect(attempt([candidate])).rejects.toMatchObject({ code: "provider_idempotency_conflict" });
+    await expect(attempt([candidate])).resolves.toEqual({ sandboxId: candidate.id });
+    expect(unclaimed).toHaveBeenCalledWith(candidate.id);
+    const posts = fetcher.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(posts).toHaveLength(7);
+    expect(posts.every(([, options]) => new Headers(options?.headers).get("idempotency-key") === input.key)).toBe(true);
+  });
+
+  it("never adopts a same-name sibling of a fork, even when its own receipt appears late", async () => {
+    const fetcher = vi.fn<typeof fetch>(), warn = vi.fn();
+    const client = new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher });
+    const compute = new BoatCloudV2Compute(client, undefined, undefined, { channel: "alpha", unclaimed: async () => true, warn });
+    const request = () => compute.fork("bx_source12", { ...backup, name: "same fork", key: "same-key", ttlSeconds: 600 });
+    const conflict = () => Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 });
+    const page = (sandboxes: unknown[]) => Response.json({ ok: true, sandboxes, pageInfo: { hasMore: false } });
+    fetcher.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(page([]));
+    await expect(request()).rejects.toMatchObject({ code: "provider_idempotency_conflict" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const { labels } = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    const match = { id: "bx_child123", name: "same fork", labels };
+    fetcher.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(page([match, { ...match, id: "bx_sibling1" }]));
+    await expect(request()).rejects.toMatchObject({ code: "provider_idempotency_conflict" });
+    expect(warn).toHaveBeenCalledOnce();
+    fetcher.mockResolvedValueOnce(conflict()).mockResolvedValueOnce(page([match]));
+    await expect(request()).resolves.toEqual({ sandboxId: match.id });
+    expect(fetcher.mock.calls.map(([, options]) => options?.method)).toEqual(["POST", "GET", "POST", "GET", "POST", "GET"]);
   });
 
   it("carries a runtime handoff cancellation through the actual command request without replay", async () => {
@@ -157,24 +350,25 @@ describe("cloud v2 Boat compute", () => {
   it("forks a stopped VM under the attempt's key, with no environment and no process tracer, and names only the new VM", async () => {
     for (const reply of [{ sandbox: { id: "bx_fork1234" } }, { sandboxId: "bx_fork1234" }, { sandbox: { id: "bx_fork1234" }, sandboxId: "bx_fork1234" }]) {
       const boat = client(); boat.request.mockResolvedValue(reply);
-      expect(await new BoatCloudV2Compute(boat).fork("bx_abc12345", { key: "checkpoint:w:a", name: "zeros-alpha-ws-c1", ttlSeconds: 3600 }))
+      expect(await new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", cleanMachines: true }).fork("bx_abc12345", { ...backup, key: "checkpoint:w:a", name: "zeros-alpha-ws-c1", ttlSeconds: 3600 }))
         .toEqual({ sandboxId: "bx_fork1234" });
       expect(boat.request).toHaveBeenCalledExactlyOnceWith("/sandboxes/bx_abc12345/fork", { method: "POST", idempotencyKey: "checkpoint:w:a",
-        body: { type: "default", name: "zeros-alpha-ws-c1", ttlSeconds: 3600, env: {}, monitoring: false } });
+        body: { type: "default", name: "zeros-alpha-ws-c1", ttlSeconds: 3600, env: {}, monitoring: false, noEnv: true, keepFiles: true,
+          labels: { "zeros-channel": "alpha", "zeros-kind": "backup-copy", "zeros-workspace": "ws-1", "zeros-organization": "org-1", "zeros-request": expect.stringMatching(/^[a-f0-9]{64}$/) } } });
     }
     for (const reply of [{}, { sandbox: { id: "bx_abc12345" } }, { sandbox: { id: "bx_fork1234" }, sandboxId: "bx_other123" }, { sandboxId: "not-a-vm" }]) {
       const boat = client(); boat.request.mockResolvedValue(reply);
-      await expect(new BoatCloudV2Compute(boat).fork("bx_abc12345", { key: "k", name: "n", ttlSeconds: 3600 })).rejects.toThrow();
+      await expect(new BoatCloudV2Compute(boat).fork("bx_abc12345", { ...backup, key: "k", name: "n", ttlSeconds: 3600 })).rejects.toThrow();
     }
     const boat = client();
-    for (const ttl of [0, 86_401]) await expect(new BoatCloudV2Compute(boat).fork("bx_abc12345", { key: "k", name: "n", ttlSeconds: ttl })).rejects.toThrow("Invalid Boat lease");
-    await expect(new BoatCloudV2Compute(boat).fork("../x", { key: "k", name: "n", ttlSeconds: 60 })).rejects.toThrow("Invalid Boat sandbox id");
+    for (const ttl of [0, 86_401]) await expect(new BoatCloudV2Compute(boat).fork("bx_abc12345", { ...backup, key: "k", name: "n", ttlSeconds: ttl })).rejects.toThrow("Invalid Boat lease");
+    await expect(new BoatCloudV2Compute(boat).fork("../x", { ...backup, key: "k", name: "n", ttlSeconds: 60 })).rejects.toThrow("Invalid Boat sandbox id");
     expect(boat.request).not.toHaveBeenCalled();
   });
 
   it("leaves the name out when none is given, and reads a VM's name and state", async () => {
     const boat = client(); boat.request.mockResolvedValue({ sandbox: { id: "bx_fork1234" } });
-    await new BoatCloudV2Compute(boat).fork("bx_abc12345", { key: "k", ttlSeconds: 60 });
+    await new BoatCloudV2Compute(boat).fork("bx_abc12345", { ...backup, key: "k", ttlSeconds: 60 });
     expect(boat.request.mock.calls[0]![1].body).not.toHaveProperty("name");
     const inspect = client();
     inspect.request.mockResolvedValueOnce({ ok: true, sandbox: { id: "bx_abc12345", name: "zeros-alpha-ws-6f2b7c1e", state: "archived", stoppedAt: "2026-11-18T12:50:11.033Z", extra: 1 } })
@@ -204,7 +398,7 @@ describe("cloud v2 Boat compute", () => {
     const { BoatForkRefusedError } = await import("./boat-client.js");
     const fetcher = vi.fn(async () => Response.json({ ok: false, type: "sandbox.error", status: 409, code: "fork_failed" }, { status: 409 }));
     const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher }));
-    await expect(compute.fork("bx_abc12345", { key: "k", name: "n fork", ttlSeconds: 60 })).rejects.toBeInstanceOf(BoatForkRefusedError);
+    await expect(compute.fork("bx_abc12345", { ...backup, key: "k", name: "n fork", ttlSeconds: 60 })).rejects.toBeInstanceOf(BoatForkRefusedError);
     // The same code on another route is not a fork refusal.
     await expect(compute.resume("bx_abc12345")).rejects.not.toBeInstanceOf(BoatForkRefusedError);
   });

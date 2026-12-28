@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
-import type { CloudV2Compute } from "./boat.js";
+import { workspaceMachine, type CloudV2Compute } from "./boat.js";
 import { BoatBootPendingError, BoatCreateRejectedError } from "./boat-client.js";
 import { CHECKPOINT_PARTIAL, CLOUD_V2_CHECKPOINT_SECONDS, cloudV2CheckpointObject, parseCheckpointResult, parseRestoreResult,
   restoreCommand } from "./checkpoint.js";
@@ -200,10 +200,10 @@ export class CloudRecovery {
     const { store, compute, checkpoints } = this.deps;
     let a = initial;
     if (a.replacement_create?.restoreClaimedAt) throw fail("checkpoint_restore_unconfirmed");
-    // Its checkpoint was captured from the running machine above and the restore uses only that, never this stop's
-    // archive: a stop that left the archive suspect loses nothing here, so a plain stop is enough.
-    await compute.stop(a.source_sandbox_id); await this.current(a);
     if (!a.replacement_create) {
+      // Capture already verified the worker was disabled and stopped.
+      await compute.stop(a.source_sandbox_id).catch(() => {});
+      await this.current(a);
       const issued = newCloudV2Token("worker"), runtime = { ...this.deps.runtime, sha256: a.source_runtime_sha256 };
       const prepared = await store.prepare(a.id, a.lease_id!, { name: this.deps.sandboxName(w, a.id),
         env: await this.deps.bootEnv(w, runtime), runtime: runtime.sha256, tokenHash: issued.hash,
@@ -215,7 +215,8 @@ export class CloudRecovery {
     if (!a.replacement_sandbox_id) {
       if (!await store.creating(a.id, a.lease_id!)) throw fail("recovery_binding_changed");
       try {
-        const created = await compute.create({ key: `${a.id}:recovery`, name: request.name, env: request.env, ...(request.from ? { from: request.from } : {}) });
+        const created = await compute.create({ ...workspaceMachine(w, "recovery"), key: `${a.id}:recovery`, requestedAt: request.createIssuedAt ?? request.requestedAt,
+          name: request.name, env: request.env, ...(request.from ? { from: request.from } : {}) });
         await store.created(a.id, created.sandboxId);
       } catch (error) {
         if (error instanceof BoatCreateRejectedError) await store.createRejected(a.id);
@@ -289,13 +290,15 @@ export class CloudRecovery {
       if (found) await store.created(a.id, found);
       return SCAN_MS;
     }
-    let retainedSource = false;
     for (const [sandbox, deleted] of [[a.source_sandbox_id, a.source_deleted_at], [a.replacement_sandbox_id, a.replacement_deleted_at]] as const) {
-      if (!sandbox || deleted || await store.ownedSandbox(sandbox)) continue;
-      // Stop can win after publication, leaving the unproven candidate on the
-      // workspace row. The original still belongs to this retained receipt.
-      if (sandbox === a.source_sandbox_id && !await store.sourceDisposable(a.id)) { retainedSource = true; continue; }
-      await compute.delete(sandbox); await store.deletedSandbox(a.id, sandbox);
+      if (!sandbox || deleted) continue;
+      const action = await store.cleanupSandbox(a.id, a.lease_id!, sandbox);
+      if (action === "wait") return SCAN_MS;
+      if (action === "stop") await compute.stop(sandbox).catch(() => {});
+      if (action === "delete") {
+        await compute.delete(sandbox);
+        await store.deletedSandbox(a.id, sandbox);
+      }
     }
     if (a.checkpoint_upload_until && a.checkpoint_upload_until.getTime() > this.now()) return SCAN_MS;
     const deleted: string[] = [];
@@ -304,6 +307,6 @@ export class CloudRecovery {
       await checkpoints.storage.delete(a.workspace_id, object); deleted.push(object);
     }
     await store.purge(a.id, a.lease_id!, deleted);
-    return retainedSource ? SCAN_MS : Math.max(SCAN_MS, RECOVERY_RETENTION_MS - (this.now() - a.completed_at!.getTime()));
+    return Math.max(SCAN_MS, RECOVERY_RETENTION_MS - (this.now() - a.completed_at!.getTime()));
   }
 }

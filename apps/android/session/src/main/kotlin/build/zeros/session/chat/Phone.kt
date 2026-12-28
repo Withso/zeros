@@ -56,8 +56,11 @@ internal class Phone(
 
     /** Shows a page of the web in the browser. */
     fun open(address: String) {
-        start(Intent(Intent.ACTION_VIEW, address.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+        browse(address)
     }
+
+    fun browse(address: String): Boolean =
+        start(Intent(Intent.ACTION_VIEW, address.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
 
     /** Offers a file to other apps under its [name]. False if that isn't possible. */
     suspend fun share(

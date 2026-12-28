@@ -50,6 +50,8 @@
 //     browser-frame-permission-settled { id }
 //   browser-frame-permission-blocked { origin, kinds, reason, frameNames } (denied, say why)
 //   browser-frame-popup { frameNames, url } (a Browser iframe's page tried to open a window)
+//   browser-frame-leave { frameName, action, url?, fromPage? } (a Browser iframe's page may have unsaved changes and held back this
+//     action) and browser-frame-leave-settled { frameName } (it is leaving)
 //   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
@@ -139,6 +141,10 @@ export function setMainWindow(win: BrowserWindow): void {
     if (mainWindow === win && details.isMainFrame && !details.isSameDocument) {
       localNavigationReady = false;
     }
+  });
+  // The page that listened is gone; the one that comes back asks for what waited.
+  win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) localNavigationReady = false;
   });
   onWindowClosed(win, () => {
     if (mainWindow === win) {

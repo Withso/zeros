@@ -6,7 +6,7 @@ final class FieldChoicesTests: SessionAsksCase {
     @MainActor private func open(_ scenario: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-field-choices", scenario]
-        app.launch()
+        app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
@@ -17,6 +17,7 @@ final class FieldChoicesTests: SessionAsksCase {
     @MainActor private func limits(_ scenario: String) -> XCUIApplication {
         let app = open(scenario)
         press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
         press(app.buttons["Context and limits"].firstMatch)
         XCTAssertTrue(element(app, "context-chat").waitForExistence(timeout: 5))
         return app

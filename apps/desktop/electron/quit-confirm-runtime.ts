@@ -3,6 +3,7 @@ import { getAppSetting, setAppSetting } from "./ipc/commands/app";
 import { getMainWindow } from "./ipc/events";
 import { setCommand } from "./ipc/router";
 import {
+  forgetWorkingAgents,
   installQuitConfirmHost,
   isAskingBeforeQuit,
   quitConfirmDetail,
@@ -15,8 +16,9 @@ const PREFERENCE_KEY = "askBeforeQuitWhileAgentsWork";
 const ENGINE_KEY = "engineAfterQuit";
 
 /** Install after app readiness. Only the app window's main frame reports a
- * count; no prompt text, paths or chat IDs cross IPC. */
-export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
+ * count; no prompt text, paths or chat IDs cross IPC. While that window is
+ * gone, `engineAgents` counts instead. */
+export function installQuitConfirm(stopEngine?: () => Promise<void>, engineAgents?: () => number): void {
   const remembered = () => {
     const choice = getAppSetting(ENGINE_KEY);
     return choice === "stop" || choice === "keep" ? choice : null;
@@ -26,6 +28,7 @@ export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
     ...(stopEngine && { engine: remembered() ?? "ask" }),
   });
   installQuitConfirmHost({
+    ...(engineAgents && { engineAgents }),
     ...(stopEngine ? { engine: {
       remembered,
       remember: choice => setAppSetting(ENGINE_KEY, choice),
@@ -67,11 +70,10 @@ export function installQuitConfirm(stopEngine?: () => Promise<void>): void {
     const contents = win.webContents;
     if (watched.has(contents)) return;
     watched.add(contents);
-    const clear = () => reportWorkingAgents(0);
-    contents.once("destroyed", clear);
-    contents.on("render-process-gone", clear);
+    contents.once("destroyed", forgetWorkingAgents);
+    contents.on("render-process-gone", forgetWorkingAgents);
     contents.on("did-start-navigation", (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-      if (details.isMainFrame && !details.isSameDocument) clear();
+      if (details.isMainFrame && !details.isSameDocument) forgetWorkingAgents();
     });
   };
   setCommand("quit_confirm_report", (args, event) => {

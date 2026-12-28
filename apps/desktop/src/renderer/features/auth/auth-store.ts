@@ -141,11 +141,12 @@ export async function resync(): Promise<AuthSessionInfo | null> {
   }
 }
 
-/** Every account signed in on this device, the active one first. */
-export async function listSignedInAccounts(): Promise<SignedInAccount[]> {
-  if (isLocalDevelopment()) return [];
-  const result = await nativeInvoke<{ accounts?: SignedInAccount[] }>("auth_list_accounts");
-  return Array.isArray(result?.accounts) ? result.accounts : [];
+/** Every account signed in on this device, the active one first, and whether
+ * the active one is gone because its file was damaged. */
+export async function listSignedInAccounts(): Promise<{ accounts: SignedInAccount[]; savedSignInLost: boolean }> {
+  if (isLocalDevelopment()) return { accounts: [], savedSignInLost: false };
+  const result = await nativeInvoke<{ accounts?: SignedInAccount[]; savedSignInLost?: boolean }>("auth_list_accounts");
+  return { accounts: Array.isArray(result?.accounts) ? result.accounts : [], savedSignInLost: result?.savedSignInLost === true };
 }
 
 /** Make another signed-in account active. Main swaps the sessions atomically;

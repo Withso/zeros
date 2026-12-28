@@ -13,6 +13,7 @@ final class WorkspaceWork {
     private(set) var pulls: [PullRequestWork]
     let changes: ChangesWork
     let reviews = ReviewWork()
+    let tools = WorkspaceTools()
     let setup: SetupWork
 
     /// A chat that was just closed, for "Undo".

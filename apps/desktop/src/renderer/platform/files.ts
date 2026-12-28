@@ -7,6 +7,7 @@ import {
   bridgeFileBlobRead,
   bridgeFileRead,
   bridgeFileWrite,
+  bridgeLfsFileState,
   workspaceOp,
 } from "./bridge/workspace-bridge";
 import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
@@ -128,6 +129,15 @@ export async function readWorkspaceFile(
   if (!bridge || bridge.executionIdentity?.kind === "cloud") return native;
   const workspaceId = await resolveExactBridgeWorkspaceIdForCwd(bridge, cwd).catch(() => null);
   return workspaceId && getActiveBridge() === bridge ? readOverBridge(bridge, workspaceId) : native;
+}
+
+/** What a picture that can't be shown waits for. Asking once starts its download. Null in the cloud and on a connected
+ * computer, where Zeros doesn't fetch Git LFS files. */
+export async function workspaceLfsFileState(cwd: string, relPath: string, retry: boolean) {
+  if (isCloudWorkspace(cwd) || routesToRemote(cwd, relPath)) return null;
+  const bridge = requireBridge("get the file");
+  const workspaceId = await resolveExactBridgeWorkspaceIdForCwd(bridge, cwd).catch(() => null);
+  return bridgeLfsFileState(bridge, workspaceId ?? cwd, relPath, retry);
 }
 
 /** An image as Git stored it, by blob id. Always the workspace runtime (Local
@@ -264,7 +274,9 @@ export async function writeWorkspaceFile(
         error: error instanceof Error ? error.message : "The other computer didn’t confirm the save." }));
   }
   refuseRemoteFile(cwd, relPath);
-  if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
+  // Keep the original folder until the bridge has the repository list to resolve it.
+  if (isCloudWorkspace(cwd)) return bridgeFileWrite(requireBridge("write the repository file"), cwd, relPath, content, expectedContent);
+  if (isKnownProjectRoot(cwd)) {
     const { bridge, workspaceId } = await resolveBridgeFileTarget(
       cwd,
       "write the repository file",

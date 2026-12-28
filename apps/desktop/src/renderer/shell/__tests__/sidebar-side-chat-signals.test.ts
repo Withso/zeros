@@ -78,7 +78,7 @@ it.each([
     useAnyChatWorkingActivity: (ids: readonly string[]) => signal(ids).working ? "running" : null,
     useAnyChatCompacting: (ids: readonly string[]) => ids.some((id) => chatCompacting(useSessionsStore.getState().sessions[id])),
     useAnyChatAwaitingKind: (ids: readonly string[]) => signal(ids).awaiting,
-    useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => null, useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
+    useAnyChatUnread: unread, sidebarRowStatus, archiving: false, editing: false, workspace, useCloudLiveTurn: () => null, useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
@@ -132,7 +132,7 @@ it("shows another Mac's cloud turn on the row when this Mac knows none of its ch
   const context = {
     chatIdsByWorkspace: new Map([[workspace.id, []]]), activityIdsByWorkspace: new Map([[workspace.id, []]]), item: { workspace },
     EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null, useAnyChatCompacting: () => false,
-    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => liveTurn, useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
+    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, editing: false, workspace, useCloudLiveTurn: () => liveTurn, useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false, cloudStatus: null, cloudAsleep: false, cloudSending: false,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
@@ -155,7 +155,7 @@ it("shows a stopped cloud row asleep while a stale chat says working, and workin
   const context = {
     chatIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), activityIdsByWorkspace: new Map([[workspace.id, ["chat"]]]), item: { workspace },
     EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => "running", useAnyChatAwaitingKind: () => null, useAnyChatCompacting: () => false,
-    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => "working", useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
+    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, editing: false, workspace, useCloudLiveTurn: () => "working", useRemoteActivity: () => null, useRemoteWorkspaceUnread: () => false,
     setupAcknowledged: false, runFailed: false, setupFailureShown: () => false,
     get cloudStatus() { return cloudStatus; }, get cloudAsleep() { return cloudAsleep; }, get cloudSending() { return cloudSending; },
   };

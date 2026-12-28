@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("Git and submodules", () => {
     }
     await expect(runGit(repo, [...user, "commit", "-m", "nothing"])).rejects.toThrow();
     appendFileSync(path.join(repo, "file"), "again\n");
-    expect(await snapshotWorkingTree(repo, "refs/zeros/test")).toMatch(/^[0-9a-f]{40}$/);
+    expect(await snapshotWorkingTree(repo, "refs/zeros/test", { largeFiles: [] })).toMatch(/^[0-9a-f]{40}$/);
     expect(existsSync(marker)).toBe(false);
     // A new commit in it still shows.
     git(path.join(repo, "sub"), "-c", "filter.own.clean=", "commit", "-q", "--allow-empty", "-m", "second");

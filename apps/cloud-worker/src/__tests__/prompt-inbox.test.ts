@@ -29,7 +29,7 @@ const defer = <T = void>() => {
   const promise = new Promise<T>(yes => { resolve = yes; });
   return { promise, resolve };
 };
-const delivery = (id = randomUUID(), chatId = "chat", epoch = "0", sequence = "1", agentId: "codex" | "claude" = "codex") => ({
+const delivery = (id = randomUUID(), chatId = "chat", epoch = "0", sequence = "1", agentId: "codex" | "claude" | "cursor" = "codex") => ({
   receipt: { workspaceId: WORKSPACE_ID, chatId, userMessageId: id, epoch, sequence,
     acceptedAt: new Date(0).toISOString(), workspaceState: "running" as const },
   deliveryId: randomUUID(),
@@ -71,7 +71,7 @@ class PullRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => Driver; checkoutPath?: string; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
+async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => Driver; checkoutPath?: string; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude" | "cursor"; refresh?: CheckoutRefresh } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-outbox-"));
   if (!options.directory) directories.push(directory);
   const relay = options.relay ?? new PullRelay(), driver = options.driver ?? new FakeDriver();
@@ -79,6 +79,7 @@ async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDr
     prepareCheckout: async () => ({ createdBranch: true, refresh: options.refresh }), drivers: { [options.agent ?? "codex"]: options.createDriver ?? (() => driver) } });
   workers.push(worker); worker.start();
   await relay.receive({ ...config, ...(options.checkoutPath ? { workspace: { ...config.workspace, checkoutPath: options.checkoutPath } } : {}),
+    ...(options.agent === "cursor" ? { agents: { cursor: { apiKey: "fixture-cursor" } } } : {}),
     ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.agent === "claude" ? { agents: { claude: { apiKey: "fixture-claude-token" } } } : {}),
     ...(options.enabled === false ? {} : { promptOutbox: 1 }) });
@@ -972,6 +973,22 @@ it("an explicit user close fences the durable queue, while shutdown never sends 
   expect(f.relay.calls.filter(call => call.op === "stop")).toHaveLength(1);
   const other = await setup(); await other.worker.dispose();
   expect(other.relay.calls.some(call => call.op === "stop")).toBe(false);
+});
+
+it.each(["codex", "claude", "cursor"] as const)("preserves the right result when a %s read races an HTTP Stop", async agent => {
+  const f = await setup({ agent }), result = defer<"delivered">();
+  f.driver.steerResult = result.promise;
+  f.relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", agent)], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const second = delivery(randomUUID(), "chat", "0", "2", agent);
+  f.relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
+  await until(() => f.driver.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(async () => (await persisted(f.directory))[0].inbox[1].cancelRequested).toBe(true);
+  result.resolve("delivered");
+  await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe(agent === "codex" ? "completed" : "cancelled");
+  expect(f.driver.steers).toHaveLength(1);
+  expect(f.driver.prompts).toHaveLength(1);
 });
 
 it.each(["delivered", "queued"] as const)("durably steers an active turn, retaining a %s provider response without a second attempt", async outcome => {

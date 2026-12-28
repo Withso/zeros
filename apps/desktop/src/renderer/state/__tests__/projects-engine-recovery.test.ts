@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   bridge: { status: "connected" } as { status: string } | null,
-  upsert: vi.fn(), read: vi.fn(), push: vi.fn(async () => {}), remove: vi.fn(async () => {}),
+  upsert: vi.fn(), read: vi.fn(), push: vi.fn(async (): Promise<string[]> => []), remove: vi.fn(async () => {}),
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../platform/bridge/workspace-bridge", () => ({
@@ -13,7 +13,7 @@ vi.mock("../../platform/bridge/workspace-bridge", () => ({
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
 
-import { loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
+import { commitProjectMove, loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
 
 const local = { id: "saved-repository", repoRoot: "/repo/local", repoSlug: "local",
   name: "Local repository", originUrl: null as string | null, addedAt: 1 };
@@ -38,6 +38,63 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(loadProjects()[0]).toMatchObject({ repoRoot: "/link", registeredRoot: local.repoRoot });
     removeProject(project.id);
     expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, local.repoRoot);
+  });
+
+  it("replaces the linked registration when its real folder moves", async () => {
+    mocks.upsert.mockResolvedValueOnce({ ...local, canonicalId: "linked" });
+    const old = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    commitProjectMove(local.repoRoot, { ...local, repoRoot: "/moved" });
+    expect(loadProjects()).toMatchObject([{ id: old.id, repoRoot: "/moved" }]);
+    removeProject(old.id);
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, "/moved");
+  });
+
+  it("recovers a linked registration when the move reply was lost", async () => {
+    mocks.upsert.mockResolvedValueOnce({ ...local, canonicalId: "linked" });
+    upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    mocks.push.mockResolvedValueOnce([local.repoRoot]);
+    mocks.read.mockResolvedValue([{ ...local, repoRoot: "/moved", canonicalId: "linked" }]);
+    await syncProjectsToEngine();
+    expect(mocks.push).toHaveBeenLastCalledWith(mocks.bridge, [
+      expect.objectContaining({ repoRoot: local.repoRoot, canonicalId: "linked" }),
+    ]);
+    expect(loadProjects()).toMatchObject([{ repoRoot: "/moved" }]);
+  });
+
+  it("keeps a curated entry on move and defers to the destination if already added", () => {
+    const old = upsertProject({ repoRoot: "/repo/old", name: "My name", repoSlug: local.repoSlug });
+    commitProjectMove(old.repoRoot, local);
+    expect(loadProjects()).toMatchObject([{ id: old.id, name: old.name, repoRoot: local.repoRoot }]);
+    const destination = upsertProject({ repoRoot: "/repo/new", name: "Already added" });
+    commitProjectMove(local.repoRoot, { ...destination, name: "Engine name" });
+    expect(loadProjects()).toEqual([destination]);
+    // The same folder is selected again for a checkout whose disk just returned.
+    const sibling = upsertProject({ repoRoot: "/other" });
+    commitProjectMove(destination.repoRoot, destination);
+    expect(loadProjects()).toEqual(expect.arrayContaining([destination, sibling]));
+  });
+
+  it("sends the confirmed native identity on the next start so an offline clone is kept", async () => {
+    const old = upsertProject({ repoRoot: "/Volumes/Backup/api", name: "Backup" });
+    mocks.read.mockResolvedValue([{ ...old, canonicalId: "offline", originRevision: 0 }]);
+    await syncProjectsToEngine();
+    await syncProjectsToEngine();
+    expect(mocks.push).toHaveBeenLastCalledWith(mocks.bridge, [
+      expect.objectContaining({ repoRoot: old.repoRoot, canonicalId: "offline" }),
+    ]);
+    expect(loadProjects()).toMatchObject([{ name: "Backup", repoRoot: old.repoRoot }]);
+  });
+
+  it("replaces a stale boot entry after repository repair committed before the reply", async () => {
+    const old = upsertProject({ repoRoot: "/repo/old" });
+    const kept = upsertProject({ repoRoot: "/repo/kept", name: "Personal" });
+    mocks.push.mockResolvedValueOnce([old.repoRoot]);
+    mocks.read.mockResolvedValue([local, { ...kept, name: "Other" }]);
+    expect(await syncProjectsToEngine()).toBe(true);
+    expect(loadProjects()).toHaveLength(2);
+    expect(loadProjects()).toEqual(expect.arrayContaining([local, kept]));
   });
 
   it("shares concurrent native reads for the same bridge and cache generation", async () => {

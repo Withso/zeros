@@ -23,7 +23,9 @@ import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document
 import { onWindowClosed } from "./window-closed";
 import { runWindowCommand } from "./window-command";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
+import { closePastPageQuestions, keepSimpleGraphics, logChildProcessGone, logMainWindowLifecycle, type MainWindowOrigin } from "./main-window-lifecycle";
+import { recoverMainWindow, reviveMainWindow } from "./main-window-recovery";
+import { createStoppedPage } from "./main-window-stopped-page";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -63,7 +65,7 @@ import {
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
 import { installQuitConfirm } from "./quit-confirm-runtime";
-import { holdQuitForConfirm, skipQuitConfirm } from "./quit-confirm";
+import { holdQuitForConfirm, quitUnderway, skipQuitConfirm } from "./quit-confirm";
 import { installLocalCommands } from "./local-commands/install";
 import { installDirectTerminals } from "./cloud-terminal/install";
 import { installDirectReads } from "./cloud-reads/install";
@@ -76,7 +78,9 @@ import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { installIframeHeaderStripping } from "./iframe-headers";
+import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
+import { showLogs } from "./ipc/commands/logs";
 import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
 import { stopCloudProviderAuth } from "./ipc/commands/cloud-provider-auth";
@@ -104,6 +108,7 @@ import { prepareAttachmentsForQuit } from "./ipc/attachment-source";
 import {
   defaultProjectRoot,
   currentRoot,
+  engineAgents,
   profileOwnerStop,
   shutdown as shutdownSidecar,
   setEngineSpawnBarrier,
@@ -154,7 +159,7 @@ import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
-import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsReachable, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
+import { remoteHostsAuthorizationChanged, remoteHostsAuthorizationSignal, remoteHostsLocked, remoteHostsReachable, remoteQuestionsHeard, showRemoteNotices } from "./ipc/commands/remote-hosts";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
 import { readPersistedAppZoom } from "./app-zoom";
@@ -936,6 +941,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   markTranscriptBenchmarkWindowShown();
 
   logMainWindowLifecycle(win, origin);
+  closePastPageQuestions(win);
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
@@ -1005,18 +1011,32 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
 
   guardWindowKeys(win);
 
+  // Both reject when the load fails or its page crashes; did-fail-load and render-process-gone say so.
+  const loadApp = () => {
+    const loading = isDev ? win.loadURL(DEV_URL) : win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    loading.catch(() => {});
+  };
+  recoverMainWindow(win, {
+    // A page that was never reached has nothing to reload.
+    load: () => win.webContents.getURL() ? win.webContents.reload() : loadApp(),
+    quitting: quitUnderway,
+    stoppedPage: createStoppedPage(win, {
+      agentsRunning: () => {
+        const agents = engineAgents();
+        return agents !== null && agents.recent && agents.count > 0;
+      },
+      reload: () => { reviveMainWindow(win); },
+      showLogs: () => { void showLogs(); },
+    }),
+    failedLoadComesBack: isDev,
+  });
+
   if (isDev) {
     // Vite restarts can strand a navigation on ERR_CONNECTION_REFUSED; reload
     // shortcuts are suppressed, so retry with capped backoff until it returns.
     let devReloadTimer: ReturnType<typeof setTimeout> | null = null;
     let devReloadDelay = 250;
     const DEV_RELOAD_MAX_DELAY = 2000;
-    const loadDevRenderer = (): void => {
-      // loadURL rejects when the navigation fails; that rejection is
-      // handled by the did-fail-load listener below. The .catch only
-      // suppresses the otherwise-unhandled promise rejection.
-      win.loadURL(DEV_URL).catch(() => {});
-    };
     win.webContents.on(
       "did-fail-load",
       (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
@@ -1037,7 +1057,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
         devReloadTimer = setTimeout(() => {
           devReloadTimer = null;
           if (win.isDestroyed()) return;
-          loadDevRenderer();
+          loadApp();
         }, devReloadDelay);
         devReloadDelay = Math.min(devReloadDelay * 2, DEV_RELOAD_MAX_DELAY);
       },
@@ -1047,7 +1067,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
     win.webContents.on("did-finish-load", () => {
       devReloadDelay = 250;
     });
-    loadDevRenderer();
+    loadApp();
     // DevTools stays closed by default. Toggle with ⌥⌘I (macOS) /
     // Ctrl+Shift+I (Win/Linux) when you actually need it. Opt in at
     // launch with `ZEROS_DEVTOOLS=1 pnpm electron:dev` if you want
@@ -1056,7 +1076,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
       win.webContents.openDevTools({ mode: "detach" });
     }
   } else {
-    void win.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    loadApp();
   }
 
   // Guard against the "Electron loaded the marketing site" failure
@@ -1214,9 +1234,10 @@ app.whenReady().then(async () => {
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
   // finds a registered handler instead of "No handler for 'zeros:invoke'".
   registerIpcHandlers();
+  installLocalClones(path.join(app.getPath("userData"), "clone-staging"), powerMonitor);
   registerAllCommands();
   const keepAwake = installKeepAwake();
-  installQuitConfirm(profileOwnerStop());
+  installQuitConfirm(profileOwnerStop(), () => engineAgents()?.count ?? 0);
   const notifyUser = installNotifyUser();
   showRemoteNotices(notifyUser.remote);
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event), approvals: remoteQuestionsHeard });
@@ -1952,7 +1973,10 @@ app.whenReady().then(async () => {
     };
     app.on("browser-window-focus", onAuthWindowFocus);
     powerMonitor.on("resume", onAuthResume);
-    powerMonitor.on("unlock-screen", onAuthResume);
+    const onLock = () => remoteHostsLocked(true);
+    const onUnlock = () => { remoteHostsLocked(false); onAuthResume(); };
+    powerMonitor.on("lock-screen", onLock);
+    powerMonitor.on("unlock-screen", onUnlock);
 
     const disposeGithubSessionSync = onMainAuthSessionChanged(async () => {
       accountStreamSessionChanged();
@@ -1976,7 +2000,8 @@ app.whenReady().then(async () => {
       disposeGithubSessionSync();
       app.off("browser-window-focus", onAuthWindowFocus);
       powerMonitor.off("resume", onAuthResume);
-      powerMonitor.off("unlock-screen", onAuthResume);
+      powerMonitor.off("lock-screen", onLock);
+      powerMonitor.off("unlock-screen", onUnlock);
       void authSecurityMonitor.stop();
     });
   }
@@ -2087,6 +2112,8 @@ app.whenReady().then(async () => {
   const ensureMainWindow = () => {
     const existing = getMainWindow();
     if (existing) return reviveMainWindow(existing);
+    // A Dock click or link during the last moment of a quit: that window would have no engine.
+    if (engineStopped) return null;
     const next = createMainWindow("reopen");
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
@@ -2111,6 +2138,7 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
+    if (!target) return;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
@@ -2118,6 +2146,7 @@ app.whenReady().then(async () => {
 });
 
 logChildProcessGone(app);
+keepSimpleGraphics(app);
 
 // Keep the app alive on macOS when all windows close (standard macOS
 // behaviour — user explicitly Quits via Cmd+Q).
@@ -2129,6 +2158,7 @@ app.on("window-all-closed", () => {
 // if multiple windows close, so the shutdown is single-threaded.
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
+let engineStopped = false;
 app.on("before-quit", (event) => {
   if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
@@ -2145,6 +2175,7 @@ app.on("before-quit", (event) => {
     });
     return;
   }
+  engineStopped = true;
   shutdownSidecar();
   const capture = designCaptureService;
   designCaptureService = null;

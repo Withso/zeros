@@ -47,6 +47,7 @@ interface Chat {
   /** Events `messages` doesn't hold: they began, or may have begun, with a prompt only the history has. */
   waiting: TurnEvent[];
   unread: boolean;
+  omissions?: number;
   /** The messages whose files aren't known yet, by the operation that sent them. */
   bare: string[];
   dressing?: Promise<void>;
@@ -68,6 +69,7 @@ export class RemoteTranscripts {
   constructor(private readonly deps: {
     /** The window has the host's stream, so it would hear of anything it missed. */
     follows: (hostId: string) => boolean;
+    hidden?: (hostId: string, key: string) => boolean;
     now: () => number;
     files: Pick<RemoteMessageFiles, "of">;
   }) {}
@@ -78,6 +80,10 @@ export class RemoteTranscripts {
     const key = remoteScopedId(target, chatId);
     const known = this.chats.get(key);
     const claude = host.chatAgentId?.(chatId) === "claude";
+    const hidden = () => this.deps.hidden?.(target.hostId, key);
+    // A pane can mount before its selection is acknowledged. Keep its confirmed page until the
+    // acknowledgement invalidates it, so a gap is filled only once, after live delivery resumes.
+    if (known?.prefix === prefix && known.claude === claude && known.unread && known.messages.length && hidden()) return known.messages;
     const current = known?.prefix === prefix && known.claude === claude && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
     const held: Chat = current ? known! : { prefix, claude, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true, bare: [] };
     this.chats.delete(key);
@@ -87,8 +93,14 @@ export class RemoteTranscripts {
     const drop = () => { if (this.chats.get(key) === held) this.chats.delete(key); };
     // Again only when yet another turn began meanwhile.
     for (let attempt = 0; held.unread && attempt < 3; attempt += 1) {
+      const openingHidden = hidden();
       held.reading ??= this.catchUp(host, chatId, held, drop).catch(error => { drop(); throw error; }).finally(() => { held.reading = undefined; });
       await held.reading;
+      // A cold read while hidden can be followed by more silent chunks of this very turn.
+      if (openingHidden && held.turn) {
+        held.unread = true;
+        if (hidden()) break;
+      }
     }
     if (held.bare.length) await (held.dressing ??= this.dress(host, held).finally(() => { held.dressing = undefined; }));
     return held.messages;
@@ -113,6 +125,14 @@ export class RemoteTranscripts {
     const chat = this.chats.get(key);
     // What it held isn't the chat any more.
     if (received.kind === "rewound") return void this.chats.delete(key);
+    if (received.kind === "deferred") {
+      if (chat) {
+        chat.omissions = (chat.omissions ?? 0) + 1;
+        chat.unread = true;
+        chat.waiting = [];
+      }
+      return;
+    }
     const event = recordedEvent(received);
     if (!chat || !event) return;
     if (chat.replayed) return void this.chats.delete(key);
@@ -134,10 +154,12 @@ export class RemoteTranscripts {
   }
 
   private async catchUp(host: PanelHost, chatId: string, chat: Chat, drop: () => void): Promise<void> {
+    const { omissions } = chat;
     const before = chat.waiting.length;
     const newest = await readWindow(host, chatId);
     const arrived = chat.waiting.length;
     const { entries, steps } = chat.last ? await entriesAfter(host, chatId, newest, chat.last) : await entriesFromPrompt(host, chatId, newest);
+    if (chat.omissions !== omissions) return;
     const recorded = countRecorded(entries, chat.waiting, before, arrived);
     for (const step of steps) this.add(chat, step);
     // The next entry is numbered after what was taken back.

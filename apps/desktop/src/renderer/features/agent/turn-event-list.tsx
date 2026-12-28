@@ -40,6 +40,7 @@ import { isTransientConnectionNotice } from "./transcript-notices";
 import { LiveTailLine } from "./live-tail";
 import { liveTailId } from "./tail-indicators";
 import { PROVISIONAL_WAIT_MS, provisionalCallSince } from "./renderers/tool-readiness";
+import { usePressHold } from "./renderers/use-press-hold";
 import { RevealHeldContext } from "./renderers/use-text-reveal";
 import { prefersReducedMotion } from "@/renderer/shared/ui/motion/soft-motion";
 import { useShowInBetweenMessages } from "../settings/in-between-messages";
@@ -116,7 +117,11 @@ export const TurnEventList = memo(function TurnEventList({
   // the agent is working right now. The working group stays expanded while
   // live; the instant the turn settles it collapses into one chip and the
   // final answer (finalOutput) is what remains bright.
-  const live = isActive && !!isStreaming;
+  const working = isActive && !!isStreaming;
+  // The end folds up what is above the answer, so it lets a click on it finish
+  // first, within the second that the answer's own text waits.
+  const end = usePressHold(working ? "" : "ended", surfaceActive);
+  const live = !end.shown;
 
   // Phase-less prose stays in the working feed while live. Explicit final
   // answers keep their output position even if bookkeeping arrives later.
@@ -193,7 +198,8 @@ export const TurnEventList = memo(function TurnEventList({
       events={events}
       subagentChildren={ctx.subagentChildren}
     >
-      <div ref={root} className="relative flex w-full max-w-(--chat-lane) min-w-0 flex-col self-start">
+      <div ref={root} onPointerDownCapture={working ? end.onPointerDownCapture : undefined}
+        className="relative flex w-full max-w-(--chat-lane) min-w-0 flex-col self-start">
         <TurnSequenceFeed
           pendingCall={pendingCall}
           sequence={sequence}

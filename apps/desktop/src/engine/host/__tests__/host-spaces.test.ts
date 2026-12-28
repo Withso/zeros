@@ -23,7 +23,14 @@ posixOnly("opens one space for a person's terminal and scripts, and ends it with
   let out = "";
   const run = await host.command("blue-fox", "one", checkout, "npm start", text => { out += text; }, () => true);
   expect(log).toEqual(["opens blue-fox.one"]);
-  expect(jobs.map(job => [job.argv, job.options.size, job.options.whole])).toEqual([[["/bin/bash"], [80, 24], true], [["/bin/bash", "-c", "npm start"], undefined, true]]);
+  const terminalArgv = jobs[0]!.argv;
+  if (process.platform === "linux") {
+    expect(terminalArgv.at(-1)).toBe("/bin/bash");
+    expect(terminalArgv.join(" ")).toContain("/proc/self/oom_score_adj");
+    const output = execFileSync(terminalArgv[0]!, terminalArgv.slice(1), { input: "cat /proc/self/oom_score_adj\n", encoding: "utf8" });
+    expect(Number(output)).toBe(Math.max(800, Number(readFileSync("/proc/self/oom_score_adj", "utf8"))));
+  } else expect(terminalArgv).toEqual(["/bin/bash"]);
+  expect(jobs.map(job => [job.argv, job.options.size, job.options.whole])).toEqual([[terminalArgv, [80, 24], true], [["/bin/bash", "-c", "npm start"], undefined, true]]);
   expect(jobs[1]!.options.env).toEqual({ ZEROS_WORKSPACE_ID: "blue-fox", ZEROS_WORKTREE_PATH: "/workspace" });
   jobs[1]!.options.onData!(Buffer.from("ready\n"));
   jobs[1]!.exit(3);

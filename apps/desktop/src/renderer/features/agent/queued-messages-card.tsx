@@ -75,6 +75,8 @@ export interface QueuedMessagesCardProps {
   selectedId: string | null;
   /** Row currently loaded into the composer for editing. */
   editingId: string | null;
+  /** What the editing row says it is, at its end. Absent: nothing. */
+  editingLabel?: string;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   /** Absent: the keyboard does not reach these rows. */
@@ -127,6 +129,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   messages,
   selectedId,
   editingId,
+  editingLabel,
   collapsed,
   onToggleCollapsed,
   onSelect,
@@ -262,6 +265,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                         </span>
                       </Tooltip>
                     )}
+                    {isEditing && editingLabel && <span className="text-fg2 shrink-0 text-xs">{editingLabel}</span>}
                     <div className="grid shrink-0 items-center justify-items-end">
                     {senderOf && (
                       <span

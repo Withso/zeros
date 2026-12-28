@@ -207,6 +207,24 @@ export function registeredRemovalRoot(repoRoot: string): string {
     ? literal : canonicalRepoRoot(saved);
 }
 
+/** Inside the caller's transaction. Keep the project UUID used by paired
+ * computers while changing its path-derived alias and the remote mappings. */
+export function moveRepoRoot(from: string, to: string, repoSlug: string): EngineProject {
+  const db = openZerosDb();
+  const prior = projectForRoot(from);
+  if (prior && !projectForRoot(to) && !isRemovedRepoRoot(to)) {
+    const id = projectIdForRoot(to);
+    db.pragma("defer_foreign_keys = ON");
+    db.prepare("UPDATE repos SET root_path = ?, id = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(to, id, prior.id);
+    db.prepare("UPDATE github_repository_remotes SET repo_id = ? WHERE repo_id = ?").run(id, prior.id);
+  } else {
+    if (!projectForRoot(to)) upsertRepoByRoot({ ...prior, repoRoot: to, repoSlug: prior?.repoSlug || repoSlug });
+    removeRepoByRoot(from);
+  }
+  return projectForRoot(to)!;
+}
+
 /** "Remove" a repo by root — HIDES it (hidden = 1) rather than deleting the row.
  *  Deleting didn't stick: ensureReposFromWorkspaces() re-seeds any repo that
  *  still has a worktree on the next listProjects(), so a removed parent-repo (or
