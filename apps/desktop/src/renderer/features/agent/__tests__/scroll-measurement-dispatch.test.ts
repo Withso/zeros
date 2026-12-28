@@ -245,6 +245,21 @@ describe("scroll measurements with an idle React parent", () => {
         expect(el.scrollTop).toBe(bottom());
       });
 
+    it("stands still until the last finger is up, and follows on then", () => {
+      const { el, bottom } = usePressed(true);
+      const touch = (target: EventTarget, type: string, pointerId: number) =>
+        target.dispatchEvent(Object.defineProperties(new Event(type), { target: { value: {} }, pointerId: { value: pointerId } }));
+      touch(el, "pointerdown", 7);
+      touch(el, "pointerdown", 8);
+      grow(el, 40);
+      touch(window, "pointerup", 7);
+      expect(el.scrollTop).toBe(1800);
+      touch(window, "pointerup", 8);
+      expect(el.scrollTop).toBe(bottom());
+      grow(el, 3);
+      expect(el.scrollTop).toBe(bottom());
+    });
+
     it("keeps following after a click", () => {
       const { el, bottom, press, release, click } = usePressed(true);
       press();

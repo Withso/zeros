@@ -70,6 +70,7 @@ import { MarkdownCodeBlock } from "./markdown-code-block";
 import { useAttachmentImageSource } from "../attachment-image-source";
 import { SENT_IMAGE_THUMBNAILS, sentMessageImages, type ImagePreviewItem } from "../image-preview-gallery";
 import { tailClosed } from "./text-reveal";
+import { KeepSelection } from "./keep-selection";
 import { usePressHold } from "./use-press-hold";
 import { RevealHeldContext, useTextReveal } from "./use-text-reveal";
 import { fallbackDisplayText } from "../model-fallback";
@@ -411,26 +412,28 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                       handleMarkdownActivate(e, ctx);
                     }}
                   >
-                    {segments.map((seg, i) =>
-                      seg.type === "code" ? (
-                        <MarkdownCodeBlock
-                          key={i}
-                          code={seg.code}
-                          lang={seg.lang}
-                        />
-                      ) : (
-                        <LocalLinkHtml
-                          key={i}
-                          className="zeros-md-prose"
-                          html={seg.html}
-                          workspaceCwd={ctx.attachmentCwd ?? null}
-                          workspaceActive={ctx.attachmentImagesActive !== false}
-                          openImages
-                          live={live}
-                          writing={live && i === segments.length - 1 && !tailClosed(text)}
-                        />
-                      ),
-                    )}
+                    <KeepSelection within={proseRef} live={live}>
+                      {segments.map((seg, i) =>
+                        seg.type === "code" ? (
+                          <MarkdownCodeBlock
+                            key={i}
+                            code={seg.code}
+                            lang={seg.lang}
+                          />
+                        ) : (
+                          <LocalLinkHtml
+                            key={i}
+                            className="zeros-md-prose"
+                            html={seg.html}
+                            workspaceCwd={ctx.attachmentCwd ?? null}
+                            workspaceActive={ctx.attachmentImagesActive !== false}
+                            openImages
+                            live={live}
+                            writing={live && i === segments.length - 1 && !tailClosed(text)}
+                          />
+                        ),
+                      )}
+                    </KeepSelection>
                   </div>
                 ) : (
                   // Plain text (user / system). The reading size and

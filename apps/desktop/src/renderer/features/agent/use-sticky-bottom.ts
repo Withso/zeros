@@ -225,14 +225,21 @@ export function useStickyBottom(
         measure();
       });
     };
+    const down = new Set<number>();
     const onPress = (event: PointerEvent) => {
+      // Another finger joins the press: it ends when all of them are up.
+      if (pressedAt !== null) {
+        down.add(event.pointerId);
+        return;
+      }
       const following = stickRef.current && !jumpingRef.current && !readingNavigationRef.current;
-      endPress();
       onGesture();
       // On the chat's own box it is the scroll bar, whose release is not told.
       if (!following || event.target === scrollEl) return;
       const press = new AbortController();
       pressedAt = scrollEl.scrollTop;
+      down.clear();
+      down.add(event.pointerId);
       endPress = () => {
         press.abort();
         pressedAt = null;
@@ -244,11 +251,14 @@ export function useStickyBottom(
         setFollowing(true);
         measure();
       };
+      const up = ({ pointerId }: PointerEvent) => {
+        if (down.delete(pointerId) && !down.size) release();
+      };
       const options = { capture: true, passive: true, signal: press.signal };
-      window.addEventListener("pointerup", release, options);
-      window.addEventListener("pointercancel", release, options);
+      window.addEventListener("pointerup", up, options);
+      window.addEventListener("pointercancel", up, options);
       window.addEventListener("blur", release, { signal: press.signal });
-      window.addEventListener("pointermove", (move) => { if (!move.buttons) release(); }, options);
+      window.addEventListener("pointermove", (move) => { if (!move.buttons) up(move); }, options);
     };
     const onNavigation = (event: Event) => {
       endPress();

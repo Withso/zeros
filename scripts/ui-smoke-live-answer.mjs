@@ -24,15 +24,15 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const chat = page.locator("[data-chat='stream-A']");
-  const open = async (query, motion) => {
+  const open = async (query, motion, answer = ANSWER) => {
     await page.emulateMedia({ reducedMotion: motion });
     await page.goto(`${harnessBase}/harness-stream-renders.html${query}`);
     // The fixture's sidebar and workbench leave the chat no width.
     await page.addStyleTag({ content: "main > section { min-width: 900px !important; }" });
     await page.waitForFunction(() => document.querySelector("[data-chat='stream-A'] .composer-pm"));
     // Enough above it that the chat has to scroll, and follows.
-    await page.evaluate((text) => globalThis.streamRenderFixture.appendText(text), `\n\n${"Words above the answer.\n\n".repeat(8)}${ANSWER}`);
-    await expect(chat.locator("math").first()).toBeVisible();
+    await page.evaluate((text) => globalThis.streamRenderFixture.appendText(text), `\n\n${"Words above the answer.\n\n".repeat(8)}${answer}`);
+    if (answer === ANSWER) await expect(chat.locator("math").first()).toBeVisible();
     // All shown, but for the paragraph that is still written.
     await expect.poll(() => chat.locator("[data-reveal-inert]").count()).toBeLessThanOrEqual(1);
   };
@@ -57,6 +57,16 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
     const { left, right, top, height } = range.getBoundingClientRect();
     return { left, right, x: (left + right) / 2, y: top + height / 2 };
   }, [selector, words]);
+  /** The button goes down on the first letter. The chat can scroll just before that, and stands still from then on. */
+  const pressAtStart = async (selector, words) => {
+    for (let press = 0; press < 10; press++) {
+      const at = await place(selector, words);
+      await page.mouse.move(at.left + 0.5, at.y);
+      await page.mouse.down();
+      if (Math.abs((await place(selector, words)).y - at.y) < 1) return;
+      await page.mouse.up();
+    }
+  };
   const follows = () => chat.locator("[data-follows-tail]").evaluate((element) =>
     element.dataset.followsTail === "true" && element.scrollHeight - element.clientHeight - element.scrollTop < 4);
 
@@ -78,19 +88,13 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
     check("Find keeps both words marked at every look while the answer grows", kept);
   };
 
-  for (const [name, query, motion] of [
-    ["Local", "?files=1", "no-preference"], ["Local, reduced motion", "?files=1", "reduce"],
-    // Cloud and other computers hand the chat each new text whole.
-    ["Whole updates", "?files=1&baseline=1", "no-preference"],
-  ]) {
-    await open(query, motion);
-    // Two links in turn: each press has to bring its own file to the front.
+  /** Two links in turn, while the answer grows: each press has to bring its own file to the front. */
+  const clicksOpenFiles = async (what) => {
     const links = [["src/auth/callback.ts", "Save first, redirect second."], ["src/auth/session.ts", "The cookie people stay signed in with."]];
     const workbench = page.locator("main > :last-child");
     await page.evaluate(() => document.addEventListener("pointerdown", (event) => {
       globalThis.pressed = event.target.closest?.("[data-file-path]")?.dataset.filePath;
     }, true));
-    await write([" more words", " are written", " here"]);
     let [hit, opened] = [0, 0];
     for (let press = 0; press < 20 && hit < 8; press++) {
       const [path, words] = links[hit % 2];
@@ -104,7 +108,82 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
       hit++;
       opened += await workbench.getByText(words).waitFor({ timeout: 2_000 }).then(() => 1, () => 0);
     }
-    check(`${name}: a link held for 90 ms opens its file 8 times out of 8`, hit === 8 && opened === 8, `${opened} of ${hit}`);
+    check(what, hit === 8 && opened === 8, `${opened} of ${hit}`);
+  };
+
+  // The paragraph, and then the code, that the agent is writing right now, with the fade-in on.
+  const growingPartIsInReach = async (name, query) => {
+    await open(query, "no-preference", "\n\nBefore.\n\nThe change in `src/auth/callback.ts` goes with `src/auth/session.ts`, and it drops a cookie that arrives late. This goes on");
+    const growing = chat.locator(".zeros-agent-md p", { hasText: "The change in" });
+    await write([" more words", " are written", " here"]);
+    await page.waitForFunction(() => parseFloat(document.querySelector("[data-chat='stream-A'] .zeros-agent-md").style.maxHeight) > 90);
+    await clicksOpenFiles(`${name}: a link in the paragraph that is being written opens its file 8 times out of 8`);
+
+    const words = "it drops a cookie that arrives late";
+    await pressAtStart("[data-chat='stream-A'] .zeros-agent-md p", words);
+    const at = await place("[data-chat='stream-A'] .zeros-agent-md p", words);
+    const middle = await place("[data-chat='stream-A'] .zeros-agent-md p", "it drops a cookie");
+    await page.mouse.move(middle.right, at.y, { steps: 5 });
+    await page.waitForTimeout(1_300);
+    const half = await selected();
+    await page.mouse.move(at.right, at.y, { steps: 5 });
+    await page.mouse.up();
+    const whole = await selected();
+    const released = await written();
+    await updates(released + 10);
+    check(`${name}: words in it stay selected through a slow drag and ten updates`,
+      half === "it drops a cookie" && whole === words && await selected() === words, JSON.stringify([half, whole, await selected()]));
+    await expect(page.locator("[data-chat-selection-popup='actions']")).toBeVisible();
+    // Nothing a person cannot see yet can be reached, all they can see can.
+    const reach = await growing.evaluate((paragraph) => {
+      const answer = paragraph.closest(".zeros-agent-md");
+      const end = answer.getBoundingClientRect().top + parseFloat(answer.style.maxHeight);
+      return { shown: !paragraph.closest("[inert]"), hidden: paragraph.getBoundingClientRect().bottom > end };
+    });
+    check(`${name}: the lines it shows are in reach while more of it waits`, reach.shown && reach.hidden, JSON.stringify(reach));
+    await stop();
+
+    await page.evaluate((text) => globalThis.streamRenderFixture.appendText(text), `\n\n\`\`\`ts\n${"const first = 1;\n".repeat(8)}`);
+    const copy = chat.locator(".zeros-md-codeblock").getByRole("button", { name: "Copy code" });
+    await write(["const next = 2;\n"]);
+    await expect(copy).toBeAttached();
+    await page.evaluate(() => navigator.clipboard.writeText(""));
+    await expect.poll(() => copy.evaluate((button) => !button.closest("[inert]"))).toBe(true);
+    await copy.evaluate((button) => document.addEventListener("pointerdown", ({ target }) => { globalThis.pressed = button.contains(target); }, true));
+    // Its place moves as the code grows, so a press can come down beside it.
+    for (let press = 0, hit = false; press < 10 && !hit; press++) {
+      const button = await copy.boundingBox();
+      await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(90);
+      await page.mouse.up();
+      hit = await page.evaluate(() => globalThis.pressed);
+    }
+    const copied = await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 2_000 }).toContain("const next = 2;").then(() => true, () => false);
+    check(`${name}: the copy button of code that is being written copies it`, copied && await page.evaluate(() => globalThis.pressed));
+    await stop();
+
+    // The answer ends while a link is pressed. What folds up above it waits for the release.
+    await growing.scrollIntoViewIfNeeded();
+    const link = await place("[data-chat='stream-A'] [data-file-path]", "src/auth/callback.ts");
+    await page.mouse.move(link.x, link.y);
+    await page.mouse.down();
+    await page.evaluate(() => globalThis.streamRenderFixture.finish());
+    await page.waitForTimeout(90);
+    const moved = (await place("[data-chat='stream-A'] [data-file-path]", "src/auth/callback.ts")).y - link.y;
+    await page.mouse.up();
+    const opened = await page.locator("main > :last-child").getByText("Save first, redirect second.").waitFor({ timeout: 2_000 }).then(() => true, () => false);
+    check(`${name}: a link pressed while the answer ends opens its file`, opened && Math.abs(moved) < 1, JSON.stringify({ opened, moved }));
+  };
+
+  for (const [name, query, motion] of [
+    ["Local", "?files=1", "no-preference"], ["Local, reduced motion", "?files=1", "reduce"],
+    // Cloud and other computers hand the chat each new text whole.
+    ["Whole updates", "?files=1&baseline=1", "no-preference"],
+  ]) {
+    await open(query, motion);
+    await write([" more words", " are written", " here"]);
+    await clicksOpenFiles(`${name}: a link held for 90 ms opens its file 8 times out of 8`);
     await stop();
     await expect.poll(follows).toBe(true);
     check(`${name}: the chat still follows the answer after the clicks`, await follows());
@@ -116,11 +195,10 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
     // A drag longer than the hold, in a finished paragraph, while the answer grows.
     const paragraph = await chat.locator(".zeros-agent-md p", { hasText: SENTENCE }).elementHandle();
     const top = () => paragraph.evaluate((element) => element.isConnected ? element.getBoundingClientRect().top : NaN);
+    await write(MORE);
+    await pressAtStart("[data-chat='stream-A'] .zeros-agent-md p", SENTENCE);
     const sentence = await place("[data-chat='stream-A'] .zeros-agent-md p", SENTENCE);
     const middle = await place("[data-chat='stream-A'] .zeros-agent-md p", "It drops a cookie that");
-    await write(MORE);
-    await page.mouse.move(sentence.left + 0.5, sentence.y);
-    await page.mouse.down();
     await page.mouse.move(middle.right, sentence.y, { steps: 5 });
     const half = await selected();
     const [began, stood] = [await written(), await top()];
@@ -178,5 +256,7 @@ export async function runLiveAnswerSmoke({ page, check, harnessBase }) {
     check(`${name}: the finished answer is the page it is when opened finished`, same === "same", same);
   }
 
+  await growingPartIsInReach("Local", "?files=1");
+  await growingPartIsInReach("Whole updates", "?files=1&baseline=1");
   expect(errors).toEqual([]);
 }

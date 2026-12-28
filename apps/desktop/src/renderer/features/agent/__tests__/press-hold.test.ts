@@ -36,9 +36,10 @@ const show = (text: string, { live = true, active = true, cwd = "/Users/fixture/
   }))));
 const shown = () => host.querySelector(".zeros-agent-md")!.textContent!.trim();
 const link = () => host.querySelector<HTMLElement>("[data-file-path]")!;
-const fire = (target: EventTarget, type: string, init: MouseEventInit = {}) =>
-  act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ...init })));
-const press = (target: EventTarget = link(), init?: MouseEventInit) => fire(target, "pointerdown", init);
+type Press = MouseEventInit & { pointerId?: number };
+const fire = (target: EventTarget, type: string, { pointerId = 1, ...init }: Press = {}) =>
+  act(() => void target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, ...init }), { pointerId })));
+const press = (target: EventTarget = link(), init?: Press) => fire(target, "pointerdown", init);
 const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 const written = (words: string) => `Open src/app.ts and${words}`;
 
@@ -106,6 +107,65 @@ describe("pressing on an answer that is still written", () => {
     expect(shown()).toBe(written(" then"));
     wait(400);
     expect(shown()).toBe(written(" then read"));
+  });
+
+  it.each([
+    ["finger", { pointerId: 2 }], ["button", { button: 1 }],
+  ])("counts the second from the first press when a second %s comes down", (_name, second) => {
+    show(START);
+    press();
+    show(`${START} then`);
+    wait(600);
+    press(link(), second);
+    wait(399);
+    expect(shown()).toBe(written(""));
+    wait(1);
+    expect(shown()).toBe(written(" then"));
+    // Still down: another one starts no new second.
+    press(link(), { pointerId: 3 });
+    show(`${START} then read`);
+    expect(shown()).toBe(written(" then read"));
+  });
+
+  it("holds until the last finger is up, and then holds the next press again", () => {
+    show(START);
+    press();
+    press(link(), { pointerId: 2 });
+    show(`${START} then`);
+    fire(link(), "pointerup");
+    wait(20);
+    expect(shown()).toBe(written(""));
+    fire(link(), "pointercancel", { pointerId: 2 });
+    expect(shown()).toBe(written(" then"));
+    press();
+    show(`${START} then read`);
+    expect(shown()).toBe(written(" then"));
+  });
+
+  it("notices a release it was not told of, so that the next press holds", () => {
+    show(START);
+    press();
+    wait(1_000);
+    fire(link(), "pointermove", { buttons: 1 });
+    fire(link(), "pointermove");
+    wait(20);
+    press();
+    show(`${START} then`);
+    expect(shown()).toBe(written(""));
+  });
+
+  it("starts no new second for a press that comes before the last one is through", () => {
+    show(START);
+    press();
+    show(`${START} then`);
+    for (let clicks = 0; clicks < 9; clicks++) {
+      wait(100);
+      fire(link(), "pointerup");
+      press();
+    }
+    expect(shown()).toBe(written(""));
+    wait(100);
+    expect(shown()).toBe(written(" then"));
   });
 
   it("shows a corrected answer at once", () => {

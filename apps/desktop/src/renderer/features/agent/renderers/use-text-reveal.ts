@@ -42,6 +42,9 @@ export const RevealHeldContext = createContext<((id: string, held: boolean | nul
  * anything older (a remount, a reactivated chat) shows what it has. */
 const FRESH_MS = 2_000;
 
+/** Half a line of text, in px: where a taller element (code) counts as begun. */
+const HALF_LINE = 10;
+
 const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 interface Fade { from: number; to: number; at: number }
@@ -71,7 +74,7 @@ interface RevealState {
    * messages are never observed or measured). */
   watch?: { root: HTMLElement; observer?: ResizeObserver; onLoad: (event: Event) => void } | undefined;
   /** Units and the boundary the accessibility pass last ran for. */
-  units: { el: Element; bottom: number }[];
+  units: { el: Element; top: number; bottom: number }[];
   inertFor: number;
   /** Told whether the message is held, on every change; null on unmount. */
   onHeld?: (held: boolean | null) => void;
@@ -123,8 +126,9 @@ function measure(root: HTMLElement, state: RevealState, complete: boolean): void
   const lastComplete = complete || tailClosed(state.source);
   const hold = lastComplete ? { block: false, opener: null } : tailHold(state.source);
   let holdTop = Infinity;
+  const boxes = elements.map(({ el }) => el.getBoundingClientRect());
   const units: MeasuredUnit[] = elements.map(({ el, kind }, index) => {
-    const unit: MeasuredUnit = { kind, bottom: el.getBoundingClientRect().bottom - top };
+    const unit: MeasuredUnit = { kind, bottom: boxes[index].bottom - top };
     if (index < elements.length - 1 || lastComplete || kind === "block" || kind === "row" ||
         (kind === "text" && hold.block)) return unit;
     const body = kind === "code" ? el.querySelector("code") ?? el.querySelector("pre") ?? el : el;
@@ -137,7 +141,7 @@ function measure(root: HTMLElement, state: RevealState, complete: boolean): void
   });
   state.lastKind = elements.at(-1)?.kind ?? null;
   state.cuts = revealCuts(units, lastComplete, holdTop);
-  state.units = elements.map(({ el }, index) => ({ el, bottom: units[index].bottom }));
+  state.units = elements.map(({ el }, index) => ({ el, top: boxes[index].top - top, bottom: units[index].bottom }));
   state.inertFor = NaN;
 }
 
@@ -192,12 +196,12 @@ function paint(root: HTMLElement, state: RevealState, now: number, held: boolean
   }
   if (state.inertFor !== shownY) {
     state.inertFor = shownY;
-    // Nothing not yet shown is reachable, by pointer, keyboard or assistive
-    // technology: a unit not wholly released is inert (out of the
-    // accessibility tree, not focusable, not hittable). A paragraph released
-    // in line steps stays inert until it completes, so a screen reader reads
-    // it whole, once, rather than lines that are still being written.
-    // Interactive elements and table header rows below the shown part too.
+    // What shows can be used, what does not show yet is out of reach, by
+    // pointer, keyboard or assistive technology: a unit nothing of which shows
+    // is inert (out of the accessibility tree, not focusable, not hittable).
+    // One released in line steps is in reach from its first step on, for its
+    // words to be selected and its links to be opened. Links further down in
+    // it wait, as do interactive elements and table header rows between units.
     const placed = new Set<HTMLElement>();
     const setInert = (el: HTMLElement, hidden: boolean) => {
       placed.add(el);
@@ -206,10 +210,16 @@ function paint(root: HTMLElement, state: RevealState, now: number, held: boolean
       if (hidden) el.dataset.revealInert = "";
       else delete el.dataset.revealInert;
     };
-    for (const { el, bottom } of state.units) if (el instanceof HTMLElement) setInert(el, bottom > shownY + 0.5);
+    const partly = state.units.find(({ top, bottom }) => top < shownY - 0.5 && bottom > shownY + 0.5)?.el;
+    for (const { el, bottom } of state.units) if (el instanceof HTMLElement) setInert(el, el !== partly && bottom > shownY + 0.5);
     const top = root.getBoundingClientRect().top;
+    // By the middle of its first line: boxes on two lines can overlap a little.
+    const below = (el: Element) => {
+      const line = el.getClientRects()[0] ?? el.getBoundingClientRect();
+      return line.top - top + Math.min(line.height / 2, HALF_LINE) >= shownY - 0.5;
+    };
     for (const el of root.querySelectorAll<HTMLElement>(`${INTERACTIVE_SELECTOR}, thead tr`))
-      if (!state.units.some((unit) => unit.el.contains(el))) setInert(el, el.getBoundingClientRect().top - top >= shownY - 0.5);
+      if (partly?.contains(el) || !state.units.some((unit) => unit.el.contains(el))) setInert(el, below(el));
     // Elements stay while the text grows, so one can stop being a unit: a list
     // item whose nested list began. What it holds is placed by itself now.
     for (const el of root.querySelectorAll<HTMLElement>("[data-reveal-inert]")) if (!placed.has(el)) setInert(el, false);

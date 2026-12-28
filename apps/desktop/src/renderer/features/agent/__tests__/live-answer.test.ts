@@ -206,6 +206,59 @@ describe("finished parts of an answer that is still written", () => {
   });
 });
 
+describe("the part of an answer that is still written", () => {
+  const selected = () => document.getSelection()!.toString();
+
+  it.each(Object.entries(WORKSPACES))("keeps what is selected in it while it grows, on %s", async (_place, cwd) => {
+    const shown = { cwd, links: LINKS };
+    let text = "Before.\n\nI am now checking the ways";
+    await write(text, shown);
+    const words = select(block("I am").firstChild!, 5, 17);
+    expect(words).toBe("now checking");
+    for (const step of [" to sign", " in, with `src/a.ts`", " and **more**", ".\n\nNext", " one"]) {
+      await write(text += step, shown);
+      expect(selected(), step).toBe(words);
+    }
+    await show(text, shown);
+    expect(selected()).toBe(words);
+  });
+
+  it("keeps a selection that began above it, and the way it was drawn", async () => {
+    await write("Before this.\n\nI am now checking");
+    const [above, growing] = [block("Before").firstChild!, block("I am").firstChild!];
+    document.getSelection()!.setBaseAndExtent(growing, 8, above, 7);
+    const words = selected();
+    await write("Before this.\n\nI am now checking the ways");
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = document.getSelection()!;
+    expect(selected()).toBe(words);
+    expect([anchorNode, anchorOffset, focusNode, focusOffset]).toEqual([block("I am").firstChild, 8, above, 7]);
+  });
+
+  it("keeps what is selected in code that grows", async () => {
+    await write("Run:\n\n```\nconst first = 1;\nconst sec");
+    const lines = page().querySelector("code")!;
+    const node = document.createTreeWalker(lines, NodeFilter.SHOW_TEXT).nextNode()!;
+    const words = select(node, 6, 11);
+    expect(words).toBe("first");
+    await write("Run:\n\n```\nconst first = 1;\nconst second = 2;\ncon");
+    expect(page().textContent).toContain("second = 2");
+    expect(selected()).toBe(words);
+  });
+
+  it("leaves alone what is selected elsewhere, and lets go of words that were corrected", async () => {
+    const other = document.body.appendChild(document.createElement("p"));
+    other.textContent = "Another place";
+    await write("I am now checking");
+    const words = select(other.firstChild!, 0, 7);
+    await write("I am now checking the ways");
+    expect(selected()).toBe(words);
+    other.remove();
+    select(block("I am").firstChild!, 5, 17);
+    await write("I was never there");
+    expect(selected()).not.toContain("never");
+  });
+});
+
 describe("a finished answer", () => {
   it("is put on the page in one piece when it was never seen written", async () => {
     const parts = vi.spyOn(Document.prototype, "createElement");

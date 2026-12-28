@@ -103,6 +103,55 @@ describe("useTextReveal", () => {
     return new DOMRect(0, this.hasAttribute("data-bottom") ? bottom - 20 : 0, 100, this.hasAttribute("data-bottom") ? 20 : HEIGHT);
   });
 
+  /** Every element with `data-line` is one 18px line that starts there, and so is each line of a growing text. */
+  const placeLines = (lines: number[]) => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.hasAttribute("data-line")) return new DOMRect(0, Number(this.getAttribute("data-line")), 40, 18);
+      const [top, bottom] = (this.getAttribute("data-box") ?? `0 ${HEIGHT}`).split(" ").map(Number);
+      return new DOMRect(0, top, 100, bottom - top);
+    });
+    vi.spyOn(Range.prototype, "getClientRects").mockReturnValue(lines.map((top) => new DOMRect(0, top, 100, 18)) as unknown as DOMRectList);
+  };
+  /** Shows the first block, then the finished lines of the one that grows. */
+  const grow = (html: string, source: string) => {
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html, source, phase: "final_answer" });
+    time.mockReturnValue(1_200);
+    render({ html, source, phase: "final_answer" });
+  };
+  const reachable = (selector: string) => !prose().querySelector<HTMLElement>(selector)!.closest("[data-reveal-inert]");
+
+  it.each([
+    ["paragraph", "p", "One.\n\nWords `src/a.ts` and more `src/b.ts`"],
+    ["list item", "li", "One.\n\n- Words `src/a.ts` and more `src/b.ts`"],
+  ])("puts the lines a growing %s shows in reach, and only those", (_name, tag, source) => {
+    placeLines([30, 54, 78, 102]);
+    const item = `<${tag} data-box="30 120">Words <code id="shown" tabindex="0" data-line="54">src/a.ts</code> and more <code id="coming" tabindex="0" data-line="98">src/b.ts</code></${tag}>`;
+    grow(`<p data-box="0 20">One.</p>${tag === "li" ? `<ul data-box="30 120">${item}</ul>` : item}`, source);
+    // Down to between the third line and the fourth. A chip is a little taller than its line.
+    expect(prose().style.maxHeight).toBe("99.0px");
+    expect(reachable(`${tag}[data-box="30 120"]`)).toBe(true);
+    expect(reachable("#shown")).toBe(true);
+    expect(reachable("#coming")).toBe(false);
+  });
+
+  it("puts a growing code block and its copy button in reach once lines of it show", () => {
+    placeLines([42, 62, 82, 102, 122, 142]);
+    const html = '<p data-box="0 20">One.</p><div class="zeros-md-codeblock" data-box="30 170"><div role="toolbar"><button data-line="38">Copy</button></div>' +
+      '<pre tabindex="0" data-box="30 170"><code>const a = 1;</code></pre></div>';
+    const source = "One.\n\n```ts\nconst a = 1;";
+    const time = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    render({ html, source, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("20.0px");
+    expect(reachable("button")).toBe(false);
+    expect(reachable("pre")).toBe(false);
+    time.mockReturnValue(1_200);
+    render({ html, source, phase: "final_answer" });
+    expect(prose().style.maxHeight).toBe("141.0px");
+    expect(reachable("button")).toBe(true);
+    expect(reachable("pre")).toBe(true);
+  });
+
   it("shows nothing more while a press is on it, and goes on after", () => {
     place();
     const one = '<p data-bottom="20">One.</p><p data-bottom="50">Two</p>';

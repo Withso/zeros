@@ -22,10 +22,19 @@ export function tailTable(nodes: readonly HtmlNode[]): HtmlNode | undefined {
   return tableSource(last) === undefined ? tailTable(last.childNodes) : last;
 }
 
+/** What an answer looked like at its last update. Of a finished block only
+ * where it ends and what was drawn: its parsed nodes hold on to the whole
+ * parse, and a piece cut from a text holds on to that text, and there is one
+ * of each for every update. */
 interface Blocks {
   draw: DrawNode;
-  nodes: HtmlNode[];
-  sources: string[];
+  html: string;
+  /** Where each block ends in `html`; NaN when it has no place of its own. */
+  ends: number[];
+  /** The words between blocks. */
+  loose: boolean[];
+  /** The last block with something in it. */
+  tail: number;
   drawn: ReactNode[];
 }
 
@@ -39,27 +48,28 @@ export function createLiveBlocks() {
   let last: Blocks | null = null;
   return (html: string, draw: DrawNode, { live, writing }: { live: boolean; writing: boolean }): ReactNode[] => {
     let kept = 0;
-    let offset = 0;
     if (last?.draw === draw) {
-      const { nodes, sources } = last;
-      const tail = lastBlock(nodes);
-      while (kept < tail && html.startsWith(sources[kept], offset)) offset += sources[kept++].length;
+      const { ends, loose, tail } = last;
+      const same = (index: number) => {
+        const from = index ? ends[index - 1] : 0;
+        return html.startsWith(last!.html.slice(from, ends[index]), from);
+      };
+      while (kept < tail && !Number.isNaN(ends[kept]) && same(kept)) kept++;
       // Words between blocks have no end of their own: more may have followed.
-      while (kept && nodes[kept - 1].nodeName === "#text") offset -= sources[--kept].length;
+      while (kept && loose[kept - 1]) kept--;
     }
-    const nodes = last?.nodes.slice(0, kept) ?? [];
-    const sources = last?.sources.slice(0, kept) ?? [];
+    const ends = last?.ends.slice(0, kept) ?? [];
+    const loose = last?.loose.slice(0, kept) ?? [];
     const drawn = last?.drawn.slice(0, kept) ?? [];
-    const rest = html.slice(offset);
-    for (const node of parseFragment(rest, { sourceCodeLocationInfo: true }).childNodes) {
-      const place = node.sourceCodeLocation;
-      nodes.push(node);
-      // Never matches: a node without a place of its own is read again.
-      sources.push(place ? rest.slice(place.startOffset, place.endOffset) : `\0`);
-    }
+    const offset = kept ? ends[kept - 1] : 0;
+    const nodes = parseFragment(html.slice(offset), { sourceCodeLocationInfo: true }).childNodes;
     const growing = writing ? tailTable(nodes) : undefined;
-    for (let index = kept; index < nodes.length; index++) drawn.push(draw(nodes[index], index, growing));
-    last = live ? { draw, nodes, sources, drawn } : null;
+    for (const node of nodes) {
+      drawn.push(draw(node, drawn.length, growing));
+      ends.push(node.sourceCodeLocation ? offset + node.sourceCodeLocation.endOffset : NaN);
+      loose.push(node.nodeName === "#text");
+    }
+    last = live ? { draw, html, ends, loose, tail: kept + lastBlock(nodes), drawn } : null;
     return drawn;
   };
 }
