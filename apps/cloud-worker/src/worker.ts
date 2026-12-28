@@ -48,6 +48,7 @@ import type { SyncRepositoryClaim } from "./worker-auth";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { FileService } from "./workspace/files";
+import { AttachmentBudget } from "./workspace/attachments";
 import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
@@ -255,6 +256,7 @@ export class CloudWorker {
   private history?: HistoryMirror;
   private promptInbox?: PromptInbox;
   private workspace?: WorkspaceService;
+  private readonly attachmentBudget: AttachmentBudget;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
   /** Created-PR reports per repository (lowercase name): the newest one's context, and whether one is being delivered. */
@@ -339,6 +341,7 @@ export class CloudWorker {
   private unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: WorkerOptions) {
+    this.attachmentBudget = new AttachmentBudget(undefined, options.directory);
     this.instanceId = options.runtimeResume?.instanceId ?? randomUUID();
     this.tokens = new GithubTokens((frame, timeoutMs) => this.send(frame, timeoutMs));
     this.githubCredentials = new GithubCredentialRecovery(this.tokens, { fetch: options.githubFetch, supportsRecovery: () => this.githubUserTokensEnabled });
@@ -1278,6 +1281,7 @@ export class CloudWorker {
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
+        attachmentBudget: this.attachmentBudget,
         createdBranch: checkout?.createdBranch,
         codeReview: reviews,
         onStartupTiming: timing,
@@ -1732,6 +1736,7 @@ export class CloudWorker {
           () => this.syncHint(sync), { bundleDirectory: join(directory, "sync-bundles"), baseBranch: entry.baseBranch, onActive: () => runtime.service?.refreshWatch(),
             ...(this.options.onSync ? { log: this.options.onSync } : {}), ...(budget ? { budget: { budget, position } } : {}) });
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
+          attachmentBudget: this.attachmentBudget,
           onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
           createdBranch: checkout?.createdBranch, onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
           onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),

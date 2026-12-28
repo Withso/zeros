@@ -68,6 +68,7 @@ final class SessionTroubleCardTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         let queue = app.buttons["queue-card"]
         XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Maya has to connect Claude Code") })
+        XCTAssertEqual(app.buttons["choose-agent"].label, "Choose an agent")
         XCTAssertFalse(element(app, "trouble-card").exists)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Read the notes", app).waitForExistence(timeout: 10))
@@ -84,8 +85,28 @@ final class SessionTroubleCardTests: SessionAsksCase {
             queue.exists && queue.label.contains("Claude Code is signed out")
                 && queue.label.contains("Sign in again in Zeros on your Mac")
         })
+        XCTAssertFalse(app.buttons["choose-agent"].exists)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Check my account", app).waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testASignedOutAgentCanBeReplacedWhileTheMessageWaits() {
+        let app = open("signedOutCursor")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check the examples", into: app.textViews["composer-text"])
+        press(app.buttons["composer-send"])
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) {
+            queue.exists && queue.label.contains("Cursor is signed out")
+                && queue.label.contains("Sign in again in Zeros on your Mac")
+        })
+        let choose = app.buttons["choose-agent"]
+        XCTAssertEqual(choose.label, "Choose an agent")
+        press(choose)
+        press(app.buttons["Codex"])
+        press(app.buttons["GPT-5.5"])
+        XCTAssertTrue(bubble("Check the examples", app).waitForExistence(timeout: 10))
+        XCTAssertFalse(bubble("Check the notebook", app).exists)
     }
 
     @MainActor func testThePlanWarningStaysClosedForTheSameCycle() {
@@ -147,10 +168,12 @@ final class SessionTroubleCardTests: SessionAsksCase {
 
     @MainActor func testMyOtherDeviceCanContinueAfterTheWorkerWentSilent() {
         let app = open("silent", "-fixture-my-turn")
-        XCTAssertFalse(element(app, "trouble-card").waitForExistence(timeout: 2))
+        // Either the Stop line or the card can encounter the fixture's one lost receipt page.
+        XCTAssertFalse(bubble("Continue", app).exists)
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(words(app, "The workspace stopped answering").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["trouble-act"].label, "Continue")
         press(app.buttons["trouble-act"])
         continued(app)
     }

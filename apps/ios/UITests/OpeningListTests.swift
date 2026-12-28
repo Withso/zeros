@@ -134,18 +134,20 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
         write("Check tomorrow", in: app)
         press(title)
-        let marked = element(app, "chat-draft-chat-1")
-        XCTAssertTrue(marked.waitForExistence(timeout: 5))
-        XCTAssertTrue(marked.label.contains("Planning session"))
+        let planning = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
+        XCTAssertTrue(planning.waitForExistence(timeout: 5))
+        XCTAssertTrue(planning.label.contains("Draft"))
         press(app.buttons["All chats"].firstMatch)
         XCTAssertTrue(app.navigationBars["Chats"].waitForExistence(timeout: 5))
-        XCTAssertTrue(marked.exists && marked.isSelected)
+        XCTAssertTrue(planning.waitForExistence(timeout: 5))
+        XCTAssertTrue(planning.isSelected)
+        XCTAssertTrue(planning.label.contains("Draft"))
         press(app.navigationBars["Chats"].buttons.firstMatch)
         press(app.buttons["composer-send"].firstMatch)
         XCTAssertTrue(words(app, "You said: Check tomorrow").waitForExistence(timeout: 10))
         press(title)
-        XCTAssertTrue(words(app, "Planning session").waitForExistence(timeout: 5))
-        XCTAssertFalse(marked.exists)
+        XCTAssertTrue(planning.waitForExistence(timeout: 5))
+        XCTAssertFalse(planning.label.contains("Draft"))
     }
 
     @MainActor func testAnotherFailedSetupStaysAndShowReadsTheLatestAttempt() {

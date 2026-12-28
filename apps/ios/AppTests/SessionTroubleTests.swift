@@ -429,6 +429,7 @@ import ZerosCore
         ("workspace_start_failed", "The workspace didn’t start"), ("workspace_unavailable", "The workspace didn’t start"),
         ("creator_login_required", "Maya has to connect Claude Code"),
         ("workspace_creator_required", "An admin has to choose a new creator"),
+        (ChatSendQueue.missingAgent, "Claude Code isn’t set up"),
         ("agent_login_required", "Claude Code isn’t connected"), ("agent_credentials_unavailable", "Claude Code isn’t set up"),
         ("workspace_archived", "The workspace is archived"), ("conversation_deleted", "This chat was deleted"),
         ("workspace_read_only", "You can’t write here any more"), ("http_403", "You can’t write here any more"),

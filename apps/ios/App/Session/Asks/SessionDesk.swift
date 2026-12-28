@@ -147,7 +147,11 @@ final class SessionDesk {
 
     /// A Stop has no answer. It stands before what went wrong: the turn may still run.
     var asksAboutStop: Bool {
-        if case .unconfirmed = sender.stop { true } else { sender.checkingStop }
+        if case .unconfirmed = sender.stop { true } else { sender.stop == .lookupFailed || sender.checkingStop }
+    }
+
+    var stopCardTitle: String {
+        sender.stop == .lookupFailed ? SessionStopNotice.notSent.text : SessionStopCard.title
     }
 
     // MARK: Questions, approvals and plans
@@ -825,8 +829,9 @@ final class SessionDesk {
 
     /// Both kinds of card use the current list. A saved refusal describes what was missing at the time.
     private func picker(_ list: CloudAgentOptions?, for agent: String?, effort: String?, mode: String?, excluding missing: String? = nil,
-                        choose: @escaping (AgentChoice, Bool) -> Void) -> SessionModelChoice {
-        let offered = offers(list, keeping: agent)
+                        switchingAgent: Bool = false, choose: @escaping (AgentChoice, Bool) -> Void) -> SessionModelChoice {
+        var offered = offers(list, keeping: switchingAgent ? nil : agent)
+        if switchingAgent { offered.agents.removeAll { $0.id == agent } }
         let startsChat = store.savedAgent != nil && !offered.agents.contains { $0.id == self.store.savedAgent }
         let choices = startsChat ? offered : offered.without(missing)
         return SessionModelChoice(offers: choices, startsChat: startsChat) { model, agent in
@@ -872,7 +877,11 @@ final class SessionDesk {
 
     // MARK: Messages that wait
 
-    var queue: SendQueueFace? { SendQueueFace(sender.queue, surroundings) }
+    var queue: SendQueueFace? {
+        SendQueueFace(sender.queue, surroundings) { id in
+            replacement(for: id)?.offers.agents.isEmpty == false
+        }
+    }
 
     var messages: [SessionQueuedMessage] { SessionQueuedMessage.waiting(in: sender.queue, surroundings) }
 
@@ -887,19 +896,20 @@ final class SessionDesk {
         if reason == ChatSendQueue.missingModel, let model = request?.model {
             return String(localized: "\(AgentNames.model(id: model)) isn’t available")
         }
-        let code = reason == ChatSendQueue.missingAgent ? "agent_credentials_unavailable" : reason
         let agent = request?.agentId.rawValue
-        return SessionTrouble.refusal(code, agent: agent.map(agentName), creator: creatorName,
+        return SessionTrouble.refusal(reason, agent: agent.map(agentName), creator: creatorName,
                                       mine: row?.creatorUserId == key.account.accountID)
     }
 
     func replacement(for id: String) -> SessionModelChoice? {
-        guard let entry = sender.queue.entries.first(where: { $0.id == id }),
-              entry.reason == ChatSendQueue.missingAgent || entry.reason == ChatSendQueue.missingModel,
+        guard let entry = sender.queue.entries.first(where: { $0.id == id }) else { return nil }
+        let login = entry.reason == CloudSendOutcome.creatorLoginRequired || entry.reason == "agent_login_required"
+        guard login || entry.reason == ChatSendQueue.missingAgent || entry.reason == ChatSendQueue.missingModel,
               let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
         return picker(sender.choices ?? agentOptions, for: request.agentId.rawValue, effort: request.effort,
-                      mode: request.permissionMode?.rawValue) { pick, startsChat in
+                      mode: request.permissionMode?.rawValue, switchingAgent: login) { pick, startsChat in
             guard self.starting == nil, self.sender.queue.entries.contains(entry), let options = SendOptions(pick) else { return }
+            if login { self.sender.loginWatch?.cancel() }
             self.starting = id
             Task {
                 defer { self.starting = nil }

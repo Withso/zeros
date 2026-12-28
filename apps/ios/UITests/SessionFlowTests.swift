@@ -313,6 +313,7 @@ final class SessionFlowTests: SessionUploadCase {
         say("Format the notebook", app)
         let choose = app.buttons["choose-agent"]
         XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        XCTAssertEqual(choose.label, "Choose a model")
         XCTAssertFalse(message(app, "Format the notebook").exists)
         press(choose)
         XCTAssertTrue(app.buttons["Sonnet 5.5"].waitForExistence(timeout: 5))
@@ -325,6 +326,9 @@ final class SessionFlowTests: SessionUploadCase {
     @MainActor func testMissingAgentTakesTheMessageToANewChat() throws {
         let app = try open("Planning session", in: Self.own, "-fixture-missing-agent")
         say("Check the examples", app)
+        let queue = app.buttons["queue-card"]
+        XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Cursor isn’t set up") })
+        XCTAssertEqual(app.buttons["choose-agent"].label, "Choose an agent")
         press(app.buttons["choose-agent"])
         press(app.buttons["Codex"])
         press(app.buttons["GPT-5.5"])

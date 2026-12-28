@@ -1648,6 +1648,26 @@ import ZerosCore
         if !historyFails { #expect(screen.sender.queue.stopTarget?.id == "next") }
     }
 
+    @Test func aStopWithoutHistoryOrReceiptsHoldsTheQueueEvenAfterCheck() async throws {
+        let screen = try await screen()
+        screen.sender.live = .working
+        try await screen.sender.send("later", options: SendOptions())
+        await screen.sender.posting?.value
+        await server.failReads(true)
+        await screen.sender.stopTurn()
+        #expect(screen.sender.stopNote == .notSent && screen.desk.asksAboutStop)
+        #expect(screen.desk.queue?.action == .resume)
+        #expect(try await screen.journal.sendQueue(SessionTestServer.key).pausedAfterStop)
+        await server.failReads(false)
+        screen.desk.checkStop()
+        try await sessionWait { !screen.desk.asksAboutStop }
+        screen.sender.live = nil
+        await screen.sender.drain()
+        #expect(await server.stopAttempts == 0)
+        #expect(await server.accepted.isEmpty)
+        #expect(screen.desk.queue?.action == .resume)
+    }
+
     @Test func stoppingInTheChatUsesTheOpeningAlreadyOnScreen() async throws {
         let done = SessionTestRow.said("First", more: #","turnSummary":{"status":"completed"}"#)
         let screen = try await screen([done])

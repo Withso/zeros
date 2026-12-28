@@ -839,6 +839,7 @@ actor FixtureTransport: ShellTransport {
             agent("cursor", "Cursor", []),
         ]
         FixtureTrouble.chosen?.options(&agents)
+        if Self.slow.contains("-fixture-missing-agent") { agents.removeAll { $0["id"] as? String == "cursor" } }
         if refusedForLogin != nil, !reportedMissingLogin {
             reportedMissingLogin = true
             agents[0] = agent("claude", "Claude", [])

@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
@@ -8,6 +8,7 @@ import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 const workers: CloudWorker[] = [];
 afterEach(async () => {
   for (const worker of workers.splice(0)) await worker.dispose();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 async function fixture(resume = false) {
@@ -58,11 +59,25 @@ it("only accepts resumable writes on negotiated sockets and expires them without
   const probe = { base64: undefined, resume: { ...resume, probe: true } };
   expect(await (await fixture()).write(probe)).toMatchObject({ type: "WORKSPACE_ERROR" });
   const { write, worker } = await fixture(true);
-  const timer = vi.spyOn(globalThis, "setTimeout");
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   expect(await write({ base64: undefined, resume: { ...resume, chunk: "AQID" } })).toMatchObject({ result: { bytes: 3 } });
-  expect(await write(probe)).toMatchObject({ result: { bytes: 3 } });
-  const expire = timer.mock.calls.find(([, delay]) => delay === 300_000)![0] as () => void;
-  expire();
-  expect(await write(probe)).toMatchObject({ result: { bytes: 0 } });
+  expect(worker.runtimeCensus.attachments).toBe(true);
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
   expect(worker.runtimeCensus.attachments).toBe(false);
+  expect(await write(probe)).toMatchObject({ result: { bytes: 3 } });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await write({ offset: 3, base64: undefined, resume: { ...resume, chunk: "BA==" } })).toMatchObject({ result: { bytes: 4 } });
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60_000 - 1);
+  expect(await write(probe)).toMatchObject({ result: { bytes: 4 } });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await write(probe)).toMatchObject({ result: { bytes: 0 } });
+});
+
+it("reclaims partials in unused repository state before the first new upload", async () => {
+  const { state, write } = await fixture();
+  const dir = join(state, "repositories", "2", "attachment-uploads");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "upload-00000000-0000-4000-8000-000000000000.part"), "old");
+  expect(await write()).toMatchObject({ result: { bytes: 3 } });
+  expect(await readdir(dir)).toEqual([]);
 });
