@@ -99,6 +99,14 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Answering
 
+    @MainActor func testARedactedCommandCanOnlyBeAllowedOnceOrDenied() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-redacted-command")
+        XCTAssertTrue(app.buttons["ask-allow"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["ask-more"].exists)
+        press(app.buttons["ask-deny"])
+        goes(app, "ask-approval")
+    }
+
     @MainActor func testAllowForThisChatOnReturning() throws {
         let app = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
         press(app.buttons["ask-more"])

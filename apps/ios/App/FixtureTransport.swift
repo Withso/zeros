@@ -646,7 +646,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             "request": [
                 "sessionId": "exec-7", "executionId": "exec-7",
                 "toolCall": ["toolCallId": "bash-7", "title": "Bash",
-                             "rawInput": ["command": "rm -rf scripts/old-runner && pnpm test:parity",
+                             "rawInput": ["command": ProcessInfo.processInfo.arguments.contains("-fixture-redacted-command")
+                                          ? "echo [redacted]" : "rm -rf scripts/old-runner && pnpm test:parity",
                                           "description": "Deletes the old runner, then runs the parity tests."]],
                 "options": [
                     ["optionId": "allow", "name": "Allow once", "kind": "allow_once"],

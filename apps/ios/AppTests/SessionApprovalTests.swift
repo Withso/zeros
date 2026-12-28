@@ -161,6 +161,7 @@ private let claude = #"""
         #expect(face.title == "Linear wants to create an issue")
         #expect(face.facts == ["Can make changes", "As ada@acme.example"])
         #expect(face.rules.map(\.option.name) == ["Always allow"] && face.ways.isEmpty)
+        #expect(ChatAllowances.Rule(ask, agent: "claude") == nil)
     }
 
     @Test func toolNamesReadAsWords() {
