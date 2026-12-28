@@ -367,6 +367,7 @@ interface Turn {
   streamView?: () => StreamView;
   lastSentAt?: number;
   gathering?: StreamView;
+  unattendedSince?: number;
   lastPiece?: Pick<TextPiece, "kind" | "messageId" | "parentToolId">;
   /** When it last sent something, as a number that only grows. The one that waited longest is next. */
   served?: number;
@@ -1249,6 +1250,7 @@ export class HostAgentSessions {
     if (turn.readyAt === undefined) {
       const now = Date.now(), view = turn.streamView?.() ?? "standard";
       turn.gathering = view;
+      turn.unattendedSince = view === "hidden" ? now : undefined;
       const last = turn.lastPiece;
       const fresh = entry.kind === "text" && (!last || last.kind !== entry.piece.kind ||
         last.messageId !== entry.piece.messageId || last.parentToolId !== entry.piece.parentToolId);
@@ -1369,6 +1371,12 @@ export class HostAgentSessions {
   private sendNext(turn: Turn): number {
     const entry = turn.outbox[0]!;
     turn.lastSentAt = Date.now();
+    // Count the gathering window once, even when the batch splits into several
+    // entries. Waiting for the host's rate budget is not part of that window.
+    const gathered = turn.unattendedSince === undefined ? 0 :
+      Math.min(turn.lastSentAt, turn.readyAt ?? turn.lastSentAt) - turn.unattendedSince;
+    turn.unattendedSince = undefined;
+    const replayUnits = Math.ceil(gathered / HOST_UPDATE_FLUSH_MS);
     if (entry.kind === "text") {
       const { kind, messageId, parentToolId, text } = entry.piece;
       turn.lastPiece = { kind, messageId, parentToolId };
@@ -1381,7 +1389,7 @@ export class HostAgentSessions {
       const update = {
         sessionUpdate: kind, ...(messageId ? { messageId } : {}), ...(parentToolId ? { parentToolId } : {}), text: piece,
       } as RemoteAgentUpdate;
-      this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+      this.publish(turn, { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) });
       return activitySize(update);
     }
     this.shift(turn);
@@ -1394,7 +1402,7 @@ export class HostAgentSessions {
         if (update.sessionUpdate === "tool_call_update" && Object.keys(update).length === 2) return 0;
       } else turn.shown.set(update.toolCallId, content);
     }
-    this.publish(turn, { kind: "update", turnId: turn.turnId, update });
+    this.publish(turn, { kind: "update", turnId: turn.turnId, update, ...(replayUnits > 1 && { replayUnits }) });
     return activitySize(update);
   }
 

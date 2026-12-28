@@ -51,7 +51,7 @@ import { RemoteSavedChats, savedMessages, type RemoteSavedPage } from "./remote-
 import { RemoteAttachments } from "./remote-attachments";
 import { RemoteMessageFiles } from "./remote-message-files";
 import { RemoteStoredHistory, storesHistory } from "./remote-stored-history";
-import { RemoteTranscripts, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
+import { RemoteTranscripts, chatPrefix, transcriptPrefix, type RemoteChatEvent } from "./remote-transcripts";
 import { rewindRemoteChat, type RewindRights } from "./remote-rewinds";
 import { RemoteRewoundSchema } from "@zeros/protocol/remote-rewinds";
 import { RemoteWorkspaceRows, type NamedWorkspace, type RemoteRepositorySource } from "./remote-workspace-rows";
@@ -215,6 +215,7 @@ const FILES_REREAD_MS = 1_000;
 const FOLLOW_MS = 3_000;
 /** Each look at them asks the other computer several things. */
 const FILES_EVERY_MS = 5_000;
+const BACKGROUND_FILES_MS = 15_000;
 
 /**
  * The one remote workspace a request is for. Every identity in the envelope
@@ -457,6 +458,8 @@ export class RemoteHostBridge implements RemoteRouter {
   private readonly panelState = new WeakMap<RemoteWorkspaceConnection, Pick<PanelActions, "publication" | "logs">>();
   private readonly connections = new Map<string, { hostId: string; connection: RemoteWorkspaceConnection }>();
   private readonly rereads = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly dirtyFiles = new Set<string>();
+  private readonly filePolls = new Map<string, ReturnType<typeof setInterval>>();
   private readonly looks = new Map<string, { at: number; waiting?: ReturnType<typeof setTimeout> }>();
   private handouts: readonly HandoutCard[] = [];
   private handoutsElsewhere: readonly HandoutElsewhere[] = [];
@@ -866,6 +869,7 @@ export class RemoteHostBridge implements RemoteRouter {
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
         this.focused.delete(hostId);
+        this.watchBackgroundFiles();
         if (message.mode === "resynced") {
           this.transcripts.forget(hostId);
           this.forgetNames(hostId);
@@ -889,6 +893,7 @@ export class RemoteHostBridge implements RemoteRouter {
         this.queues.event(chatKey, event);
         this.chatAgents.event(chatKey, event.kind);
         this.changed(hostId, event);
+        if (turnId && before?.live[turnId]?.done !== content.live[turnId]?.done) this.watchBackgroundFiles();
       }
     }
   }
@@ -914,6 +919,8 @@ export class RemoteHostBridge implements RemoteRouter {
     this.forgetNames(hostId);
     this.focused.delete(hostId);
     this.streams.delete(hostId);
+    for (const key of this.dirtyFiles) if (parseRemoteWorkspaceKey(key)?.hostId === hostId) this.dirtyFiles.delete(key);
+    this.watchBackgroundFiles();
     this.saved.forget(`remote:${hostId}:`);
     promptsMoved();
     this.transcripts.forget(hostId);
@@ -979,6 +986,35 @@ export class RemoteHostBridge implements RemoteRouter {
     this.lookAtFiles(remoteWorkspaceKey(target));
   }
 
+  /** Offscreen tools send no completion events. Check only visible workspaces with unseen work. */
+  private watchBackgroundFiles(): void {
+    const active = new Set<string>();
+    for (const [hostId, shown] of this.focused) {
+      const content = this.streams.get(hostId);
+      if (!content || !this.connectedHost(hostId)) continue;
+      const consider = (workspaceId: string, chatId: string) => {
+        const target = { hostId, workspaceId };
+        if (shown.has(remoteScopedId(target, chatId))) return;
+        if (this.shownWorkspace(target)) active.add(remoteWorkspaceKey(target));
+        else this.dirtyFiles.add(remoteWorkspaceKey(target));
+      };
+      for (const turn of Object.values(content.live)) if (!turn.done) consider(turn.workspaceId, turn.chatId);
+      for (const [chatId, window] of Object.entries(content.transcripts))
+        if (runningTurn(content, chatId)) consider(window.workspaceId, chatId);
+    }
+    for (const [key, timer] of this.filePolls) if (!active.has(key)) {
+      clearInterval(timer);
+      this.filePolls.delete(key);
+    }
+    for (const key of active) if (!this.filePolls.has(key))
+      this.filePolls.set(key, setInterval(() => this.lookAtFiles(key), BACKGROUND_FILES_MS));
+  }
+
+  private shownWorkspace({ hostId, workspaceId }: RemoteWorkspaceTarget): boolean {
+    const shown = this.focused.get(hostId);
+    return !shown || [...shown].some(chat => chat.startsWith(chatPrefix(hostId, workspaceId)));
+  }
+
   private filesMoved(target: RemoteWorkspaceTarget): void {
     const key = remoteWorkspaceKey(target), look = this.looks.get(key), now = Date.now();
     if (look?.waiting !== undefined) return;
@@ -988,6 +1024,12 @@ export class RemoteHostBridge implements RemoteRouter {
 
   private lookAtFiles(key: string): void {
     clearTimeout(this.looks.get(key)?.waiting);
+    if (!this.shownWorkspace(parseRemoteWorkspaceKey(key)!)) {
+      this.looks.delete(key);
+      this.dirtyFiles.add(key);
+      return;
+    }
+    this.dirtyFiles.delete(key);
     this.looks.set(key, { at: Date.now() });
     notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] });
   }
@@ -1013,6 +1055,7 @@ export class RemoteHostBridge implements RemoteRouter {
       this.saved.forget(`remote:${hostId}:${workspaceId}:`);
       this.connections.get(key)?.connection.close();
       if (removed.includes(workspaceId)) {
+        this.dirtyFiles.delete(key);
         this.connections.delete(key);
         this.terminals.accessChanged(hostId, false, workspaceId);
       } else if (this.connections.has(key) && this.connectedHost(hostId)) this.rereadWorkspace(key);
@@ -1022,6 +1065,7 @@ export class RemoteHostBridge implements RemoteRouter {
       const key = remoteWorkspaceKey({ hostId, workspaceId });
       if (this.connections.has(key)) notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["workspaces"], workspaceIds: [key] });
     }
+    this.watchBackgroundFiles();
     this.rows.access(hostId, removed);
     promptsMoved();
   }
@@ -1047,13 +1091,19 @@ export class RemoteHostBridge implements RemoteRouter {
       const { hostId, stream, chats } = message;
       if (!this.live() || this.streams.get(hostId)?.stream !== stream) return;
       const previous = this.focused.get(hostId);
+      if (chats) this.focused.set(hostId, new Set(chats.map(({ workspaceId, chatId }) => remoteScopedId({ hostId, workspaceId }, chatId))));
+      else this.focused.delete(hostId);
+      for (const key of this.dirtyFiles) {
+        const target = parseRemoteWorkspaceKey(key)!;
+        if (target.hostId === hostId && this.shownWorkspace(target)) this.lookAtFiles(key);
+      }
+      this.watchBackgroundFiles();
       if (!chats) {
-        this.focused.delete(hostId);
+        if (previous) this.stored.reveal(hostId, previous);
         this.reread(hostId);
         return;
       }
-      const keys = new Set(chats.map(({ workspaceId, chatId }) => remoteScopedId({ hostId, workspaceId }, chatId)));
-      this.focused.set(hostId, keys);
+      if (previous) this.stored.reveal(hostId, previous, this.focused.get(hostId));
       if (previous) for (const { workspaceId, chatId } of chats) {
         const target = { hostId, workspaceId };
         if (!previous.has(remoteScopedId(target, chatId))) this.messagesMoved(target, chatId);
@@ -1129,6 +1179,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (next.has(hostId)) this.agentLists.changed(hostId);
       else { this.agentLists.forget(hostId); this.chatAgents.forget(hostId); }
     }
+    this.watchBackgroundFiles();
     for (const hostId of back) this.reread(hostId);
     if (changed.length || rowsMoved) this.rows.hostsChanged(changed);
   }
@@ -1141,6 +1192,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.hosts = new Map();
     this.deps.hostsChanged?.([]);
     this.focused.clear();
+    this.watchBackgroundFiles();
     this.streams.clear();
     this.kept.clear();
     this.transcripts.forget();
@@ -1158,6 +1210,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.rereads.clear();
     for (const { waiting } of this.looks.values()) clearTimeout(waiting);
     this.looks.clear();
+    this.dirtyFiles.clear();
     notifyRemoteRouter();
     promptsMoved();
   }

@@ -27,6 +27,7 @@ interface Chat {
   /** Where the host last said the chat is, since the last read began. */
   told?: string;
   reading?: Promise<void>;
+  check?: boolean;
 }
 
 /** This host's chats are read as it stored them, not put together from its events. */
@@ -65,6 +66,13 @@ export class RemoteStoredHistory {
     return chat.window;
   }
 
+  /** A hidden read may already have consumed the sole notice. Verify the cursor after selection. */
+  reveal(hostId: string, before: ReadonlySet<string>, after?: ReadonlySet<string>): void {
+    for (const [key, chat] of this.chats) {
+      if (key.startsWith(chatPrefix(hostId)) && !before.has(key) && (!after || after.has(key))) chat.check = true;
+    }
+  }
+
   holds(hostId: string, { workspaceId, chatId }: Pick<RemoteHistoryEvent, "workspaceId" | "chatId">): boolean {
     return this.chats.has(remoteScopedId({ hostId, workspaceId }, chatId));
   }
@@ -89,7 +97,7 @@ export class RemoteStoredHistory {
   }
 }
 
-const moved = ({ cursor, told }: Chat) => cursor === undefined || (told !== undefined && told !== cursor);
+const moved = ({ cursor, told, check }: Chat) => check || cursor === undefined || (told !== undefined && told !== cursor);
 
 async function page(host: PanelHost, request: RemoteHistoryParams): Promise<RemoteChatHistory> {
   const answer = await host.read<RemoteChatHistory>("chats.history", request);
@@ -98,6 +106,7 @@ async function page(host: PanelHost, request: RemoteHistoryParams): Promise<Remo
 }
 
 async function read(host: PanelHost, chatId: string, chat: Chat): Promise<void> {
+  chat.check = false;
   for (let pages = 0; chat.cursor !== undefined && pages < CHANGE_PAGES; pages += 1) {
     chat.told = undefined;
     const answer = await host.read<RemoteChatHistoryChanges>("chats.historyChanges", { chatId, since: chat.cursor });
