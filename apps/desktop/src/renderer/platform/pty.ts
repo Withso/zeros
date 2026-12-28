@@ -82,6 +82,7 @@ export interface PtyDataEvent {
 }
 
 export interface PtyExitEvent {
+  idle?: boolean;
   sessionId: string;
   exitCode: number | null;
   signal: number | null;

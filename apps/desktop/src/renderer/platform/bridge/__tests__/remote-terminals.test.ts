@@ -244,6 +244,35 @@ describe("a terminal on a paired computer", () => {
     stop();
   });
 
+  it("keeps the shell alive if a program prints the closing line", async () => {
+    await open();
+    const line = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
+    computer.shells.set(shellId(1), line);
+    watchRemoteTerminalView(tab, true);
+    await soon();
+    expect(shown).toBe(line);
+    expect(ends).toEqual([]);
+  });
+
+  it.each([false, true])("reports an idle closure after hiding, including on replay (%s)", async reattach => {
+    await open();
+    const line = "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n";
+    computer.shells.clear();
+    const read = computer.read.getMockImplementation()!;
+    computer.read.mockImplementation(async (host, op, destination, params) =>
+      params.terminalId && !params.after ? { ok: true, result: { terminalId: params.terminalId, output: line, next: line.length, gap: false } } :
+        read(host, op, destination, params));
+    const exit = vi.fn();
+    onTestFinished(subscribeBridgePtyExit(runtime, exit));
+    if (reattach) expect(await open()).toMatchObject({ reattached: true });
+    watchRemoteTerminalView(tab, true);
+    await soon();
+    expect(exit).toHaveBeenCalledWith(expect.objectContaining({ sessionId: tab, idle: true }));
+    expect(ends).toEqual([tab]);
+    expect(computer.shells.size).toBe(0);
+    expect(shown).toBe("");
+  });
+
   it("says when the shell ended, keeps its tab, and opens another only when asked", async () => {
     watchRemoteTerminalView(tab, true);
     await open();

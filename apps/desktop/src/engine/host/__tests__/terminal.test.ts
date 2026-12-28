@@ -342,3 +342,231 @@ it("does not hand out a terminal before isolation succeeds or if it closes durin
   expect(pty.kill).toHaveBeenCalled();
   expect(pool.list(owner, {})).toEqual({ terminals: [] });
 });
+
+const MINUTE = 60_000;
+function idleShells() {
+  vi.useFakeTimers();
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const shells: { print(text: string): void; idle: ReturnType<typeof vi.fn<() => Promise<boolean>>>; exit(): void; kill: ReturnType<typeof vi.fn> }[] = [];
+  const pool = new HostTerminals(() => {
+    const shell: typeof shells[number] = { print() {}, idle: vi.fn(async () => true), exit() {}, kill: vi.fn(() => shell.exit()) };
+    shells.push(shell);
+    return { write() {}, resize() {}, onData(cb) { shell.print = cb; }, onExit(cb) { shell.exit = cb; }, kill: shell.kill, idle: shell.idle };
+  });
+  onTestFinished(async () => { clock.mockRestore(); vi.useRealTimers(); await pool.stop(); });
+  const user = { ...scope(), accountId: "first" };
+  const open = (who = user, allowed = () => true) => pool.open(who, "checkout", { cols: 80, rows: 24 }, allowed);
+  const later = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(1000); };
+  return { pool, shells, user, open, later };
+}
+
+it("excludes a quiet shell from updates after ten minutes, resets on input and output and closes after four idle hours", async () => {
+  const { pool, shells, user, open, later } = idleShells();
+  const shell = await open();
+  await later(10 * MINUTE - 1);
+  expect(pool.activeForUpdate).toBe(true);
+  await later(1);
+  expect(pool.activeForUpdate).toBe(false);
+  pool.control(user, terminalChange({ ...shell, data: "partial" }));
+  expect(pool.activeForUpdate).toBe(true);
+  await later(10 * MINUTE);
+  expect(pool.activeForUpdate).toBe(false);
+  shells[0]!.print("ready");
+  expect(pool.activeForUpdate).toBe(true);
+  await later(240 * MINUTE - 1);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  pool.control(user, { operation: "PTY_RESIZE", params: { ...shell, cols: 85, rows: 25 } });
+  expect(pool.list(user, shell)).toMatchObject({ output: "ready" });
+  await later(1);
+  expect(pool.list(user, {})).toEqual({ terminals: [] });
+  expect(pool.has(shell.terminalId)).toBe(false);
+  expect(pool.usesDirectory("checkout")).toBe(false);
+  for (const after of [0, 5, 5]) {
+    const page = terminalView.parse(pool.list(user, { ...shell, after }));
+    expect(page).toMatchObject({ output: "\r\n\x1b[2mZeros closed this idle terminal.\x1b[0m\r\n" });
+    if ("next" in page) expect(() => pool.list(user, { ...shell, after: page.next })).toThrow();
+  }
+  expect(() => pool.list({ ...user, grantEpoch: 2 }, shell)).toThrow();
+  expect(() => pool.list({ ...user, controllerId: randomUUID() }, shell)).toThrow();
+  expect(() => pool.control(user, terminalChange({ ...shell, data: "x" }))).toThrow();
+});
+
+it("keeps silent work and unreadable shells busy, and discards a check overtaken by typing", async () => {
+  const { pool, shells, user, open, later } = idleShells();
+  const shell = await open();
+  shells[0]!.idle.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error());
+  await later(241 * MINUTE);
+  await later(241 * MINUTE);
+  expect(pool.activeForUpdate).toBe(true);
+  let finish!: (idle: boolean) => void;
+  shells[0]!.idle.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await later(241 * MINUTE);
+  pool.control(user, terminalChange({ ...shell, data: "x" }));
+  finish(true);
+  await later(1);
+  expect(pool.has(shell.terminalId)).toBe(true);
+  expect(pool.activeForUpdate).toBe(true);
+});
+
+it("reclaims the oldest quiet shell in this workspace once and waits for confirmed exit", async () => {
+  const { pool, shells, user, open, later } = idleShells();
+  const ids = await Promise.all(Array.from({ length: 4 }, () => open()));
+  shells[0]!.idle.mockResolvedValue(false);
+  await later(1);
+  shells[1]!.print("newer");
+  await later(10 * MINUTE - 1);
+  shells[2]!.kill.mockImplementationOnce(() => {});
+  const fifth = open();
+  await later(0);
+  expect(shells[2]!.kill).toHaveBeenCalledTimes(1);
+  expect(shells).toHaveLength(4);
+  await expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  shells[2]!.exit();
+  await expect(fifth).resolves.toHaveProperty("terminalId");
+  expect(pool.list(user, {})).toMatchObject({ terminals: [ids[0], ids[1], ids[3], expect.anything()] });
+});
+
+it("at 32 only makes room from the same person's terminals, across workspaces and devices", async () => {
+  const { pool, user, open, later } = idleShells();
+  const other = { ...user, accountId: "second", controllerId: randomUUID() };
+  const theirs = await open(other);
+  const mine = await open();
+  for (let i = 0; i < 30; ++i) await open({ ...other, workspaceId: randomUUID() });
+  await later(10 * MINUTE);
+  await expect(open({ ...user, accountId: "third", controllerId: randomUUID() })).rejects.toMatchObject({ code: "host-terminal-limit" });
+  await open({ ...user, controllerId: randomUUID() });
+  expect(pool.has(theirs.terminalId)).toBe(true);
+  expect(pool.has(mine.terminalId)).toBe(false);
+});
+
+it.skipIf(process.platform !== "linux")("recognises the full shell and protects its silent foreground and background jobs", async () => {
+  const { accountShell } = await import("../account-shell");
+  const home = mkdtempSync(join(tmpdir(), "idle-shell-"));
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("SHELL", "/bin/bash");
+  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  const shell = accountShell(null)(home, { cols: 80, rows: 24 }, () => true);
+  onTestFinished(() => shell.kill("SIGKILL"));
+  let output = "";
+  shell.onData(chunk => { output += chunk; });
+  expect(shell.idle).toBeDefined();
+  await expect.poll(() => shell.idle!()).toBe(true);
+  shell.write("echo $((3*7)); sleep 60\r");
+  await expect.poll(() => output).toContain("21\r\n");
+  expect(await shell.idle!()).toBe(false);
+  shell.write("\x03");
+  await expect.poll(() => shell.idle!()).toBe(true);
+  shell.write("sleep 60 & echo $((5*7))\r");
+  await expect.poll(() => output).toContain("35\r\n");
+  expect(await shell.idle!()).toBe(false);
+  shell.write("kill $!; wait\r");
+  await expect.poll(() => shell.idle!()).toBe(true);
+}, 15_000);
+
+it.skipIf(!binary || process.platform !== "linux")("recognises only the inner restricted shell and keeps its background work", async () => {
+  const folder = mkdtempSync(join(realpathSync(tmpdir()), "idle-limited-"));
+  writeFileSync(join(folder, ".git"), "gitdir: private");
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }));
+  const pty = linuxWorkspaceShell(binary!)(folder, { cols: 80, rows: 24 }, () => true);
+  onTestFinished(() => pty.kill("SIGKILL"));
+  let printed = "";
+  pty.onData(chunk => { printed += chunk; });
+  await pty.ready;
+  await expect.poll(() => pty.idle!()).toBe(true);
+  pty.write("sleep 60 & echo $((2*9))\r");
+  await expect.poll(() => printed).toContain("18\r\n");
+  expect(await pty.idle!()).toBe(false);
+}, 10_000);
+
+it("does not evict a second terminal if space opened while checking the oldest", async () => {
+  const { pool, user, open, shells, later } = idleShells();
+  const ids = await Promise.all(Array.from({ length: 4 }, () => open()));
+  await later(10 * MINUTE);
+  let finish!: (idle: boolean) => void;
+  shells[0]!.idle.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const fifth = open();
+  pool.control(user, { operation: "PTY_KILL", params: ids[3]! });
+  finish(true);
+  await fifth;
+  expect(pool.has(ids[0]!.terminalId)).toBe(true);
+});
+
+it("does not evict a shell that printed while another candidate was being inspected", async () => {
+  const { pool, open, shells, later } = idleShells();
+  const ids = await Promise.all(Array.from({ length: 4 }, () => open()));
+  await later(10 * MINUTE);
+  let finish!: (idle: boolean) => void;
+  shells[1]!.idle.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const fifth = open();
+  await later(0);
+  shells[0]!.print("still running");
+  finish(true);
+  await fifth;
+  expect(pool.has(ids[0]!.terminalId)).toBe(true);
+  expect(pool.has(ids[1]!.terminalId)).toBe(false);
+});
+
+it.skipIf(process.platform !== "linux")("keeps a detached marked program busy even after it has lost the shell as parent", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const { shellIdle, terminalMark } = await import("../terminal-activity");
+  const { spawnPty } = await import("../host-pty");
+  const marker = terminalMark();
+  const shell = spawnPty("/bin/bash", ["--noprofile", "--norc", "-i"], { env: marker });
+  onTestFinished(() => shell.kill("SIGKILL"));
+  const idle = shellIdle(shell.pid, "/bin/bash", marker.ZEROS_TERMINAL);
+  await expect.poll(idle).toBe(true);
+  const detached = spawn("/bin/sleep", ["60"], { detached: true, env: marker });
+  try {
+    await once(detached, "spawn");
+    expect(await idle()).toBe(false);
+  } finally {
+    const done = once(detached, "exit");
+    detached.kill();
+    await done;
+  }
+  expect(await idle()).toBe(true);
+  expect(await shellIdle(shell.pid, "/unknown", marker.ZEROS_TERMINAL)()).toBe(false);
+});
+
+it("at both limits only closes one of the four and never closes work to make room", async () => {
+  const { pool, user, open, shells, later } = idleShells();
+  const elsewhere = await open({ ...user, workspaceId: randomUUID() });
+  for (let i = 1; i < 28; i++) await open({ ...user, workspaceId: randomUUID() });
+  const here = await Promise.all(Array.from({ length: 4 }, () => open()));
+  for (const shell of shells.slice(-4)) shell.idle.mockResolvedValue(false);
+  await later(10 * MINUTE);
+  await expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  shells.at(-1)!.idle.mockResolvedValue(true);
+  await later(10 * MINUTE);
+  await open();
+  expect(pool.has(elsewhere.terminalId)).toBe(true);
+  expect(pool.has(here.at(-1)!.terminalId)).toBe(false);
+  expect(shells.filter(s => s.kill.mock.calls.length)).toHaveLength(1);
+});
+
+it("keeps a closing shell counted and busy until exit even after a replacement times out", async () => {
+  const { pool, open, shells, later } = idleShells();
+  await Promise.all(Array.from({ length: 4 }, () => open()));
+  await later(10 * MINUTE);
+  shells[0]!.kill.mockImplementationOnce(() => {});
+  const answer = expect(open()).rejects.toMatchObject({ code: "workspace-terminal-limit" });
+  await vi.advanceTimersByTimeAsync(3_001);
+  await answer;
+  expect(pool.activeForUpdate).toBe(true);
+  expect(shells).toHaveLength(4);
+  shells[0]!.exit();
+  expect(pool.activeForUpdate).toBe(false);
+});
+
+it("does not reclaim another shell after a pending request loses access", async () => {
+  const { user, open, shells, later } = idleShells();
+  await Promise.all(Array.from({ length: 4 }, () => open()));
+  await later(10 * MINUTE);
+  let allowed = true;
+  const fifth = open(user, () => allowed);
+  allowed = false;
+  await expect(fifth).rejects.toThrow("terminal-unavailable");
+  expect(shells.some(shell => shell.kill.mock.calls.length)).toBe(false);
+});
