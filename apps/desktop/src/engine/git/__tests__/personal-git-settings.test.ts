@@ -141,7 +141,7 @@ describe("what Zeros reads", () => {
 
   const settings: Record<string, string> = {
     "diff.noprefix": "true", "diff.mnemonicPrefix": "true", "diff.srcPrefix": "x/", "diff.dstPrefix": "y/",
-    "diff.relative": "true", "diff.ignoreSubmodules": "all", "diff.orderFile": "~/order", "diff.renames": "false", "status.renames": "false",
+    "diff.relative": "true", "diff.submodule": "log", "diff.ignoreSubmodules": "all", "diff.orderFile": "~/order", "diff.renames": "false", "status.renames": "false",
     "diff.renameLimit": "1", "status.renameLimit": "1", "status.showUntrackedFiles": "no",
     "diff.context": "0", "diff.interHunkContext": "20", "diff.suppressBlankEmpty": "true",
     "color.ui": "always", "color.diff": "always",
@@ -156,6 +156,7 @@ describe("what Zeros reads", () => {
       expect(plain["sub: diff --name-only -z HEAD"]).toContain("a.txt");
       expect(plain[".: diff -U3 HEAD"]).toContain("diff --git a/a.txt b/a.txt");
       expect(plain[".: diff -U3 HEAD"]).toContain("rename to q3.txt");
+      expect(plain[".: diff -U3 HEAD"]).toContain("+Subproject commit ");
       expect(plain[".: status --porcelain=v1 -z"]).toContain("?? new.txt");
       await personal(set);
       expect(await everything()).toEqual(plain);

@@ -6,7 +6,7 @@ import { WorkspaceService } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 
 const settings: Record<string, string> = { "diff.noprefix": "true", "diff.mnemonicPrefix": "true", "diff.relative": "true", "diff.renames": "false",
-  "diff.renameLimit": "1", "status.renames": "false", "status.renameLimit": "1", "status.showUntrackedFiles": "no", "log.showRoot": "false",
+  "diff.renameLimit": "1", "diff.submodule": "log", "status.renames": "false", "status.renameLimit": "1", "status.showUntrackedFiles": "no", "log.showRoot": "false",
   "log.showSignature": "true", "color.ui": "always" };
 
 it.each([...Object.entries(settings).map(([key, value]) => ({ name: `${key}=${value}`, set: { [key]: value } })), { name: "all at once", set: settings }])(
@@ -15,7 +15,9 @@ it.each([...Object.entries(settings).map(([key, value]) => ({ name: `${key}=${va
   const first = await git("rev-parse", "HEAD");
   const lines = (name: string, changed = "") => Array.from({ length: 20 }, (_, index) => index ? `${name} ${index}` : `${name}${changed}`).join("\n") + "\n";
   for (const name of ["p", "q"]) await writeFile(join(root, `${name}.txt`), lines(name));
-  await git("add", "."); await git("commit", "-m", "second");
+  const module = join(root, "module"), commit = (message: string) => git("-C", module, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", message);
+  await git("init", "-q", module); await commit("one");
+  await git("-c", "advice.addEmbeddedRepo=false", "add", "."); await git("commit", "-m", "second"); await commit("two");
   for (const name of ["p", "q"]) {
     await rename(join(root, `${name}.txt`), join(root, `${name}2.txt`));
     await writeFile(join(root, `${name}2.txt`), lines(name, " changed"));
@@ -27,6 +29,7 @@ it.each([...Object.entries(settings).map(([key, value]) => ({ name: `${key}=${va
     status: await service.handle("git.status", {}), log: await service.handle("git.log", {}),
   });
   const plain = await read();
+  expect(plain.diff).toMatchObject({ patch: expect.stringContaining("+Subproject commit ") });
   expect(plain).toMatchObject({ diff: { patch: expect.stringContaining("diff --git a/p.txt b/p2.txt\nsimilarity") }, show: { patch: expect.stringContaining("+initial") },
     status: { untracked: ["new.txt"] } });
   for (const [key, value] of Object.entries(set)) await git("config", key, value);

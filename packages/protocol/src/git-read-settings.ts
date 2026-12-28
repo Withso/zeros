@@ -13,6 +13,7 @@ const READ_FORM: ReadonlyArray<readonly [string, string]> = [
   ["diff.renameLimit", "1000"],
   ["diff.renames", "true"],
   ["diff.srcPrefix", "a/"],
+  ["diff.submodule", "short"],
   ["diff.suppressBlankEmpty", "false"],
   ["i18n.logOutputEncoding", "UTF-8"],
   ["log.showRoot", "true"],
