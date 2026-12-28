@@ -28,7 +28,7 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
     }
 
     /// The result of `messages.window`. Nil when the workspace doesn't number its changes, so nothing could follow.
-    public init?(_ result: CloudJSONValue, after previous: Self? = nil) {
+    public init?(_ result: CloudJSONValue, after previous: Self? = nil, history: TranscriptSnapshot? = nil) {
         guard let fields = result.fields, let feed = Feed(fields), case .array(let messages)? = fields["messages"] else { return nil }
         // A restart resets the feed's sequence. The revision of an edit survives it.
         if let last = previous?.feed {
@@ -36,10 +36,10 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
         }
         let rows = messages.compactMap(CloudMessageRow.init)
         guard rows.count == messages.count else { return nil }
-        self.init(rows: rows, opening: fields["turnOpening"].flatMap(CloudMessageRow.init), feed: feed, after: previous)
+        self.init(rows: rows, opening: fields["turnOpening"].flatMap(CloudMessageRow.init), feed: feed, after: previous, history: history)
     }
 
-    private init?(rows: [CloudMessageRow], opening: CloudMessageRow?, feed: Feed, after previous: Self?) {
+    private init?(rows: [CloudMessageRow], opening: CloudMessageRow?, feed: Feed, after previous: Self?, history: TranscriptSnapshot?) {
         let ids = Set(rows.map(\.msgId))
         guard ids.count == rows.count else { return nil }
         self.feed = feed
@@ -49,10 +49,13 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
             retained = 0
             return
         }
-        // Keep just one earlier segment across repeated refreshes while history is still behind.
-        self.previous = previous.previous
-        if previous.previous == nil, !previous.rows.contains(where: { ids.contains($0.msgId) }) {
-            self.previous = Previous(rows: previous.rows, opening: previous.opening)
+        // History can join the current window between two live reads. At the next gap retain the
+        // window that was actually visible, even if no live change retired the earlier bridge.
+        if previous.rows.contains(where: { ids.contains($0.msgId) }) {
+            self.previous = previous.previous
+        } else {
+            let visible = previous.anchored(to: history)
+            self.previous = visible.previous ?? Previous(rows: visible.rows, opening: visible.opening)
         }
         // The worker drops whole turns from the front. Keep the overlap connected until history catches up.
         if let first = rows.first,
@@ -87,7 +90,7 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
 
     /// The window with the result of `messages.changes` in it, or nil when the whole window has to be read again: rows were
     /// removed, the workspace started anew, or a row is missing.
-    public func taking(_ result: CloudJSONValue) -> Self? {
+    public func taking(_ result: CloudJSONValue, history: TranscriptSnapshot? = nil) -> Self? {
         guard let fields = result.fields, fields["reset"] != .bool(true), let feed = Feed(fields),
               feed.epoch == self.feed.epoch, feed.sequence >= self.feed.sequence, feed.historyRevision == historyRevision else { return nil }
         if fields["unchanged"] == .bool(true) {
@@ -110,7 +113,7 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
             guard let row = fields["turnOpening"].flatMap(CloudMessageRow.init) ?? known[id] else { return nil }
             opens = row
         }
-        return Self(rows: next, opening: opens, feed: feed, after: self)
+        return Self(rows: next, opening: opens, feed: feed, after: self, history: history)
     }
 
     private struct Feed: Equatable, Sendable {
@@ -146,7 +149,9 @@ public extension TranscriptSnapshot {
         let start: Int
         if let join, let place = places[join.msgId] {
             start = join.index - place
-        } else if messageCount == 0, opening == nil, incoming.count < TranscriptLiveWindow.limit {
+        } else if messageCount == 0 || !sameEdit, opening == nil, incoming.count < TranscriptLiveWindow.limit {
+            // A complete replacement can change the very first ID. At the limit the worker may
+            // have omitted whole turns without returning a separate turn opening.
             start = 0
         } else {
             return self
@@ -189,7 +194,9 @@ public extension TranscriptSnapshot {
               let written = try? JSONDecoder().decode(Content.self, from: Data(row.payload.utf8)) else { return !heard }
         if read.retracted == true || read.resultRetracted == true { return true }
         if written.retracted == true || written.resultRetracted == true { return false }
-        if let a = read.updatedAt, let b = written.updatedAt, a != b { return a > b }
+        let savedTime = read.updatedAt ?? Double(saved.createdAt)
+        let liveTime = written.updatedAt ?? Double(row.createdAt)
+        if savedTime != liveTime { return savedTime > liveTime }
         if heard { return false }
         if row.kind == "tool" {
             return read.status == "completed" || read.status == "failed" || (written.status != "completed" && written.status != "failed")

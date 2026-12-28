@@ -52,11 +52,12 @@ extension SessionChat {
         do {
             var next: TranscriptLiveWindow?
             if let window = newest.window {
-                next = window.taking(try await calls.send(.operation("messages.changes", window.changes(chatID)), timeout: .seconds(15)))
+                let result = try await calls.send(.operation("messages.changes", window.changes(chatID)), timeout: .seconds(15))
+                next = window.taking(result, history: history())
             }
             if next == nil {
                 let result = try await calls.send(.operation("messages.window", TranscriptLiveWindow.request(chatID)), timeout: .seconds(20))
-                next = TranscriptLiveWindow(result, after: newest.window)
+                next = TranscriptLiveWindow(result, after: newest.window, history: history())
             }
             guard !Task.isCancelled, let next else { return }
             let rows = SessionNewestRows(window: next.anchored(to: history()), isHeard: true)
