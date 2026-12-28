@@ -57,7 +57,8 @@ database("configuration refusals on a bound cloud boot", () => {
       return { t: "config" as const, workspace: { id, organizationId: org, repository: workspace.repository, branch: workspace.branch,
         baseBranch: workspace.baseBranch, checkoutPath: "/home/user/fixture/app" }, agents: {} };
     });
-    app.route("/", createCloudV2WorkerRoutes({ store, compute, runtimeSha256: current, previousRuntimeSha256: previous,
+    const warn = vi.fn();
+    app.route("/", createCloudV2WorkerRoutes({ store, compute, logger: { warn }, runtimeSha256: current, previousRuntimeSha256: previous,
       config, githubToken: async () => { throw new Error("unexpected"); } }));
     const hello = (bootId = boot, runtimeSha256 = current, credential = token) => app.request("/v2/cloud/worker/hello", {
       method: "POST", headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
@@ -70,7 +71,7 @@ database("configuration refusals on a bound cloud boot", () => {
         publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
         runtime: { sha256: current, url: async () => "https://example.test/runtime" }, bootEnv: () => ({}), sandboxName: () => "fixture" }).tick();
     };
-    return { store, user, id, state, hello, read, compute, timeout, config, boot, token, refuse: (code: string | null) => { reason = code; } };
+    return { store, user, id, state, hello, read, compute, warn, timeout, config, boot, token, refuse: (code: string | null) => { reason = code; } };
   }
 
   it.each(["new", "wake", "copy", "restore"] as const)("fails only the second matching hello on a %s and stops once", async kind => {
@@ -177,6 +178,9 @@ database("configuration refusals on a bound cloud boot", () => {
     release();
     await expect.poll(() => check.mock.calls.length).toBe(1);
     expect(await check.mock.results[0]!.value).toBe(false);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(f.compute.inspect).toHaveBeenCalledOnce();
+    expect(f.warn).not.toHaveBeenCalled();
     expect(f.compute.stop).not.toHaveBeenCalled();
     expect((await f.read()).state).toBe("starting");
   });
