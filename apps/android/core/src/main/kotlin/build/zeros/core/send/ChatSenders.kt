@@ -8,7 +8,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
-import build.zeros.core.chat.CutHistory
+import build.zeros.core.link.CutRequest
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -40,7 +40,7 @@ public class ChatSenders internal constructor(
     private val takeOut: suspend (
         ChatAddress,
         messageId: String,
-        history: CutHistory?,
+        history: CutRequest,
         check: suspend (guarded: Boolean) -> Boolean,
     ) -> Boolean,
     private val sends: Boolean,

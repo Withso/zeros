@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
 
@@ -91,6 +92,8 @@ public data class QueuedMessage(
     val replaces: String? = null,
     /** They have left it. */
     internal val hasReplaced: Boolean = false,
+    /** Saved before dispatch. An unanswered cut must be repeated with exactly this guard. */
+    internal val frozenCut: CutHistory? = null,
     /** The exact request, once one may have arrived. Each try sends the same bytes, so the server takes it at most once. */
     internal val body: String? = null,
     /** It was changed after that, so what the server has under this ID can be the version before. */

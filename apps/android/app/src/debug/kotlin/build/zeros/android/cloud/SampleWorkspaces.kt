@@ -218,6 +218,8 @@ internal class SampleChat(
     private var resetAt = 0L
     private var replacedAt = 0L
     private var cuts = 0L
+    var userRevision = 0L
+        private set
     private var before: Int? = null
     private val history get() =
         buildJsonObject {
@@ -281,14 +283,17 @@ internal class SampleChat(
         next: Long,
     ) {
         sequence = next
+        var rewritten = false
         for (message in messages) {
             val place = current.indexOfFirst { it.message.id == message.id }
             val old = current.getOrNull(place)
             val time = old?.createdAt ?: at.toEpochMilli()
             val changed = old?.let { maxOf(it.updatedAt + 1, at.toEpochMilli()) }
             val row = SampleRow(message, time, revision + 1, sequence, changed)
+            if (old != null && row.isFromPerson && old.userText != row.userText) rewritten = true
             if (place < 0) current += row else current[place] = row
         }
+        if (rewritten) userRevision++
     }
 
     val lastQuestion: SampleMessage get() = current.last { it.isFromPerson }.message
@@ -296,9 +301,13 @@ internal class SampleChat(
     fun checkCut(
         id: String,
         expected: JsonObject,
+        sequence: Int,
     ): Boolean {
         if (current.none { it.message.id == id }) return false
-        if (expected["revision"] != history["revision"] || expected.text("lastMsgId") != current.last().message.id) {
+        if (expected["revision"] != history["revision"] || expected.text("lastMsgId") != current.last().message.id ||
+            (expected["userRevision"] ?: JsonPrimitive(0)) != JsonPrimitive(userRevision) ||
+            (expected["sequence"] ?: JsonPrimitive("0")) != JsonPrimitive(sequence.toString())
+        ) {
             throw SampleRefusal(409, "CHAT_HISTORY_CHANGED")
         }
         return true

@@ -227,7 +227,9 @@ internal class SamplePrompts(
             workspace.chats.find { it.id == id }
                 ?: throw SampleRefusal(NOT_FOUND, "WORKSPACE_NOT_FOUND", "This conversation is unavailable.")
         val expected = body["expectedHistory"] as? JsonObject
-        if (expected != null && !chat.checkCut(from, expected)) return buildJsonObject { put("removed", 0) }
+        if (expected != null && !chat.checkCut(from, expected, sent.count { it.chat === chat })) {
+            return buildJsonObject { put("removed", 0) }
+        }
         stop(chat)
         val removed = chat.takeOut(from, epoch = chat.epoch, feed = workspace.feed)
         if (removed > 0) cloud.replaced(chat)

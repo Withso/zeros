@@ -212,6 +212,7 @@ public data class SendQueue internal constructor(
                 problem = null,
                 agent = null,
                 body = null,
+                frozenCut = null,
                 hasEarlierVersion = it.hasEarlierVersion || it.body != null,
                 earlierIds = emptyList(),
             )
@@ -230,6 +231,8 @@ public data class SendQueue internal constructor(
         begun(begun).let { queue ->
             queue.copy(messages = queue.messages.map { if (it.state == State.Delivered) it.copy(isCut = true) else it })
         }
+
+    internal fun freeze(message: QueuedMessage): SendQueue = changed(message.id) { message }
 
     /** What [id] is said instead of has left the session, which waits for these words now, unless someone stopped it. */
     internal fun replaced(id: String): SendQueue = changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }

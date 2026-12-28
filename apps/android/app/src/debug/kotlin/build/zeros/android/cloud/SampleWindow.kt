@@ -76,6 +76,7 @@ internal class SampleRow(
         }
     val updatedAt = payload.text("updatedAt")?.toLongOrNull() ?: createdAt
     val isFromPerson = message.kind == "text" && payload.text("role") == "user"
+    val userText = payload.text("text").takeIf { isFromPerson }
     val beginsTurn = isFromPerson && payload.text("steeredTurnId") == null
 
     val stored =

@@ -15,11 +15,18 @@ import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class OriginalRequestTest : AboveFlow() {
@@ -35,7 +42,7 @@ class OriginalRequestTest : AboveFlow() {
         // Only the indexed range arrived. The live window and the previous page are unavailable.
         val window = app.cloud.operations.getValue("messages.window")
         app.cloud.operations["messages.window"] = { ws, body ->
-            if (body["limit"].toString() != "1") throw SampleRefusal(403, "forbidden")
+            if (body["maxBytes"].toString() != "65536") throw SampleRefusal(403, "forbidden")
             window(ws, body)
         }
         val route = "POST /v1/cloud-v2/workspaces/{id}/history"
@@ -300,6 +307,203 @@ class OriginalRequestTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(4000)
         assertEquals(listOf(true, false), cuts.map { "expectedHistory" in it })
         assertEquals("Review both", prompts.single().text)
+    }
+
+    private fun anotherSend(id: String) {
+        app.cloud.prompts.take(
+            workspace,
+            buildJsonObject {
+                put("chatId", chat.id)
+                put("userMessageId", id)
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", "Other send $id")
+                    }
+                }
+            },
+        )
+    }
+
+    private fun earlierSends() {
+        repeat(3) {
+            anotherSend("previous-$it")
+            app.cloud.prompts.finished(chat)
+            app.cloud.status(chat, LiveState.Idle)
+        }
+    }
+
+    @Test
+    fun threeEarlierSendsAndARewriteArePartOfTheEdit() {
+        earlierSends()
+        app.cloud.say(chat, SampleMessages.person("Other words", "previous-2"))
+        guardedEdit()
+        press("Send")
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(4, prompts.size)
+        val guard = cuts.single().getValue("expectedHistory").jsonObject
+        assertEquals("1", guard["userRevision"].toString())
+        assertEquals("\"3\"", guard["sequence"].toString())
+        assertEquals("Review both", prompts.last().text)
+    }
+
+    @Test
+    fun anAcceptedMessageWithoutARowCannotBeStoppedByTheEdit() {
+        earlierSends()
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            if (prompts.size == 3) {
+                app.cloud.holdHistory = true
+                anotherSend("elsewhere")
+                app.cloud.holdHistory = false
+            }
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+        field.assertTextContains("Review both")
+        assertEquals(4, prompts.size)
+        assertEquals(false, prompts.last().cancelRequested)
+        press("Save")
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(5, prompts.size)
+        assertEquals(listOf("3", "4"), cuts.map { it.getValue("expectedHistory").jsonObject.text("sequence") })
+        assertEquals("Review both", prompts.last().text)
+    }
+
+    @Test
+    fun aRewriteAfterEditChangesOnlyTheUserRevision() {
+        guardedEdit()
+        compose.runOnIdle { app.cloud.say(chat, SampleMessages.person("Rewritten", "first")) }
+        waitFor(hasText("Rewritten"))
+        press("Send")
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+        field.assertTextContains("Review both")
+        press("Save")
+        compose.mainClock.advanceTimeBy(4_000)
+        assertEquals(1, prompts.size)
+        assertEquals(
+            listOf("0", "1"),
+            cuts.map { it.getValue("expectedHistory").jsonObject["userRevision"].toString() },
+        )
+        assertEquals("Review both", prompts.single().text)
+    }
+
+    @Test
+    fun anOwnSteerAlreadyLeavingCanArriveWhileEditing() {
+        workspace.supportsCutRevision = true
+        open()
+        send("Review the draft")
+        app.closeKeyboard()
+        app.waitUntil { prompts.size == 1 }
+        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        val post = app.cloud.routes.getValue(route)
+        val release = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        app.cloud.routes[route] = {
+            started.complete(Unit)
+            release.await()
+            post(it)
+        }
+        send("Include the tests")
+        app.closeKeyboard()
+        press("More for this message")
+        press("Send now")
+        app.waitUntil { started.isCompleted }
+        compose.onNodeWithText("Review the draft").performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Review both")
+        press("Send")
+        release.complete(Unit)
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(3, prompts.size)
+        val guard = cuts.single().getValue("expectedHistory").jsonObject
+        assertEquals("2", guard.text("sequence"))
+        assertEquals(prompts[1].id, guard.text("lastMsgId"))
+        assertEquals("Review both", prompts.last().text)
+    }
+
+    @Test
+    fun anEditWithoutReceiptsMatchesThemToTheRowsOnScreenWhenOnlineAgain() {
+        earlierSends()
+        val route = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val list = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = { throw IOException("Offline") }
+        guardedEdit()
+        assertEquals(true, app.cloud.requests.any { it.route == route })
+        app.cloud.routes[route] = list
+        press("Send")
+        compose.mainClock.advanceTimeBy(4_000)
+        assertEquals(
+            "3",
+            cuts
+                .single()
+                .getValue("expectedHistory")
+                .jsonObject
+                .text("sequence"),
+        )
+        assertEquals("Review both", prompts.last().text)
+    }
+
+    @Test
+    fun aWaitingEditKeepsItsSequenceWhenThePhoneRestarts() {
+        earlierSends()
+        guardedEdit()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Send")
+        app.resetPhone()
+        app.cloud.holdHistory = true
+        anotherSend("elsewhere")
+        app.cloud.holdHistory = false
+        app.cloud.isOnline = true
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+        field.assertTextContains("Review both")
+        assertEquals(4, prompts.size)
+        assertEquals(false, prompts.last().cancelRequested)
+        assertEquals(0, cuts.size)
+    }
+
+    @Test
+    fun aLostCutReplyReusesTheGuardAndChangesOnlyTheRequestId() {
+        earlierSends()
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            cut(ws, body).also {
+                if (cuts.size == 1) {
+                    app.cloud.isOnline = false
+                }
+            }
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals(false, app.cloud.isOnline)
+        app.cloud.isOnline = true
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(4, prompts.size)
+        assertEquals(2, cuts.size)
+        assertEquals(cuts.first(), cuts.last())
+        assertEquals(
+            "3",
+            cuts
+                .last()
+                .getValue("expectedHistory")
+                .jsonObject
+                .text("sequence"),
+        )
+        val ids =
+            app.cloud.frames
+                .filter { it.text("op") == "messages.truncateFrom" }
+                .map { it.text("id") }
+        assertEquals(2, ids.distinct().size)
+        assertEquals("Review both", prompts.last().text)
     }
 
     @Test
