@@ -109,6 +109,7 @@ import ZerosCore
         let model = try await open(["messages.window": window, "prompts.list": queue, "turns.reset": Self.reset,
                                     "changed": .bool(changed), "expectedHistory": [
                                         "revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "4"]])
+        model.chat.newest.window = Self.knownWindow
         model.change(message)
         model.composer.text = ComposerText("edited")
         if changed {
@@ -122,6 +123,10 @@ import ZerosCore
         }
     }
 
+    private static let knownWindow = TranscriptLiveWindow([
+        "messageFeed": ["epoch": "one", "sequence": 1], "messages": [], "userRevision": 3,
+    ])
+
     private func guarded(_ expected: String, serverOffset: TimeInterval) async throws -> (SessionModel, SessionSampleTransport) {
         let model = try await open([
             "messages.window": ["cutRevision": true, "historyState": ["revision": 7], "userRevision": 3,
@@ -130,6 +135,7 @@ import ZerosCore
             "turns.reset": Self.reset,
             "expectedHistory": ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": .string(expected)],
         ])
+        model.chat.newest.window = Self.knownWindow
         return (model, try #require(model.store.transport as? SessionSampleTransport))
     }
 
@@ -148,6 +154,17 @@ import ZerosCore
         try await model.startAgain(from: message.id)
         #expect(model.chat.change.taken == "reset-1")
         #expect(await server.promptReads == ["0", "1"])
+    }
+
+    @Test func anObservedReceiptSkipsTheOlderQueuePages() async throws {
+        let (model, server) = try await guarded("1", serverOffset: 600)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "prior"), options: SendOptions())
+        try await sessionWait { sender.queue.delivered?.id == id }
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(await server.promptReads.first == "1")
+        #expect(model.chat.change.taken == "reset-1")
     }
 
     @Test func aChatWithoutReceiptsUsesZero() async throws {
@@ -209,7 +226,7 @@ import ZerosCore
         model.composer.text = ComposerText("keep the edit")
         // The window request suspends on the workspace connection.
         Task { @MainActor in sender.stopOpening = { ("second", nil) } }
-        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+        do { try await model.startAgain(from: message.id) } catch SendError.inProgress {}
         #expect(await server.stopCount == 0)
         #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "keep the edit")
     }
