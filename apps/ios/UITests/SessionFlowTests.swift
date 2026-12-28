@@ -168,6 +168,18 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
     }
 
+    @MainActor func testALargeFileContinuesAfterLeavingTheAppAndLosingAReply() {
+        let app = sendWithHeldFile("-fixture-resume-file")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("next", into: app.textViews["composer-text"])
+        XCTAssertTrue(message(app, "Check this").waitForExistence(timeout: 25))
+        goes(app, "queue-card")
+        XCTAssertEqual(app.textViews["composer-text"].value as? String, "next")
+    }
+
     @MainActor func testAStopElsewhereDuringUploadNeedsResume() {
         let app = sendWithHeldFile("-fixture-stop-during-upload")
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))

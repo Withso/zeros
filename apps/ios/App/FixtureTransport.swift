@@ -8,6 +8,7 @@ actor FixtureTransport: ShellTransport {
     static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
     static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
     static let uploadStopped = Mutex(false)
+    static let resumeFile = ProcessInfo.processInfo.arguments.contains("-fixture-resume-file")
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
@@ -526,6 +527,11 @@ actor FixtureTransport: ShellTransport {
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
                     return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
                 }
+                if Self.resumeFile, key.chatID == "chat-6", index == 1 {
+                    let payload = try JSONEncoder().encode(["role": "agent", "text": String(repeating: "Notes ", count: 180_000)])
+                    return ["index": index, "msgId": "review-2", "kind": "text", "createdAt": index,
+                            "payload": String(decoding: payload, as: UTF8.self)]
+                }
                 let item = sample[offset]
                 if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
                     return ["index": index, "msgId": item.msgId, "kind": item.kind, "createdAt": item.createdAt,
@@ -740,6 +746,37 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         push(["type": "ENGINE_READY", "capabilities": []])
     }
 
+    // The worker keeps the first piece across a lost reply. The next socket must ask how far it got.
+    private static let partial = Mutex((bytes: 0, probed: false))
+
+    private func writePart(_ frame: [String: Any]) throws {
+        guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
+              let name = params["filename"] as? String, let total = params["totalBytes"] as? Int,
+              params["base64"] == nil, let resume = params["resume"] as? [String: Any],
+              (resume["sha256"] as? String)?.count == 64 else { throw ShellError.missingFixture }
+        let count = try Self.partial.withLock { partial -> Int? in
+            if resume["probe"] as? Bool == true {
+                partial.probed = true
+                return partial.bytes
+            }
+            guard partial.probed, params["offset"] as? Int == partial.bytes,
+                  let encoded = resume["chunk"] as? String, let data = Data(base64Encoded: encoded) else {
+                throw ShellError.missingFixture
+            }
+            partial.bytes += data.count
+            partial.probed = false
+            return partial.bytes == total ? total : nil
+        }
+        guard let count else { return close() }
+        let path = AttachmentPolicy.path(id: id, name: name)
+        var reply: [String: Any] = ["bytes": count, "mimeType": "text/plain", "relativePath": "", "absolutePath": ""]
+        if count == total {
+            reply["relativePath"] = path
+            reply["absolutePath"] = "/workspace/" + path
+        } else { reply["pending"] = true }
+        push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": reply])
+    }
+
     private func push(_ frame: [String: Any]) {
         var full = frame
         full["id"] = UUID().uuidString.lowercased()
@@ -812,6 +849,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
             && FixtureTransport.uploadAfterNext:
+            if FixtureTransport.resumeFile { return try writePart(frame) }
             guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
                   let name = params["filename"] as? String, let encoded = params["base64"] as? String,
                   let data = Data(base64Encoded: encoded) else { return }
