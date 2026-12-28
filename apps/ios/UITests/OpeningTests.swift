@@ -42,6 +42,30 @@ final class OpeningTests: SessionAsksCase {
         XCTAssertTrue(app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"].waitForExistence(timeout: 5))
     }
 
+    @MainActor func testNewChatRecoversTheQueueAndDraftAfterDeletion() {
+        let app = savedChat()
+        app.launchArguments.append("-fixture-opening-deleted")
+        app.launch()
+        open(app)
+        XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        let field = app.textViews["composer-text"]
+        press(app.buttons["composer-field"])
+        type("Check the notes", into: field)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Next draft", into: field)
+
+        event(app, "online 1")
+        press(app.buttons["Back to Home"])
+        open(app)
+        press(app.buttons["session-title"].firstMatch)
+        press(app.buttons["New chat"].firstMatch)
+        XCTAssertTrue(eventually(10) { field.exists && field.value as? String == "Check the notes\n\nNext draft" })
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        XCTAssertTrue(app.buttons["composer-send"].isEnabled)
+    }
+
     @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
         let app = savedChat()
         app.launchArguments.append("-fixture-opening-news")
