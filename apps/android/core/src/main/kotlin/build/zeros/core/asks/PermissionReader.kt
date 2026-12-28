@@ -6,6 +6,9 @@ import build.zeros.core.WireJson
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+// Redaction can replace different values with identical text anywhere in the input.
+private val MASK = Regex("""(?:\[|<)(?:redacted|omitted|truncated|hidden)(?:]|>)""", RegexOption.IGNORE_CASE)
+
 /** Reads `AGENT_PERMISSION_REQUEST`: something the agent wants to do, or Claude's plan. */
 internal class PermissionReader(
     private val frame: JsonObject,
@@ -30,7 +33,7 @@ internal class PermissionReader(
                 agent == ServerValue.Known(AgentId.Claude) && name == "Bash" &&
                     !isExplicit && request.flag("allowLocalPolicies") != false &&
                     request.child("mcpTool") == null && outside() == null && network() == null
-            }?.let { input.toString() }
+            }?.let { input.toString() }?.takeUnless { MASK.containsMatchIn(it) }
 
     private val choices = request.children("options").mapNotNull(::choice).distinctBy { it.optionId }
 
@@ -109,7 +112,7 @@ internal class PermissionReader(
             choices = more,
             deny = deny,
             isExplicit = isExplicit,
-            chatCommand = chatCommand.takeIf { choices.any { it.optionId == "allow_always" && it.lasts } },
+            chatCommand = chatCommand.takeIf { more.any { it.rememberedHere } },
         )
     }
 
@@ -129,7 +132,9 @@ internal class PermissionReader(
 
                 Approval.Kind.Once, Approval.Kind.Deny, null -> false
             }
-        return Approval.Choice(id, option.words("name"), kind, lasts)
+        val rememberedHere = chatCommand != null && lasts && id == "allow_always" &&
+            kind == ServerValue.Known(Approval.Kind.Always)
+        return Approval.Choice(id, option.words("name"), kind, lasts, rememberedHere)
     }
 
     private fun tool(): Approval.Action.Tool? {

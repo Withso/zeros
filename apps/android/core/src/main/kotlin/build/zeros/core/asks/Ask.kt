@@ -111,6 +111,8 @@ public data class Approval(
         val kind: ServerValue<Kind>,
         /** It also decides about later asks. The workspace or this phone can remember it. */
         val lasts: Boolean,
+        /** True only for a command this phone can match again within this chat. */
+        val rememberedHere: Boolean = false,
     ) {
         public val isOnce: Boolean get() = kind == ServerValue.Known(Kind.Once)
     }

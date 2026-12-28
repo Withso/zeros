@@ -494,13 +494,12 @@ private enum class Reach {
 
 private fun Choice.reach(action: Action): Reach =
     when {
-        kind.known == Kind.Always && optionId in FOR_THE_SESSION -> Reach.Chat
+        rememberedHere -> Reach.Chat
         kind.known == Kind.Always && optionId.orEmpty().startsWith(COMMAND_RULE) -> Reach.Rule
         kind.known == Kind.Workspace -> if (action is Action.Changes) Reach.AllEdits else Reach.Project
         else -> Reach.AsNamed
     }
 
-private val FOR_THE_SESSION = setOf("acceptForSession", "accept_session", "allow_always")
 private const val COMMAND_RULE = "acceptWithExecpolicyAmendment"
 
 @Composable

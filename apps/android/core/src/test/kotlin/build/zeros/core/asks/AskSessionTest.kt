@@ -44,18 +44,82 @@ class AskSessionTest {
         return Answer.Choose((approval.choices + approval.deny).single { it.optionId == optionId })
     }
 
+    private fun JsonObject.ours() = JsonObject(this + json("""{"actingUserId":"me"}"""))
+
+    @Test
+    fun aRuleCannotCrossAConnectionWithoutNewEvidence() =
+        runTest {
+            val request = Frames.claude("Bash", """{"command":"pnpm test"}""").ours()
+            val phone = phone(request)
+            val grant = phone.front.choice("allow_always")
+            phone.link.breaks()
+            phone.answer(grant)
+            phone.link.asks(Frames.claude("Bash", """{"command":"pnpm test"}"""), isHeard = false)
+            phone.link.opens()
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+            phone.answer(grant)
+            phone.pass()
+            assertTrue(phone.link.sent.isEmpty())
+        }
+
+    @Test
+    fun aPendingDenialBeatsAChatRuleOnTheNextVisit() =
+        runTest {
+            val request = Frames.claude("Bash", """{"command":"pnpm test"}""").ours()
+            val phone = phone(request)
+            val key = assertIs<Approval>(phone.front.ask).chatCommand!!
+            phone.link.fault = Fault.Lost
+            phone.answer(phone.front.choice("reject_once"))
+            phone.pass(1.minutes)
+            val next = AskPhone(this, commands = mutableSetOf(key))
+            next.session.takeOver(phone.session.leave(emptySet()))
+            next.link.asks(request, isHeard = false)
+            next.link.opens()
+            next.pass()
+            assertTrue(next.link.sent.isEmpty())
+            assertIs<Delivery.NotDelivered>(next.front.delivery)
+            next.retry()
+            next.pass()
+            assertTrue("reject_once" in next.link.sent.single().response())
+        }
+
+    @Test
+    fun anOwnershipChangeBeforeReceiptPreventsRemembering() =
+        runTest {
+            val commands = mutableSetOf<String>()
+            val phone = AskPhone(this, commands = commands)
+            val request = Frames.claude("Bash", """{"command":"pnpm test"}""").ours()
+            phone.link.asks(request, isHeard = false)
+            phone.link.opens()
+            phone.pass()
+            phone.answer(phone.front.choice("allow_always"))
+            phone.link.tell(json("""
+                {"type":"AGENT_SESSION_UPDATE","chatId":"$CHAT","executionId":"exec-1",
+                "notification":{"sessionId":"exec-1","update":{"sessionUpdate":"turn_state",
+                "state":"running","actingUserId":"other","turnId":"other","startedAt":1}}}
+            """))
+            phone.pass()
+            assertTrue(phone.waiting.isEmpty())
+            assertTrue(commands.isEmpty())
+        }
+
     private fun JsonObject.response() = getValue("response").toString()
 
     @Test
     fun `approval remembers only the offered command within this chat`() =
         runTest {
             val input = """{"command":"pnpm test","cwd":"app"}"""
-            val first = Frames.claude("Bash", input)
+            val first = Frames.claude("Bash", input).ours()
             val phone = phone(first)
             phone.answer(phone.front.choice("allow_always"))
             phone.pass()
             val next = Frames.claude("Bash", input, id = "next")
             phone.link.asks(next)
+            phone.pass()
+            assertEquals(1, phone.link.sent.size)
+            assertTrue(phone.waiting.isNotEmpty())
+            phone.link.asks(JsonObject(next + json("""{"actingUserId":"me"}""")))
             phone.pass()
             assertEquals(2, phone.link.sent.size)
             assertTrue(phone.waiting.isEmpty())

@@ -19,7 +19,7 @@ import build.zeros.core.asks.WaitingAsk
  * session is kept, not only as long as it is on the screen. A part of it can be a secret, so it is never saved.
  */
 @Stable
-public class AskDrafts {
+public class AskDrafts(private val giveBack: (String) -> Unit = {}) {
     private val questions = HashMap<String, QuestionDraft>()
     private val forms = HashMap<String, FormDraft>()
 
@@ -30,10 +30,15 @@ public class AskDrafts {
     public fun of(ask: Form): FormDraft =
         forms[ask.id]?.takeIf { it.fields == ask.fields } ?: FormDraft(ask).also { forms[ask.id] = it }
 
+    /** Once submitted, the desk takes care of returning words if delivery fails. */
+    internal fun submitted(id: String) {
+        questions[id]?.submitted()
+    }
+
     /** Forgets the rest, so that a secret goes with its card. */
     public fun keep(waiting: List<WaitingAsk>) {
         val ids = waiting.mapTo(HashSet()) { it.ask.id }
-        questions.keys.retainAll(ids)
+        for (id in questions.keys - ids) questions.remove(id)?.unsent()?.let(giveBack)
         forms.keys.retainAll(ids)
     }
 }
@@ -45,6 +50,15 @@ public class QuestionDraft(
 ) {
     internal val items: List<Question.Item> = ask.items
     private val picks = mutableStateMapOf<String, Pick>().apply { items.forEach { put(it.id, it.first.shareable(it)) } }
+
+    private val written = mutableSetOf<String>()
+
+    internal fun submitted() = written.clear()
+
+    internal fun unsent(): String? =
+        items.filter { !it.isSecret && it.id in written }
+            .mapNotNull { picks[it.id]?.words?.takeIf(String::isNotBlank) }
+            .joinToString("\n").ifEmpty { null }
 
     /** Where a secret is written. It stands nowhere else until it is sent. */
     private val secrets =
@@ -82,6 +96,7 @@ public class QuestionDraft(
         val pick = item.write(pick, words.takeIf { it.isNotBlank() || item.takesEmptyWords })
         if (!item.takes(pick)) return null
         picks[item.id] = pick
+        written += item.id
         if (isLast) return answer
         next()
         isWriting = false

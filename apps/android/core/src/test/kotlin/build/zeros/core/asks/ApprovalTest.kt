@@ -40,6 +40,16 @@ class ApprovalTest {
     private fun selected(id: String) = """{"outcome":{"outcome":"selected","optionId":"$id"}}"""
 
     @Test
+    fun aMaskedInputCannotCreateAnApprovalKey() {
+        for (marker in listOf("[redacted]", "[REDACTED]", "<redacted>", "[omitted]", "[truncated]")) {
+            val input = """{"command":"pnpm test","env":{"value":"$marker"}}"""
+            val approval = approval(Frames.claude("Bash",input))
+            assertNull(approval.chatCommand)
+            assertTrue(approval.lasting.none { it.optionId == "allow_always" })
+        }
+    }
+
+    @Test
     fun `a command of Claude, with every way to say yes`() {
         val frame = Frames.claude("Bash", """{"command":"pnpm test","description":"Run the tests"}""")
         val approval = approval(frame)

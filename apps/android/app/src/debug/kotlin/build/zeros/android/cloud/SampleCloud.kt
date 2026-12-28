@@ -226,6 +226,13 @@ internal class SampleCloud :
     }
 
     /** The person answers what [chat] asks on another device. */
+    fun declineElsewhere(chat: SampleChat) {
+        val decline = buildJsonObject { put("outcome", "declined") }
+        asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, decline) }
+    }
+
+    var loseNextApprovalReceipt = false
+
     fun answerElsewhere(chat: SampleChat) {
         asks.filter { it.text("chatId") == chat.id }.forEach { settle(chat, it, ANSWERED) }
         status(chat, LiveState.Working)
@@ -544,13 +551,15 @@ internal class SampleCloud :
     }
 
     /** Whoever made the workspace also wrote in it. */
+    val writers = mutableMapOf<String,String>()
+
     private fun senders(
         workspace: SampleWorkspace,
         ids: JsonArray,
     ): JsonObject =
         buildJsonObject {
             putJsonObject("senders") {
-                for (id in ids) putJsonObject(id.jsonPrimitive.content) { put("userId", workspace.creatorId) }
+                for (id in ids) putJsonObject(id.jsonPrimitive.content) { put("userId", writers[id.jsonPrimitive.content] ?: workspace.creatorId) }
             }
         }
 
@@ -676,7 +685,13 @@ internal class SampleCloud :
             return
         }
         val chat = workspace(request).chats.first { it.id == ask.text("chatId") }
-        settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED)
+        val loseReceipt = key == "permissionId" && loseNextApprovalReceipt
+        val winning = frame.text("id").takeIf { loseReceipt }
+        settle(chat, ask, frame.getValue("response").jsonObject["outcome"] ?: CANCELLED, winning)
+        if (loseReceipt) {
+            loseNextApprovalReceipt = false
+            return
+        }
         tell("WORKSPACE_RESPONSE", to = frame) {
             put("op", frame.getValue("type"))
             putJsonObject("result") { put("accepted", true) }
@@ -691,6 +706,7 @@ internal class SampleCloud :
         chat: SampleChat,
         ask: JsonObject,
         outcome: JsonElement,
+        winning: String? = null,
     ) {
         asks -= ask
         val isQuestion = "questionId" in ask
@@ -702,6 +718,10 @@ internal class SampleCloud :
                 put("agentId", chat.agentId)
                 put("chatId", chat.id)
                 put(key, ask.getValue(key))
+                if (winning != null) putJsonObject("result") {
+                    put("reason","answered")
+                    put("replyId",winning)
+                }
                 if (isQuestion) {
                     put("outcome", outcome)
                 } else {

@@ -219,6 +219,7 @@ public class ChatDesk internal constructor(
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
         val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, viewerId, commands, newId)
+        asks.ownership(privateChat = false, emptySet())
         asks.takeOver(undelivered)
         undelivered = emptyList()
         val visit =

@@ -108,6 +108,12 @@ class AnsweredQuestionsTest {
     }
 
     @Test
+    fun aToolFailureDoesNotProveARejection() {
+        val failure = """"status":"failed","rawOutput":{"error":"Disconnected"}"""
+        assertNull(plan(failure))
+    }
+
+    @Test
     fun `a decision about a plan`() {
         val approved =
             assertIs<Answered.PlanReview>(plan(""""status":"completed","rawOutput":{"message":"Approved"}"""))

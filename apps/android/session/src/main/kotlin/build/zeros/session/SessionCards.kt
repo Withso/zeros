@@ -93,6 +93,7 @@ internal class SessionCards(
         askId: String,
         answer: Answer,
     ) {
+        if (answer is Answer.Picks) above.drafts.submitted(askId)
         desk.answer(askId, answer)
         val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
         // They go with the answer.

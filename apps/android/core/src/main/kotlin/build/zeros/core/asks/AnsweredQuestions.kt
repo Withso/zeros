@@ -86,10 +86,19 @@ public object AnsweredQuestions {
             }
 
             "text" -> {
-                // interaction-result-v1 can supply the same evidence for decisions on another device.
-                if (!row.isCodexPlan || result == null) return null
-                if (result.replyId != null && result.replyId != reply?.id) return null
-                val outcome = if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
+                if (!row.isCodexPlan) return null
+                // A server replyId identifies the winning envelope. Only a local result names a follow-up message.
+                val reason = message.result?.text("reason")
+                if (reason != null && reason != "answered") return null
+                val outcome = when (message.permission?.text("state")) {
+                    "allowed" -> Answered.Outcome.Yes
+                    "denied" -> Answered.Outcome.No
+                    "waiting" -> return null
+                    else -> {
+                        if (result == null || (result.replyId != null && result.replyId != reply?.id)) return null
+                        if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
+                    }
+                }
                 val text = row.text("text").orEmpty()
                 Answered.PlanReview(outcome, headline(text), text)
             }
@@ -152,7 +161,7 @@ public object AnsweredQuestions {
         val outcome =
             when (row.text("status")) {
                 "completed" -> stopped(Ending.of(row)) ?: Answered.Outcome.Yes
-                "failed" -> stopped(Ending.of(row)) ?: Answered.Outcome.No
+                "failed" -> stopped(Ending.of(row)) ?: permission(row)?.outcome ?: return null
                 else -> return null
             }
         return Answered.PlanReview(outcome, headline(text), text)

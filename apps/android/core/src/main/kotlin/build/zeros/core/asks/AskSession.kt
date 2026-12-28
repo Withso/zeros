@@ -99,9 +99,43 @@ public class AskSession(
     private var justOver: Entry? = null
     private var frontSince: Instant = Instant.EPOCH
 
-    private var otherExecution: String? = null
+    private var privateChat = false
+    private var ownMessages: Set<String>? = null
+
+    internal fun ownership(privateChat: Boolean, mine: Set<String>) {
+        this.privateChat = privateChat
+        ownMessages = mine
+        entries.values.toList().forEach(::answerRemembered)
+        publish()
+    }
+
+    private var turnExecution: String? = null
+    private var turnActor: String? = null
+
+    // Parked plans have no execution of their own. They still belong to this chat.
+    private val Entry.owner: String?
+        get() = turnActor?.takeIf { ask.executionId == null || turnExecution == ask.executionId }
+
     private val Entry.mayAnswer: Boolean
-        get() = (actor == null || actor == viewerId) && (otherExecution == null || otherExecution != ask.executionId)
+        get() {
+            if ((actor != null && actor != viewerId) || (owner != null && owner != viewerId)) return false
+            if (ask !is Plan || isLive || privateChat) return true
+            val mine = ownMessages ?: return true
+            return transcript.turn in mine
+        }
+
+    private val Entry.isMine: Boolean
+        get() = viewerId != null && mayAnswer && ask.id in heard && link.state.value == LinkState.Open &&
+            (actor == viewerId || owner == viewerId || privateChat)
+
+    private val Answer?.usesRule: Boolean get() = (this as? Answer.Choose)?.choice?.rememberedHere == true
+
+    private val Entry.shownAsk: Ask
+        get() {
+            val approval = ask as? Approval ?: return ask
+            if (isMine || approval.chatCommand == null) return approval
+            return approval.copy(choices = approval.choices.filterNot { it.rememberedHere }, chatCommand = null)
+        }
 
     /** The files of a patch come with its step, and the question for it only names them. */
     private val changes = LinkedHashMap<String, List<FileChange>>()
@@ -145,7 +179,7 @@ public class AskSession(
         scope.launch {
             val entry =
                 entries[askId]?.takeUnless {
-                    !it.mayAnswer || it.isBusy || it.isSettled || !it.ask.takes(answer)
+                    !it.mayAnswer || it.isBusy || it.isSettled || !it.shownAsk.takes(answer)
                 }
             if (entry == null) {
                 val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
@@ -164,6 +198,8 @@ public class AskSession(
                 }
 
                 route != null -> {
+                    if (entry.answer != answer) entry.replies.clear()
+                    entry.automatic = false
                     entry.answer = answer
                     entry.response = route.response(ask, answer) ?: return@launch
                     send(entry)
@@ -181,7 +217,8 @@ public class AskSession(
     public fun retry(askId: String) {
         scope.launch {
             val entry =
-                entries[askId]?.takeIf { it.mayAnswer && it.delivery is Delivery.NotDelivered && !it.isSettled }
+                entries[askId]?.takeIf { it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
+                        it.delivery is Delivery.NotDelivered && !it.isSettled }
                     ?: return@launch
             val answer = entry.answer ?: return@launch
             val followUp = entry.followUp
@@ -211,8 +248,8 @@ public class AskSession(
 
     /**
      * This ends. The words of each answer that didn't arrive come in [returned], except for the asks in [queued], whose
-     * answers wait in the queue. What is for a question or a form stands in its card as well, so that goes to
-     * [takeOver] of the next one.
+     * answers wait in the queue. Questions, forms and pending permission choices go to
+     * [takeOver]. An explicit decision always precedes any rule for that command.
      */
     internal fun leave(queued: Set<String>): List<Entry> {
         val undelivered =
@@ -220,7 +257,7 @@ public class AskSession(
                 val isLost = it.delivery is Delivery.NotDelivered || (it.isBusy && it.followUp == null)
                 isLost && it.ask.id !in queued
             }
-        val (inCards, others) = undelivered.partition { it.ask is Question || it.ask is Form }
+        val (inCards, others) = undelivered.partition { it.ask is Question || it.ask is Form || it.ask is Approval }
         for (entry in others) entry.answer?.let { giveBack(entry.ask, it) }
         givenOut.close()
         givenBack.close()
@@ -231,9 +268,9 @@ public class AskSession(
     internal fun takeOver(undelivered: List<Entry>): Unit = undelivered.forEach { left[it.ask.id] = it }
 
     /** The newest messages of the session, whenever they change. Some asks are nowhere else. */
-    public fun read(messages: List<Message>) {
+    public fun read(messages: List<Message>, opening: String? = null) {
         scope.launch {
-            transcript.read(messages)
+            transcript.read(messages, opening)
             transcript.changes.forEach(::remember)
             list()
         }
@@ -244,11 +281,9 @@ public class AskSession(
     private fun hear(frame: LinkFrame) {
         val turn = frame.update
         if (frame.fields.text("chatId") == chatId && turn?.text("sessionUpdate") == "turn_state") {
-            val actor = turn.words("actingUserId")
-            otherExecution =
-                frame.fields.words("executionId")?.takeIf {
-                    turn.text("state") == "running" && actor != null && actor != viewerId
-                }
+            turnExecution = frame.fields.words("executionId")
+            turnActor = turn.words("actingUserId")?.takeIf { turn.text("state") == "running" }
+            entries.values.toList().forEach(::answerRemembered)
             publish()
             return
         }
@@ -260,13 +295,15 @@ public class AskSession(
 
             is AskFrame.Settled -> {
                 entries[said.askId]?.let { entry ->
+                    val execution = frame.fields.words("executionId")
+                    if (execution != null && entry.ask.executionId != execution) return
                     val result = frame.fields.child("result")
                     val reason = result?.text("reason")
                     entry.reason = reason
                     if (reason == "answered") {
                         entry.won = result.words("replyId")?.let { it in entry.replies }
                     }
-                    settle(entry, Ending.fromResult(reason) ?: said.ending)
+                    if (entry.won == true) take(entry, confirmed = true) else settle(entry, Ending.fromResult(reason) ?: said.ending)
                 }
             }
 
@@ -278,7 +315,9 @@ public class AskSession(
             }
 
             is AskFrame.Ready -> {
-                otherExecution = null
+                turnExecution = null
+                turnActor = null
+                entries.values.forEach { it.actor = null }
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -287,10 +326,9 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
-                val actor = frame.fields.words("actingUserId")
-                if (actor != null) {
-                    otherExecution = frame.fields.words("executionId")?.takeIf { actor != viewerId }
-                }
+                turnExecution = frame.fields.words("executionId")
+                turnActor = frame.fields.words("actingUserId")
+                entries.values.toList().forEach(::answerRemembered)
                 isLoaded = true
                 if (listing != null) waitForMore()
             }
@@ -309,10 +347,12 @@ public class AskSession(
         // It was thought to be over.
         mutableState.update { if (it.notice?.askId == id) it.copy(notice = null) else it }
         val known = entries[id]
-        if (known != null && known.ask.isSame(asked.ask)) {
+        if (known != null && known.matches(asked.ask)) {
+            if (known.ask is Approval) known.ask = asked.ask
             // It still waits, so nothing that went out before has reached it.
             if (actor != null) known.actor = actor
             if (!known.isInFlight) known.unsure = null
+            answerRemembered(known)
             return
         }
         // The same question of the agent under another name replaces the one before.
@@ -323,9 +363,15 @@ public class AskSession(
         entry.actor = actor
         entries[id] = entry
         resume(entry)
+        answerRemembered(entry)
+    }
+
+    /** A replay can arrive before the worker identifies the person who owns the turn. */
+    private fun answerRemembered(entry: Entry) {
+        if (entry.isSettled || !entry.isMine || entry.answer != null) return
         val approval = entry.ask as? Approval ?: return
-        if (!entry.mayAnswer || entry.answer != null || approval.chatCommand !in commands) return
-        val choice = approval.choices.firstOrNull { it.optionId == "allow_always" && it.lasts } ?: return
+        if (approval.chatCommand !in commands) return
+        val choice = approval.choices.firstOrNull { it.rememberedHere } ?: return
         val answer = Answer.Choose(choice)
         entry.response = entry.route?.response(approval, answer) ?: return
         entry.answer = answer
@@ -333,10 +379,19 @@ public class AskSession(
         send(entry)
     }
 
+    // The worker may refresh the displayed details when replaying the same permission.
+    private fun Entry.matches(other: Ask): Boolean =
+        if (ask is Approval && other is Approval) {
+            ask.chatId == other.chatId && ask.executionId == other.executionId && ask.id == other.id
+        } else {
+            ask.isSame(other)
+        }
+
     private fun resume(entry: Entry) {
-        val before = left[entry.ask.id]?.takeIf { it.ask.isSame(entry.ask) } ?: return
+        val before = left[entry.ask.id]?.takeIf { it.matches(entry.ask) } ?: return
         left -= entry.ask.id
         entry.replies.addAll(before.replies)
+        entry.automatic = before.automatic
         entry.answer = before.answer
         entry.response = before.response
         keepUndelivered(entry)
@@ -473,6 +528,13 @@ public class AskSession(
 
     private suspend fun deliver(entry: Entry) {
         if (!entry.isCurrent) return
+        if (entry.automatic && !entry.isMine) {
+            entry.answer = null
+            entry.response = null
+            entry.delivery = Delivery.Waiting
+            entry.automatic = false
+            return
+        }
         if (!entry.mayAnswer) return keepUndelivered(entry)
         // A plan can be parked at any moment.
         val route = entry.route ?: return keepUndelivered(entry)
@@ -484,11 +546,14 @@ public class AskSession(
             if (entry.isSettled) return end(entry)
             if (entry.route == null || entry.unsure != null) return keepUndelivered(entry)
         }
+        if (!entry.mayAnswer || (entry.answer.usesRule && !entry.isMine)) return keepUndelivered(entry)
         entry.unsure = response
         entry.isInFlight = true
         val failure =
             try {
-                val receipt = link.reply(route.type, route.fields(response)) { entry.replies += it } as? JsonObject
+                val receipt = link.reply(route.type, route.fields(response), currentConnection = entry.answer.usesRule) {
+                    entry.replies += it
+                } as? JsonObject
                 CloudFailure(CloudFailure.Reason.Refused).takeIf { receipt?.flag("accepted") == false }
             } catch (failure: CloudFailure) {
                 failure
@@ -508,10 +573,7 @@ public class AskSession(
         val isOver = failure?.code == EXPIRED && entry.ask.id !in heard
         when {
             failure == null -> {
-                val command = (entry.ask as? Approval)?.chatCommand
-                val choice = (entry.answer as? Answer.Choose)?.choice
-                if (command != null && choice?.optionId == "allow_always" && choice.lasts) commands += command
-                take(entry)
+                take(entry, confirmed = true)
             }
 
             entry.route == null -> {
@@ -543,14 +605,16 @@ public class AskSession(
 
     /** It ended. That was the answer from here if that one may have arrived and nothing speaks against it. */
     private fun endOrTake(entry: Entry) {
-        if (entry.won == true) return take(entry)
         if (entry.won == false || entry.reason in CLOSED) return end(entry)
         val isAnswered = entry.ending == null || entry.ending == Ending.Answered
         if (isAnswered && entry.unsure != null && entry.unsure == entry.response) take(entry) else end(entry)
     }
 
     /** The server has the answer. */
-    private fun take(entry: Entry) {
+    private fun take(entry: Entry, confirmed: Boolean = false) {
+        if (confirmed && entry.isMine && entry.answer.usesRule) {
+            (entry.ask as? Approval)?.chatCommand?.let(commands::add)
+        }
         remove(entry)
         val ask = entry.ask
         val answer = entry.answer ?: return
@@ -629,7 +693,7 @@ public class AskSession(
         val waiting =
             shown.map {
                 WaitingAsk(
-                    it.ask,
+                    it.shownAsk,
                     it.delivery,
                     frontSince.takeIf { _ ->
                         it === first

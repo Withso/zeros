@@ -39,6 +39,8 @@ public class Chat internal constructor(
     private val scope: CoroutineScope,
     private val clock: Clock,
 ) {
+    /** Confirmed by messages.senders. A missing sender doesn't establish ownership. */
+    internal val mine = MutableStateFlow<Set<String>>(emptySet())
     private val mutableState = MutableStateFlow(ChatState())
     public val state: StateFlow<ChatState> = mutableState.asStateFlow()
 

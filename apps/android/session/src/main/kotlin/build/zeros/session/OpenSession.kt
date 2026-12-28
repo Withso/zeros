@@ -119,7 +119,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState()
+    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -189,6 +189,7 @@ internal class OpenSession(
         val front =
             desk.asks.waiting
                 .firstOrNull()
+                ?.takeIf { it.mayAnswer }
                 ?.ask
         val waiting = desk.send.rows.filter { it.reason == WaitReason.Workspace }
         return when {

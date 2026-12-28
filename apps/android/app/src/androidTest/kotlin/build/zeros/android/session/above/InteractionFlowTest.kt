@@ -1,6 +1,8 @@
 package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import build.zeros.android.cloud.SampleAccount
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,9 +27,10 @@ class InteractionFlowTest : AboveFlow() {
     private fun ask(
         id: String,
         command: String = "pnpm test",
+        actor: String? = null,
     ) = frame(
         """
-        {"type":"AGENT_PERMISSION_REQUEST","permissionId":"$id","request":{
+        {"type":"AGENT_PERMISSION_REQUEST","actingUserId":${actor?.let { "\"$it\"" }},"permissionId":"$id","request":{
         "sessionId":"session","executionId":"session","nativeRequestId":"$id",
         "toolCall":{"toolCallId":"$id","title":"Bash","kind":"other","status":"pending",
         "rawInput":{"command":"$command","description":"Run the tests"}},
@@ -37,6 +40,155 @@ class InteractionFlowTest : AboveFlow() {
         {"optionId":"reject_once","kind":"reject_once","name":"Deny"}]}}
         """,
     )
+
+    private fun owner(actor: String) = frame(
+        """
+        {"type":"AGENT_SESSION_UPDATE","executionId":"session","notification":{
+        "sessionId":"session","update":{"sessionUpdate":"turn_state","turnId":"request",
+        "state":"running","startedAt":1,"actingUserId":"$actor"}}}
+        """,
+    )
+
+    @Test
+    fun anUnknownOwnerCannotGrantAChatRule() {
+        open()
+        ask("unknown")
+        press("More choices")
+        compose.onNodeWithText("Allow for this project").assertIsDisplayed()
+        compose.onNodeWithText("Allow for this chat").assertDoesNotExist()
+    }
+
+    @Test
+    fun aFinishedPlanBelongsToItsWriterAndLeavesTheMessageFieldFree() {
+        val plan = SampleMessage("plan", "text") { at ->
+            WireJson.parseToJsonElement(
+                """
+                {"id":"plan","kind":"text","role":"agent","codexPlanReady":true,"createdAt":$at,
+                "text":"# Keep the existing rows"}
+                """,
+            ).jsonObject
+        }
+        app.cloud.writers["theirs"] = "other"
+        app.cloud.say(chat, SampleMessages.person("Plan this", "theirs", "completed"), plan)
+        open()
+        waitFor(hasText("Plan ready for review"))
+        compose.mainClock.advanceTimeBy(650)
+        compose.onNodeWithText("Approve").assertDoesNotExist()
+        compose.onNodeWithText("Reject").assertDoesNotExist()
+        field.assertIsDisplayed()
+        send("A separate message")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertTrue(prompts.single().text == "A separate message")
+    }
+
+    private fun allowForChat() {
+        ask("first", actor = SampleAccount.ID)
+        press("More choices")
+        press("Allow for this chat")
+        press("Allow")
+        waitUntilGone(hasText("Allow once"))
+    }
+
+    @Test
+    fun aRememberedAnswerWaitsForTheOwnerAndNeverAnswersAnotherWriter() {
+        open()
+        allowForChat()
+        ask("replay")
+        compose.waitForIdle()
+        compose.onNodeWithText("pnpm test", substring = true).assertIsDisplayed()
+        owner("other")
+        compose.waitForIdle()
+        compose.onNodeWithText("Allow once").assertDoesNotExist()
+        assertTrue(app.cloud.frames.none { it.text("permissionId") == "replay" })
+    }
+
+    @Test
+    fun aWinningSettlementSufficesWhenTheReceiptIsLost() {
+        open()
+        owner(SampleAccount.ID)
+        app.cloud.loseNextApprovalReceipt = true
+        allowForChat()
+        ask("again", actor = SampleAccount.ID)
+        app.waitUntil { app.cloud.frames.any { it.text("permissionId") == "again" } }
+        assertTrue(app.cloud.frames.count { it.text("permissionId") == "again" } == 1)
+    }
+
+    @Test
+    fun aRedactedCommandCannotBeRemembered() {
+        open()
+        owner(SampleAccount.ID)
+        ask("masked", "echo [redacted]")
+        press("More choices")
+        compose.onNodeWithText("Allow for this project").assertIsDisplayed()
+        compose.onNodeWithText("Allow for this chat").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRemoteDecisionFoldsACodexTextPlan() {
+        val plan = SampleMessage(
+            "plan", "text",
+            permission = WireJson.parseToJsonElement("""{"state":"allowed"}""").jsonObject,
+            result = WireJson.parseToJsonElement("""{"reason":"answered","replyId":"reply"}""").jsonObject,
+        ) { at ->
+            WireJson.parseToJsonElement(
+                """
+                {"id":"plan","kind":"text","role":"agent","codexPlanReady":true,"createdAt":$at,
+                "text":"# Keep the existing rows"}
+                """,
+            ).jsonObject
+        }
+        app.cloud.say(chat, SampleMessages.person("Plan this"), plan, SampleMessages.person("Go ahead","reply"))
+        open()
+        waitFor(hasText("Go ahead"))
+        compose.onNodeWithText("Plan approved").assertIsDisplayed()
+        compose.onNodeWithText("Plan ready for review").assertDoesNotExist()
+        Screenshots.save(compose.pictureWithDialogs(), "session-061-remote")
+    }
+
+    @Test
+    fun aParkedPlanHasNoDecisionButtonsDuringAnotherWritersTurn() {
+        val plan = SampleMessage("parked","tool") { at ->
+            WireJson.parseToJsonElement(
+                """
+                {"id":"parked","kind":"tool","toolKind":"switch_mode","toolCallId":"review",
+                "status":"pending","title":"ExitPlanMode","createdAt":$at,
+                "rawInput":{"plan":"# Keep the rows"},"rawOutput":{"zerosPlanReview":"review"}}
+                """,
+            ).jsonObject
+        }
+        app.cloud.say(chat, SampleMessages.person("Plan this"), plan)
+        open()
+        waitFor(hasText("Plan ready for review"))
+        owner("other")
+        compose.waitForIdle()
+        compose.onNodeWithText("Plan ready for review").assertIsDisplayed()
+        compose.onNodeWithText("Reject").assertDoesNotExist()
+        compose.onNodeWithText("Approve").assertDoesNotExist()
+    }
+
+    @Test
+    fun aDeclineElsewhereReturnsTheFirstAnswerToTheField() {
+        open()
+        frame(
+            """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"parts","request":{
+            "sessionId":"session","questionId":"parts","toolCallId":"parts","source":"native_dialog","blocking":true,
+            "questions":[{"id":"first","prompt":"First part","options":[],"allowOther":true,"multiSelect":false},
+            {"id":"second","prompt":"Second part","options":[],"allowOther":true,"multiSelect":false}]}}
+            """,
+        )
+        waitFor(hasText("First part"))
+        compose.mainClock.advanceTimeBy(650)
+        send("Keep these words")
+        waitFor(hasText("Second part"))
+        compose.runOnIdle { app.cloud.declineElsewhere(chat) }
+        waitFor(hasText("Answered on another device"))
+        compose.waitForIdle()
+        field.assertTextContains("Keep these words")
+        assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
+        assertTrue(prompts.isEmpty())
+        Screenshots.save(compose.pictureWithDialogs(), "session-065-words")
+    }
 
     @Test
     fun aRequestNamesItsWriterEvenWithoutAnEarlierTurnFrame() {
@@ -110,7 +262,7 @@ class InteractionFlowTest : AboveFlow() {
     @Test
     fun onlyTheCommandAllowedForThisChatGoesAgain() {
         open()
-        ask("first")
+        ask("first", actor = SampleAccount.ID)
         press("More choices")
         compose.onNodeWithText("Allow for this chat").assertIsDisplayed()
         compose.onNodeWithText("Allow for this project").assertIsDisplayed()
@@ -119,6 +271,7 @@ class InteractionFlowTest : AboveFlow() {
         press("Allow")
         waitUntilGone(hasText("Allow once"))
         ask("second")
+        owner(SampleAccount.ID)
         app.waitUntil { app.cloud.frames.any { it.text("permissionId") == "second" } }
         ask("different", "pnpm lint")
         waitFor(hasText("Allow once"))

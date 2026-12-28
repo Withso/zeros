@@ -124,6 +124,8 @@ class DecisionsTest {
         chat.plan("completed")
         assertEquals("plan Run stream: Yes", chat.sketch(LiveState(isWorking = true))[1])
         chat.plan("failed")
+        assertEquals(listOf("> plan it", "[Used 1]"), chat.sketch())
+        chat.plan("failed", """{"message":"Denied"}""")
         assertEquals(listOf("> plan it", "plan Run stream: No"), chat.sketch())
     }
 

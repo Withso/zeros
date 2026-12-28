@@ -21,6 +21,7 @@ internal class AskPhone(
     private val scope: TestScope,
     link: WorkspaceLink? = null,
     hiddenPlans: Set<String> = emptySet(),
+    commands: MutableSet<String> = mutableSetOf(),
 ) {
     /** Isn't used when the phone has another one. */
     val link = FakeLink(scope.backgroundScope)
@@ -38,7 +39,7 @@ internal class AskPhone(
 
     private var given = 0
     val session =
-        AskSession(CHAT, link ?: this.link, scope.backgroundScope, clock, hiddenPlans) { "id-${++given}" }
+        AskSession(CHAT, link ?: this.link, scope.backgroundScope, clock, hiddenPlans, viewerId = "me", commands = commands) { "id-${++given}" }
     val followUps = mutableListOf<FollowUp>()
 
     /** Words that the message field has again. */
