@@ -18,7 +18,7 @@ import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
-import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute } from "./boat.js";
+import { CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute } from "./boat.js";
 import { diskSettled, stopKeepingWrites, type BoatStop } from "./boat-disk.js";
 import { BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
@@ -1047,10 +1047,11 @@ export class CloudV2ReadyCopyBuilder {
     if (job.builtFromBase?.startsWith("copy:")) {
       const previous = await copies.get(job.builtFromBase.slice("copy:".length));
       if (!previous?.machineId || previous.machineDeletedAt) throw failure("ready_copy_source_missing");
-      return (await compute.fork(previous.machineId, { key: job.idempotencyKey, name, ttlSeconds: CLOUD_V2_LEASE_SECONDS })).sandboxId;
+      return (await compute.fork(previous.machineId, { kind: "ready-copy", organizationId: job.organizationId, key: job.idempotencyKey, name, ttlSeconds: CLOUD_V2_LEASE_SECONDS })).sandboxId;
     }
     const snapshot = job.builtFromBase?.startsWith("snapshot:") ? cloudV2BoatSnapshotName(job.builtFromBase.slice("snapshot:".length)) : undefined;
-    return (await compute.create({ key: job.idempotencyKey, ...(snapshot ? { from: snapshot } : {}), name, env: {} })).sandboxId;
+    return (await compute.create({ kind: "ready-copy", organizationId: job.organizationId, key: job.idempotencyKey,
+      requestedAt: (job.startedAt ?? job.createdAt).toISOString(), ...(snapshot ? { from: snapshot } : {}), name, env: {} })).sandboxId;
   }
 
   private async run(job: CloudV2ReadyCopy): Promise<void> {
@@ -1179,7 +1180,7 @@ export class CloudV2ReadyCopyBuilder {
   /** The archive read back through a fork of it, settled, then deleted. */
   private async archiveHoldsByFork(machineId: string, job: CloudV2ReadyCopy, result: readonly ReadyCopyRepositoryResult[]): Promise<boolean> {
     const { compute } = this.deps;
-    const { sandboxId } = await compute.fork(machineId, { key: `${job.idempotencyKey}:verify`, ttlSeconds: 600 });
+    const { sandboxId } = await compute.fork(machineId, { kind: "ready-copy-test", organizationId: job.organizationId, key: `${job.idempotencyKey}:verify`, ttlSeconds: 600 });
     try {
       await this.ready(sandboxId);
       await diskSettled(compute, sandboxId, { sleep: ms => this.sleep(ms) });
@@ -1324,7 +1325,7 @@ export class CloudV2ReadyCopyForks<W extends ReadyCopyWorkspace = ReadyCopyWorks
 
   private async fork(workspace: ReadyCopyWorkspace, fork: ReadyCopyFork): Promise<ReadyCopyForkOutcome> {
     try {
-      const { sandboxId } = await this.deps.compute.fork(fork.machineId, { key: fork.key, ttlSeconds: CLOUD_V2_LEASE_SECONDS });
+      const { sandboxId } = await this.deps.compute.fork(fork.machineId, { ...workspaceMachine(workspace, "workspace"), key: fork.key, ttlSeconds: CLOUD_V2_LEASE_SECONDS });
       await this.deps.copies.completeFork(workspace.id, sandboxId);
       return { sandboxId };
     } catch (error) {

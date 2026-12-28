@@ -180,6 +180,7 @@ d("cloud v2 ready copies", () => {
     expect(copy).toMatchObject({ state: "ready", stale: false, trigger: "computer_build",
       result: [{ repository: "withso/zeros", repositoryId: repositoryId("withso/zeros"), branch: "main", commit: "c".repeat(40) }] });
     const machine = boat.machine(copy.machineId!)!;
+    expect(machine.labels).toMatchObject({ "zeros-channel": "alpha", "zeros-kind": "ready-copy", "zeros-organization": org });
     expect(machine).toMatchObject({ state: "archived", from: expect.stringMatching(/^zeros-alpha-.*-v1$/) });
     expect(copy.stoppedAt?.getTime()).toBe(clock);
     const own = boat.commands.filter(command => command.machineId === copy.machineId).map(command => command.command);
@@ -214,7 +215,7 @@ d("cloud v2 ready copies", () => {
       await copyBuilder().tick();
       const copy = await row(1);
       expect(copy.state).toBe("ready");
-      const fork = await boat.fork(copy.machineId!, { key: "probe", ttlSeconds: 60 });
+      const fork = await boat.fork(copy.machineId!, { kind: "ready-copy-test", organizationId: copy.organizationId, key: "probe", ttlSeconds: 60 });
       expect(boat.machine(fork.sandboxId)!.files.get(checkout)).toBe("c".repeat(40));
       // What the provider said of the archive is kept on the row.
       expect((await pool.query("SELECT archive_snapshot FROM cloud_v2_ready_copies WHERE id=$1", [copy.id])).rows[0].archive_snapshot)
@@ -244,6 +245,7 @@ d("cloud v2 ready copies", () => {
       expect(copy.state).toBe("ready");
       const verify = [...boat.machines.values()].filter(machine => machine.source === copy.machineId);
       expect(verify).toHaveLength(1);
+      expect(verify[0]!.labels).toMatchObject({ "zeros-channel": "alpha", "zeros-kind": "ready-copy-test", "zeros-organization": org });
       expect(verify[0]!.state).toBe("deleted");
       expect(boat.commands.filter(command => command.machineId === verify[0]!.id && command.command.includes("zeros-checkouts-read"))).toHaveLength(1);
       // An archive that lacks the checkout fails the copy, though the machine held it at the stop.
@@ -278,10 +280,10 @@ d("cloud v2 ready copies", () => {
       await liveBase();
       await copyBuilder().tick();
       const copy = await row(1);
-      const good = await boat.fork(copy.machineId!, { key: "restore-a", ttlSeconds: 60 });
+      const good = await boat.fork(copy.machineId!, { kind: "ready-copy-test", organizationId: copy.organizationId, key: "restore-a", ttlSeconds: 60 });
       expect(await forks().verifyMachine(copy.machineId!, good.sandboxId)).toBe(true);
       expect(await row(1)).toMatchObject({ stale: false });
-      const moved = await boat.fork(copy.machineId!, { key: "restore-b", ttlSeconds: 60 });
+      const moved = await boat.fork(copy.machineId!, { kind: "ready-copy-test", organizationId: copy.organizationId, key: "restore-b", ttlSeconds: 60 });
       boat.machine(moved.sandboxId)!.files.set(checkout, "d".repeat(40));
       expect(await forks().verifyMachine(copy.machineId!, moved.sandboxId)).toBe(false);
       expect(await row(1)).toMatchObject({ state: "ready", stale: true });
@@ -356,6 +358,8 @@ d("cloud v2 ready copies", () => {
     }).tick();
     const sandboxId = (await pool.query("SELECT boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].boat_sandbox_id;
     expect(boat.machine(sandboxId)!.source).toBe(copy.machineId);
+    expect(boat.machine(sandboxId)!.labels).toMatchObject({ "zeros-channel": "alpha", "zeros-kind": "workspace",
+      "zeros-organization": org, "zeros-workspace": id });
     expect(boat.calls.filter(call => call.op === "hostPort" && call.args[0] === sandboxId)).toHaveLength(1);
     expect(boat.earlyRoutes).toEqual([]);
   });
@@ -1061,6 +1065,7 @@ d("cloud v2 ready copies", () => {
       await copyBuilder(gh.deps).tick();
       const rebuilt = await row(2);
       expect(rebuilt).toMatchObject({ state: "ready", builtFromBase: `copy:${copy.id}` });
+      expect(boat.machine(rebuilt.machineId!)!.labels).toMatchObject({ "zeros-channel": "alpha", "zeros-kind": "ready-copy", "zeros-organization": org });
       // Forked from the previous copy, the submodule is already there and is kept at the planned commit.
       expect(rebuilt.result![0]!.submodules!.find(entry => entry.path === "lib")).toMatchObject({ fetched: true });
       // Remembered levels: no contents read. Visibility is GitHub's answer at each resolve, never remembered.

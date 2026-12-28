@@ -379,6 +379,7 @@ export interface ArchiveOptions {
   confirmedUnpushedHead?: string;
   /** Submodules whose unsaved work the person agreed to lose. */
   confirmedSubmodules?: string[];
+  confirmedLoss?: import("@zeros/protocol/remote-archive").ArchiveLoss;
   mergedPullRequest?: { number: number; head: string; branch?: string };
   /** On a host: how the archive script runs for the person who archives. Null: they may not run scripts, so it is left out,
    *  and a required one stops the archive. Without it the script runs as in Local. */

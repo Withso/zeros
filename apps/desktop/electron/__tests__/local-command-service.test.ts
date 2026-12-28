@@ -305,7 +305,7 @@ describe("local command service", () => {
       expect(s.results).toEqual(expected);
       // A second stream of the same registration has nothing left to report.
       s.push(null); s.push(event);
-      await until(async () => (await LocalCommandJournal.open(s.root, account)).recover().length === 0);
+      await wait(async () => expect((await LocalCommandJournal.open(s.root, account)).recover()).toHaveLength(0));
       expect(s.results).toHaveLength(2);
       expect(s.calls.some(call => call.startsWith("run") || call.startsWith("claim"))).toBe(false);
       await s.service.stop();

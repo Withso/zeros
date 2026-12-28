@@ -30,7 +30,7 @@ const PENDING = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 // A pending restore's recorded request: an older runtime and the build it pinned.
 const RECORDED = { from: "cv2-alpha-org-pinned", name: "zeros-alpha-6f2b7c1e-r1a2b3c4d", env: { CLOUD_V2_RUNTIME_SHA256: "0".repeat(64), ZEROS_WORKSPACE_ID: "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11" },
   requestedAt: new Date(NOW - 60_000).toISOString() };
-const { requestedAt: _requestedAt, ...REPLAYED } = RECORDED;
+const REPLAYED = { kind: "workspace", workspaceId: WS, organizationId: "org", ...RECORDED };
 /** The attempt the lifecycle generated for its newest restore. */
 const begunAttempt = (f: { store: CloudV2LifecycleDeps["store"] }) => vi.mocked(f.store.beginRestore).mock.calls.at(-1)![2].attempt;
 
@@ -299,7 +299,7 @@ describe("a first create Boat answers with an error", () => {
     expect(JSON.stringify(f.logs)).not.toContain("synthetic-vendor-text");
   });
 
-  it.each([[503, "unavailable"], [429, "rate_limited"]])("keeps retrying a %i with backoff", async (status, code) => {
+  it.each([[503, "unavailable"], [429, "rate_limited"], [409, "idempotency_key_reused"]])("keeps retrying a %i with backoff", async (status, code) => {
     const w = workspace("creating");
     const f = setup([w]);
     const boat = boatAnswering(status, code);
@@ -568,6 +568,7 @@ describe("cloud v2 lifecycle", () => {
     expect(f.store.beginRestore).toHaveBeenCalledWith(waking.id, "bx_expired",
       { attempt, name: `zeros-alpha-6f2b7c1e-r${attempt.slice(0, 8)}`, env: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: waking.id } });
     expect(f.compute.create).toHaveBeenCalledWith({ key: `restore:${waking.id}:${attempt}`, from: "cv2-alpha-org-2",
+      kind: "workspace", workspaceId: WS, organizationId: "org", requestedAt: new Date(NOW).toISOString(),
       name: `zeros-alpha-6f2b7c1e-r${attempt.slice(0, 8)}`, env: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: waking.id } });
     expect(f.store.beginRestore).toHaveBeenCalledBefore(vi.mocked(f.compute.create));
     expect(f.compute.delete).toHaveBeenCalledWith("bx_expired");
@@ -1490,10 +1491,23 @@ describe("cloud v2 lifecycle", () => {
     expect(f.store.workspaceImage).not.toHaveBeenCalled();
   });
 
+  it("finishes a wake when updating labels fails and the first command waits for Boat", async () => {
+    const f = setup([workspace("starting", { boatSandboxId: "bx_source12" })]);
+    f.compute.label = vi.fn().mockRejectedValueOnce(new Error("busy"));
+    const first = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000,
+      fetch: async () => Response.json({ ok: false, code: "sandbox_securing" }, { status: 409 }) }));
+    vi.mocked(f.compute.exec).mockImplementationOnce((id, command, timeout) => first.exec(id, command, timeout));
+    await f.lifecycle.tick();
+    expect(f.compute.label).toHaveBeenCalledExactlyOnceWith("bx_source12", { kind: "workspace", workspaceId: WS, organizationId: "org" });
+    expect(f.store.rotateWorkerToken).toHaveBeenCalledOnce();
+    expect(f.store.transition).not.toHaveBeenCalled();
+  });
+
   it("creates the VM from the org snapshot with the workspace id as idempotency key, then delivers the token", async () => {
     const { lifecycle, compute, store } = setup([workspace("creating")]);
     await lifecycle.tick();
     expect(compute.create).toHaveBeenCalledWith({
+      kind: "workspace", workspaceId: WS, organizationId: "org", requestedAt: workspace("creating").createdAt,
       key: "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", from: "cv2-alpha-org-1", name: "zeros-alpha-6f2b7c1e", // gitleaks:allow
       env: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11" },
     });
@@ -1757,7 +1771,7 @@ describe("cloud v2 checkpoint retries", () => {
     expect(f.compute.inspect).toHaveBeenCalledWith("bx_abc1");
     expect(request).toEqual({ attempt: expect.stringMatching(/^[0-9a-f-]{36}$/), name: "zeros-alpha-6f2b7c1e fork", source: "bx_abc1" });
     // Recorded before Boat is asked, under one key per attempt.
-    expect(f.compute.fork).toHaveBeenCalledWith("bx_abc1", { key: `checkpoint:${WS}:${request.attempt}`, name: request.name, ttlSeconds: 3600 });
+    expect(f.compute.fork).toHaveBeenCalledWith("bx_abc1", { kind: "backup-copy", workspaceId: WS, organizationId: "org", key: `checkpoint:${WS}:${request.attempt}`, name: request.name, ttlSeconds: 3600 });
     expect(f.store.beginCheckpointFork).toHaveBeenCalledBefore(vi.mocked(f.compute.fork));
     expect(f.store.checkpointForkCreated).toHaveBeenCalledWith(WS, request.attempt, "bx_fork1");
     // The command runs on the fork; every record is fenced by the stopped VM and that stop.
@@ -1967,7 +1981,7 @@ describe("cloud v2 checkpoint retries", () => {
     const lost = { attempt: PENDING, name: "zeros-alpha-6f2b7c1e fork", source: "bx_abc1", requestedAt: new Date(NOW - 60_000).toISOString(), sandboxId: null };
     const f = setup([workspace("deleting", { boatSandboxId: "bx_abc1", checkpointRetryFork: lost })], { checkpoints });
     await f.lifecycle.tick();
-    expect(f.compute.fork).toHaveBeenCalledWith("bx_abc1", { key: `checkpoint:${WS}:${PENDING}`, name: lost.name, ttlSeconds: 3600 });
+    expect(f.compute.fork).toHaveBeenCalledWith("bx_abc1", { kind: "backup-copy", workspaceId: WS, organizationId: "org", key: `checkpoint:${WS}:${PENDING}`, name: lost.name, ttlSeconds: 3600 });
     expect(vi.mocked(f.compute.delete).mock.calls).toEqual([["bx_fork1"], ["bx_abc1"]]);
     expect(f.store.checkpointForkGone).toHaveBeenCalledWith(WS, PENDING);
     expect(f.store.transition).toHaveBeenCalledWith(WS, ["deleting"], "deleted", { expectedSandboxId: "bx_abc1" });

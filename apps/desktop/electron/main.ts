@@ -23,7 +23,7 @@ import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document
 import { onWindowClosed } from "./window-closed";
 import { runWindowCommand } from "./window-command";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
+import { closePastPageQuestions, logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -76,6 +76,7 @@ import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { installIframeHeaderStripping } from "./iframe-headers";
+import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
 import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
@@ -936,6 +937,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   markTranscriptBenchmarkWindowShown();
 
   logMainWindowLifecycle(win, origin);
+  closePastPageQuestions(win);
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
@@ -1214,6 +1216,7 @@ app.whenReady().then(async () => {
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
   // finds a registered handler instead of "No handler for 'zeros:invoke'".
   registerIpcHandlers();
+  installLocalClones(path.join(app.getPath("userData"), "clone-staging"), powerMonitor);
   registerAllCommands();
   const keepAwake = installKeepAwake();
   installQuitConfirm(profileOwnerStop());
@@ -2091,6 +2094,8 @@ app.whenReady().then(async () => {
   const ensureMainWindow = () => {
     const existing = getMainWindow();
     if (existing) return reviveMainWindow(existing);
+    // A Dock click or link during the last moment of a quit: that window would have no engine.
+    if (engineStopped) return null;
     const next = createMainWindow("reopen");
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
@@ -2115,6 +2120,7 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
+    if (!target) return;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
@@ -2133,6 +2139,7 @@ app.on("window-all-closed", () => {
 // if multiple windows close, so the shutdown is single-threaded.
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
+let engineStopped = false;
 app.on("before-quit", (event) => {
   if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
@@ -2149,6 +2156,7 @@ app.on("before-quit", (event) => {
     });
     return;
   }
+  engineStopped = true;
   shutdownSidecar();
   const capture = designCaptureService;
   designCaptureService = null;

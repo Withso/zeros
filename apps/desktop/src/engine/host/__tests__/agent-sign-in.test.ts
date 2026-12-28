@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -95,6 +95,21 @@ describe("provider sign-in commands", () => {
     expect(hostSignInEnvironment({ path: "", homes: {} }, "true", "/x", "linux")).toBeNull();
   });
 
+  it.runIf(process.platform === "linux")("raises the memory score before a terminal starts the provider login", async () => {
+    const { inventory } = fakeInventory(), { spawn, started } = fakeSpawn();
+    const target = inventory.signInTarget("codex")!;
+    target.runtime.executable = "/bin/sh";
+    const login = await prepareHostSignIn("codex", target, { spawn, verify: () => {} });
+    if (!login || login === "unsupported") throw new Error("Missing login");
+    try {
+      login.shell(login.directory, SIZE, () => true);
+      const { file, args } = started[0]!;
+      expect(args.slice(-3)).toEqual(["/bin/sh", "login", "--device-auth"]);
+      const output = execFileSync(file, [...args.slice(0, -2), "-c", "cat /proc/self/oom_score_adj"], { encoding: "utf8" });
+      expect(Number(output)).toBe(Math.max(800, Number(readFileSync("/proc/self/oom_score_adj", "utf8"))));
+    } finally { await login.cleanup(); }
+  });
+
   it.skipIf(process.platform === "win32")("always sets BROWSER for a sign-in on macOS and Linux, to a program that does nothing", async () => {
     const { inventory } = fakeInventory();
     for (const platform of ["darwin", "linux"] as const) for (const provider of ["claude", "codex", "opencode"] as const) {
@@ -164,7 +179,7 @@ describe("provider sign-in commands", () => {
     // The version it knows starts.
     const current = signIns();
     expect(await current.registry.open(ME, "opencode", SIZE, () => true)).toEqual({ terminalId: expect.any(String) });
-    expect(current.started[0]).toMatchObject({ file: "/opt/opencode", args: ["auth", "login", "--standalone"] });
+    expect(current.started[0]!.args.slice(-4)).toEqual(["/opt/opencode", "auth", "login", "--standalone"]);
   });
 });
 
@@ -175,7 +190,7 @@ describe("host sign-ins", () => {
     expect(opened).toEqual({ terminalId: expect.any(String) });
     const { terminalId } = opened as { terminalId: string };
     expect(started).toHaveLength(1);
-    expect(started[0]).toMatchObject({ file: "/opt/codex", args: ["login", "--device-auth"] });
+    expect(started[0]!.args.slice(-3)).toEqual(["/opt/codex", "login", "--device-auth"]);
 
     // The same controller gets its own terminal again; another is told the provider is busy.
     expect(await registry.open(ME, "codex", SIZE, () => true)).toEqual({ terminalId });
