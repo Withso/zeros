@@ -18,6 +18,7 @@ import {
   type AgentAdapterContext,
   type McpServerRegistration,
 } from "../../types";
+import { acpRequestFailure } from "./failure";
 import { mcpServerEnvironment } from "../../mcp-process-env";
 import {
   JSON_RPC_NO_RESPONSE,
@@ -344,10 +345,7 @@ export class AcpSession {
           this.earlyBytes = 0;
           continue;
         }
-        throw new JsonRpcRequestError(method, {
-          code: error.code,
-          message: "The agent could not open the session.",
-        });
+        throw error;
       }
     }
     if (this.earlyBytes > MAX_REPLAY_BYTES) {
@@ -909,17 +907,13 @@ export class AcpSession {
       }
       return { response, stopReason: response.stopReason };
     } catch (error) {
-      if (error instanceof JsonRpcRequestError)
+      if (!(error instanceof JsonRpcRequestError)) throw error;
+      if (error.code === -32000)
         throw new AgentFailureError({
-          agentId: this.descriptor.id,
-          stage: "prompt",
-          kind: error.code === -32000 ? "auth-required" : "protocol-error",
-          message:
-            error.code === -32000
-              ? "Sign in to continue this chat."
-              : "The agent could not complete the turn.",
+          agentId: this.descriptor.id, stage: "prompt", kind: "auth-required",
+          message: "Sign in to continue this chat.",
         });
-      throw error;
+      throw acpRequestFailure(error, this.descriptor.id, "prompt");
     } finally {
       this.emptyPromptNotice = undefined;
       this.active = undefined;

@@ -358,6 +358,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { method, id, params = {}, result } = JSON.parse(line);
   if (method && method !== "session/prompt") note(method, { sessionId: params.sessionId,
     ...(method === "initialize" ? { clientInfo: params.clientInfo, clientCapabilities: params.clientCapabilities, revision: process.env.FIXTURE_REV } : {}) });
+  const failure = method === "session/prompt" ? process.env.FIXTURE_PROMPT_ERROR
+    : ["session/new", "session/resume", "session/load"].includes(method) && process.env.FIXTURE_OPEN_ERROR;
+  if (failure) {
+    write({ id, error: JSON.parse(failure) });
+    continue;
+  }
   switch (method) {
     case "initialize":
       if (params.protocolVersion !== 1 || params.clientCapabilities?.fs || params.clientCapabilities?.terminal) {
