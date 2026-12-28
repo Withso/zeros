@@ -127,11 +127,14 @@ describe("native context menu over images", () => {
   });
 });
 
+const send = vi.fn();
+
 function openLinkMenu(params: Record<string, unknown>, isAppUrl = (url: string) => url.startsWith("file:///app/index.html")) {
   buildFromTemplate.mockReset().mockReturnValue({ popup });
   const webContents = Object.assign(new EventEmitter(), {
     session: new EventEmitter(),
     mainFrame: {},
+    send,
     isDevToolsOpened: () => false,
     copyImageAt: vi.fn(),
   });
@@ -151,6 +154,25 @@ describe("native context menu over links", () => {
     items[1]!.click!();
     expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.test/pull/1?tab=files#top");
     expect(writeText).toHaveBeenCalledExactlyOnceWith("https://example.test/pull/1?tab=files#top");
+  });
+
+  it("returns Open link to the owning document for loopback and keeps Copy link native", () => {
+    const url = "http://[::1]:5173/page";
+    const items = openLinkMenu({ linkURL: url });
+    expect(items.map(item => item.label)).toEqual(["Open link", "Copy link"]);
+    items[1]!.click!();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(url);
+    expect(send).not.toHaveBeenCalled();
+    items[0]!.click!();
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledExactlyOnceWith("zeros:event", { name: "open-loopback-link", payload: url });
+  });
+
+  it("keeps the menu in preview frames separate from app links", () => {
+    const url = "http://localhost:5173/";
+    openLinkMenu({ linkURL: url, frame: {} })[0]!.click!();
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("keeps Copy for selected text inside a link", () => {

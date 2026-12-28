@@ -2949,6 +2949,7 @@ printf ran > '${sentinel}'
     ).stdout.trim();
     expect(localHead).not.toBe(remoteTip); // repoRoot is behind the remote
 
+    await execFileAsync("git", ["-C", other, "push", "-q", "origin", "HEAD:refs/heads/unrelated", "HEAD:refs/tags/unrelated"]);
     const ws = await createWorkspace({ repoRoot });
     const wtHead = (
       await execFileAsync("git", ["-C", ws.path, "rev-parse", "HEAD"])
@@ -2956,8 +2957,101 @@ printf ran > '${sentinel}'
     expect(wtHead).toBe(remoteTip); // fetched the new tip and forked from it
     expect(wtHead).not.toBe(localHead); // NOT the stale local checkout
     expect(existsSync(path.join(ws.path, "remote-only.txt"))).toBe(true);
+    expect((await execFileAsync("git", ["-C", repoRoot, "for-each-ref", "refs/remotes/origin/unrelated", "refs/tags/unrelated"])).stdout).toBe("");
     // Persisted baseBranch is the plain branch name, never "origin/main".
     expect(getWorkspace(ws.workspaceId).baseBranch).toBe("main");
+  });
+
+  it.each(["clean", "untracked", "committed", "staged", "replaced", "renamed", "redirected", "lock", "unchanged"] as const)("retries an old offline start with %s work", async kind => {
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    const origin = path.join(workdir, "remote"), saved = path.join(workdir, "offline");
+    const start = await git(repoRoot, "rev-parse", "HEAD");
+    const ref = "refs/remotes/origin/main";
+    await git(repoRoot, "update-ref", "-d", ref);
+    await execFileAsync("git", ["update-ref", ref, start], { cwd: repoRoot,
+      env: { ...process.env, GIT_COMMITTER_DATE: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
+    const writer = path.join(workdir, "writer");
+    await git(repoRoot, "clone", "-q", origin, writer);
+    await git(writer, "-c", "user.name=test", "-c", "user.email=test@test", "commit", "--allow-empty", "-qm", "new main");
+    const tip = await git(writer, "rev-parse", "HEAD");
+    await git(writer, "push", "-q", "origin", "main");
+    expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
+    await rename(origin, saved);
+    const ws = await createWorkspace({ repoRoot });
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+    expect(ws.baseRefresh).toBeTruthy();
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    const read = (retry = false) => workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, retry);
+    updateWorkspace(ws.workspaceId, { title: "New name" });
+    expect(await read()).toMatchObject({ state: "failed", name: "New name", branch: "main", days: 3 });
+    if (kind === "clean") {
+      await git(ws.path, "config", "branch." + ws.branch + ".mergeOptions", "--squash");
+      const other = await createWorkspace({ repoRoot });
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toMatchObject({ state: "failed" });
+      await workspaceBaseRefresh(ws.workspaceId, ws.baseRefresh!, false, true);
+      expect(await workspaceBaseRefresh(other.workspaceId, other.baseRefresh!, false)).toEqual({ state: "quiet" });
+      expect(await read()).toMatchObject({ state: "failed" });
+      expect(await read(true)).toMatchObject({ state: "failed" });
+    }
+    if (kind === "redirected") {
+      await git(repoRoot, "remote", "set-url", "origin", saved);
+      await read(true);
+      expect(await git(repoRoot, "rev-parse", ref)).toBe(start);
+      expect(await git(ws.path, "rev-parse", "HEAD")).toBe(start);
+      return;
+    }
+    if (kind === "renamed") await git(saved, "branch", "-m", "main", "trunk");
+    const clean = kind === "clean" || kind === "renamed";
+    if (kind === "replaced") {
+      await rename(ws.path, ws.path + "-moved");
+      await git(repoRoot, "clone", "-q", saved, ws.path);
+      await git(ws.path, "switch", "-qc", ws.branch, start);
+    } else if (kind === "lock" || kind === "unchanged") {
+      await rename(saved, origin);
+      const original = gitCommands.runGit, beforeSpawn = vi.fn();
+      const spy = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+        if (args[0] !== "merge") return original(cwd, args, options);
+        if (kind === "unchanged") return { stdout: "", stderr: "" };
+        const lock = await git(cwd, "rev-parse", "--git-path", "index.lock");
+        await writeFile(path.resolve(cwd, lock), "");
+        return original(cwd, args, { ...options, beforeSpawn });
+      });
+      try {
+        expect(await read(true)).toMatchObject({ state: "failed" });
+        if (kind === "lock") expect(beforeSpawn).toHaveBeenCalledOnce();
+      } finally { spy.mockRestore(); }
+      return;
+    } else if (!clean) {
+      await writeFile(path.join(ws.path, "work"), "mine");
+      if (kind !== "untracked") await git(ws.path, "add", "work");
+      if (kind === "committed") await git(ws.path, "commit", "-qm", "mine");
+    }
+    const before = await git(ws.path, "rev-parse", "HEAD");
+    await rename(saved, origin);
+    const expected = { state: clean ? "updated" : "has-work" };
+    expect(await Promise.all([read(true), read(true)])).toEqual([expected, expected]);
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(clean ? tip : before);
+    if (kind === "renamed") expect(getWorkspace(ws.workspaceId).baseBranch).toBe("trunk");
+    if (kind === "replaced") return;
+    if (!clean) expect(await readFile(path.join(ws.path, "work"), "utf8")).toBe("mine");
+    expect((await status(ws.workspaceId, { includeSummary: true })).summary?.base?.behind).toBe(clean ? 0 : 1);
+  });
+
+  it("stays quiet for a recent offline base, an explicit branch, and an unrelated fallback", async () => {
+    await rename(path.join(workdir, "remote"), path.join(workdir, "offline"));
+    const recent = await createWorkspace({ repoRoot });
+    const { workspaceBaseRefresh } = await import("../workspace-base-refresh");
+    expect(await workspaceBaseRefresh(recent.workspaceId, recent.baseRefresh!, false)).toEqual({ state: "quiet" });
+    expect((await createWorkspace({ repoRoot, baseBranch: "refs/heads/main" })).baseRefresh).toBeUndefined();
+    await execFileAsync("git", ["-C", repoRoot, "branch", "-m", "unrelated"]);
+    await execFileAsync("git", ["-C", repoRoot, "update-ref", "-d", "refs/remotes/origin/main"]);
+    expect((await createWorkspace({ repoRoot })).baseRefresh).toBeUndefined();
+  });
+
+  it("discovers a renamed default even with a stale local remote HEAD", async () => {
+    const origin = path.join(workdir, "remote");
+    await execFileAsync("git", ["-C", origin, "branch", "-m", "main", "trunk"]);
+    expect(getWorkspace((await createWorkspace({ repoRoot })).workspaceId).baseBranch).toBe("trunk");
   });
 
   it("falls back to the local branch when the repo has no remote", async () => {
@@ -3582,6 +3676,97 @@ printf ran > '${sentinel}'
     expect(await getWorkspaceRecoveryInfo(created.workspaceId)).toMatchObject({
       action: "none",
     });
+  });
+
+  it("rejects removal through a redirected registration even without a second project row", async () => {
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    upsertRepoByRoot({ repoRoot });
+    const ws = await createWorkspace({ repoRoot: other });
+    await rename(repoRoot, repoRoot + "-old");
+    await symlink(other, repoRoot);
+    expect.soft(await repositoryRemovalWorkspaces(repoRoot)).toBeNull();
+    const stop = vi.fn();
+    await expect(deleteWorkspace({ workspaceId: ws.workspaceId, expectedRepoRoot: repoRoot, includeBranch: false }, stop))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(existsSync(ws.path)).toBe(true);
+  });
+
+  it("removes a repository registered through a stable link, including the registration", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const { listKnownRepoRoots } = await import("../../db/projects");
+    const service = new WorkspaceService(repoRoot);
+    const alias = path.join(workdir, "link");
+    await symlink(repoRoot, alias);
+    await service.handle("project.upsert", { repoRoot: alias });
+    const ws = await createWorkspace({ repoRoot });
+    expect.soft(await service.handle("project.removalWorkspaces", { repoRoot: alias }))
+      .toMatchObject({ workspaces: [{ id: ws.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: ws.workspaceId, expectedRepoRoot: alias, expectedUncommitted: 0,
+    });
+    expect(existsSync(ws.path)).toBe(false);
+    await service.handle("project.remove", { repoRoot: alias });
+    expect(listKnownRepoRoots()).not.toContain(repoRoot);
+  });
+
+  it("refuses a retargeted link using the original registration returned on add", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const alias = path.join(workdir, "link"), other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    await symlink(repoRoot, alias);
+    const { project } = await service.handle("project.upsert", { repoRoot: alias }) as { project: { repoRoot: string } };
+    const ws = await createWorkspace({ repoRoot: other });
+    await rm(alias);
+    await symlink(other, alias);
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: alias, registeredRoot: project.repoRoot }))
+      .toMatchObject({ entryOnly: true, workspaces: [] });
+    expect(existsSync(ws.path)).toBe(true);
+  });
+
+  it("checks the shown count again before each repository deletion", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot });
+    const file = path.join(b.path, "late.txt");
+    const stop = vi.fn(async (id: string) => { if (id === a.workspaceId) await writeFile(file, "keep"); });
+    service.setWorkspaceProcessReaper(stop);
+    const remove = (workspaceId: string, expectedUncommitted: number) =>
+      service.handle("workspace.deleteFromRepository", { workspaceId, expectedRepoRoot: repoRoot, expectedUncommitted });
+    await remove(a.workspaceId, 0);
+    await expect(remove(b.workspaceId, 0)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(await readFile(file, "utf8")).toBe("keep");
+    await remove(b.workspaceId, 1);
+    expect(existsSync(b.path)).toBe(false);
+  });
+
+  it("preserves a file flushed while the workspace processes stop", async () => {
+    const ws = await createWorkspace({ repoRoot });
+    const file = path.join(ws.path, "flushed.txt");
+    await expect(deleteWorkspace({
+      workspaceId: ws.workspaceId, includeBranch: false, expectedRepoRoot: repoRoot, expectedUncommitted: 0,
+    }, () => writeFile(file, "keep"))).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(await readFile(file, "utf8")).toBe("keep");
+    expect(getWorkspaceLifecycle(ws.workspaceId)).toBeNull();
+  });
+
+  it("retains an archived sibling's path inside the removed repository", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "second");
+    await execFileAsync("git", ["clone", "-q", repoRoot, other]);
+    const ws = await createWorkspace({ repoRoot: other });
+    await archiveWorkspace({ workspaceId: ws.workspaceId, stashUncommitted: true });
+    const saved = path.join(repoRoot, "archived");
+    openZerosDb().prepare("UPDATE workspaces SET path = ? WHERE id = ?").run(saved, ws.workspaceId);
+    openZerosDb().prepare("INSERT INTO chats (id, workspace_id, folder, title, archived, created_at, updated_at) VALUES ('kept', ?, ?, 'Keep', 1, 1, 1)")
+      .run(ws.workspaceId, path.join(repoRoot, "earlier-path"));
+    expect(await service.handle("project.removalWorkspaces", { repoRoot }))
+      .toMatchObject({ workspaces: [], retainedRoots: [saved], retainedChatIds: ["kept"] });
   });
 
   it("rejects removal after an old root becomes a link to another registered clone", async () => {

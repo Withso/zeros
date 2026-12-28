@@ -16,6 +16,27 @@ class RoomNewTest {
     private val RoomPhone.edits get() = server.news().filter { it.startsWith("edit") }
 
     @Test
+    fun onlyALocallyCreatedFirstMessageCanSkipTheList() =
+        phone { phone ->
+            phone.start()
+            phone.does { start() }
+            phone.does { keep(setOf("new-1")) }
+            phone.wait(5.seconds)
+            phone.server.news()
+            assertTrue(phone.rooms.stillOpen("new-1"))
+            assertTrue(phone.server.news().isEmpty())
+            phone.start()
+            phone.server.news()
+            assertTrue(phone.rooms.stillOpen("new-1"))
+            assertTrue("chats" in phone.server.news())
+            phone.does { start() }
+            phone.does { accepted("new-2", "first", "Words") }
+            phone.server.news()
+            assertTrue(phone.rooms.stillOpen("new-2"))
+            assertTrue("chats" in phone.server.news())
+        }
+
+    @Test
     fun `a new one is only on this phone`() =
         phone { phone ->
             phone.start()

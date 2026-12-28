@@ -593,7 +593,7 @@ final class ChatSender {
 
     /// Sends what can go now, one message at a time.
     func drain(afterLogin retry: CreatorLoginRetry? = nil) async {
-        guard loaded, valid, pathOnline, !closing else { return }
+        guard loaded, valid, pathOnline, !closing, composer?.uploadsPaused != true else { return }
         guard !draining else { drainAgain = true; return }
         if let retry {
             guard retry.stillWaiting(self) else { return }
@@ -669,7 +669,7 @@ final class ChatSender {
                 return
             }
             // You began to change it while that was saved: it hasn't left, so it waits for you.
-            if editing != nil || closing || queue.needsResume == true {
+            if editing != nil || closing || queue.needsResume == true || composer?.uploadsPaused == true {
                 queue.settle(head.id, .neverLeft, at: now())
                 if closing || queue.needsResume == true { queue.workspaceStopped() }
                 try? await persist()
@@ -1246,6 +1246,7 @@ final class ChatSender {
     }
 
     func resume() async {
+        composer?.trackUploads(userInitiated: true)
         // What you stopped before it began goes too, unless the chat has it after all.
         queue.dropStopped { inChat($0) == true }
         for entry in queue.entries where entry.wasStopped { _ = renewed(entry.id) }
@@ -1267,6 +1268,7 @@ final class ChatSender {
 
     /// A refused delayed send carries its original guard through the card's start or recover request.
     func wakeForRetry(_ id: String, recover: Bool) async throws -> Bool {
+        if composer?.uploadsPaused == true { composer?.trackUploads(userInitiated: true) }
         guard let live = transport as? LiveTransport,
               let count = queue.entries.first(where: { $0.id == id })?.expectedStopCount else { return false }
         do { try await live.wake(key, count: count, recover: recover) }
@@ -1282,6 +1284,7 @@ final class ChatSender {
     func retry(_ id: String) async {
         guard let id = renewed(id) else { return }
         queue.retry(id)
+        composer?.trackUploads(userInitiated: true)
         try? await persist()
         await drain()
     }
@@ -1393,6 +1396,7 @@ final class ChatSender {
                   historySpeed: CloudPromptSpeed? = nil, options: SendOptions, at time: Date? = nil,
                   newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
+        if turn == nil, time == nil { composer?.trackUploads(userInitiated: true) }
         if !loaded { await load() }
         let end = queue.lastEnd
         var options = options
@@ -1590,7 +1594,10 @@ final class ChatSender {
         }
         lastSave = save
         try await save.value
-        if valid { savedQueue(self) }
+        if valid {
+            composer?.trackUploads()
+            savedQueue(self)
+        }
     }
 }
 

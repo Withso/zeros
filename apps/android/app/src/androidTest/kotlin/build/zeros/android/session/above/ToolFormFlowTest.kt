@@ -1,8 +1,11 @@
 package build.zeros.android.session.above
 
+import android.text.format.DateFormat
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -17,6 +20,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.OffsetTime
 
 @RunWith(AndroidJUnit4::class)
 class ToolFormFlowTest : AboveFlow() {
@@ -55,6 +59,22 @@ class ToolFormFlowTest : AboveFlow() {
 
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-050-$name")
 
+    private fun checkTime(value: String): SemanticsNodeInteraction {
+        val offset = OffsetTime.parse(value).offset
+        val clock = if (DateFormat.is24HourFormat(compose.activity)) "09:15" else "9:15 AM"
+        val suffix =
+            if (offset == OffsetTime.now().offset) {
+                ""
+            } else if (value.endsWith("Z")) {
+                " +00:00"
+            } else {
+                " +05:30"
+            }
+        val shown = clock + suffix
+        compose.onNodeWithContentDescription("Time, $shown").assertIsDisplayed()
+        return compose.onNodeWithText(shown).assertIsDisplayed()
+    }
+
     @Test
     fun calendarAndClockKeepTheChosenDayAndOffset() {
         ask(
@@ -75,11 +95,13 @@ class ToolFormFlowTest : AboveFlow() {
                 .request
                 .hasFeature("mcp-form-fields-v1"),
         )
-        press("2028-02-28")
+        save("values")
+        compose.onNodeWithContentDescription("Due date, Feb 28, 2028").assertIsDisplayed()
+        press("Feb 28, 2028")
         save("calendar")
         compose.onNode(hasText("29", substring = true)).performClick()
         press("OK")
-        press("09:15:00+05:30")
+        checkTime("09:15:00+05:30").performClick()
         save("clock")
         compose.onNodeWithText("OK").assertIsDisplayed()
         press("OK")
@@ -95,12 +117,12 @@ class ToolFormFlowTest : AboveFlow() {
             "mcpField":{"label":"Due date","type":"string","format":"date"}}
             """,
         )
-        press("2028-02-28")
+        press("Feb 28, 2028")
         compose.onNode(hasText("29", substring = true)).performClick()
         restoration.emulateSavedInstanceStateRestore()
         waitFor(hasText("Fill in the issue"))
         press("OK")
-        compose.onNodeWithText("2028-02-29").assertIsDisplayed()
+        compose.onNodeWithText("Feb 29, 2028").assertIsDisplayed()
         assertEquals(listOf("2028-02-29"), sendForm())
     }
 
@@ -115,7 +137,7 @@ class ToolFormFlowTest : AboveFlow() {
             "mcpField":{"label":"Time","type":"string","format":"time","minLength":$minimum}}
             """,
         )
-        press(value)
+        checkTime(value).performClick()
         press("OK")
     }
 
@@ -128,7 +150,7 @@ class ToolFormFlowTest : AboveFlow() {
     @Test
     fun confirmationKeepsTheTimeLongEnoughToSend() {
         time("09:15:59.123Z", 13)
-        compose.onNodeWithText("09:15:59.123Z").assertIsDisplayed()
+        checkTime("09:15:59.123Z")
         assertEquals(listOf("09:15:59.123Z"), sendForm())
     }
 

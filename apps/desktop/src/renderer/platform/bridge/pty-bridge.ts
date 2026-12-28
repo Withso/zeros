@@ -44,6 +44,7 @@ const offset = (value: unknown): number | undefined =>
 const stream = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 && value.length <= 64 ? value : undefined;
 interface PtyExitLike {
+  idle?: boolean;
   type: "PTY_EXIT";
   sessionId: string;
   exitCode: number | null;
@@ -319,6 +320,7 @@ export function subscribeBridgePtyExit(
       exitCode: m.exitCode,
       signal: m.signal,
       reason: m.reason,
+      ...(m.idle && isRemoteDestinationValue(m.sessionId) && { idle: true }),
     });
   });
 }

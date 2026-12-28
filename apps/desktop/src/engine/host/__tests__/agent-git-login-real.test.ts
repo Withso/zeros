@@ -13,6 +13,7 @@ import { handoverRow } from "../../../renderer/features/agent/renderers/handover
 import type { HostSessionProvider } from "../agent-sessions";
 import { GIT, loginHome, PATH, planted, readIfThere } from "./git-login-fixture";
 import { agent, model, PULL } from "./scripted-agents";
+import { hostText } from "./host-text";
 
 const PROVIDERS: HostSessionProvider[] = ["opencode", "codex", "claude"];
 const mac = process.platform === "darwin";
@@ -81,7 +82,7 @@ echo ran >> ${said}
   sessions.start(events.turn("Publish this."));
   await events.done();
   const found = readIfThere(said).split("\n").filter(Boolean);
-  expect(found, `The command never ran: ${events.seen.flatMap(event => event.kind === "text" ? [event.text] : []).join("").slice(0, 500)}`).toContain("ran");
+  expect(found, `The command never ran: ${events.seen.flatMap(hostText).join("").slice(0, 500)}`).toContain("ran");
   return { sent: at.sent(), found: found.filter(line => line !== "ran") };
 }
 

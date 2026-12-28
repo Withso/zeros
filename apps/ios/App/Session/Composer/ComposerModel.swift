@@ -65,12 +65,19 @@ final class ComposerModel {
             guard let bridge else { throw AttachmentRequestError.offline }
             #if DEBUG
             // Hold the fixture before the bridge starts the request timeout.
-            if FixtureTransport.uploadAfterNext, op == "attachment.write" {
+            if FixtureTransport.uploadAfterNext, op == "attachment.write",
+               !FixtureTransport.resumeFile || params["offset"] != nil {
                 for await _ in FixtureTransport.uploadGate.stream {}
             }
             #endif
             do { return try await bridge.request(op, params, timeout: timeout) } catch let failure as WorkspaceRequestFailure {
                 throw AttachmentRequestError(failure)
+            }
+        },
+        begin: { [weak self] batch, expire in
+            BackgroundUpload.begin(batch) { [weak self] active in
+                self?.uploadTaskEnded(active: active)
+                await expire(active)
             }
         },
         updated: { [weak self] in await self?.take($0) })
@@ -95,6 +102,7 @@ final class ComposerModel {
                 if case .queued = upload.target, isChanging { keepEditing(upload) }
                 else { keep(nil) }
             }
+            trackUploads()
             stayed()
         }
     }
@@ -398,7 +406,35 @@ final class ComposerModel {
         items = moved
     }
 
-    func retry(_ id: String) { Task { await uploads.retry(id) } }
+    @ObservationIgnored private(set) var uploadsPaused = false
+    @ObservationIgnored private var sendingFiles = Set<String>()
+
+    func uploadTaskEnded(active: Bool) { uploadsPaused = !active }
+
+    func foreground() async {
+        uploadsPaused = false
+        await uploads.foreground()
+    }
+
+    func trackUploads(userInitiated: Bool = false) {
+        var ids = Set(pending?.tiles ?? [])
+        for row in sender?.queue.entries ?? [] where row.state != .notSent && row.fileFailure == nil {
+            if let upload = row.upload { ids.formUnion(upload.items.map(\.id)) }
+        }
+        guard ids != sendingFiles || userInitiated else { return }
+        if userInitiated { uploadsPaused = false }
+        sendingFiles = ids
+        Task { await uploads.sending(ids, userInitiated: userInitiated) }
+    }
+
+    func retry(_ id: String) {
+        let wasPaused = uploadsPaused
+        uploadsPaused = false
+        Task {
+            await uploads.retry(id)
+            if wasPaused { await sender?.drain() }
+        }
+    }
 
     /// Right behind one, such as a video's pictures.
     func add(_ new: [ComposerItem], behind id: String) {
@@ -475,13 +511,15 @@ final class ComposerModel {
 
     /// Sends the message, or, while its files are still on their way, does so once they are there. A second tap takes
     /// that back.
-    func send(upload: WaitingUpload? = nil, _ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
+    func send(upload: WaitingUpload? = nil, userInitiated: Bool = true,
+              _ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
         guard !isLeaving else { return stopWaiting() }
         guard canSend, !ended else { return }
         note = nil
         let selected = upload?.items ?? items.filter { !$0.staysBehind }
         let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
         pending = message
+        trackUploads(userInitiated: userInitiated)
         for id in message.tiles { retryWrite(id) }
         #if DEBUG
         if FixtureTransport.missingPhoto { FixtureTransport.photoGate.continuation.finish() }

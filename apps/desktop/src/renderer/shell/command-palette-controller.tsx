@@ -593,7 +593,7 @@ function CommandPaletteSession({
       case "new-chat":
         return folder && spawnNewChatTab({ folder, sessions, dispatch });
       case "new-terminal-agent":
-        return folder && spawnTerminalTab({ folder, dispatch });
+        return folder && !isRemoteDestinationValue(folder) && spawnTerminalTab({ folder, dispatch });
       case "new-terminal": {
         if (!folder) return;
         addWorkbenchTerminal(folder, "tab", scope);

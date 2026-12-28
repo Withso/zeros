@@ -80,6 +80,17 @@ describe("production cloud decision replies", () => {
     expect(f.error).toHaveBeenCalledTimes(2);
     expect(f.error).toHaveBeenCalledWith(wire.REMOTE_UNAVAILABLE_MESSAGE, { id: chatId });
   });
+  it("keeps an undelivered Local approval available to try again", () => {
+    const f = harness(false), accepted = vi.fn();
+    const answer = { outcome: { outcome: "selected", optionId: "approve-plan" } };
+    f.send.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    f.permission(chatId, answer, accepted);
+    expect(f.store.settlePendingPermission).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    f.permission(chatId, answer, accepted);
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledTimes(2);
+  });
   it("keeps Local replies unchanged", () => {
     const f = harness(false), response = { outcome: { outcome: "cancelled" } }; f.permission(chatId, response);
     expect(f.send).toHaveBeenCalledWith({ type: "AGENT_PERMISSION_RESPONSE", permissionId: "permission", response });

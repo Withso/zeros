@@ -110,6 +110,15 @@ describe("chat commands without a chat", () => {
 });
 
 describe("new tabs", () => {
+  it("leaves the terminal agent shortcut alone after switching to another computer", () => {
+    mount(useNewTabHotkeys);
+    mocks.folder = "remote://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    expect(press("T", "KeyT", { shiftKey: true })).toBe(false);
+    expect(mocks.terminal).not.toHaveBeenCalled();
+    mocks.folder = "/repo";
+    expect(press("T", "KeyT", { shiftKey: true })).toBe(true);
+  });
+
   it("open a chat and a terminal agent", () => {
     mount(useNewTabHotkeys);
     expect(press("t", "KeyT")).toBe(true);

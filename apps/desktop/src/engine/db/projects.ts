@@ -197,6 +197,16 @@ export function upsertRepoByRoot(p: ProjectInput): void {
     });
 }
 
+/** A literal registration wins if its folder subsequently became a link.
+ * A link used at add time has only its real folder in the registry. */
+export function registeredRemovalRoot(repoRoot: string): string {
+  const saved = path.resolve(repoRoot);
+  const literal = process.platform === "darwin" && /^\/(var|tmp|etc)\//.test(saved)
+    ? "/private" + saved : saved;
+  return openZerosDb().prepare("SELECT 1 FROM repos WHERE root_path = ?").get(literal)
+    ? literal : canonicalRepoRoot(saved);
+}
+
 /** Inside the caller's transaction. Keep the project UUID used by paired
  * computers while changing its path-derived alias and the remote mappings. */
 export function moveRepoRoot(from: string, to: string, repoSlug: string): EngineProject {
@@ -223,10 +233,7 @@ export function moveRepoRoot(from: string, to: string, repoSlug: string): Engine
  *  hidden = 0, so the removal sticks. Re-adding the folder un-hides it. */
 export function removeRepoByRoot(repoRoot: string): void {
   if (!repoRoot) return;
-  // A former checkout can now link to another project. Hide only the saved path.
-  const db = openZerosDb(), saved = path.resolve(repoRoot);
-  const root = process.platform === "darwin" && /^\/(var|tmp|etc)\//.test(saved)
-    ? "/private" + saved : saved;
+  const db = openZerosDb(), root = registeredRemovalRoot(repoRoot);
   db.transaction(() => {
     // Explicit re-adds may point at a replacement checkout at the same path.
     db.prepare("DELETE FROM github_repository_remotes WHERE repo_id IN (SELECT id FROM repos WHERE root_path = ?)").run(root);

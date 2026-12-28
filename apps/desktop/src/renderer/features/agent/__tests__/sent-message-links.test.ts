@@ -15,6 +15,12 @@ describe("sent message links", () => {
     );
   });
 
+  it.each(["http://[::1]", "http://LocalHost:80", "http://[::1]:5173"])("preserves a typed loopback host in %s", (url) => {
+    const html = renderToStaticMarkup(createElement(LocalLinkText, { text: `See [${url}].`, webLinks: true }));
+    expect(html).toContain(`href="${url}"`);
+    expect(html).toContain(`>${url}</a>].`);
+  });
+
   it("leaves unsupported and credential-bearing URLs as text", () => {
     const text = "file:///tmp/a.png https://name:password@example.test/";
     const html = renderToStaticMarkup(createElement(LocalLinkText, { text, webLinks: true }));

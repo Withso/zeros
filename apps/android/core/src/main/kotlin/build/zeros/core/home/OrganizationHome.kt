@@ -22,6 +22,7 @@ import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Writer
 import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
@@ -39,6 +40,7 @@ import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SavedSends
 import build.zeros.core.send.unsent
 import build.zeros.core.sharedCheckoutPath
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -83,7 +85,7 @@ public class OrganizationHome internal constructor(
     savedSends: SavedSends,
     /** Whether messages leave this phone. */
     public val sends: Boolean,
-    isOnline: StateFlow<Boolean>,
+    private val isOnline: StateFlow<Boolean>,
     private val saves: OrderedSaves,
     edits: AccountEdits,
     private val scope: CoroutineScope,
@@ -180,7 +182,7 @@ public class OrganizationHome internal constructor(
     /** For the message field. */
     public fun composerLink(workspaceId: String): ComposerLink {
         val link = links.open(workspaceId)
-        return ComposerLink(workspaceId, link, client, link::stayOpen)
+        return ComposerLink(workspaceId, link, client, isOnline, link::stayOpen)
     }
 
     private val mutableSettled =
@@ -194,6 +196,8 @@ public class OrganizationHome internal constructor(
     /** The workspaces that this account lost since the app was opened. */
     public val ended: StateFlow<Set<String>> = mutableEnded.asStateFlow()
 
+    private val uploader = CompletableDeferred<suspend (ChatAddress, Draft) -> Draft?>()
+
     public val senders: ChatSenders =
         ChatSenders(
             account = account,
@@ -202,6 +206,7 @@ public class OrganizationHome internal constructor(
             saved = savedSends,
             files =
                 AttachedChats(
+                    upload = { chat, draft -> uploader.await().invoke(chat, draft) },
                     open = { workspaceId, chatId -> chats.open(workspaceId, chatId) },
                     checkoutPath = {
                         lists.state.value
@@ -231,12 +236,17 @@ public class OrganizationHome internal constructor(
             },
             onGone = { mutableSettled.tryEmit(it.content) },
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
+            stillOpen = { rooms.open(it.workspace.workspaceId).stillOpen(it.chatId) },
         )
 
     @Volatile private var drafts: Drafts? = null
 
     /** The message fields are created lazily on the main thread. */
-    public fun attachDrafts(fields: Drafts) {
+    public fun attachDrafts(
+        fields: Drafts,
+        upload: (suspend (ChatAddress, Draft) -> Draft?)? = null,
+    ) {
+        if (upload != null) uploader.complete(upload)
         drafts = fields
     }
 

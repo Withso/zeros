@@ -82,6 +82,8 @@ export interface Project {
   originUrl: string | null;
   /** Absent in legacy caches and older engines; native origin writes use CAS. */
   originRevision?: number;
+  /** The engine's original real folder when this entry was added through a link. */
+  registeredRoot?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
@@ -205,9 +207,10 @@ export function commitProjectMove(from: string, project: Project): void {
   const root = normalizeProjectRoot(project.repoRoot);
   if (old === root) return;
   const projects = loadStoredProjects();
-  const added = projects.some(p => p.repoRoot === root);
-  saveProjects(projects.flatMap(p => p.repoRoot !== old ? [p] : added ? [] :
-    [{ ...p, repoRoot: root, repoSlug: project.repoSlug || p.repoSlug,
+  const added = projects.some(p => (p.registeredRoot ?? p.repoRoot) === root);
+  saveProjects(projects.flatMap(p => (p.registeredRoot ?? p.repoRoot) !== old ? [p] : added ? [] :
+    [{ ...p, repoRoot: root, registeredRoot: undefined, canonicalId: project.canonicalId ?? p.canonicalId,
+      repoSlug: project.repoSlug || p.repoSlug,
       originUrl: project.originUrl, originRevision: project.originRevision }]));
 }
 
@@ -231,9 +234,17 @@ function pushUpsert(p: Project): void {
     originUrl: p.originUrl,
     ...(p.originRevision === undefined ? {} : { originRevision: p.originRevision }),
   }).then(native => {
-    if (native && getActiveBridge() === bridge && applyNativeProjectOrigin(p, revision, native)) {
-      for (const listener of nativeOriginListeners) listener();
-    }
+    if (!native || getActiveBridge() !== bridge) return;
+    const root = normalizeProjectRoot(native.repoRoot);
+    if (root !== p.repoRoot) {
+      const projects = loadStoredProjects();
+      const saved = projects.find(row => row.id === p.id && row.repoRoot === p.repoRoot);
+      if (!saved || saved.registeredRoot || revision !== projectGitRevision(p.id)) return;
+      saved.registeredRoot = root;
+      if (native.canonicalId) saved.canonicalId = native.canonicalId;
+      saveProjects(projects);
+    } else if (!applyNativeProjectOrigin(p, revision, native)) return;
+    for (const listener of nativeOriginListeners) listener();
   }).catch(() => {});
 }
 
@@ -255,7 +266,7 @@ function applyNativeProjectOrigins(owners: ReturnType<typeof captureProjectOrigi
     const owner = owners.get(project.id);
     if (!owner || owner.project.repoRoot !== project.repoRoot || owner.project.originUrl !== project.originUrl ||
         owner.revision !== projectGitRevision(project.id)) return project;
-    const row = origins.get(project.repoRoot);
+    const row = origins.get(project.registeredRoot ?? project.repoRoot);
     if (!row || row.originRevision === undefined || row.originRevision < (project.originRevision ?? 0) ||
         row.originUrl === project.originUrl && row.originRevision === project.originRevision && row.canonicalId === project.canonicalId) return project;
     changed = true;
@@ -337,7 +348,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
       bridge,
       projects.map((p) => ({
         ...(p.canonicalId && { canonicalId: p.canonicalId }),
-        repoRoot: p.repoRoot,
+        repoRoot: p.registeredRoot ?? p.repoRoot,
         repoSlug: p.repoSlug,
         name: p.name,
         originUrl: p.originUrl,
@@ -348,7 +359,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
       const native = await requestProjectList(bridge);
       if (getActiveBridge() !== bridge || bridge.status !== "connected") return false;
       if (skipped?.length && projectMutationRevision === revision) {
-        const kept = projects.filter(p => !skipped.includes(p.repoRoot));
+        const kept = projects.filter(p => !skipped.includes(p.registeredRoot ?? p.repoRoot));
         const local = native.filter(p => !isCloudWorkspace(p.repoRoot));
         if (local.length) {
           saveProjects(normalizeProjectList([...kept, ...local]).projects);
@@ -554,7 +565,7 @@ export function removeProject(projectId: string): void {
   forgetSidebarRepositoryFilter(projectId);
   createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  pushRemove(target.repoRoot);
+  pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────

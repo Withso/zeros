@@ -14,7 +14,8 @@ export interface ShortcutDef {
    *  Usually a single chord, e.g. ["⌘T"]. */
   keys: readonly string[];
   /** Control works in place of Command too: everywhere, or only off macOS,
-   *  where text fields and terminals on a Mac need it. Never shown. */
+   *  where text fields and terminals on a Mac need it. Never shown. In a Mac's
+   *  terminal Control with a letter alone is always the program's. */
   control?: "everywhere" | "off-mac";
   /** Further keys that work and are never shown. */
   also?: readonly string[];

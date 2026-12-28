@@ -226,6 +226,7 @@ import {
 } from "./git";
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
+import { stopGitTransfers } from "./git/git-transfer";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
@@ -3418,6 +3419,7 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
+    const transfers = stopGitTransfers();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
     this.stopSettingsNotices = null;
@@ -3544,6 +3546,7 @@ export class ZerosEngine {
     // A janitor may be queued behind a tool's workspace mutation. Retire those
     // owners first; joining the janitor before disposing them can deadlock Stop.
     if (maintenanceStopped) await settle(() => maintenanceStopped);
+    await settle(() => transfers);
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());
@@ -6065,7 +6068,12 @@ export class ZerosEngine {
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
           this.stoppingLocalPlans.add(msg.sessionId);
           try {
-            await this.agents.cancel(msg.agentId, msg.sessionId);
+            const prompt = this.activePromptContexts.get(msg.sessionId);
+            if (prompt?.agentId === "claude" && !prompt.adapterSettled) {
+              await this.agents.cancel(msg.agentId, msg.sessionId, { foregroundPrompt: true });
+            } else {
+              await this.agents.cancel(msg.agentId, msg.sessionId);
+            }
             this.sessionUpdateBatcher.flush(msg.sessionId);
             this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId, pending);
           } finally {
@@ -6335,9 +6343,13 @@ export class ZerosEngine {
               }));
 
             const settlements = await Promise.all(
-              executions.map(({ executionId }) =>
-                this.cancelLiveAgentSessions([executionId]),
-              ),
+              executions.map(async ({ executionId, agentId }) => {
+                const settled = await this.cancelLiveAgentSessions([executionId]);
+                // Claude settles surviving shell records during disposal. Keep
+                // their exact transcript route until its final updates arrive.
+                if (agentId === "claude") await this.agents.endSession(agentId, executionId);
+                return settled;
+              }),
             );
             for (const [index, execution] of executions.entries()) {
               const { executionId, conversationId } = execution;
@@ -6379,7 +6391,7 @@ export class ZerosEngine {
               }
             }
             await Promise.all(
-              executions.map(({ agentId, executionId }) =>
+              executions.filter(({ agentId }) => agentId !== "claude").map(({ agentId, executionId }) =>
                 this.agents.endSession(agentId, executionId),
               ),
             );

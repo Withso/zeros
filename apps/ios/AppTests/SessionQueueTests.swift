@@ -76,6 +76,33 @@ import ZerosCore
         #expect(try words(creator, why: "Maya has to connect Claude Code").button == nil)
     }
 
+    @Test func aMissingCreatorLoginKeepsTheCardAfterTheNextCheck() async throws {
+        let sample = try #require(SessionSample.asks("asks-148"))
+        let server = SessionSampleTransport(sample, base: FixtureTransport())
+        let app = AppDependencies(transport: server, credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        defer { scope.invalidate() }
+        await scope.workspaces.load()
+        let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)))
+        let model = SessionModel(store: store, scope: scope)
+        try #require(model.desk.canAct)
+        let sender = store.sender
+        let text = try #require(sample.queued.first)
+        try await sender.send(text, options: SendOptions())
+        await sender.posting?.value
+        try #require(sender.loginWatch != nil)
+        sender.choices = nil
+        try await sessionWait(8) { sender.choices != nil }
+        let claude = try #require(sender.choices?.agent("claude"))
+        #expect(!claude.available && claude.defaultModel == nil && claude.models.isEmpty)
+        #expect(model.desk.queue?.wait == .refused(CloudSendOutcome.creatorLoginRequired))
+        #expect(await server.lastSentText == nil)
+    }
+
     @Test func aFullQueueSaysHowToMakeRoomUnlessItNeedsYou() throws {
         var full = ChatSendQueue()
         for index in 0..<ChatSendQueue.limit { full.enqueue(try send("m\(index)")) }

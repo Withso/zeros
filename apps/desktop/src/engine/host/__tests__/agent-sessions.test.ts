@@ -11,7 +11,7 @@ import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -52,6 +52,7 @@ class FakeGateway implements HostSessionGateway {
   newBinding?: (sessionId: string) => ProviderBinding;
   /** Fails a load with this error; otherwise runs `onLoad` (the provider replaying) before the load settles. */
   failLoad?: Error;
+  resumedAsFresh?: ProviderBinding;
   onLoad?: (sessionId: string) => void;
   /** The modes a session reports it offers, and runs in, when it opens; none reported when unset. */
   modes?: (opts: HostSessionOpen) => { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
@@ -75,6 +76,7 @@ class FakeGateway implements HostSessionGateway {
     if (this.failLoad) throw this.failLoad;
     this.onLoad?.(executionId);
     this.sessions.push({ agentId, sessionId: executionId, opts, loaded: binding });
+    if (this.resumedAsFresh) return { executionId, providerBinding: this.resumedAsFresh, resumedFresh: true };
     return { executionId, providerBinding: binding, ...(this.modes ? { modes: this.modes(opts) } : {}) };
   }
   /** As the Local adapters do, a mode change is reported as the session's mode. */
@@ -173,6 +175,10 @@ function choiceStore(initial: Record<string, Partial<HostPromptChoice>> = {}) {
   };
   return store;
 }
+
+const closingNotice = (turnId: string, text: string) => ({
+  kind: "update", turnId, update: { sessionUpdate: "agent_message_chunk", messageId: `host-notice:${turnId}`, text },
+});
 
 function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
   tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices;
@@ -568,6 +574,7 @@ describe("host agent sessions", () => {
       bindings.set("chat-1", "claude", binding("native-1"));
       const h = await failed(failure("disconnected", { exit }), { bindings }, "partial");
       expect(h.said).toEqual(["partial", "Claude stopped before it finished (code 3)."]);
+      expect(h.events.at(-2)).toEqual(closingNotice(h.events.at(-1)!.turnId, h.said[1]!));
       expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
       h.start();
       await h.session(1);
@@ -695,7 +702,7 @@ describe("host agent sessions", () => {
     ]);
   });
 
-  it("publishes a long reply in bounded pieces and ends a reply past its limit", async () => {
+  it("publishes a long reply in bounded pieces without splitting surrogate pairs", async () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
@@ -707,9 +714,50 @@ describe("host agent sessions", () => {
     expect(pieces.join("")).toBe(`${"x".repeat(16_383)}\u{1F600}${"y".repeat(20_000)}`);
     // No piece ends in half a surrogate pair.
     expect(pieces.every(piece => !/[\uD800-\uDBFF]$/.test(piece))).toBe(true);
-    h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
-    expect(h.texts(turnId).join("")).not.toContain("z");
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("delivers a 12 MiB reply without keeping a second copy for replacements", async () => {
+    vi.useFakeTimers();
+    const h = harness(), { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const session = h.gateway.sessions[0]!.sessionId;
+    for (let i = 0; i < 48; i++) {
+      const chunk = String(i).padEnd(256 * 1024, "x");
+      h.gateway.text(session, chunk, { messageId: "m" });
+      vi.advanceTimersByTime(4_000);
+      expect(h.texts(turnId).join("") === chunk).toBe(true);
+      h.events.length = 0;
+    }
+    const turn = h.sessions["turns"].get("chat-1")!;
+    expect(turn.waiting.bytes).toBe(0);
+    expect(JSON.stringify([...turn.messages]).length).toBeLessThan(512);
+    h.gateway.finish(session);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("keeps a provider message out of the host notice id even when its text and id match", async () => {
+    const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+    const messageId = `host-notice:${turnId}`;
+    h.gateway.text(sessionId, HOST_FAILED_TURN_TEXT, { messageId });
+    h.gateway.fail(sessionId);
+    await h.done(turnId);
+    expect(h.events[0]).toMatchObject({ kind: "update", update: { text: HOST_FAILED_TURN_TEXT, messageId: expect.not.stringMatching(/^host-notice:/) } });
+    expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
+  });
+
+  it("checks replacement prefixes across pieces, even inside a surrogate pair", async () => {
+    const h = harness(), { turnId } = h.start(), session = await h.session();
+    const message = { messageId: "m" }, replace = { ...message, textMode: "replace" as const };
+    h.gateway.text(session, "a\ud83d", message);
+    h.gateway.text(session, "\ude00", message);
+    h.gateway.text(session, "a😁wrong", replace);
+    h.gateway.text(session, "a😀b", replace);
+    h.gateway.text(session, "a😀bc", replace);
+    h.gateway.finish(session);
+    await h.done(turnId);
+    expect(h.texts(turnId).join("")).toBe("a😀bc");
   });
 
   it("offers a permission to the turn's owner and answers it with a once-only choice", async () => {
@@ -875,7 +923,7 @@ describe("host agent sessions", () => {
       await pass(59);
       expect(over()).toBe(false);
       await pass(1);
-      expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_SILENT_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+      expect(h.events.slice(-2)).toEqual([closingNotice(turnId, HOST_SILENT_TEXT), { kind: "done", turnId, stopReason: "failed" }]);
     });
 
     it("works as long as it likes with a word now and then", async () => {
@@ -1173,6 +1221,70 @@ describe("host sessions resumed from a chat's binding", () => {
       await h.done(turnId);
       return h.gateway.given.get(turnId)!;
     };
+
+    it("restores a deleted Codex chat once, only in the replacement thread", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      const earlier = vi.fn(said("Check the sign-in", "The redirect is broken"));
+      const input = { provider: "codex" as const, prompt: "Fix it", said: earlier };
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      expect(await run(h, input)).toEqual([
+        expect.stringContaining("<user>Check the sign-in</user>\n<assistant>The redirect is broken</assistant>"), "Fix it",
+      ]);
+      expect(bindings.rows.get("chat-1")?.binding).toEqual(h.gateway.resumedAsFresh);
+      expect(await run(h, { ...input, prompt: "Test it" })).toEqual(["Test it"]);
+      expect(h.gateway.sessions).toHaveLength(1);
+      expect(h.events.filter(event => event.kind === "text")).toEqual([]);
+      await h.sessions.stop();
+      const restarted = harness({ bindings });
+      expect(await run(restarted, { ...input, prompt: "Continue" })).toEqual(["Continue"]);
+      expect(restarted.gateway.calls).toContain("load:replacement");
+      expect(earlier).toHaveBeenCalledOnce();
+    });
+
+    it("restores a fresh Codex binding reported by a running session only on the next send", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      const input = { provider: "codex" as const, prompt: "First" };
+      const { turnId } = h.start(input), sessionId = await h.session();
+      const replacement = binding("replacement", "codex");
+      h.gateway.update(sessionId, { sessionUpdate: "provider_binding_update", providerBinding: replacement, resumedFresh: true });
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const next = { ...input, prompt: "Second", said: said("First") };
+      expect(await run(h, next)).toEqual([expect.stringContaining("<user>First</user>"), "Second"]);
+      expect(bindings.rows.get("chat-1")?.binding).toEqual(replacement);
+      expect(await run(h, { ...next, prompt: "Third" })).toEqual(["Third"]);
+    });
+
+    it("keeps the deleted Codex chat recoverable if the first send stops or history is unavailable", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      const input = { provider: "codex" as const, prompt: "Continue", said: said("Earlier") };
+      const cancelled = h.start(input);
+      h.gateway.finish(await h.session(), "cancelled");
+      await h.done(cancelled.turnId);
+      expect(bindings.rows.get("chat-1")?.binding.resumeId).not.toBe("replacement");
+      const failed = h.start({ ...input, said: () => { throw new Error("unavailable"); } });
+      expect(await h.done(failed.turnId)).toMatchObject({ stopReason: "failed" });
+      expect(h.gateway.given.has(failed.turnId)).toBe(false);
+      expect(await run(h, input)).toEqual([expect.stringContaining("<user>Earlier</user>"), "Continue"]);
+      expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("replacement");
+    });
+
+    it("keeps a finished Codex reply if the replacement binding cannot be saved", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      bindings.set = () => { throw new Error("disk full"); };
+      const input = { provider: "codex" as const, prompt: "Continue", said: said("Earlier") };
+      const { turnId } = h.start(input), sessionId = await h.session();
+      h.gateway.text(sessionId, "Done");
+      h.gateway.finish(sessionId);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+      expect(h.texts(turnId)).toEqual(["Done"]);
+      expect(await run(h, { ...input, prompt: "Next" })).toEqual(["Next"]);
+    });
 
     it("goes to a new session before the message, and to none that knows it", async () => {
       const bindings = bindingStore(), h = harness({ bindings }), asked = vi.fn(said("Look at the login", "It is broken"));
@@ -1585,7 +1697,7 @@ describe("host session activity and the credential tripwire", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_OVERFLOW_TEXT]);
     const sent = h.events.filter(event => event.turnId === turnId);
-    expect(sent.at(-2)).toEqual({ kind: "text", turnId, text: HOST_OVERFLOW_TEXT });
+    expect(sent.at(-2)).toEqual(closingNotice(turnId, HOST_OVERFLOW_TEXT));
     const flood = sent.flatMap(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-") ? [event.update.toolCallId] : []);
     const held = Math.floor(HOST_OUTBOX_MAX.bytes / 39_000);
     expect(flood.length).toBeGreaterThan(held * 0.9);
@@ -1601,7 +1713,7 @@ describe("host session activity and the credential tripwire", () => {
     for (let index = 0; index < 1_000; index++)
       small.gateway.update(nextSession, { sessionUpdate: "tool_call", toolCallId: `small-${index}`, title: "x", kind: "other" } as SessionUpdate);
     expect(await small.done(next.turnId)).toMatchObject({ stopReason: "failed" });
-    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 1);
+    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 2);
     expect(logged.mock.calls[1]![0]).toMatch(new RegExp(`in ${HOST_OUTBOX_MAX.updates + 1} updates were waiting`));
   });
 
@@ -1650,7 +1762,7 @@ describe("host session activity and the credential tripwire", () => {
       const sessionId = await h.session();
       send(h.gateway, sessionId);
       expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["text", "done"]);
+      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
       expect(h.texts(turnId)).toEqual([HOST_TRIPWIRE_TEXT]);
     }
   });

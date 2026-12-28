@@ -6,6 +6,7 @@ import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues
 import type { Project } from "../../../state/projects-store";
 
 const h = vi.hoisted(() => ({
+  catalog: vi.fn(),
   local: { list: vi.fn(), read: vi.fn() }, cloud: { list: vi.fn(), read: vi.fn() },
   remote: { name: "origin", url: "https://github.com/acme/atlas", isGitHub: true } as { name: string; url: string; isGitHub: boolean } | null,
   toast: { error: vi.fn(), info: vi.fn() },
@@ -15,8 +16,17 @@ vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "
 vi.mock("../../../features/repositories/repository-icon", () => ({ RepositoryIcon: () => null }));
 vi.mock("../../../platform/git", async original => {
   const branch = { name: "main", isDefault: true, worktreePath: null, lastCommitDate: 0 };
-  return { ...await original<object>(), gitListAllBranches: async () => [branch], ghPrList: async () => [], gitRepoBranchCatalog: async () => ({
-    remotes: h.remote ? [h.remote] : [], effectiveRemote: "origin", listedRemote: "origin", remoteExists: true, baseExplicit: false, effectiveBase: "main", detectedDefault: "main", branchSource: "remote", branches: [branch] }) };
+  return {
+    ...await original<object>(), gitListAllBranches: async () => [branch], ghPrList: async () => [],
+    gitRepoBranchCatalog: async (args: { fetch: boolean }) => {
+      h.catalog(args.fetch);
+      return {
+        remotes: h.remote ? [h.remote] : [], effectiveRemote: "origin", listedRemote: "origin",
+        remoteExists: true, baseExplicit: false, effectiveBase: "main", detectedDefault: "main",
+        branchSource: "remote", branches: [branch],
+      };
+    },
+  };
 });
 vi.mock("../../../platform/github-issues", async original => ({ ...await original<object>(), LOCAL_ISSUES: h.local, readCloudIssues: h.cloud.list, readCloudIssue: h.cloud.read }));
 vi.mock("../../../platform/cloud-source-direct", async original => ({ ...await original<object>(), readCloudSourceBranches: async () => [{ name: "main", isDefault: true }], readCloudSourcePrs: async () => [] }));
@@ -25,7 +35,7 @@ import { GithubAccessError } from "../../../platform/github-issues";
 import { createBranchCatalogCache, createRemoteCatalogCache, githubIssuesCache } from "../../../state/read-caches";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { CloudComputerSourcePicker } from "../cloud-computer-source";
-import { CreateFromSource } from "../create-from-source";
+import { CreateFromSource, LocalCreateTarget } from "../create-from-source";
 
 const createdAt = new Date(Date.now() - 3 * 86_400_000).toISOString();
 const row = (number: number, title: string) => ({ number, title, createdAt });
@@ -251,4 +261,15 @@ it("leaves the caret in the message", async () => {
   await click(rows()[0]);
   await settle(50);
   expect(document.activeElement).toBe(document.querySelector("textarea"));
+});
+
+it.each(["source", "target"])("only downloads the full catalog on %s picker intent", async picker => {
+  h.catalog.mockClear();
+  await render(picker === "source" ? local() : createElement(LocalCreateTarget, {
+    project, source: null, value: null, onChange, active: true, disabled: false,
+  }));
+  expect(h.catalog).toHaveBeenCalledWith(false);
+  expect(h.catalog).not.toHaveBeenCalledWith(true);
+  await click(document.querySelector<HTMLElement>(`[data-create-${picker}-trigger]`)!);
+  expect(h.catalog).toHaveBeenCalledWith(true);
 });

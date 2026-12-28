@@ -10,12 +10,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import build.zeros.android.DeliveryWork
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.cloud.AccountStore
+import build.zeros.core.MeResponse
+import build.zeros.core.WireJson
+import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -24,9 +31,11 @@ import build.zeros.core.composer.Words
 import build.zeros.core.composer.add
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.needsDelivery
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -124,6 +133,255 @@ class WaitingUploadTest : AboveFlow() {
 
     private val post = "POST /v1/cloud-v2/workspaces/{id}/prompts"
     private val history = "POST /v1/cloud-v2/workspaces/{id}/history"
+
+    private fun shareOffline() {
+        val file = otherApp.offer(ByteArray(4000), "notes.md", "text/markdown")
+        val share =
+            Intent(Intent.ACTION_SEND)
+                .setType("text/markdown")
+                .putExtra(Intent.EXTRA_STREAM, file.uri)
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}")
+        compose.runOnUiThread {
+            app.cloud.isOnline = false
+            app.share.take(share)
+        }
+        waitFor(hasText("notes.md"))
+        write("Read this")
+    }
+
+    @Test
+    fun leavingWithAQueuedFileSchedulesTheOtherOrganization() {
+        val other = "44444444-4444-4444-8444-444444444444"
+        app.cloud.routes["GET /v1/me"] = { SampleAccount.me(other) }
+        val account = AccountKey("alpha", SampleAccount.ID)
+        var scheduled = 0
+        val work = DeliveryWork(app.sends) { scheduled++ }
+        app.queue = work
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        assertEquals(1, scheduled)
+        app.home.enter(other)
+        app.waitUntil { home.organizationId == other }
+        compose.waitForIdle()
+        assertEquals(2, scheduled)
+        app.resetPhone()
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.organization?.id == other }
+        compose.runOnIdle { app.cloud.isOnline = true }
+        val delivery =
+            CoroutineScope(Dispatchers.IO).launch {
+                work.drainAll(account, app.home, app.fields)
+            }
+        app.waitUntil { delivery.isCompleted }
+        assertEquals(listOf("Read this"), texts)
+        assertEquals(other, home.organizationId)
+    }
+
+    @Test
+    fun noBytesLeaveAfterARemoteStop() = stoppedBeforeUpload(false)
+
+    @Test
+    fun noBytesLeaveAfterARemoteStopAndRestart() = stoppedBeforeUpload(true)
+
+    @Test
+    fun noBytesLeaveAfterTheVisibleTurnStopsWithNoCount() = stoppedBeforeUpload(false, missed = true)
+
+    private fun stoppedBeforeUpload(
+        restart: Boolean,
+        missed: Boolean = false,
+    ) {
+        val restore = if (missed) missFirstRead() else null
+        var bytes = 0
+        val write = app.cloud.operations.getValue("attachment.write")
+        app.cloud.operations["attachment.write"] = { workspace, args ->
+            bytes +=
+                java.util.Base64
+                    .getDecoder()
+                    .decode(args.text("base64").orEmpty())
+                    .size
+            write(workspace, args)
+        }
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        if (restart) {
+            app.resetPhone()
+            waitFor(hasText(workspace.name))
+            open()
+        }
+        compose.runOnIdle {
+            restore?.invoke()
+            if (!missed) receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        tick()
+        assertEquals(0, bytes)
+        waitFor(hasText("Paused after Stop"))
+        assertEquals(listOf("Mac"), texts)
+        press("Resume")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(4000, bytes)
+    }
+
+    @Test
+    fun theQueueWakesASleepingWorkspaceForAFile() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        val file = otherApp.offer(ByteArray(4000), "notes.md", "text/markdown")
+        val target = "cloud/${SampleAccount.ORGANIZATION}/${asleep.id}/${asleep.chats.first().id}"
+        val share =
+            Intent(Intent.ACTION_SEND)
+                .setType("text/markdown")
+                .putExtra(Intent.EXTRA_STREAM, file.uri)
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, target)
+        compose.runOnUiThread { app.share.take(share) }
+        waitFor(hasText("notes.md"))
+        send("Read this")
+        app.closeKeyboard()
+        app.waitUntil { asleep.state == WorkspaceState.Starting }
+        val start = app.cloud.requests.single { it.path.endsWith("/start") }
+        assertEquals("0.0.0", start.body.text("expectedStopCount"))
+        assertEquals(asleep.chats.first().id, start.body.text("chatId"))
+        waitFor(hasText("Waiting for the workspace"))
+        AboveStage(compose).screenshot("session-087")
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        app.waitUntil { prompts.size == 1 }
+        assertEquals(listOf("Read this"), texts)
+        val sent = app.cloud.requests.single { it.route == post }
+        assertEquals(start.body.text("expectedStopCount"), sent.body.text("expectedStopCount"))
+    }
+
+    @Test
+    fun aFailedOfflineFileCanBeTriedAgainBeforeTheNextMessage() {
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        val write = app.cloud.operations.getValue("attachment.write")
+        compose.runOnIdle {
+            app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
+            app.cloud.isOnline = true
+        }
+        tick()
+        waitFor(hasText("Couldn’t upload the files"))
+        assertTrue(texts.isEmpty())
+        compose.runOnIdle { app.cloud.operations["attachment.write"] = write }
+        press("Try again")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals(listOf("Read this"), texts)
+    }
+
+    @Test
+    fun closingOnAnotherPhoneWhileOfflineKeepsTheQueuePaused() {
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        compose.runOnIdle {
+            chat.isArchived = true
+            app.cloud.isOnline = true
+        }
+        tick()
+        assertTrue(chat.isArchived && prompts.isEmpty())
+        assertTrue(
+            home.senders
+                .open(workspace.id, chat.id)
+                .state.value.isPaused,
+        )
+    }
+
+    @Test
+    fun deletingAnOfflineFileLetsTheNextMessageGo() {
+        open()
+        shareOffline()
+        press("Send")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        waitFor(hasText("notes.md"))
+        field.assertTextContains("Read this")
+        field.performTextInput(" first")
+        press("Save")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Delete")
+        waitFor(hasText("Message deleted"))
+        send("Only this")
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        tick()
+        assertEquals(listOf("Only this"), texts)
+    }
+
+    @Test
+    fun offlineFilesAndWordsLeaveInOrderAfterRestart() {
+        val account = AccountKey("alpha", SampleAccount.ID)
+
+        var scheduled = 0
+
+        fun restart() {
+            val disk = AccountStore(compose.activity)
+            runBlocking {
+                disk.open(
+                    account,
+                    WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me()),
+                )
+            }
+            app.disk = disk
+            app.queue = DeliveryWork(disk) { scheduled++ }
+            app.resetPhone()
+        }
+        restart()
+        waitFor(hasText(workspace.name))
+        open()
+        shareOffline()
+        compose.runOnIdle { app.keyboard = 281.dp }
+        AboveStage(compose).screenshot("composer-048")
+        compose.runOnIdle { app.keyboard = 0.dp }
+        app.closeKeyboard()
+        press("Send")
+        waitFor(hasText("Waiting for connection"))
+        send("Then this")
+        app.closeKeyboard()
+        waitFor(hasText("2 queued messages"))
+        AboveStage(compose).screenshot("session-089")
+        assertTrue(texts.isEmpty())
+        assertEquals(1, scheduled)
+        assertTrue(runBlocking { app.disk!!.needsDelivery(account, SampleAccount.ORGANIZATION) })
+        restart()
+        val work =
+            CoroutineScope(Dispatchers.IO).launch {
+                (app.queue as DeliveryWork).drain(account, SampleAccount.ORGANIZATION)
+            }
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(listOf("Read this"), texts)
+        assertTrue(
+            prompts
+                .single()
+                .attachments
+                .toString()
+                .contains("notes.md"),
+        )
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 2 }
+        tick()
+        app.waitUntil { work.isCompleted }
+        assertTrue(!work.isCancelled)
+        assertEquals(listOf("Read this", "Then this"), texts)
+    }
 
     @Test
     fun aCloseJustBeforeCompletionDoesNotReopenTheChat() {

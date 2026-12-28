@@ -208,7 +208,15 @@ internal class SessionCards(
         work.launch { if (change(id) && chooseAgent) composer.showAgents() }
     }
 
-    private suspend fun change(id: String): Boolean {
+    private fun fieldIsEmpty(): Boolean {
+        val field = composer.look.value
+        return !field.isChanging && field.tiles.isEmpty() && composer.state.words.words.isBlank
+    }
+
+    private suspend fun change(
+        id: String,
+        automatic: Boolean = false,
+    ): Boolean {
         val asked = session.edit(id)
         val message =
             try {
@@ -218,6 +226,11 @@ internal class SessionCards(
                 tell { asked.await()?.let { leaveEdit(it.id) } }
                 throw left
             }
+        // Taking the queue row can suspend while the person starts another draft.
+        if (automatic && !fieldIsEmpty()) {
+            tell { leaveEdit(message.id) }
+            return false
+        }
         val draft = message.content.asDraft
         val next =
             if (message.problem ==
@@ -319,10 +332,7 @@ internal class SessionCards(
                         }.toSet()
                 val arrived = changed - previous
                 previous = changed
-                val field = composer.look.value
-                if (!field.isChanging && field.tiles.isEmpty() && composer.state.words.words.isBlank) {
-                    arrived.firstOrNull()?.let { change(it) }
-                }
+                if (fieldIsEmpty()) arrived.firstOrNull()?.let { change(it, automatic = true) }
             }
         }
         session.events.collect { event ->

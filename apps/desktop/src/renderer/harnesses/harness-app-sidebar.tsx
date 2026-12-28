@@ -18,6 +18,8 @@ import type { ProcessMetricsSnapshot } from "../platform/process-metrics";
 const params = new URLSearchParams(location.search);
 const removal = params.get("removal");
 const hoverCards = params.has("hover-cards");
+const baseRetry = params.get("older-base");
+let behind = 0;
 const shortcutHarness = params.has("shortcuts");
 let shortcutCloudRows: () => readonly Workspace[] = () => [];
 const legacyMainFolder = params.has("legacy-main")
@@ -441,6 +443,16 @@ const fixtureBridge = {
   }) => {
     requests.push(message);
     let result: unknown = {};
+    if (baseRetry && message.op === "workspace.baseRefresh") {
+      if (message.params?.retry && baseRetry === "has-work") behind = 3;
+      result = message.params?.retry && baseRetry !== "offline" ? { state: baseRetry }
+        : { state: "failed", days: 3, name: "atlanta", branch: "main" };
+    }
+    if (baseRetry && message.op === "git.status") {
+      result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null,
+        summary: { branch: "zeros/atlanta", base: { ref: "origin/main", ahead: 0, behind } } };
+    }
+    if (baseRetry && message.op === "git.changeCounts") result = { all: 0, staged: 0, unstaged: 0, uncommitted: 0 };
     if (shortcutHarness && message.op === "git.status") {
       result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
     }
@@ -588,8 +600,8 @@ setActiveBridge(fixtureBridge);
 // PR buttons and Dashboard recovery observe the provider's connection as well
 // as the request singleton. Give those scenarios the connected Local transport.
 const { BridgeProvider } = await import("../platform/bridge/use-bridge");
-const { Fragment, useCallback, useState } = await import("react");
-const withBridge = hoverCards || createFlow || params.has("dashboard");
+const { Fragment, useCallback, useEffect, useState } = await import("react");
+const withBridge = !!baseRetry || hoverCards || createFlow || params.has("dashboard");
 const FixtureBridgeProvider = withBridge ? BridgeProvider : Fragment;
 if (withBridge) {
   const { RuntimeClient: FixtureRuntimeClient } = await import("../platform/bridge/ws-client");
@@ -649,7 +661,7 @@ const { AddProjectProvider, useAddProject } =
 const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { AuthContext } = await import("../features/auth/auth-context");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
-const { Toaster } = await import("sonner");
+const { Toaster } = baseRetry ? await import("../shared/ui/primitives/elements/toast") : await import("sonner");
 const { setHomeSidebarWidth } = await import("../shell/home-sidebar-width");
 const { triggerGitRefresh } = await import("../shell/use-git-refresh-key");
 
@@ -996,7 +1008,20 @@ function CommandReference({ revealWorkbench, toggleWorkbench }: { revealWorkbenc
     revealWorkbench={revealWorkbench} toggleWorkbench={toggleWorkbench} />;
 }
 
+if (baseRetry) {
+  await sessions.hydrateChat(chats[0].id);
+  useWorkspaceStore.getState().dispatch({
+    type: "OPEN_WORKSPACE", folder: rows[0].path, repoRoot: rows[0].repoRoot, chatId: chats[0].id,
+  });
+}
+
 function Harness() {
+  useEffect(() => {
+    if (!baseRetry) return;
+    const row = rows[0];
+    void import("../shell/workspace-base-toast").then(({ observeBaseRefresh }) =>
+      observeBaseRefresh({ workspaceId: row.id, path: row.path, baseRefresh: "fixture" }));
+  }, []);
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
   const toggleWorkbench = useCallback(() => setWorkbenchCollapsed(value => !value), []);
   const { openProject, openGithubProject, quickStart } = useAddProject();

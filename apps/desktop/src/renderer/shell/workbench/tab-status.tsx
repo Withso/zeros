@@ -35,6 +35,7 @@ import {
 import type { WorkbenchTab, WorkbenchTabType } from "./tab-model";
 import { ActivityScope } from "../../shared/ui/loading/activity-scope";
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
+import { WorkspaceLinkFolder } from "../../platform/workspace-link-origin";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useRemoteComputerOffline, useRemoteOfflineLine } from "../../features/remote-hosts/remote-computer-expired";
 import { CHANGES_OFFLINE, FILE_OFFLINE, FILES_OFFLINE, PANEL_OFFLINE } from "../../features/remote-hosts/remote-chat-words";
@@ -296,7 +297,7 @@ export function WorkbenchTabFrame({
             )}
             {...(blocked ? { inert: "", "aria-hidden": true } : {})}
           >
-            {children}
+            <WorkspaceLinkFolder.Provider value={folder}>{children}</WorkspaceLinkFolder.Provider>
           </div>
           {browser && (
             <BrowserFrameStatusCard

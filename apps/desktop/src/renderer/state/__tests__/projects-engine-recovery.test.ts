@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   bridge: { status: "connected" } as { status: string } | null,
-  read: vi.fn(), push: vi.fn(async (): Promise<string[]> => []), remove: vi.fn(async () => {}),
+  upsert: vi.fn(), read: vi.fn(), push: vi.fn(async (): Promise<string[]> => []), remove: vi.fn(async () => {}),
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../platform/bridge/workspace-bridge", () => ({
   requestProjectList: mocks.read,
   bridgeProjectBulkUpsert: mocks.push,
-  bridgeProjectUpsert: mocks.push,
+  bridgeProjectUpsert: (...args: unknown[]) => mocks.upsert(...args),
   bridgeProjectRemove: mocks.remove,
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
@@ -26,11 +26,43 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
   });
   mocks.bridge = { status: "connected" };
-  mocks.read.mockReset(); mocks.push.mockClear(); mocks.remove.mockClear();
+  mocks.upsert.mockImplementation(mocks.push); mocks.read.mockReset(); mocks.push.mockClear(); mocks.remove.mockClear();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("native project recovery after an empty renderer cache", () => {
+  it("remembers the registration of a linked project through removal", async () => {
+    mocks.upsert.mockResolvedValueOnce(local);
+    const project = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    expect(loadProjects()[0]).toMatchObject({ repoRoot: "/link", registeredRoot: local.repoRoot });
+    removeProject(project.id);
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, local.repoRoot);
+  });
+
+  it("replaces the linked registration when its real folder moves", async () => {
+    mocks.upsert.mockResolvedValueOnce({ ...local, canonicalId: "linked" });
+    const old = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    commitProjectMove(local.repoRoot, { ...local, repoRoot: "/moved" });
+    expect(loadProjects()).toMatchObject([{ id: old.id, repoRoot: "/moved" }]);
+    removeProject(old.id);
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, "/moved");
+  });
+
+  it("recovers a linked registration when the move reply was lost", async () => {
+    mocks.upsert.mockResolvedValueOnce({ ...local, canonicalId: "linked" });
+    upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    mocks.push.mockResolvedValueOnce([local.repoRoot]);
+    mocks.read.mockResolvedValue([{ ...local, repoRoot: "/moved", canonicalId: "linked" }]);
+    await syncProjectsToEngine();
+    expect(mocks.push).toHaveBeenLastCalledWith(mocks.bridge, [
+      expect.objectContaining({ repoRoot: local.repoRoot, canonicalId: "linked" }),
+    ]);
+    expect(loadProjects()).toMatchObject([{ repoRoot: "/moved" }]);
+  });
+
   it("keeps a curated entry on move and defers to the destination if already added", () => {
     const old = upsertProject({ repoRoot: "/repo/old", name: "My name", repoSlug: local.repoSlug });
     commitProjectMove(old.repoRoot, local);

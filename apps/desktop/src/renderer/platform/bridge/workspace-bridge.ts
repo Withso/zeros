@@ -560,6 +560,10 @@ export async function bridgeListDir(
   };
 }
 
+export async function bridgeWorkspaceBaseRefresh(bridge: RuntimeClient, workspaceId: string, receipt: string, retry: boolean, shown: boolean) {
+  return await workspaceOp(bridge, "workspace.baseRefresh", { workspaceId, receipt, retry, shown }, 15_000) as import("../../../../shared/workspace-base-refresh").BaseRefreshResult;
+}
+
 export async function bridgeWorkspaceCreate(
   bridge: RuntimeClient,
   args: Record<string, unknown>,
@@ -2201,7 +2205,10 @@ export async function bridgeWorkspaceCreateFromBranchStatus(
 
 export async function bridgeWorkspaceDelete(
   bridge: RuntimeClient,
-  { workspaceId, includeBranch, missingOnly, expectedRepoRoot }: { workspaceId: string; includeBranch: boolean; missingOnly?: boolean; expectedRepoRoot?: string },
+  { workspaceId, includeBranch, missingOnly, expectedRepoRoot, registeredRoot, expectedUncommitted }: {
+    workspaceId: string; includeBranch: boolean; missingOnly?: boolean; expectedRepoRoot?: string;
+    registeredRoot?: string; expectedUncommitted?: number | null;
+  },
 ): Promise<void> {
   if (missingOnly) {
     // Older engines must reject this intent rather than run unrestricted deletion.
@@ -2210,7 +2217,7 @@ export async function bridgeWorkspaceDelete(
   }
   if (expectedRepoRoot !== undefined) {
     // An older engine must reject the request instead of ignoring the owner.
-    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot }, 60_000);
+    await workspaceOp(bridge, "workspace.deleteFromRepository", { workspaceId, expectedRepoRoot, registeredRoot, expectedUncommitted }, 60_000);
     return;
   }
   await workspaceOp(bridge, "workspace.delete", { workspaceId, includeBranch }, 60_000);

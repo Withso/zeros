@@ -11,6 +11,8 @@ export interface RemovalPreview {
   checking: boolean;
   failed?: boolean;
   entryOnly?: boolean;
+  retainedRoots?: string[];
+  retainedChatIds?: string[];
 }
 
 const CHECK_DEADLINE_MS = 5000;
@@ -19,7 +21,7 @@ const PARALLEL_CHECKS = 4;
 export function inspectRemoval(
   project: Pick<Project, "repoSlug" | "repoRoot">,
   cached: Workspace[],
-  list: () => Promise<{ workspaces: Workspace[]; aliases?: string[]; entryOnly?: boolean }>,
+  list: () => Promise<Omit<RemovalPreview, "checking" | "counts" | "failed"> & { aliases?: string[] }>,
   check: (id: string) => Promise<number>,
   publish: (preview: RemovalPreview) => void,
 ): () => void {
@@ -37,6 +39,7 @@ export function inspectRemoval(
 
   let failed = true;
   let entryOnly = false;
+  let retainedRoots: string[] = [], retainedChatIds: string[] = [];
   let workspaces = owned(cached);
   const counts = new Map<string, number | null>();
   let retired = false;
@@ -45,7 +48,7 @@ export function inspectRemoval(
     retired = true;
     clearTimeout(timer);
     for (const row of workspaces) if (!counts.has(row.id)) counts.set(row.id, null);
-    publish({ workspaces, counts, checking: false, failed, entryOnly });
+    publish({ workspaces, counts, checking: false, failed, entryOnly, retainedRoots, retainedChatIds });
   }
   const timer = setTimeout(finish, CHECK_DEADLINE_MS);
   let next = 0;
@@ -62,6 +65,8 @@ export function inspectRemoval(
     if (retired) return;
     workspaces = owned(result.workspaces, result.aliases);
     entryOnly = !!result.entryOnly;
+    retainedRoots = result.retainedRoots ?? [];
+    retainedChatIds = result.retainedChatIds ?? [];
     failed = false;
     publish({ workspaces, counts: new Map(counts), checking: true });
     await Promise.all(Array.from({ length: Math.min(PARALLEL_CHECKS, workspaces.length) }, worker));

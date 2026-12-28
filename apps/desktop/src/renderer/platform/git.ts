@@ -88,6 +88,7 @@ import {
   bridgeGhBranchList,
   bridgeGhRepoList,
   bridgeWorkspaceCreate,
+  bridgeWorkspaceBaseRefresh,
   bridgeWorkspaceForkCheck,
   type WorkspaceForkCheckWire,
   bridgeWorkspaceGet,
@@ -463,6 +464,7 @@ export interface PrLabel {
 }
 
 export interface CreatedWorkspace {
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;
@@ -547,6 +549,10 @@ export async function workspacePrepareCreate(args: {
     requireBridge("create a workspace"),
     args,
   );
+}
+
+export function workspaceBaseRefresh(workspaceId: string, receipt: string, retry: boolean, shown = false) {
+  return bridgeWorkspaceBaseRefresh(requireBridge("refresh the workspace base"), workspaceId, receipt, retry, shown);
 }
 
 export async function workspaceCreate(
@@ -1095,11 +1101,13 @@ export async function workspaceCreateFromBranchStatus(args: {
   );
 }
 
-export async function repositoryRemovalWorkspaces(repoRoot: string) {
-  return await workspaceOp(requireBridge("list workspaces"), "project.removalWorkspaces", { repoRoot }, 5000) as {
+export async function repositoryRemovalWorkspaces(repoRoot: string, registeredRoot?: string) {
+  return await workspaceOp(requireBridge("list workspaces"), "project.removalWorkspaces", { repoRoot, registeredRoot }, 5000) as {
     workspaces: Workspace[];
     aliases?: string[];
     entryOnly?: boolean;
+    retainedRoots?: string[];
+    retainedChatIds?: string[];
   };
 }
 
@@ -1113,6 +1121,8 @@ export async function workspaceDelete(args: {
   workspaceId: string;
   includeBranch: boolean;
   expectedRepoRoot?: string;
+  registeredRoot?: string;
+  expectedUncommitted?: number | null;
   missingOnly?: boolean;
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);

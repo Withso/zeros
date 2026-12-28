@@ -10,6 +10,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
+import { antigravityProvider } from "../../antigravity/provider";
 import type { AcpProviderDescriptor, AcpSessionGuard } from "../descriptor";
 import { acpManifestEntry, createAcpAdapter, discoverAcpSessionOptions } from "../index";
 
@@ -1186,6 +1187,70 @@ it("acknowledges a second steer only with evidence from the provider", async () 
   await inflight;
 });
 
+it.each([
+  [400, "Invalid model name.", "protocol-error"],
+  [402, "Insufficient balance. Add credits to continue.", "rate-limited"],
+  [404, "Model not found: qwen3-coder.", "protocol-error"],
+  [429, "Too many requests. Try again in a minute.", "rate-limited"],
+] as const)("passes the provider reason for HTTP %i to the failed turn", async (status, message, kind) => {
+  const { adapter, opts, prompt } = setup({ id: "opencode" });
+  const error = { code: -32603, message: "Internal error: " + message, data: { status } };
+  await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify(error) } });
+  await expect(prompt("hello")).rejects.toMatchObject({ message, failure: { kind, message, stage: "prompt" } });
+});
+
+it.each(["opencode", "antigravity"])("cleans %s errors before history or diagnostics can retain them", async id => {
+  const { adapter, opts, prompt } = setup({ id });
+  const detail = "Quota reached.\nTry tomorrow.\n" + "details ".repeat(80);
+  const error = { code: -32603, message: "Internal error", data: { code: "quota", message: detail } };
+  await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify(error) } });
+  await expect(prompt("hello")).rejects.toMatchObject({
+    failure: { agentId: id, kind: "rate-limited", message: "Quota reached. Try tomorrow." },
+  });
+});
+
+it.each(["new", "load"])("keeps only the safe reason when session/%s fails", async method => {
+  const { adapter, opts } = setup({ id: "antigravity" });
+  const detail = "Model not found: qwen3-coder.\n" +
+    "api_key=fixture-key https://user:fixture-pass@example.test/login?code=fixture-code " +
+    "/Users/fixture-person/repo/data.json C:\\Users\\fixture-name\\settings.yaml";
+  const error = { code: -32603, message: "Internal error: " + JSON.stringify({ error: { message: detail } }) };
+  const env = { FIXTURE_HISTORY: "load", FIXTURE_OPEN_ERROR: JSON.stringify(error) };
+  const result = method === "new" ? adapter.newSession({ ...opts, env }) :
+    adapter.loadSession({ ...opts, env, providerBinding: providerBindingForResume("antigravity", "saved") });
+  const failure = await result.catch((e: unknown) => e);
+  expect(failure).toMatchObject({ failure: { stage: method + "Session", kind: "protocol-error",
+    message: expect.stringContaining("Model not found: qwen3-coder.") } });
+  expect(JSON.stringify(failure)).not.toMatch(/fixture-|example\.test|data\.json|settings\.yaml|session\/|Internal error/);
+  expect(failure).not.toHaveProperty("rawMessage");
+});
+
+it("removes private values before clipping the provider's reason", async () => {
+  const { adapter, opts, prompt } = setup({ id: "opencode" });
+  const reason = "Request refused. Authorization: Bearer fixture-session api-key: fixture-key " +
+    "https://example.test/auth?access_token=fixture-grant ~/private/config.json";
+  await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify({
+    code: -32603, message: "Internal error: " + reason,
+  }) } });
+  const error = await prompt("hello").catch((e: unknown) => e);
+  expect(error).toMatchObject({ message: expect.stringContaining("Request refused.") });
+  expect(JSON.stringify(error)).not.toMatch(/fixture-|example\.test|config\.json|private/);
+  expect(error).not.toHaveProperty("rawMessage");
+});
+
+it("reads the quota tag even when the text does not name a limit", async () => {
+  const { adapter, opts, prompt } = setup({ id: "opencode" });
+  const error = { code: -32603, message: "Internal error: Try tomorrow.", data: { type: "quota" } };
+  await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify(error) } });
+  await expect(prompt("hello")).rejects.toMatchObject({ failure: { kind: "rate-limited", message: "Try tomorrow." } });
+});
+
+it.each(["", "Internal error", "Internal error: ", "Invalid request"])("keeps the fallback without a useful reason (%j)", async message => {
+  const { adapter, opts, prompt } = setup();
+  await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify({ code: -32603, message }) } });
+  await expect(prompt("hello")).rejects.toMatchObject({ message: "The agent could not complete the turn." });
+});
+
 it("classifies native authentication errors separately from ordinary turn endings", async () => {
   const { adapter, opts, prompt } = setup();
   await adapter.newSession(opts);
@@ -1380,4 +1445,21 @@ describe("a session with a guard", () => {
     expect(updates()).toContainEqual(expect.objectContaining({ sessionUpdate: "tool_call", toolCallId: "earlier" }));
     expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "error_notice" }));
   });
+});
+
+it("keeps a final Antigravity quota warning as a failed turn even with usage", async () => {
+  const { adapter, opts, prompt, updates } = setup({ id: "antigravity", onSessionUpdate: antigravityProvider.onSessionUpdate });
+  await adapter.newSession(opts);
+  await expect(prompt("quota warning")).rejects.toMatchObject({
+    failure: { kind: "rate-limited", message: "Quota exceeded for this model.", stage: "prompt" },
+  });
+  expect(updates().filter(update => update.sessionUpdate === "error_notice")).toHaveLength(0);
+  await expect(prompt("empty", { turnId: "turn-b" })).resolves.toMatchObject({ stopReason: "end_turn" });
+});
+
+it("lets a later Antigravity reply supersede a quota warning", async () => {
+  const { adapter, opts, prompt, updates } = setup({ id: "antigravity", onSessionUpdate: antigravityProvider.onSessionUpdate });
+  await adapter.newSession(opts);
+  await expect(prompt("quota recovered")).resolves.toMatchObject({ stopReason: "end_turn" });
+  expect(updates().filter(update => update.sessionUpdate === "error_notice")).toHaveLength(0);
 });

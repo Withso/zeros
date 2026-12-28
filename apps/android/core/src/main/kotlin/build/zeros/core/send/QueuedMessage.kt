@@ -6,6 +6,7 @@ import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.CutHistory
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** What one message says. The composer makes it, and gets it back as it was when the message is changed. */
 @Serializable
@@ -116,9 +117,24 @@ public data class QueuedMessage(
     internal val isCut: Boolean = false,
     /** What it was called when the server ended it before an agent had it. */
     internal val earlierIds: List<String> = emptyList(),
-    /** Only read from queues saved by the build that scheduled retries. */
+    /** Older timed retries didn't name a turn, so they still require a tap. */
     internal val notBefore: Long? = null,
+    /** The original user message for an automatic continuation, timed or after Compact. */
+    internal val continueTurn: String? = null,
     internal val isRetry: Boolean = false,
+    /** The comparison belongs to the tap, even across a restart. */
+    internal val stopCount: String? = null,
+    internal val lastStop: String? = null,
+    internal val hasWoken: Boolean = false,
+    internal val refreshWake: Boolean = false,
+    /** Last confirmed prompt before the tap, for servers without a stop count. Zero means a confirmed empty list. */
+    internal val observedThrough: Long? = null,
+    /** A mirrored opening can identify the last seen sequence even if the first prompt read failed. */
+    internal val observedTurn: String? = null,
+    /** A cancellation of this same turn may have been visible before Send. */
+    internal val observedStopped: Boolean = false,
+    /** Only an explicit Send in an already closed chat may reopen it, never a restored queue. */
+    @Transient internal val reopen: Boolean = false,
 ) {
     @Serializable
     public enum class State {
@@ -137,6 +153,8 @@ public data class QueuedMessage(
         /** The server has it. */
         Delivered,
     }
+
+    internal val isPlanned: Boolean get() = state == State.Waiting && notBefore != null && continueTurn != null
 
     /** Only what the server doesn't have can be changed here. */
     public val isHere: Boolean get() = state == State.Waiting || state == State.NotSent

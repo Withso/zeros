@@ -139,6 +139,26 @@ import ZerosCore
 
     // MARK: Tiles
 
+    @Test func theComposerSampleUploadsAPhotoInPieces() async throws {
+        let sample = try #require(SessionSample.composer("composer-1"))
+        let bridge = WorkspaceBridge { SessionSampleBridge(sample) }
+        let model = ComposerModel(key: key(), files: files, bridge: bridge)
+        await model.load()
+        let size = AttachmentPolicy.pieceBytes + 3
+        model.add(camera: Data(repeating: 42, count: size))
+        let photo = try #require(model.items.first)
+        let path = AttachmentPolicy.path(id: photo.id, name: photo.name)
+        try await sessionWait(10) {
+            model.items.first?.state == .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let saved = try await bridge.request("attachment.write", [
+            "attachmentId": .string(photo.id), "filename": .string(photo.name), "mimeType": "image/jpeg",
+            "resolve": true, "base64": "",
+        ], timeout: .seconds(5))
+        #expect(saved.objectValue?["bytes"] == .integer(Int64(size)))
+        await bridge.close()
+    }
+
     @Test func aTileComesBackToItsPlace() async {
         let model = model()
         model.show(ComposerText(), [item("one"), item("two"), item("three")])
@@ -211,6 +231,32 @@ import ZerosCore
         store.sender.live = .working
         await store.sender.load()
         return SessionModel(store: store, scope: scope)
+    }
+
+    enum UploadTap: CaseIterable { case send, resume, retryMessage, retryTurn, retryTile }
+
+    @Test(arguments: UploadTap.allCases)
+    func aTapInTheChatClearsAnExpiredUploadPause(_ tap: UploadTap) async throws {
+        let session = try await writing(), sender = session.store.sender, composer = session.composer
+        await composer.load()
+        session.scope.chats.connectivity(online: false)
+        try await sender.send("first", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        composer.uploadTaskEnded(active: false)
+        try #require(composer.uploadsPaused)
+        switch tap {
+        case .send:
+            composer.text = ComposerText("second")
+            session.send()
+        case .resume: await sender.resume()
+        case .retryMessage: await sender.retry(id)
+        case .retryTurn:
+            try await sender.tryAgain(continuing: false, original: "retry", options: SendOptions())
+        case .retryTile:
+            composer.show(ComposerText("retry"), [item("one", .failed)])
+            composer.retry("one")
+        }
+        #expect(!composer.uploadsPaused)
     }
 
     @Test func sendKeepsWhatWasThereWhenTappedWhileAFileUploads() async throws {
