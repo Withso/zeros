@@ -117,11 +117,14 @@ describe("workspace lifecycle Design scope", () => {
       vi.mocked(state.workspace.handle).mockRejectedValue(new GitError({
         code: "VALIDATION_FAILED", message: "Archive deferred", context: { ...context, internal: "private" },
       }));
-      const receiver = client();
-      await state.handleWorkspaceMessage(request("workspace.archive", managed.id), receiver);
-      expect(receiver.send).toHaveBeenCalledWith(expect.objectContaining({
-        type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", context,
-      }));
+      for (const op of ["workspace.archive", "workspace.get"]) {
+        const receiver = client(), message = request(op, managed.id);
+        if (op === "workspace.get") message.params = { workspaceId: managed.id, archiveCheck: true };
+        await state.handleWorkspaceMessage(message, receiver);
+        expect(receiver.send).toHaveBeenCalledWith(expect.objectContaining({
+          type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED", context,
+        }));
+      }
     },
   );
 

@@ -369,7 +369,7 @@ import {
   deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
-import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
+import { cleanTurnRun, observedFiles, type SkippedFile, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -413,6 +413,7 @@ interface TurnSnapshotContext {
   startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
+  skippedFiles: SkippedFile[];
   isGit: boolean;
   backgroundPaths?: Set<string>;
   observeBackgroundChanges?: boolean;
@@ -8276,6 +8277,7 @@ export class ZerosEngine {
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
+      const skippedFiles: SkippedFile[] = [];
       if (isGit) {
         // A warm already hashing this checkout finishes sooner than a fresh
         // capture would; wait for it (bounded) and reuse its cache.
@@ -8288,7 +8290,8 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"));
+          skippedFiles.length = 0;
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { skippedFiles });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8309,7 +8312,7 @@ export class ZerosEngine {
         agentId,
         summary,
         startedAt,
-        preSnapshot: pre,
+        preSnapshot: pre, skippedFiles,
       });
       const checkpoint: TurnSnapshotContext = {
         sessionId,
@@ -8320,7 +8323,7 @@ export class ZerosEngine {
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
         startedAt,
-        pre,
+        pre, skippedFiles,
         isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
@@ -8386,6 +8389,7 @@ export class ZerosEngine {
         ? await snapshotWorkingTree(
             ctx.root,
             snapshotRef(ctx.chatId, ctx.turnId, "post"),
+            { skippedFiles: ctx.skippedFiles },
           )
         : null;
       // What this turn's own shell tools reported committing, kept only when
@@ -8412,7 +8416,9 @@ export class ZerosEngine {
         // surface is Git-backed anyway), so snapshot-less turns record no files.
         files = [];
       }
+      files = observedFiles(files, ctx.skippedFiles);
       finishTurnRow(ctx.chatId, ctx.turnId, {
+        skippedFiles: ctx.skippedFiles,
         endedAt: Date.now(),
         stopReason,
         status,
@@ -8510,7 +8516,8 @@ export class ZerosEngine {
         if (file.oldPath) paths.add(file.oldPath);
       }
       const snapshotStartedAt = Date.now();
-      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
+      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"),
+        { skippedFiles: ctx.skippedFiles });
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
@@ -8526,7 +8533,7 @@ export class ZerosEngine {
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
         // Late captures can include edits made after this turn settled.
-        postSnapshot: post, files,
+        postSnapshot: post, files: observedFiles(files, ctx.skippedFiles), skippedFiles: ctx.skippedFiles,
         resetBaseline: reset, commits: settled.commits,
       });
       ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
@@ -9096,7 +9103,7 @@ export class ZerosEngine {
       }
     } catch (err) {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
-      const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
+      const archive = (op === "workspace.archive" || (op === "workspace.get" && params.archiveCheck === true)) && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
       const unsavedSubmodules = archive?.unsavedSubmodules;
       const archiveLoss = archive ? ArchiveLossSchema.safeParse(archive.archiveLoss).data : undefined;

@@ -11,6 +11,7 @@ export interface ArchiveRequest {
   confirmed: readonly string[];
   keepBranch?: true;
   details?: true;
+  checkOnly?: true;
   /** Whether they may archive it now. Never waits. */
   allowed(): boolean;
   /** Whose work runs there beside their own. */
@@ -82,6 +83,10 @@ export class HostArchives {
         const ask = this.asks(request);
         if (ask) return { workspaceId, ask };
         try {
+          if (request.checkOnly) {
+            await checkouts.check(request.binding, how);
+            return { workspaceId, checked: true };
+          }
           return { workspaceId, ...await this.leave(request, how, script) };
         } catch (error) {
           if (error instanceof SomebodyCame) continue;

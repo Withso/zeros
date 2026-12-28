@@ -29,7 +29,7 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
@@ -178,6 +178,8 @@ export async function snapshotWorkingTree(
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
+    /** Accumulates paths left out by either turn snapshot. */
+    skippedFiles?: SkippedFile[];
     /** Confirmed unreadable files and unborn repositories, excluded before Git reads them. */
     omitPaths?: readonly string[];
     omitForcedPaths?: readonly string[];
@@ -284,6 +286,7 @@ export async function snapshotWorkingTree(
       } catch (error) {
         // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
         if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
+        opts.skippedFiles?.push({ path: blocked });
         await runGit(cwd, ["add", "-A", "--", ".", `:(exclude,literal)${blocked}`], { env, signal: opts.signal, timeoutMs: 3_000 });
       }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);

@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { config } from "../../__tests__/worker-fixtures";
 import { workerChildEnvironment } from "../../drivers/shared/agent-environment";
 import { SessionStore } from "../../sessions/session-store";
@@ -113,4 +113,15 @@ it("gives one repository's own view only its own turn changes, relative to it", 
   const project = await f.turns.historyDiff({ workspaceId: f.scope.key, history: { kind: "last-turn" } }) as { files: { path: string }[] };
   expect(project.files.map(file => file.path).sort()).toEqual(["api/readme.txt", "web/readme.txt"]);
   await expect(f.turns.historyDiff({ workspaceId: f.scope.key, history: { kind: "last-turn" } }, "docs")).rejects.toThrow(/one of the workspace's repositories/);
+});
+
+it("shares a single retry deadline across the workspace", async () => {
+  const { git, edit, store } = await setup();
+  for (const name of ["api", "web"]) await git(name)("init", "unborn");
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now += 3_001);
+  try {
+    await edit("one", { "api/readme.txt": "edit", "web/readme.txt": "edit" });
+    expect(store.storedTurn("chat", "one")?.files.map(file => file.path)).toEqual(["api/readme.txt"]);
+  } finally { clock.mockRestore(); }
 });

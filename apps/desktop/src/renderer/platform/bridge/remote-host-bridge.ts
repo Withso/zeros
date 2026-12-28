@@ -1503,17 +1503,17 @@ export class RemoteHostBridge implements RemoteRouter {
   /** Or what that computer asks before it stops or loses anything there. */
   async archiveWorkspace(key: string, params: z.infer<typeof RemoteWorkspaceArchiveParamsSchema>, allowUnchecked = false): Promise<RemoteWorkspaceArchiveResult | null> {
     const target = workspaceTarget(key);
-    const left = this.rows.leaving(target.hostId, target.workspaceId);
+    const details = this.rows.archiveDetails(target.hostId) ??
+      takesRevision(await this.deps.commands.operations(target.hostId), "workspace.archive", 2);
+    // Never send a check-only request to a host that might treat it as Archive.
+    if (!details && (!allowUnchecked || params.checkOnly)) return null;
+    const left = params.checkOnly ? undefined : this.rows.leaving(target.hostId, target.workspaceId);
     let archivedAt: number | null = null;
     try {
-      const details = this.rows.archiveDetails(target.hostId) ??
-        takesRevision(await this.deps.commands.operations(target.hostId), "workspace.archive", 2);
-      // Earlier hosts cannot discover ignored repositories. Ask here before the destructive call.
-      if (!details && !allowUnchecked) return null;
       const result = await this.followed(target, "workspace.archive", details ? { ...params, details: true } : params, RemoteWorkspaceArchiveResultSchema);
       if ("archivedAt" in result) archivedAt = result.archivedAt;
       return result;
-    } finally { left(archivedAt); }
+    } finally { left?.(archivedAt); }
   }
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {

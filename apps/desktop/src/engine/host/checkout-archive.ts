@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { z } from "zod";
-import { ArchiveLossSchema, type REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
+import { ArchiveLossSchema, type ArchiveLoss, type REMOTE_ARCHIVE_FAILURES, type RemoteArchiveQuestion } from "@zeros/protocol/remote-archive";
 import type { RemoteWorkspaceBinding } from "@zeros/protocol/remote-host";
 import { isGitError } from "../git/errors";
 import { runGitRead } from "../git/git-exec";
@@ -9,7 +9,7 @@ import { assertHostWorkspacePath } from "../git/host-git-environment";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { clearWorkspaceLifecycle, getWorkspaceById, getWorkspaceLifecycle, getWorkspaceMeta, setWorkspaceMeta } from "../git/state";
 import type { ArchiveOptions } from "../git/types";
-import { archiveWorkspace, recoverWorkspaceLifecycleEntry, restoreWorkspace, restoreWorkspaceContext } from "../git/worktree";
+import { archiveWorkspace, checkWorkspaceArchive, recoverWorkspaceLifecycleEntry, restoreWorkspace, restoreWorkspaceContext } from "../git/worktree";
 import { lockedByOthers } from "../git/worktree-registry";
 import { resolveArchiveScript } from "../settings/repo-scripts";
 import type { HostWorkspaceRefs } from "./workspace-refs";
@@ -20,7 +20,7 @@ export class ArchiveFailure extends Error {
 
 /** What the person who archives agreed to lose. */
 const agreed = { keepBranch: z.literal(true).optional(), submodules: z.array(z.string()).optional(), unpushed: z.string().optional() };
-export type ArchiveHow = z.infer<z.ZodObject<typeof agreed>>;
+export type ArchiveHow = z.infer<z.ZodObject<typeof agreed>> & { loss?: ArchiveLoss };
 export type ArchiveScript = { command: string; timeoutMs: number };
 
 /**
@@ -44,10 +44,10 @@ export function lossIn(workspaceId: string, error: unknown, details = false): { 
   const context = isGitError(error) ? error.context : undefined;
   if (Array.isArray(context?.unsavedSubmodules)) {
     const names = context.unsavedSubmodules as string[];
-    const loss = details ? ArchiveLossSchema.safeParse(context.archiveLoss).data : undefined;
+    const loss = ArchiveLossSchema.safeParse(context.archiveLoss).data;
     return { question: { kind: "submodules", names: names.slice(0, 5).map(name => name.slice(0, 1024)),
-      more: Math.max(0, names.length - 5), ...(loss && { loss }), confirm: questionName("submodules", workspaceId, names, loss) },
-      how: { submodules: names } };
+      more: Math.max(0, names.length - 5), ...(details && loss && { loss }), confirm: questionName("submodules", workspaceId, names, loss) },
+      how: { submodules: names, loss } };
   }
   return typeof context?.unpushedHead === "string"
     ? { question: { kind: "unpushed", confirm: questionName("unpushed", workspaceId, context.unpushedHead) }, how: { unpushed: context.unpushedHead } } : null;
@@ -96,8 +96,20 @@ export class HostCheckoutArchive {
 
   branch(native: string): string { return getWorkspaceById(native)?.branch ?? ""; }
 
-  begin(native: string, how: ArchiveHow): void {
+  begin(native: string, { loss: _loss, ...how }: ArchiveHow): void {
     setWorkspaceMeta(native, NOTE, JSON.stringify({ step: "archive", at: this.deps.now(), ...how }));
+  }
+
+  private options(native: string, how: ArchiveHow): ArchiveOptions {
+    return {
+      workspaceId: native, stashUncommitted: true, keepBranch: how.keepBranch,
+      confirmedSubmodules: how.submodules, confirmedLoss: how.loss, confirmedUnpushedHead: how.unpushed,
+    };
+  }
+
+  async check(binding: RemoteWorkspaceBinding, how: ArchiveHow) {
+    if (!await this.deps.proven(binding)) throw new ArchiveFailure("archive-checkout");
+    await checkWorkspaceArchive(this.options(binding.nativeWorkspaceId, how));
   }
 
   /** `stop` runs once every question about lost work is answered, and ends with nothing left running there. */
@@ -106,8 +118,7 @@ export class HostCheckoutArchive {
     if (!folder) throw new ArchiveFailure("archive-checkout");
     if (await lockedByOthers(getWorkspaceById(native)!.repoRoot, folder)) throw new ArchiveFailure("archive-locked");
     const { archivedAt, archiveScriptError, archiveScriptSkipped } = await archiveWorkspace({
-      workspaceId: native, stashUncommitted: true, runScript, ...(how.keepBranch && { keepBranch: true }),
-      ...(how.submodules && { confirmedSubmodules: how.submodules }), ...(how.unpushed && { confirmedUnpushedHead: how.unpushed }),
+      ...this.options(native, how), runScript,
     }, async () => {
       await stop();
       // A change that was let in before finishes first. Nobody gets in after it.

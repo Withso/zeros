@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,6 +103,40 @@ afterEach(() => {
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(root, { recursive: true, force: true });
+});
+
+it.for([false, true])("never resets an unreadable pre-image after a retry (tracked: %s)", async (tracked, { skip }) => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  const file = path.join(root, "own.txt");
+  writeFileSync(file, "initial");
+  if (tracked) {
+    execFileSync("git", ["add", "own.txt"], { cwd: root });
+    execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-qm", "seed"], { cwd: root });
+  }
+  writeFileSync(file, "my private work");
+  chmodSync(file, 0);
+  if (await readFile(file).then(() => true, () => false)) skip("This account can read mode 000 files");
+  upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+  const sessionId = route("a", "claude");
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    chmodSync(file, 0o600);
+    for (const name of ["own.txt", "new.txt"]) {
+      writeFileSync(path.join(root, name), "edited");
+      state.agents.events.onSessionUpdate("claude", { sessionId, update: {
+        sessionUpdate: "tool_call", toolCallId: name, title: "Edit", kind: "edit", status: "completed", rawInput: { path: name },
+      } });
+    }
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "start", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "start", prompt: [{ type: "text", text: "edit" }] }, client);
+  const { resetId } = await request("turns.reset", { chatId: "a", turnId: "start" });
+  expect(readFileSync(file, "utf8")).toBe("edited");
+  expect(existsSync(path.join(root, "new.txt"))).toBe(false);
+  await request("turns.undoReset", { resetId });
+  expect(readFileSync(file, "utf8")).toBe("edited");
+  expect(getTurn("a", "start")?.files.map(file => file.path)).toEqual(["new.txt"]);
 });
 
 describe("Local background file history", () => {

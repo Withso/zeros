@@ -4,6 +4,7 @@ import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
 import { ExpectedHistorySchema, type CutGuard, type ResetUndo, type SessionStore, type WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
+import { resettableSpan } from "@zeros/protocol/turns";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
 
@@ -64,7 +65,7 @@ export class ChatService {
           const turn = this.store.turnRecord(id, turnId);
           // A duplicate may have waited for the first reset to finish.
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
-          const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
+          const span = resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
             const resetUuid = randomUUID();

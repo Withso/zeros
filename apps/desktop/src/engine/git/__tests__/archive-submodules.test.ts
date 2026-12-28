@@ -8,7 +8,7 @@ import { opSettingsWrite } from "../../settings/ops";
 import * as listings from "../nested-repositories";
 import { ArchiveInspection } from "../archive-loss";
 import { getWorkspace } from "../worktree";
-import { updateWorkspace } from "../state";
+import { getWorkspaceLifecycle, updateWorkspace } from "../state";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args],
   { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
@@ -232,11 +232,10 @@ local("keeps completed counts when an ignored folder times out and refuses autom
   writeFileSync(path.join(folder, "cache/item"), "ignored");
   git(folder, "init", "-q", "backend");
   writeFileSync(path.join(folder, "backend/file"), "work");
-  const original = listings.otherEntries;
-  const slow = vi.spyOn(listings, "otherEntries").mockImplementation(async (...args) => {
-    if (args[3] !== "cache") return original(...args);
-    await new Promise(resolve => args[2]!.addEventListener("abort", resolve, { once: true }));
-    return [];
+  const original = listings.archiveDirectory;
+  const slow = vi.spyOn(listings, "archiveDirectory").mockImplementation(async (...args) => {
+    if (args[1] !== "cache") return original(...args);
+    return new Promise(() => {});
   });
   const ws = getWorkspace(workspaceId), args = { workspaceId, stashUncommitted: true };
   try {
@@ -268,6 +267,7 @@ local("rechecks work created by a hook, then accepts the new answer without repe
   });
   const args = { workspaceId, stashUncommitted: true, confirmedSubmodules: ["previous"], runScript };
   await expect(archiveWorkspace(args)).rejects.toMatchObject({ context: { unsavedSubmodules: ["backend"] } });
+  expect(getWorkspaceLifecycle(workspaceId)).toBeNull();
   expect(existsSync(folder)).toBe(true);
   await archiveWorkspace({ ...args, confirmedSubmodules: ["backend"] });
   expect(runScript).toHaveBeenCalledTimes(1);
@@ -287,4 +287,61 @@ local("asks about an unreadable ignored include before archive and keeps its rea
   const result = await archiveWorkspace({ ...args, confirmedSubmodules: [".env.local"] });
   expect(git(repoRoot, "show", result.archiveSnapshot + ":.env.other")).toBe("keep");
   expect(git(repoRoot, "ls-tree", result.archiveSnapshot!, ".env.local")).toBe("");
+});
+
+local.each(["bare", "pointer"])("asks about an ignored %s instead of silently deleting its metadata", async kind => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  writeFileSync(path.join(folder, ".gitignore"), "backend/\n");
+  if (kind === "bare") git(folder, "init", "--bare", "-q", "backend");
+  else { mkdirSync(path.join(folder, "backend")); writeFileSync(path.join(folder, "backend/.git"), "gitdir: missing\n"); }
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({
+    context: { unsavedSubmodules: ["backend"], archiveLoss: { unchecked: 1 } },
+  });
+});
+
+local("looks below a clean submodule for ignored repositories", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  git(folder, "submodule", "--quiet", "update", "--init");
+  const sub = path.join(folder, "sub");
+  writeFileSync(path.join(git(sub, "rev-parse", "--absolute-git-dir"), "info/exclude"), "backend/\n");
+  git(sub, "init", "-q", "backend");
+  writeFileSync(path.join(sub, "backend/new"), "keep");
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({
+    context: { unsavedSubmodules: ["sub/backend"], archiveLoss: { files: 1 } },
+  });
+});
+
+local.each(["hook", "watchers"])("a larger loss after stopping %s needs a new answer and leaves no journal", async when => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  git(folder, "init", "-q", "backend");
+  writeFileSync(path.join(folder, "backend/a"), "mine");
+  const more = () => writeFileSync(path.join(folder, "backend/b"), "extra");
+  if (when === "hook") opSettingsWrite("workspace-local", { scripts: { archive: "echo cleanup" } }, folder);
+  const args = { workspaceId, stashUncommitted: true, runScript: async () => more() };
+  await expect(archiveWorkspace(args)).rejects.toMatchObject({ context: { archiveLoss: { files: 1 } } });
+  const resume = vi.fn();
+  await expect(archiveWorkspace({ ...args, confirmedSubmodules: ["backend"] }, undefined,
+    async () => { if (when === "watchers") more(); return { resume, retire: vi.fn() }; })).rejects.toMatchObject({
+    context: { unsavedSubmodules: ["backend"], archiveLoss: { files: 2 } },
+  });
+  if (when === "watchers") expect(resume).toHaveBeenCalledOnce();
+  expect(getWorkspaceLifecycle(workspaceId)).toBeNull();
+  expect(existsSync(folder)).toBe(true);
+});
+
+local.each(["empty", "staged"])("archives a safe %s repository without asking", async kind => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  if (kind === "empty") git(folder, "init", "-q", "empty");
+  else { git(folder, "clone", "-q", path.join(root, "library"), "clean"); git(folder, "add", "clean"); }
+  await archiveWorkspace({ workspaceId, stashUncommitted: true });
+  expect(existsSync(folder)).toBe(false);
+});
+
+local("counts a shared commit only once when both worktrees go", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  git(folder, "clone", "-q", path.join(root, "library"), "backend");
+  const backend = path.join(folder, "backend");
+  git(backend, "commit", "--allow-empty", "-qm", "private");
+  git(backend, "worktree", "add", "-q", path.join(folder, "other"));
+  await expect(archiveWorkspace({ workspaceId, stashUncommitted: true })).rejects.toMatchObject({ context: { archiveLoss: { commits: 1 } } });
 });

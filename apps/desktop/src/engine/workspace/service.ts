@@ -50,7 +50,7 @@ import {
   turnHistoryCursorSchema,
 } from "@zeros/protocol/changes-history";
 import { historyDiff, listHistoryCommitLinks, listHistoryTurns } from "../git/history-diff";
-import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
+import { resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
 import {
   getPrInlineReview,
   getPrReviewDiff,
@@ -286,12 +286,14 @@ import {
   type DetectedTool,
 } from "../git";
 import {
+  checkWorkspaceArchive,
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
 } from "../git/worktree";
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
 import { searchFiles } from "../files/file-search";
@@ -1486,6 +1488,16 @@ const strArr = (p: Params, k: string): string[] =>
 interface DesignTerritoryTransitionTarget {
   workspaceId: string;
   designDirectory: string;
+}
+
+function archiveAnswers(params: Params) {
+  return {
+    keepBranch: optBool(params, "keepBranch"),
+    confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+    confirmedLoss: ArchiveLossSchema.safeParse(params.confirmedLoss).data,
+    confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
+      ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+  };
 }
 
 export class WorkspaceService {
@@ -4633,6 +4645,8 @@ export class WorkspaceService {
         return { ok: true, imported: rows.length };
       }
       case "workspace.get":
+        if (params.archiveCheck === true && hostLocalResources)
+          await checkWorkspaceArchive({ workspaceId: reqStr(params, "workspaceId"), stashUncommitted: true, ...archiveAnswers(params) });
         return getWorkspace(reqStr(params, "workspaceId"));
       case "workspace.rename": {
         if (!hostLocalResources) {
@@ -5805,10 +5819,7 @@ export class WorkspaceService {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
             archiveInUse: this.workspaceArchiveInUse,
-            keepBranch: optBool(params, "keepBranch"),
-            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
-            confirmedSubmodules: Array.isArray(params.confirmedSubmodules)
-              ? params.confirmedSubmodules.filter((name): name is string => typeof name === "string") : undefined,
+            ...archiveAnswers(params),
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
@@ -6070,7 +6081,7 @@ export class WorkspaceService {
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
           const chatTurns = listTurnsForChat(chatId, { resettableOnly: true });
-          const span = chatTurns.filter((t) => t.ord >= turn.ord);
+          const span = resettableSpan(chatTurns.filter((t) => t.ord >= turn.ord));
           const authored = [
             ...new Set(span.flatMap((t) => t.files.map((f) => f.path))),
           ];

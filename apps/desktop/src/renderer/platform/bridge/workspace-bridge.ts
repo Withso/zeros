@@ -2138,9 +2138,10 @@ export async function bridgeGitRepoBranchCatalog(
 export async function bridgeWorkspaceGet(
   bridge: RuntimeClient,
   workspaceId: string,
+  check?: WorkspaceArchiveArgs,
 ): Promise<Workspace> {
   return (await workspaceOp(bridge, "workspace.get", {
-    workspaceId,
+    workspaceId, ...(check && { ...check, archiveCheck: true }),
   })) as Workspace;
 }
 
@@ -2267,9 +2268,19 @@ export async function bridgeWorkspaceSetMode(
   };
 }
 
+export interface WorkspaceArchiveArgs {
+  workspaceId: string;
+  keepBranch?: boolean;
+  confirmedUnpushedHead?: string;
+  confirmedSubmodules?: string[];
+  confirmedLoss?: import("@zeros/protocol/remote-archive").ArchiveLoss;
+  mergedPullRequest?: { number: number; head: string; branch?: string };
+  stashUncommitted?: boolean;
+}
+
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
+  args: WorkspaceArchiveArgs,
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;

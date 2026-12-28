@@ -26,6 +26,7 @@ import {
   TURN_COMMIT_LOOKUP_LIMIT,
   cleanTurnRun,
   type TurnCommitLink,
+  observedFiles, type SkippedFile,
   type TurnRunInfo,
 } from "@zeros/protocol/turns";
 
@@ -85,6 +86,7 @@ export interface TurnRow {
   preSnapshot: string | null;
   postSnapshot: string | null;
   files: TurnFile[];
+  skippedFiles?: SkippedFile[];
   /** Tokens/cost for this turn (null when the agent reported none). */
   usage: TurnUsageJson | null;
   /** Full SHAs this turn's own tools committed (see TurnInfo.commits). */
@@ -142,7 +144,7 @@ function readRun(raw: string | null | undefined): TurnRunInfo | null {
   try { return cleanTurnRun(JSON.parse(raw)); } catch { return null; }
 }
 
-type TurnObservation = Pick<TurnRow, "files" | "postSnapshot">;
+type TurnObservation = Pick<TurnRow, "files" | "postSnapshot" | "skippedFiles">;
 
 function readObservation(raw: string | null | undefined): TurnObservation | undefined {
   if (!raw) return;
@@ -181,7 +183,8 @@ function sumUsageSources(usages: TurnUsageJson[]): TurnUsageJson {
 }
 
 function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
-  const observation = resettableOnly ? undefined : readObservation(r.observation);
+  const stored = readObservation(r.observation);
+  const observation = resettableOnly ? undefined : stored;
   return {
     chatId: r.chat_id,
     turnId: r.turn_id,
@@ -197,6 +200,7 @@ function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
     preSnapshot: r.pre_snapshot,
     postSnapshot: observation ? observation.postSnapshot : r.post_snapshot,
     files: observation?.files ?? readStoredFiles(r.files),
+    ...(resettableOnly && stored?.skippedFiles ? { skippedFiles: stored.skippedFiles } : {}),
     usage: parseUsage(r.usage),
     commits: parseCommits(r.commits),
     run: readRun(r.run),
@@ -219,8 +223,10 @@ export function startTurn(input: {
   summary: string | null;
   startedAt: number;
   preSnapshot: string | null;
+  skippedFiles?: SkippedFile[];
 }): void {
   if (!input.chatId || !input.turnId) return;
+  const observation = input.skippedFiles?.length ? JSON.stringify({ files: [], postSnapshot: null, skippedFiles: input.skippedFiles }) : null;
   const db = openZerosDb();
   const existing = db
     .prepare("SELECT ord FROM turns WHERE chat_id = ? AND turn_id = ? LIMIT 1")
@@ -228,7 +234,7 @@ export function startTurn(input: {
   if (existing) {
     db.prepare(
       `UPDATE turns SET workspace_id = ?, folder = ?, agent_id = ?, summary = ?,
-        started_at = ?, status = 'running', pre_snapshot = ?, rev = ?
+        started_at = ?, status = 'running', pre_snapshot = ?, observation = ?, rev = ?
        WHERE chat_id = ? AND turn_id = ?`,
     ).run(
       input.workspaceId,
@@ -237,6 +243,7 @@ export function startTurn(input: {
       input.summary,
       input.startedAt,
       input.preSnapshot,
+      observation,
       nextRev(),
       input.chatId,
       input.turnId,
@@ -249,8 +256,8 @@ export function startTurn(input: {
   const nextOrd = (maxRow?.max ?? 0) + 1;
   db.prepare(
     `INSERT INTO turns (chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
-      started_at, status, pre_snapshot, rev)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+      started_at, status, pre_snapshot, observation, rev)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
   ).run(
     input.chatId,
     input.turnId,
@@ -261,6 +268,7 @@ export function startTurn(input: {
     input.summary,
     input.startedAt,
     input.preSnapshot,
+    observation,
     nextRev(),
   );
 }
@@ -274,7 +282,7 @@ export function listRunningTurns(): TurnRow[] {
   const rows = openZerosDb()
     .prepare(`SELECT ${SELECT_COLS} FROM turns WHERE status = 'running'`)
     .all() as TurnDbRow[];
-  return rows.map(row => toTurnRow(row));
+  return rows.map(row => toTurnRow(row, true));
 }
 
 /** One unattributed finished turn plus the `rev` that ordered it in the page —
@@ -387,6 +395,7 @@ export function finishTurn(
     status: TurnStatus;
     postSnapshot: string | null;
     files: TurnFile[];
+    skippedFiles?: SkippedFile[];
     resettablePaths?: ReadonlySet<string>;
     resetBaseline?: TurnObservation;
     /** Tokens/cost this turn billed; omitted/null when the agent
@@ -408,11 +417,12 @@ export function finishTurn(
     ? existing : patch.usage;
   // Previous desktop versions read these two columns directly for Reset.
   const { resetBaseline, resettablePaths } = patch;
-  const files = resetBaseline?.files ??
-    (resettablePaths ? patch.files.filter(file => resettablePaths.has(file.path)) : patch.files);
+  const skippedFiles = patch.skippedFiles?.length ? patch.skippedFiles : undefined;
+  const files = observedFiles(resetBaseline?.files ??
+    (resettablePaths ? patch.files.filter(file => resettablePaths.has(file.path)) : patch.files), skippedFiles ?? []);
   const postSnapshot = resetBaseline ? resetBaseline.postSnapshot : patch.postSnapshot;
-  const observation = postSnapshot !== patch.postSnapshot || files.length !== patch.files.length
-    ? JSON.stringify({ files: patch.files, postSnapshot: patch.postSnapshot }) : null;
+  const observation = skippedFiles || postSnapshot !== patch.postSnapshot || files.length !== patch.files.length
+    ? JSON.stringify({ files: patch.files, postSnapshot: patch.postSnapshot, skippedFiles }) : null;
   db.prepare(
     `UPDATE turns SET ended_at = ?, stop_reason = ?, status = ?, post_snapshot = ?,
        files = ?, observation = ?, usage = ?, commits = ?, run = COALESCE(?, run), rev = ?

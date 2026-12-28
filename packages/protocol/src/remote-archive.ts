@@ -32,6 +32,7 @@ export type RemoteArchiveQuestion = z.infer<typeof RemoteArchiveQuestionSchema>;
 export const RemoteWorkspaceArchiveParamsSchema = z.strictObject({
   /** Only a client requesting revision 2 can read counts in the strict question. */
   details: z.literal(true).optional(),
+  checkOnly: z.literal(true).optional(),
   confirmed: z.array(digest).min(1).max(8).optional(),
   /** Keeps the branch where the repository's setting deletes it. */
   keepBranch: z.literal(true).optional(),
@@ -43,6 +44,7 @@ export const RemoteWorkspaceArchiveResultSchema = z.union([
     script: z.enum(['failed', 'not-allowed']).optional(),
   }),
   z.strictObject({ workspaceId: uuid, ask: RemoteArchiveQuestionSchema }),
+  z.strictObject({ workspaceId: uuid, checked: z.literal(true) }),
 ]);
 export type RemoteWorkspaceArchiveResult = z.infer<typeof RemoteWorkspaceArchiveResultSchema>;
 

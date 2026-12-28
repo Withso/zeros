@@ -22,7 +22,7 @@ import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktree
 import {
   isGitErrorShape,
   isWorkspaceOpStillRunning,
-  workspaceArchive,
+  workspaceArchive, workspaceArchiveCheck,
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
@@ -536,6 +536,7 @@ interface ArchiveFeedbackOptions {
   onDeferred?: () => void;
   confirmedUnpushedHead?: string;
   confirmedSubmodules?: string[];
+  confirmedLoss?: ArchiveLoss;
   allowUnchecked?: boolean;
   /** What another computer asked, and the person said yes to. */
   confirmed?: string[];
@@ -679,8 +680,6 @@ interface ArchiveFlight {
   /** Puts back what the click closed, for an archive that ends with the
    * workspace live. An Undo puts it back itself, and drops this. */
   putBack?: (workspace: Workspace) => void;
-  /** Report success only after a checkout has passed its loss checks. */
-  onArchived?: () => void;
 }
 const archiveFlights = new Map<string, ArchiveFlight>();
 
@@ -701,19 +700,15 @@ export async function archiveWorkspaceWithFeedback(
   if (running && workspace.placement === "remote") running.restoreOpts?.onSettled?.();
   Object.assign(flight, { desired: "archived", dispatch, opts });
   archiveFlights.set(workspace.id, flight);
-  if (!opts?.mergedPullRequest) {
-    // Its tab closes first, so the view lands on the neighbouring tab rather
-    // than wherever repointViewIfActive would go. Undo brings both back.
+  const present = opts?.mergedPullRequest ? undefined : () => {
     const wasOpen = workspaceIsOpen(workspace);
     const reopenTabs = closeShellTabsForWorkspace(workspace.path);
-    const notify = () => showArchivedToast(workspace, reopenTabs, wasOpen);
-    if (workspace.placement === "cloud") notify();
-    else flight.onArchived = notify;
+    showArchivedToast(workspace, reopenTabs, wasOpen);
     leaveArchiving(workspace, flight, reopenTabs, wasOpen);
-  }
-  // Archived again after an Unarchive the operation has not caught up with:
-  // that operation carries it on.
-  if (!running) await runArchive(workspace, dispatch);
+  };
+  // A running Unarchive already owns the operation.
+  if (running) present?.();
+  else await runArchive(workspace, dispatch, present);
 }
 
 /** The click publishes its complete destination before yielding to I/O. Keep
@@ -789,12 +784,13 @@ function shownArchivedToastId(workspaceId: string): string | undefined {
   return toast.isShown(id) ? id : undefined;
 }
 
+const questions = new Map<string, (replacing?: boolean) => void>();
+
 /** Ask before archiving again, unless the user has undone the archive. */
 function askToArchive(
   workspace: Workspace,
-  name: string,
   title: string,
-  description: string,
+  description: string | undefined,
   actions: (again: (opts: ArchiveFeedbackOptions) => void, cancel: () => void) => ReactNode,
 ): void {
   const flight = archiveFlights.get(workspace.id);
@@ -802,51 +798,47 @@ function askToArchive(
   const shared = undone ? undefined : shownArchivedToastId(workspace.id);
   settleArchiveLive(workspace, null, shared);
   if (undone) return;
-  const id = shared ?? `archive-${name}-${workspace.id}`;
+  const id = shared ?? `archive-question-${workspace.id}`;
+  const dismiss = (replacing = false) => {
+    if (questions.get(workspace.id) !== dismiss) return;
+    questions.delete(workspace.id);
+    if (!shared || !replacing) toast.dismiss(id);
+  };
+  questions.set(workspace.id, dismiss);
   toast.info(title, {
-    id,
-    description,
-    duration: Infinity,
+    id, description, duration: Infinity,
+    onDismiss: () => { if (questions.get(workspace.id) === dismiss) questions.delete(workspace.id); },
     actions: actions((opts) => {
-      // The next Archived toast replaces a shared one; dismissing it first
-      // would take that toast along.
-      if (!shared) toast.dismiss(id);
+      if (questions.get(workspace.id) !== dismiss) return;
+      dismiss(true);
       void archiveWorkspaceWithFeedback(workspace, flight?.dispatch ?? useWorkspaceStore.getState().dispatch, { ...flight?.opts, ...opts });
-    }, () => toast.dismiss(id)),
+    }, () => dismiss()),
   });
 }
 
-function askAboutLoss(workspace: Workspace, first: string, more: number, yes: ArchiveFeedbackOptions, loss?: ArchiveLoss): void {
-  const name = more ? `${first} and ${more} more` : first;
-  const repository = `${first} is a separate Git repository in this workspace.`;
-  let title = `Archive workspace with unsaved work in ${name}?`;
-  let description = `An archive of "${workspaceDisplayLabel(workspace)}" can't keep files or commits that exist only in a submodule.`;
-  if (loss) {
-    const { files, commits, unreadable, unchecked } = loss;
-    if (unreadable === more + 1) {
-      title = `Archive workspace without ${name}?`;
-      description = `Zeros can't read ${name}, so the archive won't keep ${more ? "them" : "it"}.`;
-    } else if (!files && !commits && !unreadable) {
-      title = `Archive workspace without checking ${name}?`;
-      description = more ? `Zeros couldn't check ${name}, so unsaved work in them may be lost.`
-        : `${repository} Zeros couldn't check it, so unsaved work in it may be lost.`;
-    } else {
-      const count = (n: number, noun: string) => n ? [`${n} ${noun}${n === 1 ? "" : "s"}`] : [];
-      const parts = [...count(files, "unsaved file"), ...count(commits, "unpushed commit"), ...count(unreadable, "unreadable file")];
-      const last = parts.pop();
-      const what = parts.length ? `${parts.join(", ")} or ${last}` : last;
-      description = more ? `An archive can't keep ${what}.` : `${repository} An archive can't keep its ${what}.`;
-      if (unchecked) description += " Zeros couldn't check everything, so other unsaved work may be lost.";
-    }
+function askAboutLoss(workspace: Workspace, first: string | undefined, more: number, yes: ArchiveFeedbackOptions, loss?: ArchiveLoss): void {
+  const { files = 0, commits = 0, unreadable = 0, unchecked = 0 } = loss ?? {};
+  const folders = more + 1 - unreadable;
+  const name = folders > 1 ? `${folders} folders` : first;
+  const count = (n: number, noun: string) => n ? `${n} ${noun}${n === 1 ? "" : "s"}` : "";
+  let title = "Archive without checking for unsaved work?";
+  let description;
+  if (first && !folders) {
+    title = `Archive without ${more ? count(unreadable, "file") : first}?`;
+    description = more ? "Zeros can’t read these files." : "Zeros can’t read this file.";
+  } else if (first) {
+    title = unchecked ? `Archive without checking ${name}?` : `Archive with unsaved work in ${name}?`;
+    const what = [count(files + unreadable, "file"), count(commits, "commit")].filter(Boolean).join(" and ");
+    if (what) description = `${what} would be lost.`;
+    else if (unchecked) description = `Unsaved work in ${more ? "them" : "it"} could be lost.`;
   }
-  askToArchive(workspace, "submodules", title, description,
+  askToArchive(workspace, title, description,
     (again) => createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive anyway"));
 }
 
 function askAboutBranch(workspace: Workspace, kept: string, yes: ArchiveFeedbackOptions): void {
   askToArchive(
     workspace,
-    "branch",
     "Archive workspace with unpushed commits?",
     `"${workspaceDisplayLabel(workspace)}" has unpushed commits. ${kept}`,
     (again) => createElement(Fragment, null,
@@ -860,7 +852,7 @@ function askAsThatComputer(workspace: Workspace, question: RemoteArchiveQuestion
   const yes = { confirmed: [...before, question.confirm].slice(-MOST_CONFIRMED) };
   if (question.kind === "submodules") askAboutLoss(workspace, question.names[0]!, question.names.length - 1 + question.more, yes, question.loss);
   else if (question.kind === "unpushed") askAboutBranch(workspace, "The archive keeps a recovery snapshot on that computer.", yes);
-  else askToArchive(workspace, "people", `${workingThere(question.people)} Archive anyway?`, `Archiving "${workspaceDisplayLabel(workspace)}" ends that work.`,
+  else askToArchive(workspace, `${workingThere(question.people)} Archive anyway?`, `Archiving "${workspaceDisplayLabel(workspace)}" ends that work.`,
     (again, cancel) => createElement(Fragment, null,
       createElement(Button, { variant: "secondary", onClick: cancel }, "Cancel"),
       createElement(Button, { variant: "primary", onClick: () => again(yes) }, "Archive")));
@@ -881,17 +873,26 @@ function workspaceIsOpen(workspace: Workspace): boolean {
   return !!activeFolder && workspaceOwnsFolder(workspace, activeFolder, loadProjects());
 }
 
-async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
+async function runArchive(workspace: Workspace, dispatch: Dispatch, present?: () => void): Promise<void> {
   const opts = archiveFlights.get(workspace.id)?.opts;
   try {
-    const result: Awaited<ReturnType<typeof archiveRemoteWorkspace>> = workspace.placement === "remote" ? await archiveRemoteWorkspace(workspace, opts) : await workspaceArchive({
+    questions.get(workspace.id)?.(!!present);
+    const args = {
       ...(opts?.keepBranch ? { keepBranch: true } : {}),
       ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
+      ...(opts?.confirmedLoss && { confirmedLoss: opts.confirmedLoss }),
       ...(opts?.confirmedSubmodules ? { confirmedSubmodules: opts.confirmedSubmodules } : {}),
       ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
       stashUncommitted: true,
-    });
+    };
+    if (workspace.placement !== "remote") {
+      const check = present && workspace.placement !== "cloud" && workspaceArchiveCheck(args);
+      if (check) await check;
+      present?.();
+    }
+    const result: Awaited<ReturnType<typeof archiveRemoteWorkspace>> = workspace.placement === "remote"
+      ? await archiveRemoteWorkspace(workspace, opts, present) : await workspaceArchive(args);
     const archivedWorkspace: Workspace = result.workspace ?? {
       ...workspace,
       archivedAt: result.archivedAt,
@@ -913,9 +914,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     }
   } catch (err) {
     if (err instanceof RemoteArchiveUnchecked) {
-      askToArchive(workspace, "submodules", `Archive workspace without checking ${workspaceDisplayLabel(workspace)}?`,
-        "Zeros couldn't check it, so unsaved work in it may be lost.",
-        again => createElement(Button, { variant: "primary", onClick: () => again({ allowUnchecked: true }) }, "Archive anyway"));
+      askAboutLoss(workspace, undefined, 0, { allowUnchecked: true });
       return;
     }
     if (err instanceof RemoteArchiveAsks) {
@@ -930,7 +929,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     const submodules = isGitErrorShape(err) ? err.context?.unsavedSubmodules : null;
     if (Array.isArray(submodules) && submodules.length) {
       const loss = isGitErrorShape(err) ? ArchiveLossSchema.safeParse(err.context?.archiveLoss).data : undefined;
-      askAboutLoss(workspace, submodules[0] as string, submodules.length - 1, { confirmedSubmodules: submodules as string[] }, loss);
+      askAboutLoss(workspace, submodules[0] as string, submodules.length - 1, { confirmedSubmodules: submodules as string[], confirmedLoss: loss }, loss);
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
@@ -991,7 +990,6 @@ function settleArchived(original: Workspace, archived: Workspace): void {
   if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
   else commitConfirmedArchive(original, archived, useWorkspaceStore.getState().dispatch);
   if (flight?.desired === "live") void restoreWorkspaceWithFeedback(archived, flight.restoreOpts);
-  else flight?.onArchived?.();
 }
 
 /** The archive ended with the workspace live: it failed, its folder was

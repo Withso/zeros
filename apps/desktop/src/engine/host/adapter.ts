@@ -4091,10 +4091,10 @@ export class HostAdapter {
       return RemoteWorkspaceRestoreResultSchema.parse(await archives.restore({
         binding, allowed, full: () => access?.full?.(binding) === true, alone: !this.seenIn(session, binding.repositoryId),
       }));
-    const { confirmed = [], keepBranch, details } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.archive"]>;
+    const { confirmed = [], keepBranch, details, checkOnly } = params as z.infer<(typeof HOST_OPERATION_PARAMS)["workspace.archive"]>;
     const accountId = access?.member(session.controllerId, binding.repositoryId)?.accountId;
     return RemoteWorkspaceArchiveResultSchema.parse(await archives.archive({
-      binding, confirmed, ...(details && { details }), ...(keepBranch && { keepBranch }), allowed, others: () => this.othersIn(binding, accountId),
+      binding, confirmed, ...(checkOnly && { checkOnly }), ...(details && { details }), ...(keepBranch && { keepBranch }), allowed, others: () => this.othersIn(binding, accountId),
       script: async () => {
         const scope = await this.scriptScope(session, target, binding.workspaceId, "setup", true, true);
         return scope && scripts ? script => scripts.archive(scope, operationId, script) : null;

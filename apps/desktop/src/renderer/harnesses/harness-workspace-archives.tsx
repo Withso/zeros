@@ -110,8 +110,7 @@ setActiveBridge({
     if (message.op === "project.list") result = { projects: [repo] };
     if (message.op === "workspace.get")
       result = rows.find((owner) => owner.id === message.params?.workspaceId);
-    if (message.op === "workspace.archive") {
-      const id = String(message.params?.workspaceId);
+    if (message.op === "workspace.get" && message.params?.archiveCheck) {
       if (archiveLoss && !message.params?.confirmedSubmodules) {
         const multiple = archiveLoss === "mixed", unreadable = archiveLoss.startsWith("file");
         const names = multiple ? ["backend", "lib", "report.txt"]
@@ -125,6 +124,9 @@ setActiveBridge({
           } },
         };
       }
+    }
+    if (message.op === "workspace.archive") {
+      const id = String(message.params?.workspaceId);
       result = await new Promise((resolve, reject) => {
         archiveFlights.set(id, (fail) => {
           archiveFlights.delete(id);

@@ -7,8 +7,8 @@ import { mapBounded } from "./bounded-parallel";
 import { allChangesFloor } from "./diff";
 import { GitError } from "./errors";
 import { runGitRead } from "./git-exec";
-import { changedSubmodules, checkoutOf } from "./git-programs";
-import { otherEntries, repositoryNames } from "./nested-repositories";
+import { checkoutOf } from "./git-programs";
+import { archiveDirectory, otherEntries, repositoryNames } from "./nested-repositories";
 import { submodulesWithOwnCommits } from "./submodule-commits";
 import { unseenSubmodules } from "./submodules";
 import type { ArchiveOptions, Workspace } from "./types";
@@ -24,25 +24,25 @@ async function outside(root: string, cwd: string, url: string): Promise<boolean>
 }
 
 /** Only a linked checkout whose registration points back here shares its history with another worktree. */
-async function sharedOutside(root: string, cwd: string, modules: string | undefined): Promise<boolean> {
+async function history(root: string, cwd: string, modules: string | undefined) {
   const link = path.join(cwd, ".git"), stat = await lstat(link);
-  if (stat.isDirectory()) return false;
+  if (stat.isDirectory()) return link;
   const target = stat.isFile() && /^gitdir: (.+)$/.exec(readWorktreeGitMetadata(link) ?? "")?.[1];
   if (!target) throw new Error("Unknown checkout");
   const admin = await realpath(path.resolve(cwd, target));
-  if (modules && within(modules, admin)) return false;
+  if (modules && within(modules, admin)) return admin;
   const back = readWorktreeGitMetadata(path.join(admin, "gitdir"));
   const common = readWorktreeGitMetadata(path.join(admin, "commondir"));
   if (!back || !common || await realpath(path.resolve(admin, back)) !== link ||
     await realpath(path.resolve(admin, common)) !== path.dirname(path.dirname(admin)) ||
     path.basename(path.dirname(admin)) !== "worktrees") throw new Error("Unknown worktree");
-  return !within(root, admin);
+  return within(root, admin) ? path.dirname(path.dirname(admin)) : null;
 }
 
 async function inspectRepository(root: string, name: string, modules: string | undefined, signal: AbortSignal) {
   const cwd = path.join(root, name);
   if (!within(root, cwd) || await realpath(cwd) !== cwd) throw new Error("Checkout moved");
-  const shared = await sharedOutside(root, cwd, modules);
+  const common = await history(root, cwd, modules);
   const git = async (...args: string[]) => {
     const { stdout, stderr } = await runGitRead(cwd, args, { signal });
     if (stderr) throw new Error("Incomplete repository inspection");
@@ -53,7 +53,7 @@ async function inspectRepository(root: string, name: string, modules: string | u
   const unborn = rows.includes("# branch.oid (initial)");
   const files = rows.filter(row => row && !row.startsWith("# ") && !(row.startsWith("? ") && row.endsWith("/"))).length;
   let commits = 0;
-  if (!shared) {
+  if (common) {
     const safe: string[] = [];
     for (const remote of (await git("remote")).split("\n").filter(Boolean)) {
       if (!/^[\w.][\w./-]*$/.test(remote)) continue;
@@ -65,38 +65,35 @@ async function inspectRepository(root: string, name: string, modules: string | u
     commits = Number(await git("rev-list", "--count", "--all", "--not", ...safe));
     if (!Number.isSafeInteger(commits) || commits < 0) throw new Error("Unknown commit count");
   }
-  return { files, commits, unborn };
+  return { files, commits, unborn, common };
 }
 
-type Risk = { files?: number; commits?: number; unchecked?: boolean; unreadable?: boolean; unborn?: boolean };
+type Risk = { files?: number; commits?: number; unchecked?: boolean; unreadable?: boolean; common?: string | null };
 
 /** Spend one budget across discovery, probes and rechecks, never a fresh timeout per repository. */
 export class ArchiveInspection {
+  private approved?: ArchiveLoss;
   constructor(private remaining = 8_000) {}
 
   async check(ws: Workspace, opts: ArchiveOptions, include?: () => Promise<string[]>) {
     const started = performance.now(), controller = new AbortController(), { signal } = controller;
     const risks = new Map<string, Risk>(), pending = new Set<string>();
-    const ordinary = new Set<string>();
+    const ordinary = new Set<string>(), unborn = new Set<string>();
     const rootName = path.basename(ws.path);
     let readingFiles = true;
     const unknown = (name: string) => risks.set(name, { ...risks.get(name), unchecked: true });
     const scan = async () => {
       const root = await realpath(ws.path), modules = checkoutOf(root)?.modules;
       const seen = new Set<string>();
-      const visit = async (names: string[], required = false) => {
-        const fresh = names.filter(name => !seen.has(name) && !name.split("/").includes("node_modules"));
+      const visit = async (names: string[]) => {
+        const fresh = [...new Set(names)].filter(name => !seen.has(name) && !name.split("/").includes("node_modules"));
         for (const name of fresh) { seen.add(name); pending.add(name); }
         await mapBounded(fresh, 4, async name => {
           signal.throwIfAborted();
           try {
             const result = await inspectRepository(root, name, modules, signal);
             if (result.files || result.commits) risks.set(name, result);
-            else if (result.unborn) risks.set(name, { unborn: true, unchecked: true });
-            else if (required) unknown(name);
-            signal.throwIfAborted();
-            const children = repositoryNames(await otherEntries(path.join(root, name), "archive", signal));
-            if (children.length) await visit(children.map(child => name + "/" + child));
+            if (result.unborn) unborn.add(name);
           } catch { unknown(name); }
           pending.delete(name);
         });
@@ -107,11 +104,8 @@ export class ArchiveInspection {
         return stdout.split("\0").filter(Boolean);
       };
       const submodules = async () => {
-        const [status, unseen, own] = await Promise.all([
-          read("status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none"),
-          unseenSubmodules(root, signal), submodulesWithOwnCommits(root, () => allChangesFloor(ws), signal),
-        ]);
-        await visit([...new Set([...changedSubmodules(status.join("\0")), ...unseen, ...own])], true);
+        if (opts.mergedPullRequest) for (const name of await unseenSubmodules(root, signal)) unknown(name);
+        await visit(await submodulesWithOwnCommits(root, () => allChangesFloor(ws), signal));
       };
       // Start probing each listing as it arrives. A slow include pattern must
       // not cost us the names and counts of repositories already found.
@@ -141,21 +135,25 @@ export class ArchiveInspection {
         });
         readingFiles = false;
       };
-      const ignored = async () => {
-        const entries = await read("ls-files", "-o", "-i", "--directory", "--exclude-standard", "-z");
-        const folders = entries.filter(entry => entry.endsWith("/") && !entry.split("/").includes("node_modules"));
-        for (const folder of folders) pending.add(folder.slice(0, -1));
-        await mapBounded(folders, 3, async folder => {
-          signal.throwIfAborted();
-          const name = folder.slice(0, -1);
-          try {
-            const entries = await otherEntries(root, "archive", signal, name);
-            pending.delete(name);
-            await visit(repositoryNames(entries));
-          } catch { unknown(name); }
-        });
+      const directories = async () => {
+        let folders = [""];
+        while (folders.length) {
+          const next: string[] = [];
+          await mapBounded(folders, 8, async name => {
+            signal.throwIfAborted();
+            if (name) pending.add(name);
+            try {
+              const { repository, children } = await archiveDirectory(root, name);
+              signal.throwIfAborted();
+              for (const child of children) next.push(child);
+              if (name && repository) await visit([name]);
+            } catch { unknown(name || rootName); }
+            finally { pending.delete(name); }
+          });
+          folders = next;
+        }
       };
-      const tasks = [submodules(), visible.then(entries => visit(repositoryNames(entries))), checkFiles(), ignored()];
+      const tasks = [submodules(), visible.then(entries => visit(repositoryNames(entries))), checkFiles(), directories()];
       await Promise.all(tasks.map(task => task.catch(() => unknown(rootName))));
     };
     const timeout = setTimeout(() => controller.abort(), Math.max(1, Math.min(2_000, this.remaining)));
@@ -170,23 +168,36 @@ export class ArchiveInspection {
       clearTimeout(timeout);
       this.remaining -= performance.now() - started;
     }
+    // rev-list --all includes every linked checkout. Attribute the shared history once.
+    const counted = new Set<string>();
+    for (const [name, risk] of [...risks].sort(([a], [b]) => a.localeCompare(b))) {
+      if (!risk.commits || !risk.common) continue;
+      if (counted.has(risk.common)) {
+        risk.commits = 0;
+        if (!risk.files && !risk.unchecked) risks.delete(name);
+      }
+      counted.add(risk.common);
+    }
     const priority = (name: string) => risks.get(name)?.unreadable ? 2 : risks.get(name)?.unchecked ? 1 : 0;
     const names = [...risks.keys()].sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
     if (names.length && opts.mergedPullRequest) throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
-    if (names.some(name => !opts.confirmedSubmodules?.includes(name))) {
-      const archiveLoss: ArchiveLoss = { files: 0, commits: 0, unchecked: 0, unreadable: 0 };
-      for (const risk of risks.values()) {
-        archiveLoss.files += risk.files ?? 0;
-        archiveLoss.commits += risk.commits ?? 0;
-        if (risk.unchecked) archiveLoss.unchecked++;
-        if (risk.unreadable) archiveLoss.unreadable++;
-      }
+    const archiveLoss: ArchiveLoss = { files: 0, commits: 0, unchecked: 0, unreadable: 0 };
+    for (const risk of risks.values()) {
+      archiveLoss.files += risk.files ?? 0;
+      archiveLoss.commits += risk.commits ?? 0;
+      if (risk.unchecked) archiveLoss.unchecked++;
+      if (risk.unreadable) archiveLoss.unreadable++;
+    }
+    const approved = this.approved ??= opts.confirmedLoss ?? archiveLoss;
+    if (names.some(name => !opts.confirmedSubmodules?.includes(name)) ||
+        archiveLoss.files > approved.files || archiveLoss.commits > approved.commits ||
+        archiveLoss.unchecked > approved.unchecked || archiveLoss.unreadable > approved.unreadable) {
       throw new GitError({ code: "VALIDATION_FAILED", message: "An archive may lose work in this workspace.",
         context: { unsavedSubmodules: names, archiveLoss } });
     }
     // Naming an ignored file in a regular add, even as an exclusion, makes Git
     // refuse the entire operation. Exclude it only from the forced add.
-    const omitForcedPaths = names.filter(name => risks.get(name)?.unreadable || risks.get(name)?.unborn);
+    const omitForcedPaths = [...unborn, ...names.filter(name => risks.get(name)?.unreadable)];
     const omitPaths = omitForcedPaths.filter(name => ordinary.has(name) || ordinary.has(name + "/"));
     return { omitPaths, omitForcedPaths };
   }

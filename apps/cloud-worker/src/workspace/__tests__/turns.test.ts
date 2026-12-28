@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -266,4 +266,32 @@ it("records changes beside a repository with no commit", async () => {
   await tool("chat", "edit", "edit", { path: "readme.txt" });
   await finish();
   expect(store.turnRecord("chat", "opening")!.files.map(file => file.path)).toEqual(["readme.txt"]);
+});
+
+
+it.each(["it's here", "line\nbreak"])("records changes beside an unborn %s checkout", async name => {
+  const { root, git, begin, tool, finish, store } = await setup();
+  await git("init", "-q", name);
+  await begin();
+  await writeFile(join(root, "readme.txt"), "changed");
+  await tool("chat", "edit", "edit", { path: "readme.txt" });
+  await finish();
+  expect(store.turnRecord("chat", "opening")?.files.map(file => file.path)).toEqual(["readme.txt"]);
+});
+
+it.for(["readme.txt", "new.txt"])("protects %s after a failed pre-image read", async (name, { skip }) => {
+  const { root, begin, tool, finish, chat } = await setup();
+  const file = join(root, name);
+  await writeFile(file, "private changes");
+  await chmod(file, 0);
+  if (await readFile(file).then(() => true, () => false)) skip("This account can read mode 000 files");
+  await begin();
+  await chmod(file, 0o600);
+  await writeFile(file, "edited");
+  await tool("chat", "edit", "edit", { path: name });
+  await finish();
+  const reset = await chat.handle("turns.reset", { chatId: "chat", turnId: "opening", mode: "filesOnly" }) as { resetId: string };
+  expect(await readFile(file, "utf8")).toBe("edited");
+  await chat.handle("turns.undoReset", { resetId: reset.resetId });
+  expect(await readFile(file, "utf8")).toBe("edited");
 });
