@@ -83,6 +83,23 @@ struct SessionPageMakerTests {
         #expect(legacy.map(\.path) == ["row.swift"])
     }
 
+    @Test func olderHistoryDoesNotCreateASwitchAtThePageBoundary() async {
+        let maker = SessionPageMaker()
+        let first = Stored.you("Plan", id: "opening", ["turnSummary": ["agentId": "claude", "status": "completed",
+            "run": ["model": "claude-opus-5-5"]]])
+        let next = Stored.you("Build", id: "next", ["turnSummary": ["agentId": "claude", "status": "completed",
+            "run": ["model": "claude-sonnet-5-6"]]])
+        let tail: [Stored] = [.agent("Ready"), next, .agent("Done")]
+        let partial = await maker.make(snapshot(tail, from: 50), .init())
+        #expect(!Script.lines(partial).contains { $0.hasPrefix("line:") })
+        let full = await maker.make(snapshot([first] + tail), .init())
+        #expect(Script.lines(full).filter { $0.hasPrefix("line:") } == ["line: Now with Sonnet 5.6"])
+        let same = Stored.you("Check", id: "last", next.fields)
+        let page = await maker.make(snapshot([first] + tail + [same, .agent("Checked")], revision: 2), .init())
+        let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: [])
+        #expect(rows.filter { if case .line = $0.item { true } else { false } }.count == 1)
+    }
+
     @Test func onlyWhatChangedIsReadAgain() async {
         let maker = SessionPageMaker()
         var stored: [Stored] = [.you("go"), .agent("One."), .read("a"), .agent("Two")]

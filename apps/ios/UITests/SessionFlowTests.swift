@@ -83,6 +83,17 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
     }
 
+    @MainActor func testAnotherModelAppearsOnceBetweenAnsweredTurns() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-model-change")
+        let timeline = element(app, "session-timeline")
+        let lines = timeline.descendants(matching: .any).matching(identifier: "chat-line")
+        let line = lines.firstMatch
+        XCTAssertTrue(eventually(10) { lines.count == 1 && line.label == "Now with Sonnet 5.6" })
+        XCTAssertLessThan(words(app, "Ready.").frame.maxY, line.frame.midY)
+        XCTAssertLessThan(line.frame.midY, message(app, "Build it").frame.minY)
+        shoot(app, "session-44-model", settled: line)
+    }
+
     // MARK: Sending
 
     @MainActor func testTryAgainShowsTheRequestOnce() throws {
