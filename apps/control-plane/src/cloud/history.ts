@@ -13,10 +13,11 @@ import { AGENT_HANDOVER_OVER_ACTION } from "../remote-hosts/handover-contract.js
 
 export type MessageSenders = Record<string, { userId: string } | null>;
 export type MessageWindow = { messages: CloudV2MessageRow[]; turnOpening?: CloudV2MessageRow; historyState?: CloudV2HistoryState; senders?: MessageSenders };
-export type WindowOptions = { limit?: number; before?: number; beforeMsgId?: string; includeSenders?: boolean };
-type Row = { ord: string; msg_id: string; kind: string; payload: string; created_at_ms: string };
-const columns = "ord, msg_id, kind, payload, created_at_ms";
-const persisted = (row: Row): CloudV2MessageRow => ({ msgId: row.msg_id, kind: row.kind, payload: row.payload, createdAt: Number(row.created_at_ms) });
+export type WindowOptions = { limit?: number; before?: number; beforeMsgId?: string; includeSenders?: boolean; includeResults?: boolean };
+type Row = { interaction_result?: Pick<CloudV2MessageRow, "result" | "permission"> | null; ord: string; msg_id: string; kind: string; payload: string; created_at_ms: string };
+const columns = "ord, msg_id, kind, payload, created_at_ms, interaction_result";
+export const persisted = (row: Row, includeResults = false): CloudV2MessageRow => ({
+  ...(includeResults && row.interaction_result ? row.interaction_result : {}), msgId: row.msg_id, kind: row.kind, payload: row.payload, createdAt: Number(row.created_at_ms) });
 export const isUserMessage = (row: Pick<Row, "kind" | "payload">, openingOnly = false): boolean => {
   if (row.kind !== "text") return false;
   try { const value = JSON.parse(row.payload); return value?.role === "user" && (!openingOnly || value.steeredTurnId == null); }
@@ -76,7 +77,7 @@ async function mirrorMessageRows(tx: Tx, workspaceId: string, chatId: string, op
     if (opening >= 0) rows.push(...extra.slice(0, opening + 1));
     oldest = rows.at(-1);
   }
-  const result: MessageWindow = { messages: rows.map(persisted).reverse() };
+  const result: MessageWindow = { messages: rows.map(row => persisted(row, options.includeResults)).reverse() };
   if (!paged && oldest && !isUserMessage(oldest)) {
     // A turn larger than the 1,000-row budget keeps a separate opening.
     const opening = await mirrorTurnOpening(tx, workspaceId, chatId, oldest.ord);
@@ -171,9 +172,9 @@ export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "s
   & Partial<Pick<CloudV2Store, "messageTail" | "promptIndex">>;
 /** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
  * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
-type HistoryOptions = { contextCompact?: boolean; includeSenders?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
+type HistoryOptions = { includeResults?: boolean; contextCompact?: boolean; includeSenders?: boolean; includeClosedAt?: boolean; tailRange?: boolean; desktop?: () => HistoryDesktop | undefined };
 export async function readCloudV2SharingHistory(store: HistoryStore & Pick<CloudV2Store, "messageSenders">,
-  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop" | "contextCompact"> = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange" | "desktop" | "includeClosedAt" | "includeResults" | "contextCompact"> = {}): Promise<unknown> {
   const parsed = SharingHistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -223,21 +224,20 @@ export async function readCloudV2History(store: HistoryStore,
     }
   }
   if (op === "chats.list") {
-    const binding = params.transcript === true && desktop?.();
-    return binding ? store.listChats(workspaceId, !!options.includeSenders, true, binding)
-      : store.listChats(workspaceId, !!options.includeSenders, true);
+    const binding = params.transcript === true ? desktop?.() : undefined;
+    return store.listChats(workspaceId, !!options.includeSenders, true, binding, options.includeClosedAt);
   }
   if (op === "messages.range") {
     const tail = options.tailRange && store.messageTail ? TailSchema.safeParse(params) : undefined;
-    if (tail?.success) return page(store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders));
+    if (tail?.success) return page(store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders, !!options.includeResults));
     const range = RangeSchema.safeParse(params);
     if (!range.success) throw new HttpError(400, "invalid_request", "Invalid message range");
-    return page(store.messageRange(workspaceId, range.data.chatId, range.data.fromIndex, range.data.toIndex, !!options.includeSenders));
+    return page(store.messageRange(workspaceId, range.data.chatId, range.data.fromIndex, range.data.toIndex, !!options.includeSenders, !!options.includeResults));
   }
   if (op === "messages.since") {
     const since = SinceSchema.safeParse(params);
     if (!since.success) throw new HttpError(400, "invalid_request", "Invalid history revision");
-    return page(store.messageSince(workspaceId, since.data.chatId, since.data.revision, !!options.includeSenders));
+    return page(store.messageSince(workspaceId, since.data.chatId, since.data.revision, !!options.includeSenders, !!options.includeResults));
   }
   const chatId = id.safeParse(params.chatId);
   if (!chatId.success) throw new HttpError(400, "invalid_request", "chatId is required");

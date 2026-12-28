@@ -15,6 +15,38 @@ database("begin-time actors through the real desktop and worker routes", () => {
   afterEach(async () => { await f?.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
 
+  it.each([false, true])("targets retained background work unless another message is waiting (newer %s)", async newer => {
+    await f.login(); await f.activate();
+    const features = f.features+",begin-lease-v1,shared-turn-follow-ups-v1";
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch();
+    expect((await f.worker("turn-lease", first.lease)).status).toBe(200);
+    expect((await f.worker("prompts/outcome", { userMessageId: first.input.userMessageId, dispatchId: first.begin.dispatchId,
+      state: "completed" }, { features })).status).toBe(200);
+    const state = async () => (await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [first.begun.contextId])).rows[0].state;
+    expect(await state()).toBe("active");
+    if (newer) expect((await f.send()).status).toBe(201);
+    const response = await f.call(`/v1/cloud-v2/workspaces/${f.workspace.id}/prompts/stop`, "POST",
+      { chatId: "chat", throughEpoch: "0", expectedSequence: "1", expectedUserMessageId: first.input.userMessageId }, f.creator,
+      { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-stop-target-v1" });
+    expect(await response.json()).toMatchObject(newer ? { result: "newer_turn", epoch: "0" } : { result: "stopped", epoch: "1" });
+    expect(await state()).toBe(newer ? "active" : "revoked");
+  });
+
+  it("keeps an active turn and the other sender's queued message when a Stop targets the earlier sequence", async () => {
+    await f.login(f.creator); await f.login(f.viewer); await f.activate();
+    expect((await f.hello()).status).toBe(200);
+    const first = await f.dispatch();
+    expect((await f.send(f.prompt(), f.viewer)).status).toBe(201);
+    const path = `/v1/cloud-v2/workspaces/${f.workspace.id}/prompts`, headers = { "X-Zeros-Team-Sharing": "1", "X-Zeros-Client-Features": "prompt-stop-target-v1" };
+    const response = await f.call(`${path}/stop`, "POST", { chatId: "chat", throughEpoch: "0", expectedSequence: "1", expectedUserMessageId: first.input.userMessageId }, f.creator, headers);
+    expect(await response.json()).toEqual({ chatId: "chat", epoch: "0", result: "newer_turn" });
+    const page = await (await f.call(`${path}?chatId=chat`, "GET", undefined, f.creator, headers)).json();
+    expect(page.items).toMatchObject([{ state: "dispatching", cancelRequested: false }, { state: "queued", cancelRequested: false }]);
+    expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE workspace_id=$1 AND kind='turn'", [f.workspace.id])).rows)
+      .toEqual([{ state: "active" }]);
+  });
+
   it("delivers no Creator-wide credentials on an activated boot", async () => {
     await f.login(); await f.activate();
     const response = await f.hello(); expect(response.status).toBe(200);

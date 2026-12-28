@@ -1,6 +1,7 @@
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
+import { codexPlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
 import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
@@ -471,7 +472,11 @@ export class CodexDriver implements Driver {
 
   private notification(method: string, params: unknown): void {
     const p = record(params);
-    if (method === "account/rateLimits/updated") this.limits = mergeCodexLimits(this.limits, p.rateLimits);
+    if (method === "account/rateLimits/updated") {
+      this.limits = mergeCodexLimits(this.limits, p.rateLimits);
+      const reading = codexPlanUsage(p.rateLimits);
+      if (reading) this.input?.onPlanUsage?.(reading);
+    }
     if (p.threadId !== undefined && p.threadId !== this.nativeSessionId) return;
     const turn = this.active;
     const nativeTurn = p.turnId ?? record(p.turn).id;
@@ -601,11 +606,11 @@ export class CodexDriver implements Driver {
         const native = p as McpElicitationRequestLike;
         const nativeRequestId = (typeof native.elicitationId === "string" && native.elicitationId) || String(id);
         const request = buildMcpElicitationQuestion({ sessionId: input.sessionId, questionId: randomUUID(), nativeRequestId,
-          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+          toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
         request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId) ?? request.toolCallId;
-        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal), turn.abort.signal,
+        const response = await nativeInputResponse(() => input.onQuestion!(cleanInteraction(request, input), turn.abort.signal, native), turn.abort.signal,
           { outcome: { outcome: "dismissed" } } as QuestionResponse);
-        const answer = answerMcpElicitation(native, response);
+        const answer = answerMcpElicitation(native, response, true);
         return answer.openUrl ? { action: "cancel", content: null, _meta: null } : answer.response;
       }
       this.unsupportedInput("elicitation", params);

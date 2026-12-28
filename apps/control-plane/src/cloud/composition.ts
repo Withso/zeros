@@ -756,7 +756,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     authorizeRepository, authorizeRepositories, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, continueSource,
     remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
     githubDefaultBranch: (org, user, target) => github.defaultBranch(org, user, target),
-    github: { service: github.service, documents: github.documents },
+    github: { service: github.service, documents: github.documents, mergedPulls: github.mergedPulls },
     githubConnections: github.connections,
     ...(devGithub && { devGithub, devFixturePr }),
     environments,
@@ -777,7 +777,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) } } : {}),
     ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
-    agentOptions: (workspaceId, user, features) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user, features),
+    agentOptions: (workspaceId, user, features) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution, planUsage: store.planUsage }, workspaceId, user, features),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const observer = new CloudV2PromptSignals();

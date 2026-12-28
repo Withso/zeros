@@ -13,7 +13,7 @@ import { HttpError } from "../authz.js";
 import { createPrivateRateLimitKey, rateLimit } from "../ratelimit.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, CloudV2TurnFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import { PLAN_USAGE_FEATURE, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, CloudV2TurnFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, INTERACTION_RESULT_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE, STOPPED_BY_PERSON_HEADER } from "./contract.js";
 import { workerRuntimeMcpServers } from "../mcp/model.js";
@@ -366,10 +366,12 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
         ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
+        ...(features.has(INTERACTION_RESULT_FEATURE) ? { interactionResults: 1 } : {}),
         ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
         ...(deps.historyCadence && features.has(HISTORY_CADENCE_FEATURE) ? { historyCadence: "turn-30s" as const } : {}),
         ...(historyGzipOffered(deps, features) ? { historyGzip: 1 } : {}),
         ...(liveWaitingOffered(deps, features) ? { liveWaiting: 1 } : {}),
+        ...(!before.botParent && deps.store.workerActivity && features.has(PLAN_USAGE_FEATURE) ? { planUsage: 1 } : {}),
         ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
         ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),
         ...(features.has("github-user-token-v1") && githubUserTokens === 1 ? { githubUserTokens } : {}),
@@ -806,7 +808,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
     const { t: _t, bootId, sequence, ...history } = input;
     await measureHistory(bootId, [history], () => deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
-      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
+      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1"), workerFeatures(c).has(INTERACTION_RESULT_FEATURE)));
     return c.json({ sequence });
   });
   /** Batches being read or written, per worker token and boot, in this process. */
@@ -833,7 +835,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
       const completed: BotCompletion[] = [];
       const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined));
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features, completed) : undefined, features.has(INTERACTION_RESULT_FEATURE)));
       for (const bot of completed) await deps.botConversations?.advance(bot);
       return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
     } finally { historyBatches.delete(slot); }
@@ -865,11 +867,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const { token, bootId } = credentials(c), report = await body(c, CloudV2WorkerActivitySchema);
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
-      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
+      const readings = report.planUsage && workerFeatures(c).has(PLAN_USAGE_FEATURE) ? report.planUsage : undefined;
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting, readings);
       if (!workspace) return privateActivity(token, bootId);
       credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
-      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state,
+        ...(readings ? { prompts: workspace.promptsPending } : {}), ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);

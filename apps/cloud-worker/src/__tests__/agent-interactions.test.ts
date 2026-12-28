@@ -2,8 +2,10 @@ import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 import type { QuestionRequest } from "@zeros/protocol/agent-events";
 import type { BridgeMessage } from "@zeros/protocol/messages";
+import { answerMcpElicitation, buildMcpElicitationQuestion } from "@zeros/protocol/mcp-elicitation";
 import { CloudWorker } from "../worker";
 import type { Agents } from "../agents";
 import { SessionStore } from "../sessions/session-store";
@@ -14,13 +16,22 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); vi.useRealTimers(); });
 const until = (read: () => unknown) => expect.poll(read, { timeout: 2000, interval: 5 });
 
-async function fixture(enabled = true) {
+const resultConfig = { ...config, agentInteractions: 1, interactionResults: 1 };
+const resultOpen = { t: "open", clientId: CLIENT_A, interactionResults: true };
+it("negotiates interaction results on configuration and on each socket separately", () => {
+  expect(CloudV2ControlFrameSchema.safeParse(resultConfig).success).toBe(true);
+  expect(CloudV2ControlFrameSchema.safeParse(resultOpen).success).toBe(true);
+});
+
+async function fixture(enabled = true, results = false) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-input-")), relay = new FakeRelay(), driver = new FakeDriver();
   let nextDriver = driver;
   const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { codex: () => nextDriver } });
   cleanups.push(async () => { await worker.dispose(); await rm(directory, { recursive: true, force: true }); });
-  worker.start(); await relay.receive({ ...config, ...(enabled ? { agentInteractions: 1 } : {}) });
-  await relay.receive({ t: "open", clientId: CLIENT_A });
+  worker.start();
+  // Exercise settlement even on the released parser, which only accepts the original frames.
+  await relay.receive(results && CloudV2ControlFrameSchema.safeParse(resultConfig).success ? resultConfig : { ...config, ...(enabled ? { agentInteractions: 1 } : {}) });
+  await relay.receive(results && CloudV2ControlFrameSchema.safeParse(resultOpen).success ? resultOpen : { t: "open", clientId: CLIENT_A });
   const opening = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: config.workspace.checkoutPath });
   await relay.request(CLIENT_A, opening);
   const created = relay.response(opening.id) as Extract<BridgeMessage, { type: "AGENT_SESSION_CREATED" }>;
@@ -40,6 +51,188 @@ async function fixture(enabled = true) {
   return { directory, relay, driver, worker, executionId, created, request, history, answer,
     replaceDriver: () => (nextDriver = new FakeDriver()) };
 }
+
+const form = (properties: Record<string, unknown>, fieldHints = true) => buildMcpElicitationQuestion({
+  sessionId: "session", questionId: "q", nativeRequestId: "native", toolCallId: "tool", fieldHints,
+  request: { mode: "form", requestedSchema: { type: "object", properties } },
+});
+
+const delivered = (f: Awaited<ReturnType<typeof fixture>>, client: string) =>
+  f.relay.bridge("AGENT_QUESTION_REQUEST").filter(r => r.clientId === "*" || r.clientId === client)
+    .flatMap(r => r.frame.type === "AGENT_QUESTION_REQUEST" ? [r.frame.request] : []);
+
+it.each([false, true])("delivers and replays the original form on released devices and hints on opted-in devices (time %s)", async time => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const fields = {
+    date: { type: "string", format: "date" }, at: { type: "string", format: "date-time" },
+    email: { type: "string", format: "email", minLength: 4, maxLength: 80 },
+    count: { type: "integer", minimum: 0, maximum: 10 }, cost: { type: "number", minimum: -1.5, maximum: 2 },
+    ...(time ? { clock: { type: "string", format: "time" } } : {}),
+  };
+  const request = form(fields), original = form(fields, false);
+  const pending = f.driver.opened!.onQuestion!(request);
+  for (const id of [CLIENT_A, CLIENT_B]) await until(() => delivered(f, id).length).toBeGreaterThan(0);
+  const check = () => {
+    const released = delivered(f, CLIENT_A).at(-1)!;
+    expect(released.questions).toEqual(original.questions);
+    expect(released.mcpForm).toEqual(original.mcpForm);
+    expect(delivered(f, CLIENT_B).at(-1)?.questions).toMatchObject(Object.values(fields).map(field => ({ mcpField: field })));
+  };
+  check();
+  for (const id of [CLIENT_A, CLIENT_B]) {
+    const before = delivered(f, id).length;
+    await f.relay.request(id, browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "codex", sessionId: f.executionId,
+      executionId: f.executionId, cwd: config.workspace.checkoutPath }));
+    expect(delivered(f, id)).toHaveLength(before + 1);
+  }
+  check();
+  const inputs = (await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload).rawInput?.questions).filter(Boolean);
+  expect(inputs).toEqual([original.questions.map(q => ({ ...q, question: q.prompt }))]);
+  await f.answer({ questionId: request.questionId, response: { outcome: { outcome: "declined" } } });
+  await pending;
+  f.driver.complete();
+});
+
+it("accepts a released device's cancel-only choice for an optional time field and replays its receipt", async () => {
+  const f = await fixture();
+  const fields = { clock: { type: "string", format: "time" } };
+  const request = form(fields), fallback = form(fields, false).questions[0];
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_A).length).toBe(1);
+  const cancel = () => f.answer({ questionId: request.questionId, response: { outcome: { outcome: "answered",
+    answers: [{ questionId: fallback.id, selectedOptionIds: ["cancel"] }] } } });
+  await cancel();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(1);
+  expect(answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties: fields } }, await pending, true).response.action).toBe("cancel");
+  await cancel();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(2);
+  f.driver.complete();
+});
+
+it("accepts a time answer only from the device shown the editable form", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const request = form({ clock: { type: "string", format: "time" } });
+  const pending = f.driver.opened!.onQuestion!(request);
+  await until(() => delivered(f, CLIENT_B).length).toBe(1);
+  const response = { outcome: { outcome: "answered", answers: [{ questionId: "clock", selectedOptionIds: [], freeText: "12:30:00Z" }] } };
+  await f.answer({ questionId: request.questionId, response });
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  await f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", { chatId: "chat", executionId: f.executionId,
+    questionId: request.questionId, response }));
+  expect(await pending).toEqual(response);
+  f.driver.complete();
+});
+
+it.each([
+  { invalid: "10:15:60Z", limits: {} },
+  { invalid: "10:15:59.123Z", limits: { maxLength: 9 } },
+  { invalid: "10:15:59.123Z", limits: { maxLength: 9 }, hintsOnly: true },
+  { invalid: "11:15:59Z", limits: { pattern: "^10:" } },
+])("leaves $invalid pending until the device corrects the clock field (hints only $hintsOnly)", async ({ invalid, limits, hintsOnly }) => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, mcpFormFields: true });
+  const properties = { clock: { type: "string", format: "time", ...limits } };
+  const request = form(properties);
+  const native = { mode: "form", requestedSchema: { type: "object", properties } };
+  const pending = f.driver.opened!.onQuestion!(request, undefined, hintsOnly ? undefined : native);
+  await until(() => delivered(f, CLIENT_B).length).toBe(1);
+  const send = (freeText: string) => f.relay.request(CLIENT_B, browserFrame("AGENT_QUESTION_RESPONSE", {
+    chatId: "chat", executionId: f.executionId, questionId: request.questionId,
+    response: { outcome: { outcome: "answered", answers: [{ questionId: "clock", selectedOptionIds: [], freeText }] } },
+  }));
+  await send(invalid);
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  const history = await f.history();
+  expect(history.pendingInteractions).toMatchObject([{ id: request.questionId }]);
+  expect(JSON.stringify([history, f.relay.frames])).not.toContain("^10:");
+  await send("10:15:59Z");
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(1);
+  expect(answerMcpElicitation(native, await pending, true).response)
+    .toMatchObject({ action: "accept", content: { clock: "10:15:59Z" } });
+  f.driver.complete();
+});
+
+it("does not forward arbitrary schema content or unsafe limits, and validates time before delivery", () => {
+  const at = { type: "string", format: "time" };
+  expect(form({ at }).questions[0].mcpField).toEqual({ label: "At", ...at });
+  const answer = (freeText: string) => answerMcpElicitation({ mode: "form", requestedSchema: { type: "object", properties: { at } } },
+    { outcome: { outcome: "answered", answers: [{ questionId: "at", selectedOptionIds: [], freeText }] } }, true).response;
+  expect(answer("10:15:30Z")).toEqual({ _meta: null, action: "accept", content: { at: "10:15:30Z" } });
+  expect(answer("25:99:00Z").action).toBe("cancel");
+  expect(answer("10:15:59.9+04:30").action).toBe("accept");
+  for (const invalid of ["10:15:60Z", "10:15:60.1+04:30", "23:59:60Z"]) expect(answer(invalid).action).toBe("cancel");
+  expect(form({ n: { type: "number", minimum: -1e90, maximum: 1e90 } }).questions[0].mcpField).toEqual({ label: "N", type: "number" });
+  expect(form({ n: { type: "number", minimum: 2, maximum: 1 } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "integer", maximum: Infinity } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", minLength: -1 } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", format: ["date"] } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", format: "unknown" } }).mcpForm).toBeUndefined();
+  expect(form({ n: { type: "string", maxLength: 99999999, pattern: "^[a-z]+$" } }).questions[0].mcpField).toEqual({ label: "N", type: "string" });
+});
+
+it("keeps the winning reply on retry and in saved history, without changing released frames", async () => {
+  const f = await fixture(true, true);
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  const pending = f.driver.opened!.onQuestion!(f.request);
+  await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(2);
+  await f.answer({ id: "first" });
+  await pending;
+  await f.answer({ id: "retry" });
+  const result = { reason: "answered", replyId: "first" };
+  await until(() => f.relay.bridge("AGENT_QUESTION_SETTLED").length).toBe(4);
+  const receipts = f.relay.bridge("AGENT_QUESTION_SETTLED");
+  expect(receipts.filter(r => r.clientId === CLIENT_A)).toMatchObject([{ frame: { result } }, { frame: { result } }]);
+  expect(receipts.filter(r => r.clientId === CLIENT_B)).toHaveLength(2);
+  for (const r of receipts.filter(r => r.clientId === CLIENT_B)) expect(r.frame).toStrictEqual({
+    type: "AGENT_QUESTION_SETTLED", id: expect.any(String), source: "engine", timestamp: expect.any(Number),
+    agentId: "codex", chatId: "chat", questionId: "question", outcome: { outcome: "answered", answers: [{ questionId: "route", selectedOptionIds: ["A"] }] },
+  });
+  const saved = await f.history();
+  f.driver.complete();
+  await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
+  const row = saved.rows.find((r: { kind: string }) => r.kind === "tool");
+  expect(JSON.parse(row.payload)).not.toHaveProperty("result");
+  const store = await SessionStore.open(join(f.directory, "sessions"), saved.workspaceKey);
+  expect(store.interactionResult("chat", row.msgId)).toEqual({ result });
+});
+
+it.each([
+  ["acceptForSession", "allow_always", { state: "allowed", scope: "session" }],
+  ["allow_project", "allow_always_project", { state: "allowed", scope: "project" }],
+  ["decline", "reject_once", { state: "denied" }],
+  ["cancel", "reject_always", { state: "denied" }],
+] as const)("keeps a permission (%s) separate from tool progress on replay", async (optionId, kind, permission) => {
+  const f = await fixture(true, true);
+  await f.relay.receive({ t: "open", clientId: CLIENT_B });
+  const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "command",
+    toolCall: { toolCallId: "step", title: "Run", kind: "execute" }, options: [{ optionId, name: "Choose", kind }] });
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBeGreaterThan(0);
+  const ask = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
+  const mirrored = () => f.relay.frames.flatMap(frame => frame.t === "history" ? frame.messages?.rows ?? [] : [])
+    .filter(row => row.kind === "tool").at(-1);
+  await until(mirrored).toMatchObject({ permission: { state: "waiting" } });
+  await f.relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", {
+    chatId: "chat", executionId: f.executionId, permissionId: ask.permissionId, response: { outcome: { outcome: "selected", optionId } },
+  }));
+  await pending;
+  const result = { reason: "answered", replyId: expect.any(String) };
+  const settlements = f.relay.bridge("AGENT_PERMISSION_SETTLED");
+  expect(settlements.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result, permission });
+  expect(settlements.find(r => r.clientId === CLIENT_B)?.frame).toStrictEqual({
+    type: "AGENT_PERMISSION_SETTLED", id: expect.any(String), source: "engine", timestamp: expect.any(Number),
+    chatId: "chat", agentId: "codex", permissionId: ask.permissionId, sessionId: f.executionId, executionId: f.executionId,
+  });
+  f.driver.emit({ sessionUpdate: "tool_call_update", toolCallId: "step", status: "failed", rawOutput: "later output" });
+  f.driver.complete(); // End the turn to flush its streaming tail.
+  await until(() => mirrored()?.payload.includes("later output")).toBe(true);
+  expect(mirrored()).toMatchObject({ result, permission });
+  const saved = await f.history();
+  const store = await SessionStore.open(join(f.directory, "sessions"), saved.workspaceKey);
+  expect(store.interactionResult("chat", mirrored()!.msgId)).toEqual({ result, permission });
+  expect(store.window("chat").messages.find(row => row.kind === "tool")).not.toHaveProperty("permission");
+});
 
 it("saves a pending question before publication, replays it on reconnect and settles only its exact owner", async () => {
   const f = await fixture();
@@ -65,7 +258,7 @@ it("saves a pending question before publication, replays it on reconnect and set
 });
 
 it("bounds a blocking input to 15 minutes and interrupts the turn with a durable dismissal", async () => {
-  const timers = vi.spyOn(globalThis, "setTimeout"), f = await fixture();
+  const timers = vi.spyOn(globalThis, "setTimeout"), f = await fixture(true, true);
   expect(f.driver.opened?.onQuestion).toBeTypeOf("function");
   const pending = f.driver.opened!.onQuestion!(f.request);
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
@@ -74,6 +267,7 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   expect(expiry).toBeTypeOf("function"); expiry!();
   await expect(pending).resolves.toMatchObject({ outcome: { outcome: "dismissed" } });
   await until(() => f.driver.interrupts).toBe(1);
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "expired" } });
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
   expect((await f.history()).rows.map((row: { payload: string }) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
     toolCallId: "ask-tool", rawOutput: { zerosQuestion: { outcome: "skipped", stopped: true, summary: "dismissed after 15 minutes without an answer" } },
@@ -82,7 +276,7 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
 });
 
 it("interrupts the turn before it lets go of its question when the person stops, and refuses an answer that comes later", async () => {
-  const f = await fixture(), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
+  const f = await fixture(true, true), order: string[] = [], interrupt = f.driver.interrupt.bind(f.driver);
   f.driver.interrupt = () => { order.push("interrupt"); return interrupt(); };
   const pending = f.driver.opened!.onQuestion!(f.request).then(response => { order.push("question"); return response; });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
@@ -91,6 +285,7 @@ it("interrupts the turn before it lets go of its question when the person stops,
   await Promise.all([stop("stop"), stop("stop")]);
   expect(await pending).toEqual({ outcome: { outcome: "dismissed", stopped: true } });
   expect(order).toEqual(["interrupt", "question"]);
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED").find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result: { reason: "stopped" } });
   await until(async () => (await f.history()).inbox[0].state).toBe("cancelled");
   expect(f.relay.bridge("AGENT_QUESTION_SETTLED").map(({ frame }) => frame)).toEqual(
     expect.arrayContaining([expect.objectContaining({ questionId: "question", outcome: { outcome: "dismissed", stopped: true } })]));
@@ -282,7 +477,7 @@ it.each([true, false])("rejects foreign and unoffered permission choices, then a
 });
 
 it.each([true, false])("changing to full access selects only an offered native once-only choice (offered=%s)", async offered => {
-  const f = await fixture(); let resolved = false;
+  const f = await fixture(true, true); let resolved = false;
   const pending = f.driver.opened!.onPermission!({ sessionId: f.executionId, nativeRequestId: "native-command",
     toolCall: { toolCallId: "command", title: "Run command", kind: "execute" },
     options: [{ optionId: "acceptForSession", name: "Allow for session", kind: "allow_always" },
@@ -293,6 +488,7 @@ it.each([true, false])("changing to full access selects only an offered native o
     await f.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", sessionId: f.executionId,
       executionId: f.executionId, modeId: "full-access" }));
     expect(resolved).toBe(offered);
+    if (offered) expect(f.relay.bridge("AGENT_PERMISSION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "rule" }, permission: { state: "allowed" } });
     if (offered) expect(await pending).toMatchObject({ outcome: { outcome: "selected", optionId: "accept" } });
   } finally { await f.worker.dispose(); await pending; }
 });
@@ -311,7 +507,7 @@ it("recovers a crash snapshot with a dismissal instead of a dangling native reso
 });
 
 it("retires pending input before replacing a driver and refuses callbacks from that retired driver", async () => {
-  const f = await fixture(), oldCallback = f.driver.opened!.onQuestion!;
+  const f = await fixture(true, true), oldCallback = f.driver.opened!.onQuestion!;
   const pending = oldCallback({ ...f.request, blocking: false });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
   f.driver.complete(); await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
@@ -323,6 +519,7 @@ it("retires pending input before replacing a driver and refuses callbacks from t
   await until(() => replacement.prompts.length).toBe(1);
   expect(f.driver.disposed).toBe(true); expect(f.driver.prompts).toHaveLength(1);
   expect(await pending).toMatchObject({ outcome: { outcome: "dismissed" } });
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")[0]?.frame).toMatchObject({ result: { reason: "turn-ended" } });
   const count = f.relay.bridge("AGENT_QUESTION_REQUEST").length;
   expect(await oldCallback({ ...f.request, questionId: "retired", nativeRequestId: "retired" })).toMatchObject({ outcome: { outcome: "dismissed" } });
   expect(f.relay.bridge("AGENT_QUESTION_REQUEST")).toHaveLength(count);

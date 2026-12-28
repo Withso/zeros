@@ -1,6 +1,7 @@
 import { botParentRole, BOT_TOOLS, PROJECT_TOOLS, requireBotGrant } from "../bot-parent";
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import { claudePlanUsage } from "../plan-usage";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult, ElicitationRequest, ElicitationResult } from "@anthropic-ai/claude-agent-sdk";
@@ -559,13 +560,13 @@ export class ClaudeDriver implements Driver {
     const session = this.input!, questionId = randomUUID();
     const nativeRequestId = native.elicitationId || `${native.serverName || "mcp"}:${questionId}`;
     const request = buildMcpElicitationQuestion({ sessionId: session.sessionId, questionId, nativeRequestId,
-      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
     request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId!, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId);
     const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
     const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
     const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
-      ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
-    const answer = answerMcpElicitation(native, response);
+      ? session.onQuestion!(cleanInteraction(request, session), combined, native) : Promise.resolve(dismissed), combined, dismissed);
+    const answer = answerMcpElicitation(native, response, true);
     // The cloud can't open a link on the person's device; an accepted link request is cancelled.
     if (answer.openUrl) return { action: "cancel" };
     return { action: answer.response.action, ...(answer.response.content ? { content: answer.response.content as ElicitationResult["content"] } : {}) };
@@ -637,6 +638,10 @@ export class ClaudeDriver implements Driver {
       for await (const raw of process.query) {
         if (this.process !== process || this.disposed) break;
         const frame = record(raw), root = !frame.parent_tool_use_id && !frame.agent_id;
+        if (root && frame.type === "rate_limit_event" && this.input?.onPlanUsage) {
+          const reading = claudePlanUsage(frame.rate_limit_info);
+          if (reading) this.input.onPlanUsage(reading);
+        }
         if (this.input?.botParent && this.active && root && (frame.type === "assistant" && frame.error ||
             frame.type === "rate_limit_event" && record(frame.rate_limit_info).status === "rejected")) this.active.botFailed = true;
         if (frame.type === "system" && frame.subtype === "init") {

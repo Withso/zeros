@@ -1,3 +1,4 @@
+import type { McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import type { BotMode } from "./bot-parent";
 import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import type { ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
@@ -46,13 +47,14 @@ interface DriverSession {
   zerosEnvironment?: Readonly<Record<string, string>>;
   /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
   gitEnvironment?: Readonly<Record<string, string>>;
+  onPlanUsage?: (observation: import("./plan-usage").PlanObservation) => void;
   onCodexCatalog?: (models: CodexCatalog) => void;
   onTiming?: (stage: DriverTimingStage) => void;
   onBackgroundWorkChange?: () => void;
   onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
   modeId?: string;
-  onQuestion?: (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionResponse>;
+  onQuestion?: (request: QuestionRequest, signal?: AbortSignal, form?: McpElicitationRequestLike) => Promise<QuestionResponse>;
   onPermission?: (request: RequestPermissionRequest, signal?: AbortSignal) => Promise<RequestPermissionResponse>;
 }
 
