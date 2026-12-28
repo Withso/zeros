@@ -165,13 +165,16 @@ public class ChatSender internal constructor(
         val leaving: String?,
     )
 
-    private fun choice(turnId: String?): StopChoice {
+    private fun choice(
+        turnId: String?,
+        confirmed: Set<String>,
+    ): StopChoice {
         val mine = queue.delivered.firstOrNull { !it.joinsTurn }?.receipt
         val joined = queue.messages.filter { it.joinsTurn && !it.isHere }.mapTo(mutableSetOf()) { it.id }
         val leaving = queue.messages.firstOrNull { it.state == State.Sending || it.state == State.Unsure }
         // Send now can itself open a turn when the workspace wakes.
         val opener = turnId ?: mine?.userMessageId ?: queue.delivered.firstOrNull()?.id ?: leaving?.id
-        return StopChoice(opener, mine, joined, leaving?.id)
+        return StopChoice(opener, mine, joined + confirmed, leaving?.id)
     }
 
     /** How often someone stopped or closed the session while the app was open. */
@@ -661,7 +664,10 @@ public class ChatSender internal constructor(
     }
 
     /** Ends the turn that runs. What waits stays, until the person lets it go on. [turnId] is what the session calls it. */
-    public suspend fun stop(turnId: String? = null) {
+    public suspend fun stop(
+        turnId: String? = null,
+        joined: Set<String> = emptySet(),
+    ) {
         here {
             if (!sends) return@here
             stops++
@@ -670,7 +676,7 @@ public class ChatSender internal constructor(
                 return@here
             }
             val retry = queue.stop ?: failedStop.takeIf { stop == StopState.Failed }
-            val choice = unreadStop?.takeIf { stop == StopState.Failed } ?: choice(turnId)
+            val choice = unreadStop?.takeIf { stop == StopState.Failed } ?: choice(turnId, joined)
             unreadStop = null
             stop = StopState.Stopping
             stopNotice = null
@@ -686,7 +692,8 @@ public class ChatSender internal constructor(
             if (signs.live.value != null && !isBusy && queue.messages.all { it.isHere }) {
                 return@here finishStop(StopNotice.AlreadyFinished)
             }
-            val snapshot = readStop(choice.mine?.sequence)
+            val from = choice.mine?.sequence ?: 1L.takeIf { choice.joined.isNotEmpty() }
+            val snapshot = readStop(from)
             if (snapshot == null || choice.turnId == null) {
                 unreadStop = choice.takeIf { it.turnId != null }
                 return@here failStop(null)
@@ -1686,7 +1693,7 @@ public class ChatSender internal constructor(
         repeat: Boolean,
         targeted: Boolean = client.targetsStop,
     ) {
-        when (now.action(pending, repeat)) {
+        when (now.action(pending, repeat, targeted)) {
             StopAction.Newer -> finishStop(StopNotice.NewerTurn)
             StopAction.Finished -> finishStop(StopNotice.AlreadyFinished)
             StopAction.Stopped -> accepted(pending, ended = true)

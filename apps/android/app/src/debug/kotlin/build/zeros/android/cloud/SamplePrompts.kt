@@ -169,8 +169,10 @@ internal class SamplePrompts(
         }
         val active = sent.filter { it.chat === chat && it.epoch == chat.epoch && !it.cancelRequested }
         val running = active.lastOrNull { it.state == "queued" || it.state == "dispatching" || it.state == "accepted" }
+        // A live execution context keeps its completed opening stoppable until the agent retires.
+        val opening = active.find { it.id == activeOpening && it.state == "completed" }
         val current =
-            running?.let { first ->
+            (running ?: opening)?.let { first ->
                 active.last { it === first || (it.sequence > first.sequence && it.state == "completed") }
             }
         val expected = body.text("expectedUserMessageId")
@@ -191,6 +193,8 @@ internal class SamplePrompts(
             if (result != null) put("result", result)
         }
     }
+
+    var activeOpening: String? = null
 
     fun deliverSteer(chat: SampleChat) {
         sent.last { it.chat === chat && it.isSteer }.state = "completed"

@@ -73,6 +73,7 @@ public data class TurnRecord(
     val worked: Boolean = false,
     val roomFailed: Boolean = false,
     val contextFull: Boolean = false,
+    val joined: Set<String> = emptySet(),
 ) {
     internal val needsReply: Boolean
         get() =
@@ -117,6 +118,11 @@ public data class TurnRecord(
             val rows = after.map(::Row)
             return TurnRecord(
                 id = opening.id,
+                joined =
+                    rows
+                        .filter {
+                            it.isPersons && it.fields?.text("steeredTurnId") == opening.id
+                        }.mapTo(mutableSetOf()) { it.message.id },
                 sentAt = first.at,
                 status = summary?.value("status"),
                 stopReason = summary?.value("stopReason"),

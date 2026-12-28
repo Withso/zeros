@@ -66,6 +66,24 @@ class StopTest {
     }
 
     @Test
+    fun `only confirmed follow-ups can extend a completed opening`() =
+        working { phone ->
+            val server = phone.server
+            server.end("first")
+            val joined = server.others("steer").also { server.end("steer") }
+            val chat = FakeHistory.CHAT
+            val snapshot = server.client.stopSnapshot(chat, 0)
+            val last = checkNotNull(snapshot.target("m1", null, setOf(joined.id)))
+            assertEquals(joined.id, last.userMessageId)
+            val stop = PendingStop(last.epoch, "m1", last.sequence, messageId = joined.id)
+            assertEquals(StopAction.Send, snapshot.action(stop, repeat = true, targeted = true))
+            assertEquals(StopAction.Finished, snapshot.action(stop, repeat = true, targeted = false))
+            server.others("successor")
+            val later = server.client.stopSnapshot(chat, 0)
+            assertEquals(StopAction.Newer, later.action(stop, repeat = true, targeted = true))
+        }
+
+    @Test
     fun `a late receipt cannot turn an unexplained refusal into a stop of the whole chat`() =
         working { phone ->
             val client = CloudClient("https://api.example.com", true, phone.server::send)

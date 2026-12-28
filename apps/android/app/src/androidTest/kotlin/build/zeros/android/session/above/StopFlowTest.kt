@@ -349,6 +349,44 @@ class TargetStopFlowTest : StopFlowTest() {
     }
 
     @Test
+    fun aConfirmedSendNowFromTheOtherPhoneBelongsToThisTurn() {
+        begin()
+        val other =
+            buildJsonObject {
+                put("chatId", chat.id)
+                put("userMessageId", UUID.randomUUID().toString())
+                put("mode", "steer")
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", "One more from another phone")
+                    }
+                }
+            }
+        compose.runOnIdle { app.cloud.prompts.take(workspace, other) }
+        waitFor(hasText("One more from another phone"))
+        stopAgent()
+        assertEquals("2", stops.single().body.text("expectedSequence"))
+        assertEquals(prompts.last().id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals("cancelled", prompts.first().state)
+    }
+
+    @Test
+    fun sendNowStillTargetsTheLastFollowUpWhileTheContextIsActive() {
+        begin()
+        steer()
+        compose.runOnIdle {
+            app.cloud.prompts.deliverSteer(chat)
+            prompts.first().state = "completed"
+            app.cloud.prompts.activeOpening = prompts.first().id
+        }
+        stopAgent()
+        assertEquals("2", stops.single().body.text("expectedSequence"))
+        assertEquals(prompts.last().id, stops.single().body.text("expectedUserMessageId"))
+        assertEquals(LiveState.Idle, chat.state)
+    }
+
+    @Test
     fun fallbackHappensOnlyOnce() {
         begin()
         app.cloud.routes[stopRoute] = { throw SampleRefusal(400, "invalid_request") }
