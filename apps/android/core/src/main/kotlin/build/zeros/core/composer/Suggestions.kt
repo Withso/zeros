@@ -4,11 +4,13 @@ import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -82,6 +84,7 @@ public class Suggestions(
             skills.forget()
             pullRequests.forget()
             ask()
+            if (watching) preload()
         }
 
     /** The agent of this chat, whose commands and skills are listed. */
@@ -107,14 +110,47 @@ public class Suggestions(
     /** Files that some answer named, for a first list while the next answer is on its way. */
     private val known = LinkedHashMap<String, PathEntry>()
 
+    private var watching = false
+
+    public fun watchFiles(changes: Flow<Unit> = emptyFlow()) {
+        watching = true
+        scope.launch { source.state.collect { if (it == LinkState.Open) filesChanged() } }
+        scope.launch { changes.collect { filesChanged() } }
+    }
+
+    internal fun filesChanged() {
+        files.forget()
+        known.clear()
+        preload()
+    }
+
+    private fun preload() {
+        if (source.state.value != LinkState.Open) return
+        val query =
+            typed
+                ?.takeIf { it.sign == Sign.At }
+                ?.query
+                .orEmpty()
+                .asPathQuery()
+        files.want(query)
+    }
+
+    private class Paths(
+        val entries: List<PathEntry>,
+        val isWhole: Boolean,
+    )
+
     private val files =
-        Answers<String, List<PathEntry>>(scope, clock, Duration.ofSeconds(2), { show() }) { query ->
-            val asked = place
-            asked.files(source, query).let { paths ->
-                val isWhole = paths.size < SuggestionPlace.MOST_PATHS
-                paths.entries().also { if (asked == place) learn(query, it, isWhole) }
-            }
+        Answers<String, Paths>(scope, clock, Duration.ofSeconds(2), ::received) { query ->
+            val paths = place.files(source, query)
+            Paths(paths.entries(), paths.size < SuggestionPlace.MOST_PATHS)
         }
+
+    private fun received(query: String) {
+        files[query].value?.let { learn(query, it.entries, it.isWhole) }
+        show()
+    }
+
     private val skills =
         Answers<String, List<SlashCommand>>(scope, clock, Duration.ofSeconds(10), { show() }) {
             place.skills(source, it)
@@ -151,7 +187,7 @@ public class Suggestions(
         }
     }
 
-    /** After every change of the words or the cursor. Nothing is asked before this opens a list. */
+    /** After every change of the words or the cursor. The first files can already be here. */
     public fun follow(edited: EditedWords) {
         val now =
             edited.words
@@ -180,10 +216,15 @@ public class Suggestions(
 
     public fun tryAgain(): Unit = ask()
 
+    private fun leaveFiles() {
+        files.leave()
+        if (watching && files[""].value == null) preload()
+    }
+
     private fun ask() {
         val typed = typed
         when {
-            typed == null -> files.leave()
+            typed == null -> leaveFiles()
             typed.sign == Sign.Hash -> pullRequests.want(Unit)
             source.state.value == LinkState.Asleep -> Unit
             typed.sign == Sign.At -> files.want(typed.query.asPathQuery())
@@ -216,7 +257,7 @@ public class Suggestions(
         when (typed.sign) {
             Sign.At -> {
                 val answer = files[typed.query.asPathQuery()]
-                val entries = answer.value ?: known.values
+                val entries = answer.value?.entries ?: known.values
                 rows(entries.ranked(typed.query).take(MOST_FILES).map { it.row(typed.query) }, answer)
             }
 

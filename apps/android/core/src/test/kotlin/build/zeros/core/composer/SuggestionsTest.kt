@@ -110,6 +110,25 @@ class SuggestionsTest {
         val rows: List<Suggestion> get() = assertIs<SuggestionList.Rows>(list).rows
     }
 
+    @Test
+    fun `preloading waits for a running workspace and discards an older answer after a change`() =
+        runTest {
+            val phone = Phone(this)
+            phone.state.value = LinkState.Asleep
+            phone.lists.watchFiles()
+            runCurrent()
+            assertTrue(phone.asked.isEmpty())
+            phone.state.value = LinkState.Open
+            runCurrent()
+            assertEquals(1, phone.asked.size)
+            phone.lists.filesChanged()
+            phone.answer(filesAnswer("old.md"))
+            assertEquals(SuggestionList.Loading, phone.type("@"))
+            phone.answer(filesAnswer("new.md"))
+            assertEquals(listOf("new.md"), phone.titles)
+            assertEquals(2, phone.asked.size)
+        }
+
     private fun filesAnswer(vararg paths: String) = """{"files":[${paths.joinToString { "\"$it\"" }}]}"""
 
     /** The letters of a row that are drawn bold. */

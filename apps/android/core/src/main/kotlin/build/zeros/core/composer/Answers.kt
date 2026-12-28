@@ -67,6 +67,7 @@ internal class Answers<K : Any, V : Any>(
 
     /** The answers were about something else. One that is on its way still comes, and then it isn't the last one. */
     fun forget() {
+        waiting = null
         answers.clear()
         epoch++
     }
