@@ -501,6 +501,8 @@ export class ClaudeStreamTranslator {
     null;
   private activityStartedAt: number | null = null;
   private activityStopped = false;
+  // The interrupted query still owns its commands across subsequent replies.
+  private followInterruptedCommands = false;
   private readonly ambientTaskIds = new Set<string>();
   /** Native Monitor identity is a fallback only when ambient is omitted. */
   private readonly monitorTaskIds = new Set<string>();
@@ -1030,6 +1032,7 @@ export class ClaudeStreamTranslator {
   /** An interrupted reply can leave shell commands on the same query.
    * Retain them in place so a concurrent completion always wins. */
   endActivity({ keepCommands = false } = {}): void {
+    this.followInterruptedCommands = keepCommands;
     const retained = new Set<string>();
     if (keepCommands) {
       for (const [id, task] of this.backgroundTasks) {
@@ -1582,13 +1585,13 @@ export class ClaudeStreamTranslator {
     });
   }
 
-  private acceptTaskRun(taskId: string, runId?: string): boolean {
+  private acceptTaskRun(taskId: string, runId?: string, allowFirst = false): boolean {
     // Older CLIs omit run_id. Retain their existing task-id-only lifecycle.
     if (!runId) return true;
     const previous = this.taskRuns.get(taskId);
     if (previous && runId < previous.id) return false;
     if (previous?.id === runId) return true;
-    if (this.activityStopped) return false;
+    if (this.activityStopped && (previous || !allowFirst)) return false;
     setBoundedMap(this.taskRuns, taskId, {
       id: runId,
       ordinal: previous ? previous.ordinal + 1 : 1,
@@ -1626,8 +1629,15 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskStarted(event: ClaudeSystemEvent): void {
-    if (!event.task_id || (this.activityStopped && !this.backgroundTasks.has(event.task_id)) ||
-        !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id) return;
+    // A shell can already be running when both of its first SDK frames
+    // arrive after Stop. Only the retained process may introduce it.
+    const shell = this.followInterruptedCommands && !event.ambient && isBackgroundCommand({
+      taskType: event.task_type,
+      command: event.tool_use_id ? this.toolInputs.get(event.tool_use_id)?.command : undefined,
+    });
+    if (this.activityStopped && !shell && !this.backgroundTasks.has(event.task_id)) return;
+    if (!this.acceptTaskRun(event.task_id, event.run_id, shell)) return;
     if (event.task_type === "local_agent" || this.agentTasks.has(event.task_id))
       this.bindAgentTask(event.task_id, event.tool_use_id, {
         ...event,
@@ -1788,7 +1798,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onBackgroundTasksChanged(event: ClaudeSystemEvent): void {
-    if (!Array.isArray(event.tasks) || (this.activityStopped && !this.backgroundTasks.size)) return;
+    if (!Array.isArray(event.tasks) || (this.activityStopped && !this.followInterruptedCommands)) return;
     const now = Date.now();
     const next = new Map<string, BackgroundTask>();
     const previousOwnership = new Map(this.liveBackgroundTasks);
@@ -1800,9 +1810,12 @@ export class ClaudeStreamTranslator {
       if (!incoming || typeof incoming.task_id !== "string" || !incoming.task_id) {
         continue;
       }
-      // Buffered snapshots after Stop may remove survivors, never add work.
-      if (this.activityStopped && !this.backgroundTasks.has(incoming.task_id)) continue;
-      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id)) {
+      const shell = this.followInterruptedCommands && !incoming.ambient && isBackgroundCommand({
+        taskType: incoming.task_type ?? this.backgroundTaskMetadata.get(incoming.task_id)?.taskType,
+        command: this.backgroundTaskMetadata.get(incoming.task_id)?.command,
+      });
+      if (this.activityStopped && !shell && !this.backgroundTasks.has(incoming.task_id)) continue;
+      if (!this.acceptTaskRun(incoming.task_id, incoming.run_id, shell)) {
         // A stale entry names this task, but cannot remove its newer run.
         // Tasks omitted entirely still leave through the authoritative level.
         if (previousOwnership.has(incoming.task_id)) this.trackBackgroundOwnership(incoming.task_id, previousOwnership.get(incoming.task_id)!);
@@ -1875,9 +1888,9 @@ export class ClaudeStreamTranslator {
     }
     // A shell can disappear without a terminal event. A later notification
     // can still refine the outcome on the same transcript row.
-    if (this.activityStopped) {
-      for (const id of this.backgroundTasks.keys()) {
-        if (this.liveBackgroundTasks.has(id)) continue;
+    if (this.followInterruptedCommands) {
+      for (const [id, task] of this.backgroundTasks) {
+        if (this.liveBackgroundTasks.has(id) || !isBackgroundCommand(task)) continue;
         addBoundedSet(this.terminalTaskIds, id, MAX_BACKGROUND_TASK_LIFECYCLE);
         if (!this.taskRecords.has(id)) continue;
         this.settleTaskRecord(id, { status: "completed", providerStatus: "stopped" });

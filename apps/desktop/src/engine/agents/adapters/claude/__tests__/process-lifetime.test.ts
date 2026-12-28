@@ -325,6 +325,43 @@ describe("Claude process-owned work across turn boundaries", () => {
     ).toMatchObject({ status: "completed" });
   });
 
+  it.each(["start", "membership"])("accepts the first shell %s after Stop on the surviving query", first => {
+    const { t, system, updates, background, start } = session();
+    t.feed({ type: "assistant", message: { id: "launch", role: "assistant", content: [
+      { type: "tool_use", id: "bash", name: "Bash", input: { command: "npm run dev", run_in_background: true } },
+    ] } });
+    t.endActivity({ keepCommands: true });
+    const shell = { task_id: "server", task_type: "local_bash", run_id: "run-a" };
+    const level = () => system("background_tasks_changed", { tasks: [shell, { task_id: "child", task_type: "local_agent" }] });
+    if (first === "membership") level();
+    start("server", { ...shell, tool_use_id: "bash" });
+    expect(background().tasks).toMatchObject([{ taskId: "server", command: "npm run dev" }]);
+    level();
+    expect(t.hasProcessWork).toBe(true);
+    expect(background()).toMatchObject({ tasks: [{ command: "npm run dev" }], activity: null });
+    expect(updates.map(n => n.update)).toContainEqual(expect.objectContaining({ kind: "background_task", status: "in_progress" }));
+    system("task_notification", { ...shell, status: "completed" });
+    level();
+    expect(background().tasks).toEqual([]);
+    t.endActivity();
+    start("after-close", { task_type: "local_bash" });
+    expect(t.hasProcessWork).toBe(false);
+  });
+
+  it("settles a surviving command that disappears without a closing event during the next reply", () => {
+    const { t, start, membership, background, updates } = session();
+    start("server", { task_type: "local_bash" });
+    t.endActivity({ keepCommands: true });
+    t.beginTurn();
+    membership([]);
+    expect(background().tasks).toEqual([]);
+    const records = updates.map(n => n.update).filter(u =>
+      (u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "tool_call") && u.kind === "background_task");
+    expect(records.at(-1)).toMatchObject({ rawOutput: { status: "stopped" } });
+    membership([{ task_id: "server" }]);
+    expect(background().tasks).toEqual([]);
+  });
+
   it("joins a delayed shell start to its retained membership and closes the row on disappearance alone", () => {
     const { t, start, system, updates, background, membership } = session();
     t.feed({ type: "assistant", message: { id: "launch", role: "assistant", content: [

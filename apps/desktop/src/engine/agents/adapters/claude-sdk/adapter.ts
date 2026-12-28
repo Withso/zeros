@@ -2911,7 +2911,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return true;
   }
 
-  async cancel(opts: { sessionId: string }): Promise<void> {
+  async cancel(opts: { sessionId: string; foregroundPrompt?: boolean }): Promise<void> {
     const state = this.sessions.get(opts.sessionId);
     if (!state) return;
     this.markSessionBusy(state);
@@ -2925,7 +2925,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // A successful interrupt keeps the query and its shell processes alive.
     // If the receipt fails, detachIdleQuery ends the remaining commands too.
     state.translator.endActivity({
-      keepCommands: !this.ctx.onHost && !!state.query && !!state.turn && supportsQueueCancellation,
+      keepCommands: !this.ctx.onHost && !!state.query && supportsQueueCancellation &&
+        (!!state.turn || state.pendingPromptCalls > 0 || opts.foregroundPrompt === true),
     });
     // Release any OPEN permission gate so a turn blocked inside canUseTool
     // unwinds immediately. interrupt() alone does NOT reliably cancel an

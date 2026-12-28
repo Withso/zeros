@@ -730,8 +730,8 @@ export interface AgentAdapter {
     browserUse?: AgentBrowserUse;
   }): Promise<void> | void;
 
-  /** Abort the current turn. */
-  cancel(opts: { sessionId: string }): Promise<void>;
+  /** Abort the current turn. A foreground prompt may still be in engine preparation. */
+  cancel(opts: { sessionId: string; foregroundPrompt?: boolean }): Promise<void>;
 
   /** Stop one provider-owned background task without interrupting the parent
    * turn or sibling work. Optional for providers with no background-task API. */
