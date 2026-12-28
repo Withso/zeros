@@ -168,6 +168,7 @@ export class Agents {
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
   private outboxStop?: OutboxStop;
+  private commitCutStop?: OutboxStop;
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -373,8 +374,8 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop): void {
-    this.outboxDispatch = dispatch; this.outboxStop = stop;
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop): void {
+    this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop;
   }
 
   private assertAdmission(signal?: AbortSignal): void {
@@ -452,11 +453,17 @@ export class Agents {
       let epoch: string | undefined;
       if (guard) {
         if (!await this.store.prepareCut(chatId, guard)) return action();
-        if (this.outboxStop) epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false, guard.expected.sequence);
+        const through = this.store.deliveryEpoch(chatId), commit = this.commitCutStop;
+        if (this.outboxStop) epoch = await this.outboxStop(chatId, through, false, guard.expected.sequence);
         else if (this.config.promptOutbox || guard.expected.sequence !== "0")
           throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Cannot verify the send queue.");
-        if (route) retiring = this.retire(route);
-        void retiring?.catch(() => {});
+        // The provider may have emitted another row during the queue check.
+        await route?.events;
+        if (!await this.store.prepareCut(chatId, guard, async () => {
+          if (commit) epoch = await commit(chatId, through, false, guard.expected.sequence);
+          if (route) retiring = this.retire(route);
+          void retiring?.catch(() => {});
+        })) return action();
       }
       try {
         await this.store.stop(chatId);
@@ -472,6 +479,7 @@ export class Agents {
       if (this.disposed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
       return action();
     })();
+    if (guard) void operation.finally(() => this.store.finishCut(chatId)).catch(() => {});
     this.chatMutations.set(chatId, operation);
     // Retiring the last route ends its MCP use without a driver callback.
     void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); this.activity(); }).catch(() => {});

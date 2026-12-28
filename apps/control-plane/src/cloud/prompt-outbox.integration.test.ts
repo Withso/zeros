@@ -1124,6 +1124,18 @@ suite("durable cloud prompt delivery", () => {
     expect((await held.json()).prompts).toEqual([]);
   });
 
+  it("checks a cut without sending a Stop notice and checks again at commit", async () => {
+    await submit();
+    const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "1" };
+    const check = { ...body, checkOnly: true };
+    expect(await store.prompts.stopWorker(token, boot, check)).toEqual({ chatId: body.chatId, epoch: "0" });
+    expect(await (await worker("stop", check)).json()).toEqual({ chatId: body.chatId, epoch: "0" });
+    await submit();
+    expect(await (await worker("stop", body)).json()).toMatchObject({ historyChanged: true });
+    expect(await (await status()).json()).toMatchObject({ epoch: "0", items: [{ state: "queued" }, { state: "queued" }] });
+    expect((await pull()).stops).toEqual([]);
+  });
+
   it("keeps a receipt accepted before a guarded cut queued, even before the worker pulls it", async () => {
     await submit();
     const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "0" };

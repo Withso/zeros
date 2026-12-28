@@ -53,16 +53,17 @@ export class ChatService {
         const truncate = mode !== "filesOnly";
         const guard = this.guard(params, turnId);
         if (guard && !truncate) throw new WorkspaceError("VALIDATION_FAILED", "A history check requires a transcript reset.");
-        if (guard && !this.store.checkCut(id, turnId, guard.expected)) {
-          const saved = this.store.previousReset(id, turnId, guard.expected, mode === "transcriptOnly");
+        const replay = () => {
+          const saved = guard && this.store.previousReset(id, turnId, guard.expected, mode === "transcriptOnly");
           if (!saved) throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
-          return { applied: [], conflicts: [], skipped: [], resetId: saved.resetId, resetPaths: saved.paths, truncated: 0,
-            preResetSnapshot: saved.snapshot, postResetSnapshot: saved.postSnapshot };
-        }
+          return { applied: [], conflicts: [], skipped: [], ...saved.outcomes, resetId: saved.resetId, resetPaths: saved.paths,
+            truncated: 0, preResetSnapshot: saved.snapshot, postResetSnapshot: saved.postSnapshot };
+        };
+        if (guard && (!this.store.checkCut(id, turnId, guard.expected) || !this.store.turnRecord(id, turnId))) return replay();
         return this.mutate(id, truncate, async () => {
           const turn = this.store.turnRecord(id, turnId);
-          if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId))
-            throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
+          // A duplicate may have waited for the first reset to finish.
+          if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
           const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
@@ -76,6 +77,7 @@ export class ChatService {
             const apply = async () => {
               if (mode === "transcriptOnly") return;
               result = await this.turns.reset(id, resetUuid, span);
+              if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
               reset.snapshot = result.preResetSnapshot;
               reset.postSnapshot = result.postResetSnapshot;
             };

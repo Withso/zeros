@@ -488,15 +488,20 @@ export class CloudV2PromptOutbox {
   }
 
   /** `byPerson`: the person's Stop reached the machine; it also stops chats by itself. */
-  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string; expectedSequence?: string | undefined }, byPerson = false) {
+  async stopWorker(token: string, bootId: string, input: { chatId: string; throughEpoch: string; expectedSequence?: string | undefined; checkOnly?: boolean | undefined }, byPerson = false) {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId);
       // The same workspace lock serializes submit and Stop. Include accepted prompts
       // even before the worker has received a delivery or published a chat row.
       if (input.expectedSequence !== undefined) {
-        const chat = await this.ensureChat(tx, workspace.id, input.chatId);
-        if (input.expectedSequence !== chat.next_sequence)
-          return { chatId: input.chatId, epoch: chat.epoch, historyChanged: true };
+        // During the first check the answer is still live. Do not advance the
+        // epoch or publish a Stop that the worker could pull before it rechecks.
+        const chat = (await tx.query<{ epoch: string; next_sequence: string }>(
+          "SELECT epoch::text,next_sequence::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1 AND chat_id=$2",
+          [workspace.id, input.chatId])).rows[0];
+        const changed = input.expectedSequence !== (chat?.next_sequence ?? "0");
+        if (input.checkOnly || changed)
+          return { chatId: input.chatId, epoch: chat?.epoch ?? "0", ...(changed ? { historyChanged: true } : {}) };
       }
       return this.stopChat(tx, workspace.id, input.chatId, input.throughEpoch, byPerson ? "user" : null);
     });

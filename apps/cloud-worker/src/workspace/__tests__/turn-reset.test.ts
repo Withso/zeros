@@ -114,6 +114,23 @@ it("guards a reset before changing files and returns the same undo ID on a lost 
   expect(await readFile(join(f.root, "readme.txt"), "utf8")).toBe("later");
 });
 
+it("replays each file outcome with the undo ID after restarting", async () => {
+  const f = await setup();
+  const options = { historyReplacement: () => true };
+  const chats = new ChatService(f.store, f.scope, async () => {}, f.turns, options);
+  await f.edit("first", "readme.txt", "first\n");
+  const outcomes = { applied: [{ path: "a", result: "restored" }], conflicts: [{ path: "b", result: "conflict" }],
+    skipped: [{ path: "c", result: "skipped", reason: "no snapshot available" }] } as const;
+  vi.spyOn(f.turns, "reset").mockResolvedValue({ applied: [...outcomes.applied], conflicts: [...outcomes.conflicts],
+    skipped: [...outcomes.skipped], preResetSnapshot: null, postResetSnapshot: null });
+  const params = { chatId: "chat", turnId: "first", expectedHistory: { revision: 0, lastMsgId: f.store.history("chat").at(-1)!.msgId } };
+  const first = await chats.handle("turns.reset", params) as { resetId: string };
+  expect(first).toMatchObject(outcomes);
+  const reopened = await SessionStore.open(f.state, f.scope.key);
+  const retry = new ChatService(reopened, f.scope, async () => {}, undefined, options);
+  expect(await retry.handle("turns.reset", params)).toEqual({ ...first, truncated: 0 });
+});
+
 it("refuses a transcript mutation on an older control plane before cancelling or editing files", async () => {
   const f = await setup();
   await f.edit("first", "readme.txt", "first\n");

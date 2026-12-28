@@ -1279,7 +1279,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       await outbox.ackStop(auth.token, auth.bootId, await body(c, CloudV2PromptStopReplySchema));
       return c.json({ ok: true });
     });
-    const workerStop = CloudV2PromptStopSchema.extend({ expectedSequence: CloudV2PromptCounterSchema.optional() });
+    const workerStop = CloudV2PromptStopSchema.extend({
+      expectedSequence: CloudV2PromptCounterSchema.optional(), checkOnly: z.literal(true).optional(),
+    }).refine(value => !value.checkOnly || value.expectedSequence !== undefined);
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop`, async c => {
       const auth = credentials(c);
       return c.json(await outbox.stopWorker(auth.token, auth.bootId, await body(c, workerStop), c.req.header(STOPPED_BY_PERSON_HEADER) === "1"));

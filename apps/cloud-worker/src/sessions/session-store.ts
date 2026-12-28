@@ -16,7 +16,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2Prompt, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { TurnInfo } from "@zeros/protocol/turns";
+import type { TurnInfo, TurnResetResult } from "@zeros/protocol/turns";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { messageSearchInput, MessageSearchIndex, MessageSearchError, boundMessageSearchHits, type MessageSearchDatabase, type MessageSearchHit } from "@zeros/protocol/agent-messages";
 
@@ -91,6 +91,7 @@ export interface ResetUndo {
   turns: StoredTurn[];
   cutRevision?: number;
   expectedHistory?: ExpectedHistory;
+  outcomes?: Pick<TurnResetResult, "applied" | "conflicts" | "skipped">;
   transcriptOnly?: true;
   continuation?: number;
 }
@@ -518,6 +519,7 @@ export class SessionStore {
   private readonly stubs = new Map<string, { payload: string; at: number }>();
   private stubChars = 0;
   private readonly sessions = new Map<string, SessionData>();
+  private readonly cutting = new Set<string>();
   /** Chats whose number the control plane gave this process. */
   private readonly numberedChats = new Set<string>();
   private readonly unreadableFiles = new Set<string>();
@@ -699,16 +701,24 @@ export class SessionStore {
   }
 
   // Wait for already admitted writes. New sends wait outside the chat mutation.
-  prepareCut(chatId: string, { fromMsgId, expected }: CutGuard): Promise<boolean> {
-    return this.serialize(chatId, () => {
+  prepareCut(chatId: string, { fromMsgId, expected }: CutGuard, commit?: () => Promise<void>): Promise<boolean> {
+    return this.serialize(chatId, async () => {
       if (!this.checkCut(chatId, fromMsgId, expected)) return false;
       const chat = this.sessions.get(chatId)!;
       if (chat.inbox.some(entry => entry.state === "queued" &&
           (!entry.outbox || BigInt(entry.outbox.sequence) > BigInt(expected.sequence))))
         throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation has newer messages. Reload it before editing.");
+      if (commit) {
+        // Order the final conditional Stop with writes. On refusal let all
+        // pending events through. On success fence late output until the cut.
+        await commit();
+        this.cutting.add(chatId);
+      }
       return true;
     });
   }
+
+  finishCut(chatId: string): void { this.cutting.delete(chatId); }
 
   async truncateMessages(chatId: string, fromMsgId: string, expected?: ExpectedHistory): Promise<number> {
     return this.change(chatId, draft => this.cut(draft, fromMsgId, undefined, expected));
@@ -1165,6 +1175,7 @@ export class SessionStore {
     });
     let imported = 0;
     await this.update(chatId, (draft) => {
+      if (this.cutting.has(chatId)) throw new WorkspaceError("CONVERSATION_MUTATING", "This conversation is being reset.");
       // Legacy imports carry no cut revision. After a worker-owned cut, none
       // can prove they precede its retained history rather than resurrect it.
       if (draft.historyRevision) return;
@@ -1289,6 +1300,7 @@ export class SessionStore {
 
   async fold(chatId: string, notification: SessionNotification, currentOwner?: () => boolean): Promise<false | void> {
     return this.serialize(chatId, () => {
+      if (this.cutting.has(chatId)) return false;
       if (currentOwner && !currentOwner()) return;
       const current = this.sessions.get(chatId);
       if (!current) throw new Error("Unknown chat.");
