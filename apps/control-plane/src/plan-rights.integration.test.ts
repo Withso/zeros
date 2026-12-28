@@ -11,7 +11,7 @@ import { CloudV2PromptSignals } from "./cloud/prompt-signals.js";
 import { CloudV2Store } from "./cloud/store.js";
 import { configureCloudPersonal, configureRemoteAccessOpen } from "./db-context.js";
 import { withSystemTx } from "./db.js";
-import { memberOnHoldSql, organizationMemberSeats } from "./organization-seats.js";
+import { memberOnHoldSql, organizationSeats } from "./organization-seats.js";
 import { PLAN_IDS } from "./plans.js";
 import { PLAN_RIGHTS_SQL, compareRights, planThatKeeps, rightsByPlan, rightsToday, type PlanRightsLine } from "./plan-rights.js";
 import { createRoutes } from "./routes.js";
@@ -95,12 +95,13 @@ database("organization plan comparison", () => {
 
   async function checkGates(line: PlanRightsLine) {
     const { orgId, userId } = line, user = users.get(userId)!;
-    const actual = await withSystemTx(pool, async tx => ({
-      seat: (await organizationMemberSeats(tx, orgId)).get(userId),
-      ...(await tx.query(`SELECT account_pro_active($2) AS pro, ${memberOnHoldSql("id", "$2")} AS held,
+    const { seats, usage, gates } = await withSystemTx(pool, async tx => ({
+      ...await organizationSeats(tx, orgId),
+      gates: (await tx.query(`SELECT account_pro_active($2) AS pro, ${memberOnHoldSql("id", "$2")} AS held,
         cloud_organization_enabled(o) AS cloud FROM organizations o WHERE id=$1`, [orgId, userId])).rows[0],
     }));
-    expect(actual).toEqual({ seat: line.seat, held: line.seat === "hold", pro: line.pro, cloud: line.cloud });
+    expect(seats.get(userId)).toBe(line.seat);
+    expect(gates).toEqual({ held: line.seat === "hold", pro: line.pro, cloud: line.cloud });
 
     // A workspace created before a lapse or hold still exists when creation is refused.
     const id = randomUUID();
@@ -117,6 +118,8 @@ database("organization plan comparison", () => {
         operationId: randomUUID(), expectedRevision: 0, displayName: "Fixture", material: { kind: "cursor-api-key", apiKey: "synthetic-fixture" } })),
       handover: places.some(place => place.id === orgId),
       invite: await invite(user, orgId),
+      remainingInvites: line.personal || line.role === "member" ? 0 :
+        Math.max(0, usage.memberLimit - usage.members - usage.pendingInvitations),
     });
   }
 
@@ -135,7 +138,7 @@ database("organization plan comparison", () => {
     for (const line of lines) {
       expect(line).toMatchObject({ personal: true, ownPersonal: true, cloud: enabled && line.pro, plan: null });
       await checkGates(line);
-      expect(planThatKeeps([line])).toBe(enabled && line.pro ? "lite" : "free");
+      expect(planThatKeeps([line])).toBe(line.pro ? "pro" : "free");
     }
   });
 
@@ -148,12 +151,20 @@ database("organization plan comparison", () => {
       expect(line.members).toBe(count);
       await checkGates(line);
     }
-    expect(planThatKeeps(lines)).toBe(count < 3 ? "lite" : "pro");
+    expect(planThatKeeps(lines)).toBe("pro");
     if (count === 4) {
       const { losses, gains } = compareRights(lines, () => "lite");
       expect(losses).toContainEqual({ orgId: org, userId: lines[3]!.userId, right: "openWorkspace" });
       expect(gains).toContainEqual({ orgId: org, userId: lines[1]!.userId, right: "createWorkspace" });
     }
+  });
+
+  it("never counts available places for members who cannot invite", async () => {
+    const org = await shared(["free", "free", "free"]);
+    const lines = (await read(true)).filter(line => line.orgId === org);
+    expect(lines.map(line => rightsByPlan(line, "pro").remainingInvites)).toEqual([null, null, 0]);
+    expect(compareRights(lines, () => "pro").gains.filter(change => change.right === "remainingInvites"))
+      .toEqual(lines.slice(0, 2).map(line => ({ orgId: org, userId: line.userId, right: "remainingInvites", before: 7, after: null })));
   });
 
   it("keeps login eligibility distinct from a held member's workspace rights", async () => {
@@ -191,7 +202,8 @@ database("organization plan comparison", () => {
     } finally { client.release(true); }
     const lines = (await read(true)).filter(line => line.orgId === org);
     expect(lines[0]).toMatchObject({ userId: owner, pendingInvitations: 1, plan: "lite", cloud: false });
-    expect(rightsByPlan(lines[0]!, "lite").invite).toBe(false);
+    expect(rightsToday(lines[0]!)).toMatchObject({ remainingInvites: 7, invite: true });
+    expect(rightsByPlan(lines[0]!, "lite")).toMatchObject({ remainingInvites: 0, invite: false });
     for (const line of lines) await checkGates(line);
   });
 
@@ -231,8 +243,18 @@ database("organization plan comparison", () => {
     const org = await shared(["pro"]);
     const lines = (await read(true)).filter(line => line.orgId === org);
     expect(lines).toHaveLength(1);
-    const { losses } = compareRights(lines, () => plan);
-    if (plan === "free") expect(losses.map(loss => loss.right)).toContain("createWorkspace");
-    else expect(losses).toEqual([]);
+    const { losses, gains } = compareRights(lines, () => plan);
+    const owner = lines[0]!;
+    expect(planThatKeeps(lines)).toBe("pro");
+    expect(rightsToday(owner).remainingInvites).toBe(9);
+    if (plan === "free") {
+      expect(losses.map(loss => loss.right)).toContain("createWorkspace");
+    } else if (plan === "lite") {
+      expect(rightsByPlan(owner, plan).invite).toBe(true);
+      expect(losses).toEqual([{ orgId: org, userId: owner.userId, right: "remainingInvites", before: 9, after: 2 }]);
+    } else {
+      expect(losses).toEqual([]);
+      expect(gains).toEqual([{ orgId: org, userId: owner.userId, right: "remainingInvites", before: 9, after: null }]);
+    }
   });
 });

@@ -57,9 +57,12 @@ LEFT JOIN pending p ON p.org_id = o.id
 WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active'
 ORDER BY m.org_id, position`;
 
-function canInvite(line: PlanRightsLine, limit: number | null): boolean {
-  return line.active && !line.personal && roleAtLeast(line.role, "admin")
-    && (limit === null || line.members + line.pendingInvitations < limit);
+function invitationRights(line: PlanRightsLine, limit: number | null) {
+  if (!line.active || line.personal || !roleAtLeast(line.role, "admin")) {
+    return { invite: false, remainingInvites: 0 };
+  }
+  const remainingInvites = limit === null ? null : Math.max(0, limit - line.members - line.pendingInvitations);
+  return { invite: remainingInvites === null || remainingInvites > 0, remainingInvites };
 }
 
 // Compare membership gates for an existing workspace of this person, with remote
@@ -74,7 +77,7 @@ export function rightsToday(line: PlanRightsLine) {
     // Connecting a login checks membership even on Hold. Only Personal checks Cloud here.
     connectAgentLogin: line.active && line.verifiedLogin && line.pro && (!line.personal || line.cloud),
     handover: workspace && line.pro,
-    invite: canInvite(line, PRO_ORGANIZATION_MEMBER_LIMIT),
+    ...invitationRights(line, PRO_ORGANIZATION_MEMBER_LIMIT),
   };
 }
 
@@ -91,11 +94,14 @@ export function rightsByPlan(line: PlanRightsLine, plan: PlanId): Rights {
     cloudBots: cloud && limits.cloudBots && (!line.personal || line.ownPersonal),
     connectAgentLogin: cloud && line.verifiedLogin,
     handover: cloud && limits.otherComputers !== 0,
-    invite: canInvite(line, limits.members),
+    ...invitationRights(line, limits.members),
   };
 }
 
-type Change = Pick<PlanRightsLine, "orgId" | "userId"> & { right: keyof Rights };
+type Change = Pick<PlanRightsLine, "orgId" | "userId"> & (
+  | { right: Exclude<keyof Rights, "remainingInvites"> }
+  | { right: "remainingInvites"; before: number | null; after: number | null }
+);
 
 export function compareRights(lines: readonly PlanRightsLine[], planFor: (line: PlanRightsLine) => PlanId | null) {
   const losses: Change[] = [], gains: Change[] = [];
@@ -105,6 +111,12 @@ export function compareRights(lines: readonly PlanRightsLine[], planFor: (line: 
     const today = rightsToday(line), proposed = rightsByPlan(line, plan);
     for (const right of Object.keys(today) as (keyof Rights)[]) {
       if (today[right] === proposed[right]) continue;
+      if (right === "remainingInvites") {
+        const before = today[right], after = proposed[right];
+        const changes = (after ?? Infinity) < (before ?? Infinity) ? losses : gains;
+        changes.push({ orgId: line.orgId, userId: line.userId, right, before, after });
+        continue;
+      }
       (today[right] ? losses : gains).push({ orgId: line.orgId, userId: line.userId, right });
     }
   }
@@ -116,5 +128,7 @@ export function planThatKeeps(lines: readonly PlanRightsLine[]): PlanId | null {
   const first = lines[0];
   if (!first || lines.some(line => line.orgId !== first.orgId || line.members !== lines.length)) return null;
   if (new Set(lines.map(line => line.userId)).size !== lines.length) return null;
-  return PLAN_IDS.find(plan => plan !== "internal" && compareRights(lines, () => plan).losses.length === 0) ?? null;
+  // Minutes, machine sizes and storage aren't metered today, so we can't establish that a lower plan preserves Pro.
+  const candidates = lines.some(line => line.pro) ? PLAN_IDS.slice(PLAN_IDS.indexOf("pro")) : PLAN_IDS;
+  return candidates.find(plan => plan !== "internal" && compareRights(lines, () => plan).losses.length === 0) ?? null;
 }
