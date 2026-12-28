@@ -44,6 +44,7 @@ const LEASE_MS = 2 * 60_000;
 /** Configured hello publishes readiness; a poll only re-delivers the credential
  * while no worker boot has bound it. */
 const HELLO_POLL_MS = 30_000;
+const READY_TRIES = 6, READY_PAUSE_MS = 2_000, READY_WAIT_MS = 10_000;
 /** Set by a refused worker hello while starting; the next step installs the pin. */
 export const CLOUD_V2_RUNTIME_REFUSED = "worker_runtime_mismatch";
 const BOOT_DEADLINE_MS = 10 * 60_000;
@@ -2188,20 +2189,26 @@ export class CloudV2Lifecycle {
     return this.whenReady("exec", () => this.deps.compute.exec(sandboxId, command, timeoutSeconds));
   }
 
-  /** Boat holds the first request itself. Spend at most the old ten seconds
-   * sleeping, and accelerate only explicit boot replies. */
+  /** Six tries two seconds apart. The shorter wake adds earlier ones after an explicit boot reply, only while ten
+   * seconds have not passed: Boat can hold each command for a minute, so more tries would outlast these six. */
   private async whenReady<T>(kind: "host" | "exec", run: () => Promise<T>): Promise<T> {
-    let waited = 0;
+    const clock = () => this.deps.now?.() ?? Date.now(), started = clock();
+    let waited = 0, stopped = false;
     for (let attempt = 1; ; attempt++) {
       try {
         return await run();
       } catch (error) {
         const pending = error instanceof BoatBootPendingError;
-        if (waited >= 10_000 || (kind === "host" && !pending)) throw error;
-        if (this.deps.fastWake && error instanceof BoatNotReadyError) throw error;
-        const fast = this.deps.fastWake && pending;
-        if (!fast && attempt >= 6) throw error;
-        const delay = Math.min(fast ? 200 * 2 ** (attempt - 1) : 2_000, 2_000, 10_000 - waited);
+        if (kind === "host" && !pending) throw error;
+        // One more try covers a state that still settles after the resume. Only another resume helps a stopped machine.
+        if (this.deps.fastWake && error instanceof BoatNotReadyError) {
+          if (stopped) throw error;
+          stopped = true;
+        }
+        const left = READY_WAIT_MS - Math.max(waited, clock() - started);
+        if (attempt >= READY_TRIES && left <= 0) throw error;
+        const pause = this.deps.fastWake && pending ? Math.min(200 * 2 ** (attempt - 1), READY_PAUSE_MS) : READY_PAUSE_MS;
+        const delay = attempt >= READY_TRIES ? Math.min(pause, left) : pause;
         await (this.deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(delay);
         waited += delay;
       }
