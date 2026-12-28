@@ -380,10 +380,10 @@ export async function runBotsSmoke({ page, harnessBase, check }) {
     await select(other.id);
     await page.locator("[data-bot-name-pill]").click();
     await expect.poll(() => sleepReadStarted, { timeout: 10_000 }).toBe(true);
-    await expect(details).toContainText("Cloud · Awake");
+    await expect(details).toContainText("Cloud · Asleep");
     sleepResponse.resolve();
     await expect(details).toContainText("Cloud · Asleep");
-    check("On return the Bot details update without a message, a click or reopening the details", writes.length === writesBeforeSwitch);
+    check("On return the Bot details say that it sleeps before its conversation is read again", writes.length === writesBeforeSwitch);
     await page.keyboard.press("Escape");
 
     // General keeps what is typed: closing saves it first, and stays while it can't.

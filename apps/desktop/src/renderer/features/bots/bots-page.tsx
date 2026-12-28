@@ -305,6 +305,7 @@ export function BotsPageContent({ scope, organizationName, needsPro = false, act
         key={selected.id}
         scope={scope}
         summary={selected}
+        summaryAt={list.updatedAt}
         active={active}
         needsPro={needsPro}
         onOpenGeneral={() => updateBotsNav(key, { general: selected.id })}
