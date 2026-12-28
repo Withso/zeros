@@ -13,7 +13,7 @@ import { SavedWorkspaceLists } from "./saved-workspaces";
 import { SavedHistory } from "./saved-history";
 import { DevicePrompts, type DeviceDraftAction, type DevicePromptAction, type DevicePromptChat, type DevicePromptsView } from "./device-prompts";
 import { LOCAL_LABEL, selectedSsh } from "./paired-hosts";
-import type { RemoteSessionCapability } from "@zeros/protocol/remote-agents";
+import type { RemoteChatFocus, RemoteSessionCapability } from "@zeros/protocol/remote-agents";
 import type { RemoteDestination } from "@zeros/protocol/remote-host";
 import { logHungUp, type HungUp } from "./connection-log";
 import { remoteHostRefused, remoteHostStateBlocksExecution, type RemoteHostConnectionState, type RemoteHostStateReading } from "./connection-state";
@@ -164,7 +164,11 @@ export interface RemoteHostSnapshotView {
  * in the host's own sequence does not, because the host replays only what
  * this controller may still see.
  */
+type VisibleChat = { hostId: string; workspaceId: string; chatId: string };
+const SCREEN_AWAY_MS = 2_000;
+
 export type RemoteHostsEvent =
+  | { kind: "focus"; hostId: string; stream: string; chats: RemoteChatFocus }
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "pairing"; pairingId: string; progress: RemotePairingProgress }
   /** What this device keeps for one chat, after every change of it. */
@@ -253,7 +257,7 @@ const LOCAL_CONTROLLER_NAME = "Zeros on this computer";
 /** What the app speaks on every connection. The first eight go out alone, so a host from before `questions` still takes them. */
 export const APP_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze([
   "authority", "agent-sessions", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "relay-recovery", "publish-requests",
-  "questions", "agent-modes", "permission-options", "chat-rewinds",
+  "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus",
 ]);
 const LOCAL_RETRY_MS = [250, 1_000, 5_000, 15_000, 30_000] as const;
 /** Only the person can change these: a typed code, or pairing again what they chose to forget. */
@@ -434,6 +438,11 @@ export class RemoteHostsService {
   /** The session each host was explicitly connected with, under the current generation. */
   private readonly sessions = new Map<string, RemoteHostSession>();
   /** The computers whose work the window shows now. */
+  private visibleChats?: VisibleChat[];
+  private screenLocked = false;
+  private hidden = false;
+  private away = false;
+  private awayTimer?: ReturnType<typeof setTimeout>;
   private watched: ReadonlySet<string> = new Set();
   // Drafts remain available offline until a new connection must confirm their binding.
   private readonly draftStreams = new Map<string, string>();
@@ -959,7 +968,7 @@ export class RemoteHostsService {
    * signed-in account and the authorizer's yes; off is taken only from the
    * owner, so another window can neither take nor end its admission.
    */
-  setEnabled(caller: RemoteHostsCaller, enabled: boolean, request: RemoteHostsRequest = this.request(caller)): { enabled: boolean; reason?: string } {
+  setEnabled(caller: RemoteHostsCaller, enabled: boolean, request: RemoteHostsRequest = this.request(caller), focus?: VisibleChat[], hidden = false): { enabled: boolean; reason?: string } {
     if (!enabled) {
       if (!this.owner) return { enabled: false };
       if (!this.owns(caller)) return { enabled: false, reason: "not-authorized" };
@@ -988,7 +997,7 @@ export class RemoteHostsService {
     if (!this.deps.authorizer.entitled(identity)) {
       // A role that could not be read is not a no: the window may ask again, and is never admitted meanwhile.
       const unknown = this.deps.authorizer.decided?.(identity) === false;
-      if (unknown) this.admit(caller, identity, true);
+      if (unknown) { this.admit(caller, identity, true); this.setView(focus, hidden); }
       const controller = unknown ? this.current() : null;
       if (controller?.attachesLocal && controller.paired().some(host => host.carrier === "local")) {
         this.publish();
@@ -999,6 +1008,7 @@ export class RemoteHostsService {
       return { enabled: false, reason: unknown ? "entitlement-unknown" : "not-entitled" };
     }
     this.admit(caller, identity, false);
+    this.setView(focus, hidden);
     this.publish();
     this.keepLocal();
     this.reconnect();
@@ -1334,6 +1344,7 @@ export class RemoteHostsService {
     this.localOnly = false;
     this.sessions.clear();
     this.watched = new Set();
+    this.setView(undefined, false);
     this.draftStreams.clear();
     this.organizations.clear();
     this.namedBy.clear();
@@ -1625,9 +1636,45 @@ export class RemoteHostsService {
     }
   }
 
+  locked(locked: boolean): void {
+    this.screenLocked = locked;
+    this.setView(this.visibleChats, this.hidden);
+  }
+
+  private focusFor(hostId: string): RemoteChatFocus {
+    if (!this.visibleChats) return null;
+    if (this.away) return [];
+    return this.visibleChats.filter(c => c.hostId === hostId).map(({ workspaceId, chatId }) => ({ workspaceId, chatId }));
+  }
+
+  private setView(chats: VisibleChat[] | undefined, hidden: boolean): void {
+    this.hidden = hidden;
+    const before = this.visibleChats;
+    this.visibleChats = chats;
+    if (!before && !chats) return;
+    if (chats && (hidden || this.screenLocked)) {
+      if (!this.away) this.awayTimer ??= setTimeout(() => {
+        this.awayTimer = undefined;
+        this.away = true;
+        this.sendView();
+      }, SCREEN_AWAY_MS);
+    } else {
+      clearTimeout(this.awayTimer);
+      this.awayTimer = undefined;
+      this.away = false;
+    }
+    this.sendView();
+  }
+
+  private sendView(): void {
+    for (const [id, session] of this.sessions)
+      if (session.host.carrier !== "local") void session.focus(this.focusFor(id));
+  }
+
   /** Also while the role is read again: the window says it once. */
-  watch(caller: RemoteHostsCaller, hostIds: readonly string[]): RemoteCallResult {
+  watch(caller: RemoteHostsCaller, hostIds: readonly string[], focus?: VisibleChat[], hidden = false): RemoteCallResult {
     if (!this.owns(caller)) return refuse(this.owner ? "not-authorized" : "feature-off");
+    this.setView(focus, hidden);
     const before = this.watched;
     this.watched = new Set(hostIds);
     for (const [hostId, session] of this.sessions) session.watch(this.watched.has(hostId));
@@ -1760,7 +1807,7 @@ export class RemoteHostsService {
       if (this.suspensions !== suspensions) return refuse("revalidating");
       if (this.disconnects.get(hostId) !== ended) return refuse("not-connected");
     }
-    let handedOut = false;
+    let handedOut = false, askedForFocus = false;
     /**
      * Whether this attempt may still deliver or act: the same generation, the
      * same owner under the account session main holds now, no revalidation
@@ -1784,6 +1831,13 @@ export class RemoteHostsService {
     try {
       outcome = await controller.connect(hostId, {
         announce: APP_SESSION_CAPABILITIES,
+        focus: () => {
+          askedForFocus = host.carrier !== "local" && !!this.visibleChats;
+          return askedForFocus ? this.focusFor(hostId) : null;
+        },
+        onFocus: chats => {
+          if (deliverable()) this.emitFrom(generation, { kind: "focus", hostId, stream, chats });
+        },
         onEvent: (event, cursor) => {
           // Thrown, not dropped: the controller ends this connection without moving past the event, so the next Connect replays it.
           if (this.generation === generation && !deliverable()) this.undeliverable();
@@ -1855,6 +1909,8 @@ export class RemoteHostsService {
     handedOut = true;
     if (this.sessions.get(hostId) !== session) {
       this.sessions.set(hostId, session);
+      // The view may have changed while the connection was catching up.
+      if (askedForFocus || (this.visibleChats && host.carrier !== "local")) void session.focus(this.focusFor(hostId));
       session.watch(this.watched.has(hostId));
       this.kept.delete(hostId);
       this.setOverdue(hostId, false);

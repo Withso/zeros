@@ -462,3 +462,18 @@ it("checks Git only on first use, changes to exclusions, a lost mark or reopenin
   await open(a);
   expect(existsSync(note(finder))).toBe(false);
 });
+
+it("leaves a folder alone when its mark is a link or a pipe", async () => {
+  write(join(root, "elsewhere"), "not ours");
+  for (const [workspace, make] of [
+    [a, (file: string) => symlinkSync(join(root, "elsewhere"), file)],
+    [b, (file: string) => execFileSync("mkfifo", [file])],
+  ] as const) {
+    write(note(folder(workspace)), "mine");
+    make(join(folder(workspace), ".zeros-drive"));
+    await open(workspace);
+  }
+  expect(text(join(root, "elsewhere"))).toBe("not ours");
+  for (const workspace of [a, b]) expect(text(note(folder(workspace)))).toBe("mine");
+  expect(existsSync(note(finder))).toBe(false);
+});

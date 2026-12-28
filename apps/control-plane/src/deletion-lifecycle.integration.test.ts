@@ -545,6 +545,16 @@ d("account, organization, and operator deletion lifecycle", () => {
 
   it("waits for WorkOS user deletion before final account erasure and completion notification", async () => {
     const customer = await signup("AccountPurge");
+    const retainedOrg = await defaultOrganizationOf(await signup("Retained"));
+    const operator = await pool.connect();
+    try {
+      await operator.query("BEGIN");
+      await operator.query("SELECT set_config('app.user_id',$1,true),set_config('app.organization_plan_reason','Test assignment',true)", [customer.id]);
+      await operator.query("INSERT INTO organization_plans(org_id,plan) VALUES($1,'lite')", [retainedOrg]);
+      await operator.query("COMMIT");
+    } finally {
+      operator.release(true);
+    }
     const defaultOrganizationId = await defaultOrganizationOf(customer);
     const installationId = randomUUID();
     await pool.query(`INSERT INTO ios_push_installations(user_id,installation_id,provider,provider_session_id,bundle_id,
@@ -728,6 +738,8 @@ d("account, organization, and operator deletion lifecycle", () => {
         defaultOrganizationId,
       ]),
     ).resolves.toMatchObject({ rows: [] });
+    expect((await pool.query("SELECT actor_user_id,next_plan FROM organization_plan_changes WHERE org_id=$1", [retainedOrg])).rows)
+      .toEqual([{ actor_user_id: null, next_plan: "lite" }]);
     await expect(pool.query(`SELECT 1 FROM ios_push_installations WHERE user_id=$1
       UNION ALL SELECT 1 FROM ios_push_activities WHERE user_id=$1`, [customer.id])).resolves.toMatchObject({ rows: [] });
     await expect(

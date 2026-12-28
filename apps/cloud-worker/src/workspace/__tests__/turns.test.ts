@@ -1,6 +1,7 @@
-import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { rename, chmod, truncate, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as commands from "../commands";
 import type { TurnInfo } from "@zeros/protocol/turns";
 import type { ToolKind } from "@zeros/protocol/agent-events";
 import { SessionStore } from "../../sessions/session-store";
@@ -33,6 +34,170 @@ async function setup() {
 }
 
 describe("cloud recorded turn changes", () => {
+  it("lists new files once alongside index flags and only clears flags actually set", async () => {
+    const original = commands.commandRunner;
+    const calls: string[][] = [];
+    const spy = vi.spyOn(commands, "commandRunner").mockImplementation((...args) => {
+      const run = original(...args);
+      return (program, argv, options) => {
+        if (program === "git") calls.push(argv);
+        return run(program, argv, options);
+      };
+    });
+    try {
+      const { root, store, begin, git } = await setup();
+      await git("update-index", "--assume-unchanged", "readme.txt");
+      await writeFile(join(root, "readme.txt"), "still copied");
+      await begin();
+      const pre = store.turnRecord("chat", "opening")!.preSnapshot;
+      expect(await git("show", pre + ":readme.txt")).toBe("still copied");
+      expect(await git("ls-files", "-v", "readme.txt")).toBe("h readme.txt");
+      expect(calls.filter(args => args.includes("--others"))).toHaveLength(1);
+      expect(calls.filter(args => args.includes("rev-parse") && (args.includes("--show-toplevel") || args.includes("--git-path")))).toHaveLength(1);
+      expect(calls.some(args => args.includes("--no-skip-worktree"))).toBe(false);
+    } finally { spy.mockRestore(); }
+  });
+
+  it("captures a repository beside a non-UTF8 file and a literal replacement character", async () => {
+    const { root, store, begin, git } = await setup();
+    await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]), "odd");
+    await writeFile(join(root, "�"), "literal");
+    await begin();
+    const pre = store.turnRecord("chat", "opening")?.preSnapshot;
+    expect(pre).toBeTruthy();
+    expect(await git("show", pre + ":�")).toBe("literal");
+  });
+
+  it("drops an oversized untracked list and still checks staged additions against the before-copy", async () => {
+    const { root, store, begin, finish, tool, git } = await setup();
+    for (let i = 0; i < 2_000; i += 50) {
+      await Promise.all(Array.from({ length: 50 }, (_, j) => writeFile(join(root, `file-${i + j}`), "")));
+    }
+    await begin("chat", "limit");
+    expect(store.storedTurn("chat", "limit")?.beforeUntracked).toHaveLength(2_000);
+    await finish("chat", "limit");
+    await writeFile(join(root, "one-more"), "");
+    await begin();
+    expect(store.storedTurn("chat", "opening")?.beforeUntracked?.length).toBeUndefined();
+    await writeFile(join(root, "new.mov"), "");
+    await truncate(join(root, "new.mov"), 50_000_001);
+    await git("add", "new.mov");
+    await tool("chat", "edit", "edit", { path: "new.mov" });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "new.mov", tooLarge: true }]);
+  });
+
+  it("skips a file that grows past the limit and is staged in the same turn", async () => {
+    const { root, store, git, begin, tool, finish } = await setup();
+    const movie = join(root, "clip.mov");
+    await writeFile(movie, "small");
+    await begin();
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "clip.mov", tooLarge: true }]);
+    expect(store.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+  });
+
+  it("skips a file that grows past the limit and is committed before a restart", async () => {
+    const { root, store, git, begin, tool, scope, state } = await setup();
+    const movie = join(root, "clip.mov");
+    await writeFile(movie, "small");
+    await begin();
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    await git("commit", "-qm", "movie");
+    vi.resetModules();
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await store.finish("chat", "opening", { stopReason: "end_turn" });
+    const { TurnService } = await import("../turns");
+    const reopened = await SessionStore.open(state, scope.key);
+    await new TurnService(reopened, scope).finish("chat", "opening", { status: "completed", stopReason: "end_turn" });
+    expect(reopened.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "clip.mov", tooLarge: true }]);
+    expect(reopened.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+  });
+
+  it("preserves a renamed and shrunk skipped file through Reset and Undo", async () => {
+    const { root, store, scope, turns, begin, tool, finish } = await setup();
+    const chat = new ChatService(store, scope, async () => {}, turns, { historyReplacement: () => true });
+    const movie = join(root, "movie.mov"), clip = join(root, "clip.mov");
+    await writeFile(movie, "");
+    await truncate(movie, 51_000_000);
+    await begin();
+    await rename(movie, clip);
+    await writeFile(clip, "small");
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await finish();
+    const reset = await chat.handle("turns.reset", { chatId: "chat", turnId: "opening" }) as { resetId: string };
+    expect(await readFile(clip, "utf8")).toBe("small");
+    await chat.handle("turns.undoReset", { resetId: reset.resetId });
+    expect(await readFile(clip, "utf8")).toBe("small");
+  });
+
+  it("leaves a new 51 MB file out of Git and protects it through shrink, reset and undo", async () => {
+    const { root, git, store, scope, turns, begin, tool, finish } = await setup();
+    const chat = new ChatService(store, scope, async () => {}, turns, { historyReplacement: () => true });
+    const movie = join(root, "clip.mov");
+    await writeFile(movie, "movie");
+    await truncate(movie, 51_000_000);
+    const blob = await git("hash-object", "clip.mov");
+    await begin();
+    await expect(git("cat-file", "-e", blob)).rejects.toThrow();
+    await writeFile(movie, "smaller");
+    await tool("chat", "edit", "edit", { path: "clip.mov" });
+    await finish();
+    expect(store.turnRecord("chat", "opening")!.files).toMatchObject([{ path: "clip.mov", status: "modified", tooLarge: true }]);
+    expect(store.turnRecord("chat", "opening", { resettableOnly: true })!.files).toEqual([]);
+    const reset = await chat.handle("turns.reset", { chatId: "chat", turnId: "opening" }) as { resetId: string };
+    expect(await readFile(movie, "utf8")).toBe("smaller");
+    await writeFile(movie, "mine");
+    await chat.handle("turns.undoReset", { chatId: "chat", resetId: reset.resetId });
+    expect(await readFile(movie, "utf8")).toBe("mine");
+  });
+
+  it("shows a growing file, a deletion and a new video without an invented patch or a recorder's file", async () => {
+    const { root, store, state, scope, chat, begin, tool, finish } = await setup();
+    await writeFile(join(root, "growing"), "small");
+    await writeFile(join(root, "deleted"), "");
+    await truncate(join(root, "deleted"), 50_000_001);
+    await begin();
+    await rm(join(root, "deleted"));
+    for (const name of ["new", "recorder"]) await writeFile(join(root, name), "");
+    for (const name of ["new", "recorder", "growing"]) await truncate(join(root, name), 50_000_001);
+    for (const name of ["new", "deleted", "growing"]) await tool("chat", name, "edit", { path: name });
+    await finish();
+    const reopened = await SessionStore.open(state, scope.key);
+    expect(reopened.turnRecord("chat", "opening")?.files).toMatchObject([
+      { path: "deleted", status: "deleted", tooLarge: true },
+      { path: "growing", status: "modified", tooLarge: true },
+      { path: "new", status: "added", tooLarge: true },
+    ]);
+    expect(reopened.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+    expect(await chat.handle("turns.diff", { chatId: "chat", turnId: "opening" })).toEqual({ patch: "" });
+  });
+
+  it("keeps tracked files and the exact limit, then protects a file that grows during background work", async () => {
+    const { root, store, git, begin, tool, finish, turns } = await setup();
+    const movie = join(root, "demo");
+    await writeFile(movie, "original");
+    await truncate(movie, 50_000_000);
+    await truncate(join(root, "readme.txt"), 51_000_000);
+    await begin();
+    const before = store.turnRecord("chat", "opening")!.preSnapshot;
+    expect(await git("cat-file", "-s", `${before}:demo`)).toBe("50000000");
+    expect(await git("cat-file", "-s", `${before}:readme.txt`)).toBe("51000000");
+    await writeFile(movie, "during");
+    await tool("chat", "edit", "edit", { path: "demo" });
+    await finish();
+    expect(store.turnRecord("chat", "opening", { resettableOnly: true })?.files).toMatchObject([{ path: "demo" }]);
+    await truncate(movie, 50_000_001);
+    await turns.finish("chat", "opening", undefined, new Set(["demo"]));
+    expect(store.turnRecord("chat", "opening")?.files).toMatchObject([{ path: "demo", status: "modified", tooLarge: true }]);
+    expect(store.turnRecord("chat", "opening", { resettableOnly: true })?.files).toEqual([]);
+    await expect(git("cat-file", "-e", await git("hash-object", "demo"))).rejects.toThrow();
+  });
+
   it.each(["claude", "codex", "cursor"])("records %s native paths against real disk changes and preserves staging", async agentId => {
     const { root, git, store, chat, begin, tool, finish, gitService } = await setup();
     await writeFile(join(root, "readme.txt"), "already staged\n");
@@ -255,4 +420,43 @@ describe("cloud recorded turn changes", () => {
     const { turns: second } = await turns.handle("turns.list", { limit: 2, offset: 2, before: first[0].startedAt, after: { chatId, turnId, startedAt } }) as { turns: TurnInfo[] };
     expect([...first, ...second].map(turn => turn.turnId)).toEqual(["c", "b", "a"]);
   });
+});
+
+it("records changes beside a repository with no commit", async () => {
+  const { root, git, begin, tool, finish, store } = await setup();
+  await git("init", "-q", "my app");
+  await writeFile(join(root, "my app/new"), "private");
+  await begin();
+  await writeFile(join(root, "readme.txt"), "changed");
+  await tool("chat", "edit", "edit", { path: "readme.txt" });
+  await finish();
+  expect(store.turnRecord("chat", "opening")!.files.map(file => file.path)).toEqual(["readme.txt"]);
+});
+
+
+it.each(["it's here", "line\nbreak"])("records changes beside an unborn %s checkout", async name => {
+  const { root, git, begin, tool, finish, store } = await setup();
+  await git("init", "-q", name);
+  await begin();
+  await writeFile(join(root, "readme.txt"), "changed");
+  await tool("chat", "edit", "edit", { path: "readme.txt" });
+  await finish();
+  expect(store.turnRecord("chat", "opening")?.files.map(file => file.path)).toEqual(["readme.txt"]);
+});
+
+it.for(["readme.txt", "new.txt"])("protects %s after a failed pre-image read", async (name, { skip }) => {
+  const { root, begin, tool, finish, chat } = await setup();
+  const file = join(root, name);
+  await writeFile(file, "private changes");
+  await chmod(file, 0);
+  if (await readFile(file).then(() => true, () => false)) skip("This account can read mode 000 files");
+  await begin();
+  await chmod(file, 0o600);
+  await writeFile(file, "edited");
+  await tool("chat", "edit", "edit", { path: name });
+  await finish();
+  const reset = await chat.handle("turns.reset", { chatId: "chat", turnId: "opening", mode: "filesOnly" }) as { resetId: string };
+  expect(await readFile(file, "utf8")).toBe("edited");
+  await chat.handle("turns.undoReset", { resetId: reset.resetId });
+  expect(await readFile(file, "utf8")).toBe("edited");
 });

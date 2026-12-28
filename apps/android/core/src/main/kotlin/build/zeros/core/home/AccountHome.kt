@@ -234,6 +234,8 @@ public class AccountHome(
     }
 
     private fun leave() {
+        // A delivery can keep the old home alive beyond the switch.
+        home?.rooms?.forgetTools()
         if (inside !== delivery) inside?.scope?.cancel()
         inside = null
         follow()

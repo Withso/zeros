@@ -227,6 +227,10 @@ export function remoteHostsReachable(): void {
   service.reconnect();
 }
 
+export function remoteHostsLocked(locked: boolean): void {
+  service.locked(locked);
+}
+
 /**
  * The account's authorization may have changed (`account.authorization_changed`,
  * or the security monitor's reconciliation found the account's revision
@@ -366,7 +370,7 @@ function parsed<T>(schema: z.ZodType<T>, args: unknown): T {
 }
 
 export const remoteHostsFeature: CommandHandler = async (args, event) => {
-  const { enabled } = parsed(FeatureArgs, args);
+  const { enabled, focus, hidden } = parsed(FeatureArgs, args);
   const caller = callerOf(event);
   // Numbered on arrival: a gate-off or another request from the app window while this one waits supersedes it.
   const request = service.request(caller);
@@ -385,7 +389,7 @@ export const remoteHostsFeature: CommandHandler = async (args, event) => {
   if (after.document !== caller.document || after.appWindow !== caller.appWindow || (navigations.get(caller.contents) ?? 0) !== navigation) {
     return { enabled: false, reason: "not-authorized" };
   }
-  const result = service.setEnabled(after, true, request);
+  const result = service.setEnabled(after, true, request, focus, hidden);
   if (result.enabled && current && macOrigin() && !ownMac) void forMac(current).catch(() => undefined);
   if (result.enabled && current && service.authorizer === entitlements) machinesOf(current);
   // A page that asked before now was told nothing.
@@ -525,8 +529,8 @@ export const remoteHostsDisconnect: CommandHandler = (args, event) => {
   return service.disconnect(callerOf(event), hostId);
 };
 export const remoteHostsWatch: CommandHandler = (args, event) => {
-  const { hostIds } = parsed(WatchArgs, args);
-  return service.watch(callerOf(event), hostIds);
+  const { hostIds, focus, hidden } = parsed(WatchArgs, args);
+  return service.watch(callerOf(event), hostIds, focus, hidden);
 };
 function githubQuestion(caller: RemoteHostsCaller) {
   const window = getMainWindow();

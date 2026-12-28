@@ -176,6 +176,7 @@ describe(".context directory compatibility", () => {
     const ref = "refs/zeros-review/context-recovery";
     expect(
       await snapshotWorkingTree(root, ref, {
+        largeFiles: "keep",
         forceAddPaths: await contextGraphArchivePaths(root),
         keepContext: true,
       }),
@@ -207,6 +208,7 @@ describe(".context directory compatibility", () => {
     const ref = "refs/zeros-review/context-archive";
     expect(
       await snapshotWorkingTree(root, ref, {
+        largeFiles: "keep",
         forceAddPaths: await contextGraphArchivePaths(root),
         keepContext: true,
       }),

@@ -31,7 +31,7 @@ describe("Changes history comparisons", () => {
     return git("rev-parse", "HEAD");
   };
   const snapshot = async (id: string) =>
-    (await snapshotWorkingTree(root, snapshotRef("chat", id, "post")))!;
+    (await snapshotWorkingTree(root, snapshotRef("chat", id, "post"), { largeFiles: [] }))!;
   beforeEach(async () => {
     temp = await mkdtemp(path.join(tmpdir(), "zeros-history-"));
     root = path.join(temp, "repo");

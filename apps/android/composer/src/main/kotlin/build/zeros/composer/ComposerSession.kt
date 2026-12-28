@@ -7,12 +7,14 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SlashCommand
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.WorkspaceTools
 import build.zeros.core.send.PromptSpeed
 import kotlinx.coroutines.flow.StateFlow
 
 /** The rest of the session, as the message field sees it. Everything here is called on the main thread. */
 public interface ComposerSession {
     public val news: StateFlow<SessionNews>
+    public val workspaceTools: WorkspaceTools? get() = null
 
     public val speedSoFar: PromptSpeed? get() = news.value.speedSoFar
 

@@ -74,6 +74,7 @@ import {
 } from "./sidebar-workspace-row-meta";
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
 import { useAnyChatUnread, useRemoteWorkspaceUnread } from "../features/agent/chat-unread";
+import { useAnyQueuedEdit } from "../features/agent/queued-edits";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
   useAnyChatWorkingActivity,
@@ -357,6 +358,7 @@ export function SidebarWorkspaceRow({
   );
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
+  const editing = useAnyQueuedEdit(chatIds);
   // Its chats usually aren't loaded here, so no chat id says it.
   const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
@@ -379,6 +381,7 @@ export function SidebarWorkspaceRow({
     awaiting: archiving ? null : awaitingKind,
     working,
     compacting,
+    editing,
     unread: unread || remoteUnread,
   });
   const pulls = workspacePullRequests(workspace, islandKind);

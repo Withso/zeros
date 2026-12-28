@@ -29,6 +29,7 @@ import build.zeros.core.WorkspaceState
 import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.ChatPicker
+import build.zeros.core.composer.ConnectedTool
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.WritableChats
@@ -112,8 +113,8 @@ internal class SessionField(
     }
 
     @Composable
-    fun Over() {
-        ComposerOver(look, composer.state, composer, chats)
+    fun Over(onSignIn: (ConnectedTool) -> Unit) {
+        ComposerOver(look, composer.state, composer, chats, onSignIn = onSignIn)
         AboveMenuLayer(cards.above.menu)
     }
 

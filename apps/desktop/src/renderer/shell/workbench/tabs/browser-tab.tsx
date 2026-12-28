@@ -114,12 +114,14 @@ import {
 } from "../../../features/browser/browser-tab-notices";
 import {
   browserFramePermissionPolicy,
+  useBrowserLeaveAsk,
   useIframeFrameAsks,
 } from "../../../features/browser/browser-frame-asks";
 import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
+import { forgetBrowserTabFavicon } from "../../../features/browser/browser-tab-favicon-store";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
   AnnotateFrameLayer,
@@ -1091,6 +1093,13 @@ function dismissNativeBrowserOverlay() {
   );
 }
 
+interface CloudBrowserPlace {
+  entries: Array<{ url: string; source: WorkbenchTab["previewSource"] }>;
+  index: number;
+  url: string;
+  source: WorkbenchTab["previewSource"];
+}
+
 function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
@@ -1141,6 +1150,20 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     ].slice(-128);
     history.index = history.entries.length - 1;
   }, []);
+  // The cloud tab's place before and after its latest toolbar navigation: the
+  // page may hold it back, and Leave then goes there after all.
+  const cloudMove = useRef<{ from: CloudBrowserPlace; to: CloudBrowserPlace } | null>(null);
+  const cloudPlace = (): CloudBrowserPlace => ({
+    entries: logicalHistory.current.entries,
+    index: logicalHistory.current.index,
+    url: safeTabUrl,
+    source: tab.previewSource,
+  });
+  const showCloudPlace = ({ entries, index, url, source }: CloudBrowserPlace) => {
+    logicalHistory.current = { ...logicalHistory.current, entries, index };
+    updateTab({ url, previewSource: source });
+    setCloudNavigationVersion((value) => value + 1);
+  };
   const [previewRuntime, setPreviewRuntime] = useState(() => {
     const runtime = previewRuntimeStateForTab(tab.id, safeTabUrl);
     return runtime && runtime.expiresAt > Date.now() ? runtime : null;
@@ -1213,6 +1236,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
       if (url !== tab.url || tab.previewSource)
         updateTab({ url, previewSource: undefined });
     },
+    onLeaveAsk: (ask) => {
+      if (ask.fromPage || ask.action !== "navigate") cloudMove.current = null;
+      else if (cloudMove.current) showCloudPlace(cloudMove.current.from);
+    },
   });
   // A local server that is down or slow, or a site that can't be found, gets
   // the tab's own state over the page instead of Chromium's error page; the
@@ -1239,6 +1266,19 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     pageUrl: webview.state.currentUrl,
     reload: webview.reload,
   });
+  useBrowserLeaveAsk(
+    webview.leaveAsk !== null,
+    () => {
+      if (webview.leaveAsk?.action === "close") {
+        forgetBrowserTabFavicon(frameName);
+        dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope });
+        return;
+      }
+      if (cloudMove.current) showCloudPlace(cloudMove.current.to);
+      webview.leave();
+    },
+    webview.stay,
+  );
   const loadedUrl = webview.state.loadedUrl;
   useBrowserOfflineNotice({
     active,
@@ -1289,20 +1329,24 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [attachWebviewFrame]);
   const replacePreviewUrl = webview.replace;
   const navigateFrame = webview.navigate;
-  const navigateLogicalCloud = useCallback(
-    (url: string, source: WorkbenchTab["previewSource"], record = true) => {
-      if (!previewAvailable && isLoopbackUrl(url)) return;
-      if (record) recordLogicalHistory(url, source);
-      clearPreviewRuntimeForTab(tab.id);
-      setPreviewRuntime(null);
-      if (electron)
-        void nativeInvoke("browser:revoke-preview-origin", { frameName }).catch(() => undefined);
-      updateTab({ url, previewSource: source });
-      setCloudNavigationVersion(value => value + 1);
-      if (!isLoopbackUrl(url)) navigateFrame(url);
-    },
-    [previewAvailable, recordLogicalHistory, tab.id, electron, frameName, updateTab, navigateFrame],
-  );
+  const navigateLogicalCloud = (
+    url: string,
+    source: WorkbenchTab["previewSource"],
+    historyIndex?: number,
+  ) => {
+    if (!previewAvailable && isLoopbackUrl(url)) return;
+    const from = cloudPlace();
+    if (historyIndex === undefined) recordLogicalHistory(url, source);
+    else logicalHistory.current.index = historyIndex;
+    cloudMove.current = { from, to: { ...cloudPlace(), url, source } };
+    clearPreviewRuntimeForTab(tab.id);
+    setPreviewRuntime(null);
+    if (electron)
+      void nativeInvoke("browser:revoke-preview-origin", { frameName }).catch(() => undefined);
+    updateTab({ url, previewSource: source });
+    setCloudNavigationVersion(value => value + 1);
+    if (!isLoopbackUrl(url)) navigateFrame(url);
+  };
   const navigateAddress = (url: string) => {
     if (cloudBrowser) {
       navigateLogicalCloud(url, undefined);
@@ -1318,12 +1362,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     const history = logicalHistory.current;
     const index = history.index + offset;
     const entry = history.entries[index];
-    if (!entry) return;
-    history.index = index;
-    navigateLogicalCloud(entry.url, entry.source, false);
+    if (entry) navigateLogicalCloud(entry.url, entry.source, index);
   };
   const reloadCloudPreview = () =>
-    navigateLogicalCloud(safeTabUrl, tab.previewSource, false);
+    navigateLogicalCloud(safeTabUrl, tab.previewSource, logicalHistory.current.index);
   const chromeWebview = cloudBrowser ? {
     ...webview,
     state: {

@@ -302,6 +302,7 @@ struct ComposerListLoaderTests {
         try await desk.endPause()
         try await desk.refuse(WorkspaceRefusal(code: "INTERNAL", message: "No."))
         try await desk.endPause()
+        #expect(await list.next() == .failed)
         try await desk.answer(#"{"state":"unsupported","entries":[]}"#)
         guard case .empty = await list.next() else { throw UnreadableList() }
     }
