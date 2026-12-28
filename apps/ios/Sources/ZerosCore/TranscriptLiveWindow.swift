@@ -10,6 +10,7 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
     /// The message that opened the turn, when the window begins in the middle of it.
     let opening: CloudMessageRow?
     private var feed: Feed
+    public var userRevision: Int? { feed.userRevision }
     fileprivate var historyRevision: Int { feed.historyRevision }
 
     /// Rows kept only to bridge a moving window to history.
@@ -120,12 +121,14 @@ public struct TranscriptLiveWindow: Equatable, Sendable {
         let epoch: String
         let sequence: Int
         let historyRevision: Int
+        let userRevision: Int?
 
         init?(_ result: [String: CloudJSONValue]) {
             guard let fields = result["messageFeed"]?.fields, case .string(let epoch)? = fields["epoch"],
                   let sequence = fields["sequence"]?.whole else { return nil }
             self.epoch = epoch
             self.sequence = sequence
+            userRevision = result["userRevision"]?.whole
             historyRevision = result["historyState"]?.fields?["revision"]?.whole ?? 0
         }
     }
