@@ -99,11 +99,11 @@ export function CreateAttachmentPreviewPanel({ attachment, onClose }: {
         )}
         {loaded && !error && preview?.kind === "markdown" && (
           <TabsContent value="code" className="m-0 min-w-0" asChild>
-            <pre className="text-fg1 select-text p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
+            <pre className="text-fg1 select-text p-4 font-code text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
           </TabsContent>
         )}
         {loaded && !error && preview?.kind === "text" && (
-          <pre className="text-fg1 m-0 min-w-0 select-text p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
+          <pre className="text-fg1 m-0 min-w-0 select-text p-4 font-code text-xs leading-relaxed break-words whitespace-pre-wrap"><code>{preview.text}</code></pre>
         )}
         {preview?.truncated && <p className="text-fg3 px-4 py-2 text-xs">Preview limited to the first 1 MB. Download the attachment to read the full file.</p>}
         {loaded && !error && preview?.kind === "image" && (

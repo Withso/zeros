@@ -1,3 +1,4 @@
+import "./code-font";
 import {
   colorThemePreferenceSchema,
   PERSONAL_PREFERENCE_STORAGE,

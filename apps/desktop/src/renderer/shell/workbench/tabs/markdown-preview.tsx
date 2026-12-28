@@ -185,7 +185,7 @@ function PropertyValue({ name, value }: { name: string; value: FrontMatterValue 
         </span>
       ) : <span className="text-fg3">Empty</span>;
     case "raw":
-      return <span className="min-w-0 font-mono whitespace-pre-wrap">{value.text}</span>;
+      return <span className="min-w-0 font-code whitespace-pre-wrap">{value.text}</span>;
     default:
       return value.text
         ? <span className="min-w-0 break-words whitespace-pre-wrap">{value.text}</span>
