@@ -355,16 +355,16 @@ export interface AgentSessionControls {
   editQueued?(
     messageId: string,
     payload: import("./sessions-context").QueuedEditPayload,
-  ): void;
+  ): boolean;
   /** "Send now" for a queued message: steers it into the RUNNING turn
    *  (adapters advertising `agentCapabilities.steering`) or flushes it
    *  immediately when the chat is idle. Resolves false when refused —
    *  the message stays queued. */
   steerQueued?(messageId: string, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
-  /** Park the send queue while a queued message is being edited, so a turn
-   *  settling mid-edit can't flush the edit target out from under the user. */
+  /** Keep the send queue when a turn fails while a queued message is open for
+   *  editing on screen. */
   holdQueue?(): void;
-  /** Release a holdQueue park; drains the queue if the chat is idle+ready. */
+  /** Undo holdQueue; drains the queue if the chat is idle+ready. */
   releaseQueue?(): void;
   /** Clear the session and return to idle. Does not kill the agent subprocess. */
   reset(): void;

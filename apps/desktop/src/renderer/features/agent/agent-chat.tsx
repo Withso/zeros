@@ -107,6 +107,7 @@ import {
   type ComposerSerialized,
 } from "./composer-editor";
 import { ChatBox } from "./chat-box";
+import { useKeptQueuedEdit } from "./queued-edits";
 import { useQueuedEdit, useQueueRows, type QueueActions } from "./use-queued-edit";
 import { openBackgroundCommand } from "../../shell/workbench/open-background-command";
 import { BackgroundTasksCard } from "./background-task-activity";
@@ -2270,7 +2271,8 @@ function AgentChatBody({
       // Live-draft persistence PAUSES while a queued message is loaded for
       // editing — the editor holds the queued text, and snapshotting it
       // would clobber the stashed draft the edit restores on exit.
-      if (editingQueuedRef.current || recallRef.current?.shown()) return;
+      if (editingQueuedRef.current) return queueKeysRef.current.typed();
+      if (recallRef.current?.shown()) return;
       updateLiveDraftRef.current();
     },
     // History keeps this editor mounted through recovery. Seed its parked
@@ -2302,7 +2304,9 @@ function AgentChatBody({
     dragHandlers,
   } = composer;
   const clearComposer = clearComposerEditor;
-  const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
+  // An edit kept over a restart is here before its message is read back.
+  const queuedEditReady = !editingQueuedId || queuedMessages.some((message) => message.id === editingQueuedId);
+  const queuedEditHasContent = queuedEditReady && (!composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional));
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
   useEffect(() => {
@@ -3399,20 +3403,14 @@ function AgentChatBody({
   // sidebar's "+ New Agent" reads synchronously; parking and unmount publish it
   // to the store.
   const updateLiveDraft = useCallback(() => {
-    if (readOnly || !chatId) return;
+    if (!chatId) return;
     const s = serializeComposerState();
-    if (!s || s.isEmpty) {
-      composerLiveRef.current = { text: "", attachments: [], json: null };
-      setLiveChatDraft(chatId, composerLiveRef.current);
-      return;
-    }
-    const draft = {
-      text: s.displayText,
-      attachments: s.attachments,
-      json: s.json,
-    };
-    composerLiveRef.current = draft;
-    setLiveChatDraft(chatId, { ...draft });
+    composerLiveRef.current = !s || s.isEmpty
+      ? { text: "", attachments: [], json: null }
+      : { text: s.displayText, attachments: s.attachments, json: s.json };
+    // Saved history stores nothing, but a message given back to its composer
+    // must still be there when the chat can be used again.
+    if (!readOnly) setLiveChatDraft(chatId, { ...composerLiveRef.current });
   }, [chatId, serializeComposerState, readOnly]);
   updateLiveDraftRef.current = updateLiveDraft;
   const persistComposerDraft = useCallback(() => {
@@ -3431,17 +3429,17 @@ function AgentChatBody({
   useEffect(() => {
     if (readOnly || !chatId) return;
     return registerLiveChatDraftRestorer(chatId, (draft) => {
-      // A queued-message edit or newer typing owns the editor now. The live
-      // draft coordinator also checks its keystroke-fresh mirror, while this
-      // final editor read covers imperative content that deliberately paused
-      // live persistence.
-      if (editingQueuedRef.current) return false;
-      const current = serializeComposerState();
-      if (current && !current.isEmpty) return false;
-      setComposerContent({
-        json: draft.json ?? (draft.text.trim() ? textToDoc(draft.text) : null),
-        attachments: draft.attachments,
-      });
+      // Newer typing owns the editor now. The live draft coordinator also
+      // checks its keystroke-fresh mirror, while this final editor read covers
+      // imperative content that deliberately paused live persistence. Behind a
+      // queued-message edit it stands ready for when that ends.
+      if (editingQueuedRef.current) {
+        if (!queueKeysRef.current.restoreDraft(parkedTurnContent(draft))) return false;
+      } else {
+        const current = serializeComposerState();
+        if (current && !current.isEmpty) return false;
+        setComposerContent(parkedTurnContent(draft));
+      }
       composerLiveRef.current = {
         text: draft.text,
         attachments: draft.attachments,
@@ -3449,7 +3447,7 @@ function AgentChatBody({
       };
       return true;
     });
-  }, [chatId, editingQueuedRef, serializeComposerState, setComposerContent, readOnly]);
+  }, [chatId, editingQueuedRef, queueKeysRef, serializeComposerState, setComposerContent, readOnly]);
   const { sent: resetFrameDismissal, capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
@@ -4591,6 +4589,7 @@ function AgentChatBody({
   };
   returnNotSentRef.current = returnNotSentToComposer;
 
+  const keptQueuedEdit = useKeptQueuedEdit(chatId, !readOnly);
   /** What Local and Cloud do with a waiting message. Parked rows wait in this window, the others at the session. */
   const queueActions: QueueActions = {
     rows: dockQueue,
@@ -4619,8 +4618,7 @@ function AgentChatBody({
           if (cloudComputerV2 && chatId && isCloudWorkspace(chatThread?.folder)) {
             const queued = cloudQueuedPrompt({ cwd: chatThread!.folder, chatId, agentId: session.agentId,
               text: wireText, displayText, snapshot: s, prepareAdditional });
-            session.editQueued?.(id, queued);
-            return true;
+            return session.editQueued?.(id, queued) !== false;
           }
           if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
           const designAttachments = submittedDesignFrame
@@ -4642,15 +4640,14 @@ function AgentChatBody({
             segments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
               name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
           }
-          session.editQueued?.(id, {
+          return session.editQueued?.(id, {
             text: wireText,
             displayText,
             attachments: blocks.length > 0 ? blocks : undefined,
             bubbleAttachments:
               bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
             segments: segments.length > 0 ? segments : undefined,
-          });
-          return true;
+          }) !== false;
         } catch (error) {
           if (cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) {
             notifyAgentSendFailure({ folder: chatThread?.folder, chatId: chatId!, attemptId: id, agentId: session.agentId,
@@ -4711,6 +4708,7 @@ function AgentChatBody({
     },
     hold: session.holdQueue,
     release: readOnly ? undefined : session.releaseQueue,
+    kept: keptQueuedEdit,
   };
   const { exitQueuedEdit, startQueuedEdit, saveQueuedEdit, deleteQueued, copyQueued, sendNowQueued, enter: enterQueued } = useQueuedEdit({
     state: queueRows,
@@ -5520,6 +5518,7 @@ function AgentChatBody({
               messages: dockQueue,
               selectedId: queueRows.selectedId,
               editingId: editingQueuedId,
+              editingLabel: "Editing",
               collapsed: queueRows.collapsed,
               onToggleCollapsed: () => queueRows.setCollapsed((c) => !c),
               onSelect: setQueueSelectedId,

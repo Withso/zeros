@@ -1,0 +1,343 @@
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { returnedEditDraft } from "../../../state/composer-draft-payload";
+import type { ChatThread, ComposerDraft } from "../../../state/store";
+import { useWorkspaceStore } from "../../../state/workspace-store";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
+import { CloudPromptHandoff } from "../cloud-prompt-handoff";
+import { setLiveChatDraft, tryRestoreLiveChatDraft } from "../composer-live-drafts";
+import { providerFollowUpPolicy } from "../composer-submit-action";
+import { setLiveQueuedEdit } from "../live-queued-edits";
+import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
+import { createMemoryLocalQueueJournal, localQueuedPrompt, restoredLocalQueue } from "../local-queue-journal";
+import { publishLocalQueue, replayLocalQueues } from "../local-queue-presence";
+import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
+import { beginQueuedEdit, endQueuedEdit, queuedEdit, registerQueuedEditComposer, returnQueuedEdit } from "../queued-edits";
+import { queuedMessagesInSendOrder, QueueHolds, SendQueue } from "../send-queue";
+import * as lifecycle from "../session-reload-lifecycle";
+import { sessionOptionsBlockSend } from "../session-config-options";
+import { BLANK, useSessionsStore } from "../sessions-store";
+import type { AgentSessionState } from "../use-agent-session";
+import { remoteGuardGlobals } from "./remote-guard-harness";
+
+// The provider's real queue callbacks over the real stores: what waits for an
+// edit that its chat keeps while nobody looks at it, and what goes on.
+const source = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
+const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const callbacks = ["pauseQueue", "resumeQueue", "markQueuedDelivery", "flushQueuedPrompt", "drainNextQueued", "drainOrDropQueue", "drainAfterTranscript",
+  "holdQueue", "releaseQueue", "editQueued", "removeQueued", "syncQueuedOrder", "prioritizeQueued", "steerQueued", "sendPrompt", "migrateCloudSends", "beginCloudSendWait",
+  "isLocalQueueChat", "saveLocalQueue", "publishQueue", "restoreLocalQueue", "discardLocalQueue", "settleQueuedEdit", "queuedEditsChanged"];
+const pieces: string[] = [], found: string[] = [];
+let followQueue = "";
+(function collect(node: ts.Node): void {
+  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && callbacks.includes(node.name.text) && node.initializer && ts.isCallExpression(node.initializer)) {
+    pieces.push(`const ${node.name.text} = ${node.initializer.arguments[0]!.getText(ast)};`);
+    found.push(node.name.text);
+  }
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" && node.arguments[0]!.getText(ast).includes("queue.onChange ="))
+    followQueue = node.arguments[0]!.getText(ast);
+  ts.forEachChild(node, collect);
+})(ast);
+const code = ts.transpileModule(`${pieces.join("\n")}\nglobalThis.actions = { ${found.join(", ")} };\nglobalThis.followQueue = ${followQueue};`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+
+const CLOUD = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+const doc = (text: string) => ({ type: "doc", content: text.split("\n").map(line => line ? { type: "paragraph", content: [{ type: "text", text: line }] } : { type: "paragraph" }) });
+const draft = (text: string, extra: Partial<ComposerDraft> = {}): ComposerDraft => ({ text, attachments: [], json: doc(text), ...extra });
+const settled = () => new Promise(done => setTimeout(done));
+type Entry = { bubbleId: string; args: unknown[]; cloud?: boolean; prepared?: boolean };
+
+const disposers: Array<() => void> = [];
+function harness({ folder = "/personal/repo", queued = ["one", "two", "three"], status = "ready", outbox = false, read = true }:
+  { folder?: string; queued?: string[]; status?: AgentSessionState["status"]; outbox?: boolean; read?: boolean } = {}) {
+  const cloud = isCloudWorkspace(folder);
+  useWorkspaceStore.setState({ chats: [{ id: "chat", folder, agentId: "claude", agentName: "Claude", model: null, effort: "medium", permissionMode: "auto",
+    title: "Chat", createdAt: 1, updatedAt: 1 } as ChatThread] });
+  useSessionsStore.getState().setSession("chat", { ...BLANK, agentId: "claude", executionId: "run", sessionId: "run", cwd: folder, status, transcriptState: "resident",
+    messages: queued.map((text): AgentMessage => ({ id: text, kind: "text", role: "user", text, createdAt: 1, queued: true, queuedEditable: true })) });
+  const queue = new SendQueue<Entry>(), journal = createMemoryLocalQueueJournal(), handoff = new CloudPromptHandoff();
+  if (queued.length) queue.set("chat", queued.map(text => ({ bubbleId: text, args: ["chat", text, text], ...(cloud ? { cloud: true, prepared: true } : {}) })));
+  const sent: string[] = [], delivered: string[] = [], sending = new Map<string, symbol>(), flush = new Map<string, QueuedPromptDispatch>();
+  const map = () => ({ current: new Map() });
+  let sequence = 0, available = outbox;
+  const context: Record<string, unknown> = {
+    ...lifecycle, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, backgroundBlocksPrompt, hasBackgroundAgentWork, useWorkspaceStore, providerFollowUpPolicy, sessionOptionsBlockSend,
+    takeQueuedPromptDispatch, queuedMessagesInSendOrder, acceptsProvisionalLocalSend, tryRestoreLiveChatDraft, queuedEdit, returnQueuedEdit,
+    getStore: useSessionsStore.getState, bridge: { executionIdentity: { kind: "local" }, send: vi.fn(), on: () => () => {}, request: vi.fn() },
+    sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds((chatId: string) => useWorkspaceStore.getState().queuedEdits[chatId]?.messageId) },
+    sendingChatsRef: { current: sending }, cancelGenerationsRef: map(), flushBubbleRef: { current: flush }, cloudFlushRef: map(),
+    localQueueReadRef: { current: new Set(read ? ["chat"] : []) }, localQueueSavesRef: { current: new Set() }, localQueueJournal: () => journal,
+    localQueuedPrompt, restoredLocalQueue, publishLocalQueue, replayLocalQueues, authPromptsRef: { current: { remember: vi.fn() } }, persistAuthPrompt: vi.fn(),
+    cloudComputerV2: cloud, hasCloudWorkspaceAccountAccess: () => true, cloudCatalogGeneration: () => 1, getAgentsSnapshot: () => [], askForNotifications: vi.fn(), prepareForSend: async () => {},
+    cloudHandoffRef: { current: handoff }, cloudSendWaitRef: { current: { cancel: vi.fn(), start: (_chatId: string, wait: { current(): boolean; ready(): void }) => { if (wait.current()) wait.ready(); } } }, cloudSendPreparationRef: { current: { cancel: vi.fn(), has: () => false } },
+    cloudPrompts: { available: () => available, refresh: vi.fn(async () => {}), send: vi.fn(async (_chatId: string, message: { text: string }) => { delivered.push(message.text); }) },
+    hasPromptAttachmentReferences: () => false, refreshQueuedAttachments: async () => true, evictUnretainedTranscripts: vi.fn(), capUserAppend: (list: unknown[], message: unknown) => [...list, message],
+    crypto: { randomUUID: () => `id-${++sequence}` }, toast: { error: vi.fn(), warning: vi.fn() }, backgroundChatToast: (_chatId: string, options: object) => options, redactLogSecrets: (s: string) => s,
+    WorkspaceRuntimeClient: class {}, performance, cloudWorkspaceStopVersion: () => 0, cloudWorkspaceDocument: () => null, pendingAuthenticationPrompts: () => [], returnedEditDraft,
+    steerQueuedRef: { current: null }, releaseQueueRef: { current: vi.fn() }, queueMicrotask, setTimeout, console,
+    sendPromptRef: { current: (_chatId: string, prompt: string) => {
+      const dispatch = takeQueuedPromptDispatch(flush, "chat");
+      sent.push(prompt);
+      sending.set("chat", Symbol());
+      const slot = useSessionsStore.getState().sessions.chat!;
+      useSessionsStore.getState().patchSession("chat", { status: "streaming", messages: slot.messages.map(message => message.id === dispatch?.bubbleId ? { ...message, queued: false } as AgentMessage : message) });
+    } },
+  };
+  // As the provider declares them: these reach later callbacks through refs.
+  const actions = new Proxy({} as Record<string, (...args: any[]) => any>, { get: (_target, name: string) => (context.actions as Record<string, () => void>)[name] ?? (() => undefined) });
+  context.beginCloudSendWaitRef = { get current() { return actions.beginCloudSendWait; } };
+  context.settleQueuedEditRef = { get current() { return actions.settleQueuedEdit; } };
+  Object.assign(context, remoteGuardGlobals(context));
+  vm.runInNewContext(code, context);
+  disposers.push((context.followQueue as () => () => void)(), useWorkspaceStore.subscribe((next, previous) => actions.queuedEditsChanged!(next, previous)));
+  const slot = () => useSessionsStore.getState().sessions.chat!;
+  return {
+    queue, journal, sent, delivered, actions, slot, context,
+    waiting: () => (queue.get("chat") ?? []).map(entry => entry.bubbleId),
+    /** Somebody changes a waiting message; `onScreen` until they look at another chat. */
+    edit: (id: string, text = id, onScreen = false, extra: Partial<ComposerDraft> = {}) => {
+      if (onScreen) actions.holdQueue!("chat");
+      beginQueuedEdit("chat", { messageId: id, said: id, from: doc(id), draft: draft(id) });
+      if (text !== id || Object.keys(extra).length) setLiveQueuedEdit("chat", draft(text, extra));
+    },
+    /** The turn ends, and the queue is asked what is next. */
+    ends: async (next: AgentSessionState["status"] = "ready") => {
+      sending.delete("chat");
+      useSessionsStore.getState().patchSession("chat", { status: next });
+      actions.drainOrDropQueue!("chat");
+      await settled();
+    },
+    cloudTakes: () => { available = true; },
+    saved: () => useWorkspaceStore.getState().chatComposerDrafts.chat,
+    editing: () => useWorkspaceStore.getState().queuedEdits.chat,
+  };
+}
+
+const initial = useWorkspaceStore.getState();
+beforeEach(() => { vi.stubGlobal("window", globalThis); useSessionsStore.getState().clearAll(); });
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  setLiveQueuedEdit("chat", null); setLiveChatDraft("chat", null);
+  useWorkspaceStore.setState({ chats: initial.chats, chatComposerDrafts: {}, queuedEdits: {}, retiredDraftChatIds: undefined });
+  useSessionsStore.getState().clearAll();
+});
+
+describe.each([["a personal workspace", "/personal/repo"], ["an organization's workspace", "/organization/repo"], ["a cloud workspace", CLOUD]])("a queued message being changed in %s", (_name, folder) => {
+  it.each([true, false])("waits with those after it, while those before it go out (chat on screen: %s)", async onScreen => {
+    const h = harness({ folder, status: "streaming" });
+    h.edit("two", "two, but better", onScreen);
+    await h.ends();
+    expect(h.sent).toEqual(["one"]);
+    await h.ends();
+    expect([h.sent, h.waiting()]).toEqual([["one"], ["two", "three"]]);
+    h.actions.editQueued!("chat", "two", { text: "two, but better" });
+    endQueuedEdit("chat");
+    await settled();
+    await h.ends();
+    expect(h.sent).toEqual(["one", "two, but better", "three"]);
+  });
+
+  it("sends another message now without waiting for it", async () => {
+    const h = harness({ folder });
+    h.edit("one", "one, longer", true);
+    await h.actions.steerQueued!("chat", "three", true);
+    await settled();
+    expect([h.sent, h.waiting()]).toEqual([["three"], ["one", "two"]]);
+  });
+
+  it("keeps a message sent from elsewhere behind it", async () => {
+    const h = harness({ folder, queued: ["one"] });
+    h.edit("one", "one, longer");
+    await h.actions.sendPrompt!("chat", "later", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "queue");
+    await settled();
+    expect([h.sent, h.queue.get("chat")!.map(entry => entry.args[1])]).toEqual([[], ["one", "later"]]);
+  });
+});
+
+// A queue that waits for an edit nobody has open would wait for ever.
+describe("the queue goes on when the edit is over", () => {
+  const cases: Array<[string, (h: ReturnType<typeof harness>) => void, string[]]> = [
+    ["it is cancelled", () => endQueuedEdit("chat"), ["one", "two"]],
+    ["it is saved", h => { h.actions.editQueued!("chat", "one", { text: "one, longer" }); endQueuedEdit("chat"); }, ["one, longer", "two"]],
+    ["its message is removed", h => h.actions.removeQueued!("chat", "one"), ["two"]],
+    ["another message is changed instead", () => beginQueuedEdit("chat", { messageId: "two", said: "two", from: doc("two"), draft: draft("two") }), ["one"]],
+    ["its tab is closed", () => useWorkspaceStore.getState().dispatch({ type: "ARCHIVE_CHAT", id: "chat" }), ["one", "two"]],
+  ];
+  it.each(cases)("%s", async (_name, end, goes) => {
+    for (const onScreen of [true, false]) {
+      const h = harness({ queued: ["one", "two"] });
+      h.edit("one", "one, longer", onScreen);
+      await h.ends();
+      expect(h.sent).toEqual([]);
+      end(h);
+      await settled();
+      for (let turn = 1; turn < goes.length; turn++) await h.ends();
+      await h.ends();
+      expect(h.sent).toEqual(goes);
+      for (const dispose of disposers.splice(0)) dispose();
+      useWorkspaceStore.setState({ queuedEdits: {}, chatComposerDrafts: {} });
+    }
+  });
+
+  it.each([
+    ["the chat is deleted", () => useWorkspaceStore.getState().dispatch({ type: "DELETE_CHAT", id: "chat" })],
+    ["the workspace is closed", (h: ReturnType<typeof harness>) => { h.queue.delete("chat"); h.actions.discardLocalQueue!("chat"); }],
+  ])("%s, and nothing is held for it", async (_name, close) => {
+    const h = harness();
+    h.edit("one", "one, longer");
+    close(h);
+    await settled();
+    expect([h.editing(), h.sent]).toEqual([undefined, []]);
+    expect((h.context.queueHeldRef as { current: QueueHolds }).current.waits("chat", "one")).toBe(false);
+  });
+});
+
+describe("a failed turn does what it did with the waiting messages", () => {
+  it("keeps them while one is being changed on screen", async () => {
+    const h = harness({ status: "streaming" });
+    h.edit("two", "two, longer", true);
+    await h.ends("failed");
+    expect([h.waiting(), h.editing()?.messageId, h.sent]).toEqual([["one", "two", "three"], "two", []]);
+  });
+
+  it("clears them in a chat nobody looks at, and gives the changed text back", async () => {
+    const h = harness({ status: "streaming" });
+    h.edit("one", "one, longer");
+    await h.ends("failed");
+    expect([h.waiting(), h.editing(), h.sent]).toEqual([[], undefined, []]);
+    // As before, the oldest one that was dropped comes back too; what was changed stands above it.
+    expect(h.saved()).toMatchObject({ text: "one, longer\n\ntwo", json: doc("one, longer\n\ntwo") });
+  });
+
+  it("treats a message that was opened and not changed like the others", async () => {
+    const h = harness({ status: "streaming" });
+    h.edit("one");
+    await h.ends("failed");
+    expect([h.waiting(), h.editing(), h.saved()?.text]).toEqual([[], undefined, "one"]);
+  });
+});
+
+describe("a message that is gone gives its edit back", () => {
+  const file = (id: string) => ({ id, name: `${id}.txt`, mimeType: "text/plain", size: 1, kind: "text" as const, data: "", text: id, validation: { ok: true as const } });
+  const chip = (id: string) => ({ type: "paragraph", content: [{ type: "composerAttachment", attrs: { id } }] });
+
+  it("to the saved draft, above what stands there, with its chips and files", async () => {
+    const h = harness();
+    useWorkspaceStore.getState().dispatch({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: draft("My draft", { attachments: [file("mine")], json: { type: "doc", content: [...doc("My draft").content, chip("mine")] } }) });
+    h.edit("two", "two, longer", false, { attachments: [file("edit")], json: { type: "doc", content: [...doc("two, longer").content, chip("edit")] } });
+    h.actions.removeQueued!("chat", "two");
+    await settled();
+    expect(h.saved()).toMatchObject({ text: "two, longer\n\nMy draft", attachments: [file("edit"), file("mine")],
+      json: { type: "doc", content: [...doc("two, longer").content, chip("edit"), { type: "paragraph" }, ...doc("My draft").content, chip("mine")] } });
+  });
+
+  it("keeps the words of a draft that has no document", async () => {
+    const h = harness();
+    useWorkspaceStore.getState().dispatch({ type: "SET_CHAT_DRAFT", chatId: "chat", draft: { text: "My draft", attachments: [], json: null } });
+    h.edit("two", "two, longer");
+    h.actions.removeQueued!("chat", "two");
+    await settled();
+    expect(h.saved()!.json).toEqual(doc("two, longer\n\nMy draft"));
+  });
+
+  it("to the composer that is mounted for the chat", async () => {
+    const h = harness(), back = vi.fn(() => true);
+    disposers.push(registerQueuedEditComposer("chat", back));
+    h.edit("two", "two, longer", true);
+    h.actions.removeQueued!("chat", "two");
+    await settled();
+    expect(back).toHaveBeenCalledExactlyOnceWith(draft("two, longer"));
+    expect([h.saved(), h.editing()]).toEqual([undefined, undefined]);
+  });
+
+  it("only when something was changed", async () => {
+    const h = harness();
+    h.edit("two");
+    h.actions.removeQueued!("chat", "two");
+    await settled();
+    expect([h.saved(), h.editing()]).toEqual([undefined, undefined]);
+  });
+
+  it("also when another place changed the message", async () => {
+    const h = harness();
+    h.edit("two", "two, longer");
+    h.actions.editQueued!("chat", "two", { text: "two from elsewhere" });
+    await settled();
+    expect([h.saved()?.text, h.editing(), h.queue.get("chat")!.find(entry => entry.bubbleId === "two")!.args[1]]).toEqual(["two, longer", undefined, "two from elsewhere"]);
+  });
+
+  it("and not while only the session is gone", async () => {
+    const h = harness({ status: "streaming" });
+    h.edit("two", "two, longer");
+    useSessionsStore.getState().clearAll();
+    h.queue.pause("chat", "reconnect");
+    await settled();
+    expect(h.editing()?.messageId).toBe("two");
+  });
+});
+
+describe("after a restart", () => {
+  const restart = async (saved: string[]) => {
+    const h = harness({ queued: [], read: false });
+    if (saved.length) await h.journal.write("chat", saved.map(text => ({ bubbleId: text, createdAt: 1, text, displayText: text })), undefined);
+    useWorkspaceStore.setState({ queuedEdits: { chat: { messageId: "two", said: "two", from: doc("two"), draft: draft("two, longer") } } });
+    return h;
+  };
+  it("keeps the edit until the queue is read, and then with its message", async () => {
+    const h = await restart(["one", "two"]);
+    h.queue.pause("chat", "reload");
+    await settled();
+    expect(h.editing()?.draft.text).toBe("two, longer");
+    await h.actions.restoreLocalQueue!("chat");
+    await settled();
+    expect([h.editing()?.draft.text, h.waiting(), h.queue.pauseReason("chat")]).toEqual(["two, longer", ["one", "two"], "reload"]);
+    // Saving puts the text on the message; the queue stays paused as it came back.
+    h.actions.editQueued!("chat", "two", { text: "two, longer" });
+    endQueuedEdit("chat");
+    await settled();
+    expect([h.sent, h.queue.isPaused("chat"), h.queue.get("chat")![1]!.args[1]]).toEqual([[], true, "two, longer"]);
+  });
+  it.each([[["one"]], [[]]])("gives it back when the message didn't come back (%j)", async saved => {
+    const h = await restart(saved);
+    await h.actions.restoreLocalQueue!("chat");
+    await settled();
+    expect([h.editing(), h.saved()?.text]).toEqual([undefined, "two, longer"]);
+  });
+});
+
+describe("the cloud takes over the messages while one is being changed", () => {
+  it("takes those before it, and the rest in order once it is saved", async () => {
+    const h = harness({ folder: CLOUD, status: "streaming" });
+    h.edit("two", "two, longer");
+    h.cloudTakes();
+    await h.actions.migrateCloudSends!("chat");
+    expect([h.delivered, h.waiting(), h.queue.isPaused("chat")]).toEqual([["one"], ["two", "three"], false]);
+    await h.actions.sendPrompt!("chat", "four", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "queue");
+    expect([h.delivered, h.waiting().length]).toEqual([["one"], 3]);
+    h.actions.editQueued!("chat", "two", { text: "two, longer" });
+    endQueuedEdit("chat");
+    await settled();
+    expect([h.delivered, h.waiting(), h.sent]).toEqual([["one", "two, longer", "three", "four"], [], []]);
+  });
+
+  it("stops before a message whose edit starts meanwhile", async () => {
+    const h = harness({ folder: CLOUD, status: "streaming", outbox: true });
+    const taking = h.actions.migrateCloudSends!("chat");
+    h.edit("two", "two, longer");
+    await taking;
+    expect([h.delivered, h.waiting(), h.editing()?.messageId]).toEqual([["one"], ["two", "three"], "two"]);
+  });
+
+  it("gives the edit back when it was already on its way", async () => {
+    const h = harness({ folder: CLOUD, status: "streaming", outbox: true });
+    const taking = h.actions.migrateCloudSends!("chat");
+    h.edit("one", "one, longer");
+    await taking;
+    await settled();
+    expect([h.delivered, h.saved()?.text, h.editing()]).toEqual([["one", "two", "three"], "one, longer", undefined]);
+  });
+});

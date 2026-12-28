@@ -3,7 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
-import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, QueueHolds, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
@@ -146,6 +146,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     restoredLocalQueue,
     parseCloudScopedId: () => null,
     localQueueReadRef: { current: new Set<string>() },
+    settleQueuedEditRef: { current: vi.fn() },
     ...lifecycle,
     backgroundBlocksPrompt,
     hasBackgroundAgentWork, hasRunningBackgroundCommand,
@@ -185,7 +186,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     sendQueueRef: { current: queue },
     queuedMessagesInSendOrder,
     withoutQueueSkillMetadata,
-    queueHeldRef: { current: new Set() },
+    queueHeldRef: { current: new QueueHolds() },
     cancelGenerationsRef: { current: new Map() },
     cloudSendPreparationRef: { current: new CloudSendPreparation() },
     cloudSendWaitRef: { current: { cancel: vi.fn() } },
