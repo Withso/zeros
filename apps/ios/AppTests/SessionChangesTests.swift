@@ -329,7 +329,7 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
     }
 
     private func document(_ more: [String: CloudJSONValue] = [:]) async throws -> CloudWorkspaceDocument {
-        let fields: [String: CloudJSONValue] = ["baseBranch": "develop"]
+        let fields: [String: CloudJSONValue] = ["baseBranch": "develop", "github": nil]
         return try await SessionSampleTransport(SessionSample(workspace: fields.merging(more) { $1 }), base: FixtureTransport()).detail(place).workspace
     }
 
@@ -399,6 +399,48 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(work.page(files[0])?.value != nil)
     }
 
+    @Test(arguments: [false, true]) func theListAndFileUseEachReportedBase(_ several: Bool) async throws {
+        let report: CloudJSONValue = ["repositoryId": "1", "branch": "topic", "baseBranch": "release"]
+        var fields: [String: CloudJSONValue] = ["branch": "topic", "github": report]
+        if several {
+            fields["repositories"] = [
+                ["repository": "example/zeros", "checkoutPath": "/workspace/zeros", "branch": "topic", "baseBranch": "develop", "github": report],
+                ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "fix", "baseBranch": "main",
+                 "github": ["repositoryId": "2", "branch": "fix", "baseBranch": "stable"]],
+            ]
+        }
+        let computer = Computer([:])
+        for name in several ? [" example/zeros", " example/api"] : [""] {
+            computer.answers["git.diff" + name] = Self.list
+            computer.answers["git.status" + name] = ["untracked": []]
+            computer.answers["git.diff" + name + " App/Row.swift"] = Self.hunks
+        }
+        let changes = work(computer, try await document(fields))
+        await changes.load()
+        let files = try #require(changes.list.value?.files)
+        for file in files where file.name == "Row.swift" { await changes.load(file) }
+        let diffs = computer.asked.filter { $0.op == "git.diff" }
+        #expect(diffs.count == (several ? 4 : 2))
+        for diff in diffs {
+            #expect(diff.params["base"] == (diff.params["repository"] == "example/api" ? "stable" : "release"))
+        }
+    }
+
+    @Test func savingTheCountDoesNotHoldTheList() async throws {
+        let row = try await document(["github": nil])
+        let files = (0..<2_000).map { CloudJSONValue.object(["path": .string("file-\($0)"), "status": "modified"]) }
+        let computer = Computer(["git.diff": ["hunks": [], "files": .array(files)], "git.status": ["untracked": []]])
+        let disk = HeldCountSave()
+        let copy = SavedCopy(journal: disk, owner: OrganizationKey(account: place.account, organizationID: place.organizationID))
+        let work = ChangesWork(workspaceID: row.id, saved: copy, document: { row }, ask: computer.ask)
+        let reading = Task { await work.load() }
+        await disk.waitForSave()
+        #expect(work.list.value?.files.count == 2_000)
+        #expect(work.counts?.total == 2_000)
+        await disk.release()
+        await reading.value
+    }
+
     @Test func aSleepingComputerIsNoFailureOfItsOwn() async throws {
         let computer = Computer(["git.diff": Self.list, "git.status": [:]])
         let work = work(computer, try await document())
@@ -424,15 +466,38 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
     }
 }
 
+private actor HeldCountSave: SavedReadJournal {
+    private var saving: CheckedContinuation<Void, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func waitForSave() async {
+        if saving == nil { await withCheckedContinuation { waiting = $0 } }
+    }
+
+    func release() { saving?.resume() }
+
+    func save(_ changes: [SavedReadChange], of account: ChatCacheKey.Account, at date: Date) async {
+        await withCheckedContinuation { saving = $0; waiting?.resume() }
+    }
+
+    func savedRead(_ name: String, in scope: SavedReadScope, of account: ChatCacheKey.Account) -> SavedRead? { nil }
+    func savedReads(_ name: String, inWorkspacesOf organizationID: String, of account: ChatCacheKey.Account) -> [String: SavedRead] { [:] }
+}
+
+private extension SessionSampleTransport {
+    func report(_ fields: [String: CloudJSONValue]) { changes = fields }
+}
+
 /// An open session with a sample's data: what the line above the message field shows and does.
 @MainActor struct SessionChangesModelTests {
     private func opened(_ name: String) async throws -> SessionModel { try await opened(#require(SessionSample.changes(name))) }
 
-    private func opened(_ sample: SessionSample) async throws -> SessionModel {
+    private func opened(_ sample: SessionSample, cache: GRDBChatCache = .inMemory()) async throws -> SessionModel {
         let transport = SessionSampleTransport(sample, base: FixtureTransport())
         let organization = try await transport.identity(for: FixtureTransport.account).organizations[0]
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: organization.id)
-        let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(), isPersonal: false, now: { Date() })
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: cache, isPersonal: false, now: { Date() })
+        scope.organization = { organization }
         await scope.workspaces.load()
         let workspace = owner.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.loadSessions(in: workspace)
@@ -647,15 +712,207 @@ nonisolated private func value<Value: Decodable>(_ json: CloudJSONValue) throws 
         #expect(SessionFilePath(files[0].path, in: model.row).file(in: changes)?.name == "ActivityLead.swift")
     }
 
-    @Test func whileItSleepsTheChatTellsWhatChanged() async throws {
+    @Test func theLastTurnCannotStandInForAFullCount() async throws {
         let model = try await opened("asleep-files")
         #expect(model.isAsleep)
         await read(model)
         #expect(model.work.changes.asleep && model.work.changes.list.value == nil)
-        #expect(model.changedFiles == 4 && model.pullRequestFace?.words == "4 changed files")
+        #expect(model.turnChanges.count == 4 && model.changedFiles == nil && model.pullRequestFace == nil)
         #expect(await model.wake())
         await model.work.changes.load(again: true)
         #expect(!model.isAsleep && model.work.changes.list.value?.files.count == 4)
+    }
+
+    @Test func sleepKeepsTheFullCountAcrossLaunchesUntilSignOut() async throws {
+        let cache = GRDBChatCache.inMemory()
+        var sample = try #require(SessionSample.changes("no-pull-request"))
+        sample.messages = [.user("Change one file"), .tool("Edit", kind: "edit", input: ["file_path": "a"]), .agent("Done")]
+        sample.answers["git.diff"] = ["hunks": [], "summary": true, "files": [["path": "a", "status": "modified"], ["path": "b", "status": "added"]]]
+        sample.answers["git.status"] = ["untracked": ["c"]]
+        let awake = try await opened(sample, cache: cache)
+        await read(awake)
+        #expect(awake.changedFiles == 3 && awake.turnChanges.count == 1)
+        await awake.workspaces.savesSettled()
+        awake.scope.invalidate()
+
+        sample.workspace["state"] = "stopped"
+        let asleep = try await opened(sample, cache: cache)
+        asleep.workspaces.ask = { _, _, _ in
+            Issue.record("Reading the count contacted a sleeping computer")
+            throw WorkspaceRequestFailure.asleep
+        }
+        await read(asleep)
+        #expect(asleep.work.changes.list.value == nil && asleep.turnChanges.count == 1)
+        #expect(asleep.changedFiles == 3 && asleep.pullRequestFace?.words == "3 changed files")
+        asleep.scope.invalidate()
+
+        try await cache.purge(place.account)
+        try await cache.activate(place.account)
+        let again = try await opened(sample, cache: cache)
+        await read(again)
+        #expect(again.changedFiles == nil)
+    }
+
+    @Test(arguments: ["branch", "baseBranch", "repository", "other repository", "other base", "other branch", "same"])
+    func theWholeComparisonMustMatch(_ changed: String) async throws {
+        let cache = GRDBChatCache.inMemory()
+        var sample = try #require(SessionSample.changes("no-pull-request"))
+        func repositories(_ name: String, _ branch: String, _ base: String) -> CloudJSONValue {
+            [["repository": "example/app", "checkoutPath": "/workspace/app", "branch": "work", "baseBranch": "main"],
+             ["repository": .string(name), "checkoutPath": "/workspace/api", "branch": .string(branch), "baseBranch": .string(base)]]
+        }
+        sample.workspace["repositories"] = repositories("example/api", "next", "trunk")
+        let awake = try await opened(sample, cache: cache)
+        await read(awake)
+        #expect(awake.changedFiles == 8)
+        awake.workspaces.ask = { _, op, params in
+            if params["repository"] == "example/api" { throw WorkspaceRequestFailure.noAnswer(mayHaveRun: false) }
+            return op == "git.status" ? ["untracked": []] : ["hunks": []]
+        }
+        await awake.work.changes.load(again: true)
+        #expect(awake.work.changes.list.missed)
+        await awake.workspaces.savesSettled()
+        awake.scope.invalidate()
+
+        sample.workspace["state"] = "stopped"
+        switch changed {
+        case "other repository": sample.workspace["repositories"] = repositories("example/server", "next", "trunk")
+        case "other branch": sample.workspace["repositories"] = repositories("example/api", "topic", "trunk")
+        case "other base": sample.workspace["repositories"] = repositories("example/api", "next", "main")
+        case "same": break
+        default: sample.workspace[changed] = "different"
+        }
+        let asleep = try await opened(sample, cache: cache)
+        await read(asleep)
+        #expect(asleep.changedFiles == (changed == "same" ? 8 : nil))
+    }
+
+    @Test(arguments: [false, true]) func detachedCheckoutsHaveNoSavedCount(_ several: Bool) async throws {
+        let cache = GRDBChatCache.inMemory()
+        var sample = try #require(SessionSample.changes("no-pull-request"))
+        func setBranch(_ branch: CloudJSONValue) {
+            let report: CloudJSONValue = ["repositoryId": "2", "baseBranch": "main", "branch": branch,
+                                          "headSha": branch == .null ? "2222" : "1111"]
+            if several {
+                sample.workspace["repositories"] = [
+                    ["repository": "example/zeros", "checkoutPath": "/workspace/zeros", "branch": "topic", "baseBranch": "main"],
+                    ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "work", "baseBranch": "main", "github": report],
+                ]
+            } else {
+                sample.workspace["branch"] = "work"
+                sample.workspace["github"] = report
+            }
+        }
+        setBranch("work")
+        let awake = try await opened(sample, cache: cache)
+        await read(awake)
+        #expect(awake.changedFiles == (several ? 8 : 4))
+        await awake.workspaces.savesSettled()
+        awake.scope.invalidate()
+        sample.workspace["state"] = "stopped"
+        setBranch(.null)
+        let asleep = try await opened(sample, cache: cache)
+        await read(asleep)
+        #expect(asleep.changedFiles == nil)
+    }
+
+    @Test func aNewHomeReadReplacesTheOpenWorkspacesComparison() async throws {
+        let sample = try #require(SessionSample.changes("no-pull-request"))
+        let transport = SessionSampleTransport(sample, base: FixtureTransport())
+        let owner = OrganizationKey(account: place.account, organizationID: place.organizationID)
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init)
+        store.ask = { _, op, _ in op == "git.status" ? ["untracked": ["one"]] : ["hunks": []] }
+        await store.load()
+        await store.openWorkspace(place)
+        let changes = store.work(place).changes
+        await changes.load()
+        #expect(changes.counts?.total == 1)
+        await transport.report(["state": "stopped"])
+        await store.refresh(place)
+        #expect(changes.counts?.total == 1)
+        await transport.report(["baseBranch": "release", "state": "stopped"])
+        await store.load()
+        await store.openWorkspace(place)
+        #expect(store.documents.first?.baseBranch == "release")
+        #expect(store.document(place)?.baseBranch == "release")
+        #expect(changes.counts == nil)
+        await transport.report(["baseBranch": "main", "state": "stopped"])
+        await store.refresh(place)
+        #expect(store.document(place)?.baseBranch == "main" && changes.counts?.total == 1)
+    }
+
+    @Test(arguments: [false, true]) func createUsesTheBranchAndBaseThatWereCounted(_ several: Bool) async throws {
+        let cache = GRDBChatCache.inMemory()
+        var sample = try #require(SessionSample.changes("no-pull-request"))
+        let report: CloudJSONValue = ["repositoryId": "2", "branch": "topic", "baseBranch": "release", "headSha": "1111"]
+        if several {
+            sample.workspace["repositories"] = [
+                ["repository": "example/zeros", "checkoutPath": "/workspace/zeros", "branch": "first", "baseBranch": "main"],
+                ["repository": "example/api", "checkoutPath": "/workspace/api", "branch": "work", "baseBranch": "main", "github": report],
+            ]
+        } else {
+            sample.workspace["branch"] = "work"
+            sample.workspace["github"] = report
+        }
+        let awake = try await opened(sample, cache: cache)
+        awake.workspaces.ask = { _, op, params in
+            let changed = params["repository"] != "example/zeros"
+            return op == "git.status" ? ["untracked": changed ? ["notes.md"] : []] : ["hunks": []]
+        }
+        await read(awake)
+        await awake.workspaces.savesSettled()
+        awake.scope.invalidate()
+
+        sample.workspace["state"] = "stopped"
+        let asleep = try await opened(sample, cache: cache)
+        await read(asleep)
+        try #require(asleep.changedFiles == 1 && asleep.pullRequestFace?.step == .create)
+        let pull = try #require(asleep.work.pulls.last)
+        asleep.takeNextStep()
+        while pull.giving, asleep.store.sender.queue.delivered == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let body = String(decoding: try #require(asleep.store.sender.queue.delivered?.body), as: UTF8.self)
+        #expect(body.contains("The current branch is topic."))
+        #expect(body.contains("--base 'release' --head 'topic'"))
+        #expect(body.contains("HEAD:'topic'"))
+    }
+
+    @Test(arguments: ["home", "detail", "hint"]) func offlineRelaunchKeepsTheNewerComparison(_ last: String) async throws {
+        let cache = GRDBChatCache.inMemory()
+        let sample = try #require(SessionSample.changes("no-pull-request"))
+        let transport = SessionSampleTransport(sample, base: FixtureTransport())
+        let owner = OrganizationKey(account: place.account, organizationID: place.organizationID)
+        let store = WorkspaceStore(owner: owner, transport: transport, now: Date.init, saved: cache)
+        store.ask = { _, op, _ in op == "git.status" ? ["untracked": ["a", "b", "c"]] : ["hunks": []] }
+        await store.load()
+        let changes = store.work(place).changes
+        await changes.load()
+        try #require(changes.counts?.total == 3)
+        await transport.report(["state": "stopped", "baseBranch": "main"])
+        if last == "detail" { await store.load() } else { await store.openWorkspace(place) }
+        await store.savesSettled()
+        await transport.report(["state": "stopped", "baseBranch": "release"])
+        switch last {
+        case "hint":
+            store.gathering = .zero
+            store.hinted(WorkspaceHint(organizationID: owner.organizationID, workspaceID: place.workspaceID))
+            await store.hintsRead()
+        case "detail": await store.openWorkspace(place)
+        default: await store.load()
+        }
+        try #require(store.document(place)?.baseBranch == "release" && changes.counts == nil)
+        await store.savesSettled()
+        store.invalidate()
+
+        let offline = SwitchTransport()
+        await offline.set(.unreachable)
+        let next = WorkspaceStore(owner: owner, transport: offline, now: Date.init, saved: cache)
+        await next.load()
+        await next.openWorkspace(place)
+        let restored = next.work(place).changes
+        await restored.load()
+        #expect(next.documents.first?.baseBranch == "release")
+        #expect(next.document(place)?.baseBranch == "release")
+        #expect(restored.counts == nil)
     }
 
     @Test func nothingIsOfferedToThoseWhoCannotDoIt() async throws {

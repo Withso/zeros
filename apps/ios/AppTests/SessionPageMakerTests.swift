@@ -26,6 +26,63 @@ struct SessionPageMakerTests {
         return TranscriptSnapshot(revision: revision, messageCount: first + stored.count, rows: rows, historyState: nil, turnOpenings: openings)
     }
 
+    private func changes(_ snapshot: TranscriptSnapshot) -> [TurnChange] {
+        let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+        return TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)).changes
+    }
+
+    @Test func recordedFilesFollowTheOpeningAcrossASteer() async {
+        let opening = Stored.you("Format it", id: "start", ["turnSummary": ["files": [
+            ["path": "src/B.swift", "oldPath": "src/A.swift", "status": "renamed", "additions": 6, "deletions": 2],
+            ["path": "C.swift", "status": "modified", "additions": 3, "deletions": 1]
+        ]]])
+        let tail: [Stored] = [.run("make format"), .you("And tests", ["steeredTurnId": "start"]), .agent("Done.")]
+        let files = changes(snapshot(tail, from: 40, opening: opening)).map(\.changed)
+        #expect(files == [
+            ChangedFile(repositoryPath: "src/B.swift", oldPath: "src/A.swift", kind: .renamed, additions: 6, deletions: 2),
+            ChangedFile(repositoryPath: "C.swift", kind: .modified, additions: 3, deletions: 1)
+        ])
+        let maker = SessionPageMaker()
+        let visible = await maker.make(snapshot(tail, from: 40, opening: opening), .init())
+        #expect(visible.changes.map(\.changed) == files)
+        let next = snapshot([opening] + tail + [.you("Next")])
+        #expect(changes(next).isEmpty)
+        #expect(await maker.make(next, .init()).changes.isEmpty)
+    }
+
+    @Test func aFollowUpCannotBorrowAnOlderTurnsFiles() async {
+        let wrong = Stored.you("Earlier", id: "old", ["turnSummary": ["files": [
+            ["path": "wrong.swift", "status": "modified", "additions": 4, "deletions": 3]
+        ]]])
+        let tail: [Stored] = [.you("Also this", id: "more", ["steeredTurnId": "start"]), .edit("guess.swift"), .agent("Done.")]
+        for opening in [nil, wrong] {
+            let read = snapshot(tail, from: 500, opening: opening)
+            #expect(changes(read).isEmpty)
+            #expect(await SessionPageMaker().make(read, .init()).changes.isEmpty)
+        }
+        let retained = snapshot([wrong] + tail)
+        #expect(changes(retained).isEmpty)
+        #expect(await SessionPageMaker().make(retained, .init()).changes.isEmpty)
+    }
+
+    @Test func aTerminalErrorKeepsTheFilesUnderTheAnswer() async {
+        let opening = Stored.you("Test it", id: "start", ["turnSummary": ["status": "failed", "files": [
+            ["path": "actual.swift", "status": "added", "additions": 3, "deletions": 0]
+        ]]])
+        let page = await SessionPageMaker().make(snapshot([opening, .agent("Added it.", ["phase": "final_answer"]),
+            .init(kind: "error_notice", fields: ["severity": "error", "message": "Tests failed", "recoverable": false])]), .init())
+        let rows = SessionTimelineRow.all(page.items, changes: page.changes, outgoing: [])
+        #expect(rows.last?.changes.map(\.path) == ["actual.swift"])
+    }
+
+    @Test func anEmptyRecordWinsOverEdits() {
+        let reverted: [Stored] = [.edit("row.swift"), .run("git restore row.swift"), .agent("Reverted.")]
+        let recorded = Stored.you("Try it", ["turnSummary": ["files": []]])
+        #expect(changes(snapshot([recorded] + reverted)).isEmpty)
+        let legacy = changes(snapshot([recorded, .agent("Done."), .you("Again")] + reverted))
+        #expect(legacy.map(\.path) == ["row.swift"])
+    }
+
     @Test func onlyWhatChangedIsReadAgain() async {
         let maker = SessionPageMaker()
         var stored: [Stored] = [.you("go"), .agent("One."), .read("a"), .agent("Two")]

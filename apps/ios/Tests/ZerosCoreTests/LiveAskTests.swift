@@ -80,6 +80,24 @@ struct LiveAskTests {
         #expect(asked.followUp(answers) == "Answering your question(s):\n- Choose a route → B, but not on Friday")
     }
 
+    @Test func theRunningUserBelongsToThisExecutionOnly() throws {
+        var session = LiveAskSession(chatId: "chat", agentId: "claude")
+        _ = session.receive(try frame(#"{"type":"AGENT_SESSION_LOADED","executionId":"exec","actingUserId":"me"}"#))
+        #expect(session.actingUserId == "me")
+        _ = session.receive(.turn(chatId: "other", executionId: "exec", actingUserId: nil))
+        _ = session.receive(.turn(chatId: "chat", executionId: "old", actingUserId: nil))
+        #expect(session.actingUserId == "me")
+        _ = session.receive(try frame(#"""
+        {"type":"AGENT_SESSION_UPDATE","chatId":"chat","executionId":"exec",
+         "notification":{"update":{"sessionUpdate":"turn_state","state":"completed","actingUserId":"me"}}}
+        """#))
+        #expect(session.actingUserId == nil)
+        _ = session.receive(.turn(chatId: "chat", executionId: "exec", actingUserId: "other"))
+        #expect(session.actingUserId == "other")
+        session.reset()
+        #expect(session.actingUserId == nil)
+    }
+
     @Test func connectsLoadsAnswersOnceAndClearsWhenSettled() throws {
         var session = LiveAskSession(chatId: "chat", agentId: "claude")
         #expect(session.receive(.ready(capabilities: ["answer-receipts-v1"])) == [.connected, .load(agentId: "claude", chatId: "chat")])

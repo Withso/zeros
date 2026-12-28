@@ -6,6 +6,7 @@ import ZerosCore
 final class ChatStore {
     let key: ChatCacheKey
     private(set) var requestedOlder = false
+    private(set) var missedLatest = false
     /// When this chat was last brought up to date in this launch, for "Offline · saved 9:12".
     private(set) var readAt: Date?
     /// Where you left the chat in this launch: the id at the top of the screen, or nil when you left it at its end.
@@ -28,6 +29,7 @@ final class ChatStore {
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
+    @ObservationIgnored lazy var planDecisions = SessionPlanDecisions(key)
     /// The agent's live questions and approvals, while the chat on screen listens for them.
     let asks: LiveAskConnection
     /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
@@ -70,8 +72,12 @@ final class ChatStore {
         self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
+        sender.edited = { [weak self] id, before, after in
+            self?.planDecisions.edited(id, from: before, to: after)
+        }
         sender.accepted = { [weak self] in
             guard let self else { return }
+            if let id = sender.newest { planDecisions.accepted(id) }
             summaryLookup = Task { await self.accepted() }
         }
         composer.mirrored = { [weak self] words, _ in
@@ -118,9 +124,11 @@ final class ChatStore {
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
-        guard let summary = metadata else { return }
+        // Share reads in the same direction. A retry during paging needs the cache as it stands after the page.
+        while transcript.loading, requestedOlder != older { await transcript.waitForLoad() }
+        guard !Task.isCancelled, let summary = metadata else { return }
+        if !transcript.loading { requestedOlder = older }
         let fetch: @MainActor () async throws -> TranscriptPage = {
-            self.requestedOlder = older
             let base = try await self.cache.read(self.key)
             try Task.checkCancellation()
             if self.transcript.value == nil {
@@ -133,15 +141,14 @@ final class ChatStore {
             }
             let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
                 .read(base, count: summary.historyCache?.messageCount, older: older)
-            // Only this read reaching the newest messages brings the chat up to date: a read already on its way that
-            // this one joined says so itself, and an earlier page says nothing about what is new.
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
             return await TranscriptPage.reading(next)
         }
         if fresh { await transcript.reload(fetch) } else { await transcript.load(fetch) }
-        await sender.chatRead(toItsEnd: !older && !transcript.failed)
+        if !older { missedLatest = transcript.missed }
+        await sender.chatRead(toItsEnd: !older && !missedLatest)
     }
 
     /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
@@ -216,6 +223,8 @@ final class ChatRegistry {
     private let drafts: UnsentDrafts
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
+    let allowances = ChatAllowances()
+    var mayAllow: @MainActor (ChatCacheKey) -> Bool = { _ in true }
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
     /// `live` as last known, kept for a workspace the stream doesn't speak for now.
     private var lastLive: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -260,6 +269,10 @@ final class ChatRegistry {
         self.capacity = max(1, capacity)
         began = now()
         bridges = WorkspaceBridges { try await transport.openBridge($0) }
+        allowances.mayUse = { [weak self] key in
+            guard let self, valid, online, owner.workspace(key.workspace.workspaceID) == key.workspace else { return false }
+            return mayAllow(key)
+        }
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
@@ -281,6 +294,7 @@ final class ChatRegistry {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
         store.place = places[key]?.id
+        store.asks.allowances = allowances
         store.placeTop = places[key]?.top
         store.composer.adopt(drafts.text(key))
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
@@ -400,6 +414,7 @@ final class ChatRegistry {
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
+        allowances.forget(workspace)
         let prefix = mark(id)
         lastChats.removeAll { $0.hasPrefix(prefix) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
@@ -414,6 +429,7 @@ final class ChatRegistry {
         recent.removeAll()
         live.removeAll()
         places.removeAll()
+        allowances.forgetAll()
         bridges.close()
     }
 }

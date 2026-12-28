@@ -122,7 +122,7 @@ final class SessionChatsTests: SessionCase {
         openMore(app)
         var last = CGFloat.zero
         for words in ["New chat", "Your messages", "Changes", "Pull request", "Tools", "Context and limits", "Workspace details",
-                      "Rename", "Copy or share", "Close chat"] {
+                      "In-between messages", "Rename", "Copy or share", "Close chat"] {
             let item = item(app, words)
             XCTAssertTrue(item.exists, words)
             XCTAssertGreaterThan(item.frame.midY, last, words + " isn’t in its place")

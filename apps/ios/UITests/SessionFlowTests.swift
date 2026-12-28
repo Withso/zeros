@@ -50,6 +50,39 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["composer-send"])
     }
 
+    @MainActor func testRecordedChangesInASleepingChat() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
+        for visit in 1...2 {
+            XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+            let more = app.buttons["turn-changes-more"]
+            XCTAssertTrue(more.waitForExistence(timeout: 5))
+            XCTAssertEqual(more.label, "1 more")
+            let files = app.buttons.matching(identifier: "turn-change")
+            XCTAssertEqual(files.count, 3)
+            XCTAssertEqual(files.element(boundBy: 0).label, "Lead.swift, renamed, was Old.swift, 6 lines added, 2 removed")
+            XCTAssertTrue(files.element(boundBy: 1).label.hasPrefix("Left/Sources/Glyph.swift,"))
+            XCTAssertTrue(files.element(boundBy: 2).label.hasPrefix("Right/Sources/Glyph.swift,"))
+            if visit == 1 {
+                choose("Empty session", app)
+                XCTAssertTrue(more.waitForNonExistence(timeout: 5))
+                choose("Planning session", app)
+            }
+        }
+    }
+
+    @MainActor func testRecordedChangesLoadTheOpeningOfALongTurn() throws {
+        let app = try open("Long session", in: Self.own, "-fixture-asleep", "-fixture-recorded-files")
+        XCTAssertTrue(words(app, "Notebook entry 503").waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["turn-changes-more"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testRecordedChangesStayOutOfAViewOnlyChat() throws {
+        let app = try open("Planning session", in: Self.readOnly, "-fixture-recorded-files")
+        XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["turn-changes-more"].exists)
+        XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
+    }
+
     // MARK: Sending
 
     @MainActor func testTryAgainShowsTheRequestOnce() throws {
@@ -129,6 +162,79 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Answering
 
+    @MainActor func testARedactedCommandCanOnlyBeAllowedOnceOrDenied() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-redacted-command")
+        XCTAssertTrue(app.buttons["ask-allow"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["ask-more"].exists)
+        press(app.buttons["ask-deny"])
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testAllowForThisChatOnReturning() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
+        press(app.buttons["ask-more"])
+        press(app.buttons["Allow for this chat"])
+        goes(app, "ask-approval")
+        choose("Planning session", app)
+        XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 10))
+        choose("Needs you", app)
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        XCTAssertFalse(element(app, "ask-approval").exists)
+        app.terminate()
+        let fresh = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
+        XCTAssertTrue(element(fresh, "ask-approval").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testAnotherWritersCodexPlanOnlyAppearsInTheDock() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-their-turn", "-fixture-codex-plan", UUID().uuidString)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-record"].exists)
+        say("Move on", app)
+        goes(app, "ask-plan", within: 10)
+        XCTAssertTrue(app.buttons["plan-record"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testCodexPlanApprovalSurvivesRelaunch() throws {
+        try decide("plan-approve", expecting: "Plan approved")
+    }
+
+    @MainActor func testCodexPlanRejectionSurvivesRelaunch() throws {
+        try decide("plan-reject", expecting: "Plan rejected")
+    }
+
+    @MainActor private func decide(_ button: String, expecting decision: String) throws {
+        let id = UUID().uuidString
+        let app = try open("Plan review", in: Self.own, "-fixture-codex-plan", id)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-record"].exists)
+        press(app.buttons[button])
+        goes(app, "ask-plan", within: 10)
+        let card = app.buttons["plan-record"]
+        XCTAssertTrue(eventually(10) { card.exists && card.label.contains(decision) })
+        app.terminate()
+        let fresh = try open("Plan review", in: Self.own, "-fixture-codex-plan", id)
+        let kept = fresh.buttons["plan-record"]
+        XCTAssertTrue(kept.waitForExistence(timeout: 10))
+        XCTAssertTrue(kept.label.contains(decision) && kept.label.contains("One loader for working rows"))
+        XCTAssertFalse(element(fresh, "ask-plan").exists)
+        shoot(fresh, "session-61-\(button)", settled: kept)
+        press(kept)
+        XCTAssertTrue(fresh.navigationBars["Plan"].waitForExistence(timeout: 5))
+        let step = fresh.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Use the run stream.'")).firstMatch
+        XCTAssertTrue(step.waitForExistence(timeout: 5))
+        XCTAssertFalse(fresh.buttons["plan-approve"].exists || fresh.buttons["plan-reject"].exists)
+    }
+
+    @MainActor func testACodexPlanWithoutALocalDecisionOnlyShowsItsTitle() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-codex-plan", UUID().uuidString, "-fixture-later-message")
+        let record = app.buttons["plan-record"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10))
+        XCTAssertTrue(record.label.contains("One loader for working rows"))
+        XCTAssertFalse(record.label.contains("approved") || record.label.contains("rejected"))
+        XCTAssertFalse(element(app, "ask-plan").exists)
+        shoot(app, "session-61-unknown", settled: record)
+    }
+
     @MainActor func testAPlanIsApproved() throws {
         let app = try open("Plan review")
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
@@ -149,7 +255,148 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(allow.exists || send.exists)
     }
 
+    @MainActor func testAnotherWritersFinishedPlanLeavesTheMessageField() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-their-turn", "-fixture-written-plan")
+        let card = element(app, "ask-plan")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists)
+        XCTAssertTrue(app.buttons["composer-field"].exists || app.textViews["composer-text"].exists)
+        shoot(app, "shared-plan-writing", settled: card)
+        say("Continue with the rows", app)
+        XCTAssertTrue(message(app, "Continue with the rows").waitForExistence(timeout: 10))
+        goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {
+        var app = try open("Needs you", in: Self.own, "-fixture-their-turn")
+        let card = element(app, "ask-question")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Which runner should the parity tests use?"].exists)
+        XCTAssertEqual(card.buttons.count, 0)
+        XCTAssertFalse(app.buttons["ask-send"].exists)
+        shoot(app, "shared-question-reading", settled: card)
+        app.terminate()
+
+        app = try open("Needs you", in: Self.own, "-fixture-my-turn")
+        let send = app.buttons["ask-send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        press(send)
+        goes(app, "ask-question", within: 10)
+    }
+
     // MARK: Reading
+
+    @MainActor private func retryShortChat(_ retry: (XCUIApplication, XCUIElement) -> Void) throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-chat-retry")
+        let saved = words(app, "The notebook now has a summary.")
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        choose("Plan review", app)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        choose("Planning session", app)
+        let notice = app.buttons["Not up to date"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isHittable)
+        retry(app, notice)
+        XCTAssertTrue(words(app, "Two checks passed.").waitForExistence(timeout: 8), "The retry didn't bring the changed answer")
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(saved.exists)
+    }
+
+    @MainActor func testTappingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { _, notice in press(notice) }
+    }
+
+    @MainActor func testPullingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+
+    @MainActor func testPullingFromTheTopOfAShortStaleChat() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.21))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90)))
+        }
+    }
+
+    @MainActor func testInBetweenMessagesMoveIntoStepsAcrossChats() throws {
+        let app = try open("Planning session")
+        let note = element(app, "agent-words"), question = message(app, "What changed in the notebook?")
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        let top = question.frame.minY
+        let more = app.buttons["More"].firstMatch, toggle = app.buttons["In-between messages"].firstMatch
+        press(more)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        shoot(app, "session-in-between-on", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element(app, "answer").exists)
+        XCTAssertEqual(question.frame.minY, top, accuracy: 1)
+        press(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch)
+        XCTAssertTrue(app.buttons["step-plan-2"].waitForExistence(timeout: 5))
+        shoot(app, "session-152-in-between-steps")
+        press(app.buttons["Close"].firstMatch)
+
+        choose("Plan review", app)
+        XCTAssertTrue(message(app, "Plan how to add").waitForExistence(timeout: 5))
+        XCTAssertFalse(note.exists)
+        press(more)
+        shoot(app, "session-in-between-off", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        choose("Planning session", app)
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.exists)
+    }
+
+    @MainActor func testViewerReadsTheQuestionThenItsAnswer() throws {
+        let app = try open("Needs you", in: Self.readOnly, "-fixture-viewer-question")
+        XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))
+        let prompt = "Which runner should the parity tests use?"
+        let card = element(app, "ask-question")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "The agent’s question is missing")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", prompt)).count, 1)
+        XCTAssertTrue(app.staticTexts["Vitest Recommended"].exists && app.staticTexts["Jest"].exists)
+        XCTAssertTrue(app.staticTexts["Matches the rest of the repo."].exists)
+        XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
+        XCTAssertTrue((title(app).value as? String ?? "").hasSuffix("Needs you, Needs you"))
+        XCTAssertGreaterThan(card.frame.midY, app.frame.midY)
+        shoot(app, "session-158-question", settled: card)
+        try audit(app, from: card)
+
+        choose("Planning session", app)
+        XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        choose("Needs you", app)
+        XCTAssertTrue(element(app, "answered-questions").waitForExistence(timeout: 10))
+        goes(app, "ask-question")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'Vitest'", prompt)).count, 1)
+        XCTAssertFalse((title(app).value as? String ?? "").hasSuffix("Needs you, Needs you"))
+        shoot(app, "session-158-answered")
+    }
+
+    @MainActor func testViewerReadsTheApprovalWithoutActions() throws {
+        let app = try open("Needs you", in: Self.readOnly, "-fixture-viewer-approval")
+        let card = element(app, "ask-approval")
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "The command awaiting approval is missing")
+        XCTAssertTrue(app.staticTexts["pnpm test:parity"].exists)
+        XCTAssertTrue(card.buttons.count == 0 && !element(app, "composer").exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch.exists)
+        shoot(app, "session-158-approval", settled: card)
+    }
+
+    @MainActor func testViewerOpensTheWholePlan() throws {
+        let app = try open("Plan review", in: Self.readOnly)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10), "The plan is missing")
+        XCTAssertFalse(element(app, "composer").exists || app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists)
+        shoot(app, "session-158-plan")
+        press(app.buttons["plan-open"])
+        XCTAssertTrue(app.navigationBars["Plan"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-more"].exists)
+        shoot(app, "session-158-plan-sheet")
+    }
 
     @MainActor func testWhatYouMayOnlyRead() throws {
         var app = try open("Plan review", in: Self.readOnly)

@@ -16,8 +16,11 @@ struct SessionTaskSheet: View {
                                                         executionID: model.chat.executionID, calls: model.bridge))
     }
 
+    private var asleep: Bool { model.listsAsleep }
+
     /// Whether the workspace still says that it runs. Nil while that isn't known.
     private var gone: SessionTaskOutput.Ending? {
+        if asleep { return .stopped }
         guard !model.chat.tasks.contains(where: { $0.id == task.id }) else { return nil }
         return switch model.chat.background.run {
         case .unknown: nil
@@ -33,12 +36,18 @@ struct SessionTaskSheet: View {
 
     var body: some View {
         SessionSheet(title: task.title, detents: [.fraction(0.62), .large]) {
-            SessionTaskSheetBody(task: model.chat.tasks.first { $0.id == task.id } ?? task, output: output)
-                .toolbar { ToolbarItem(placement: .principal) { title } }
+            Group {
+                if asleep {
+                    SessionAsleep(model: model) {}
+                } else {
+                    SessionTaskSheetBody(task: model.chat.tasks.first { $0.id == task.id } ?? task, output: output)
+                }
+            }
+            .toolbar { ToolbarItem(placement: .principal) { title } }
         }
         .onChange(of: gone, initial: true) { if let gone { output.end(gone) } }
-        .task(id: Reading(active: scenePhase != .background, ended: output.ending != nil)) {
-            guard scenePhase != .background, task.hasOutput else { return }
+        .task(id: Reading(active: scenePhase != .background && !asleep, ended: output.ending != nil)) {
+            guard !asleep, scenePhase != .background, task.hasOutput else { return }
             await output.follow()
         }
     }

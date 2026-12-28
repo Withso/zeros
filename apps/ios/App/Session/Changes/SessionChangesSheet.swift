@@ -113,8 +113,8 @@ nonisolated enum SessionChangeWords {
     }
 
     /// For VoiceOver: "ActivityLead.swift, changed, 6 lines added, 2 removed".
-    static func spoken(_ file: ChangedFile) -> String {
-        var parts = [file.name, name(file.kind)]
+    static func spoken(_ file: ChangedFile, as label: String? = nil) -> String {
+        var parts = [label ?? file.name, name(file.kind)]
         if let old = file.oldName { parts.append(String(localized: "was \(old)")) }
         if let added = file.additions, let removed = file.deletions, added + removed > 0 {
             parts.append(String(localized: "\(added) lines added, \(removed) removed"))

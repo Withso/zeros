@@ -92,6 +92,7 @@ final class SessionSenderBook {
     private let key: ChatCacheKey
     private let now: () -> Date
     private var people: [String: String] = [:]
+    var mine: Set<String> { Set(people.compactMap { $0.value == key.workspace.account.accountID ? $0.key : nil }) }
     private var names: [String: String]?
     private var asked: [String: Date] = [:]
 

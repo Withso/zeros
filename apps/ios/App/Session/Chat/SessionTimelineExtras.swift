@@ -42,8 +42,25 @@ struct SessionTimelineReads: ViewModifier {
     /// The messages on their way.
     let outgoing: [String]
 
+    /// Read back as for a retry. Never page the chat back automatically while someone is reading further up.
+    private var opening: String? {
+        guard model.atEnd, model.canWrite, !model.isWorking, model.store.sender.pathOnline else { return nil }
+        return model.page?.missingOpening
+    }
+
+    private func readOpening() async {
+        guard let id = opening else { return }
+        let store = model.store
+        while !Task.isCancelled, opening == id, let read = model.page?.read,
+              read.nextRangeRequest != nil, let count = read.snapshot?.rows.count {
+            await store.open(older: true)
+            guard let next = model.page?.read.snapshot, next.rows.count > count else { return }
+        }
+    }
+
     func body(content: Content) -> some View {
         content
+            .task(id: opening) { await readOpening() }
             .task(id: outgoing) { await extras.readFiles(model, of: outgoing) }
             .task(id: SessionTimelineExtras.reason(model)) { await extras.readStops(model) }
             .onChange(of: model.changeFate, initial: true) { _, fate in model.changeTurned(fate) }

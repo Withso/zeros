@@ -26,7 +26,43 @@ import ZerosCore
     @MainActor private final class Held { var apps: [AppDependencies] = []; func append(_ app: AppDependencies) { apps.append(app) } }
     private let held = Held()
 
+    @Test func anotherDeviceStartingTheWorkspaceKeepsListsAsleepUntilRunning() async throws {
+        let model = try await open("asleep")
+        let server = try #require(model.store.transport as? SessionSampleTransport)
+        let picking = try #require(model.makePicking())
+        #expect(picking.asleep)
+        for state in ["starting", "running"] {
+            await server.changeWorkspaceState(state)
+            await model.workspaces.refresh(model.workspace)
+            #expect(model.row?.state == .known(state == "starting" ? .starting : .running))
+            #expect(picking.asleep == (state == "starting"))
+        }
+    }
+
     // MARK: Notices
+
+    @Test(arguments: ["hold", "cloud-off", "chat-closed", "teammate"])
+    func aFinishedWrittenPlanNeedsTheFieldRightsAndItsAuthor(_ reason: String) async throws {
+        let id = UUID().uuidString
+        let model = try await open(reason == "chat-closed" ? reason : "chats-idle") {
+            if reason == "teammate" {
+                $0.workspace["teamWriting"] = 1
+                $0.workspace["canExecute"] = true
+                $0.senders = ["opening": "someone-else"]
+            }
+            $0.messages = [.user("Plan", id: "opening"), .agent("A plan", id: id, ["codexPlanReady": true])]
+        }
+        if reason == "hold" { model.scope.organization = { Self.organization(seat: "hold") } }
+        if reason == "cloud-off" { model.scope.organization = { Self.organization(cloud: false) } }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(model.desk.front == nil && model.desk.waitingPlanID == id)
+        #expect(model.chat.page?.items.contains { $0.id == id } == false)
+        let stale = SessionDesk.Plan(plan: SessionPlan(markdown: "A plan"), source: .written(id))
+        model.desk.answer(stale, .reject)
+        #expect(model.store.planDecisions.approved(id) == nil)
+    }
 
     @Test func aFinishedChatSaysNothing() async throws {
         let model = try await open("chats-idle")
@@ -40,6 +76,224 @@ import ZerosCore
         }
         let asleep = try await open("asleep")
         #expect(asleep.notice == nil && asleep.isAsleep && asleep.canWrite)
+    }
+
+    @Test(arguments: ["view-only", "archived", "chat-closed", "cloud-off", "hold", "unknown"])
+    func aStoredQuestionNeedsNoWriteAccess(_ rights: String) async throws {
+        let sample = ["cloud-off", "hold", "unknown"].contains(rights) ? "chats-idle" : rights
+        let model = try await open(sample) {
+            $0.live = .working
+            $0.messages = [.user("Check the tests"), .tool("User input", kind: "question", input: [
+                "questions": [["id": "runner", "prompt": "Which runner?", "question": "Which runner?", "options": []]],
+            ], status: "in_progress")]
+        }
+        if rights == "cloud-off" { model.scope.organization = { Self.organization(cloud: false) } }
+        if rights == "hold" { model.scope.organization = { Self.organization(seat: "hold") } }
+        if rights == "unknown" { model.scope.organization = { nil } }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(!model.canWrite && !model.desk.canAct)
+        #expect(model.listensTo == nil && model.taskWatch == .rest)
+        #expect(SessionAskCards.isShown(model))
+        #expect(model.status(of: model.key.chatID) == .needsYou)
+        #expect(model.chat.page?.items.count == 1)
+    }
+
+    @Test func onlyAnOpenRequestBelongsInTheDock() async throws {
+        let question = SessionSample.Message.tool("User input", kind: "question", input: [
+            "questions": [["id": "runner", "prompt": "Which runner?", "question": "Which runner?"]],
+        ], status: "in_progress", ago: 30)
+        let ask = SessionSample.Message.user("Check the tests")
+        let ended = SessionSample.Message.user("Check the tests", ago: 60, ["turnSummary": ["endedAt": .integer(Int64(SessionSample.time()))]])
+        let command = ["command": CloudJSONValue.string("pnpm test")]
+        let bash = SessionSample.Message.tool("Bash", kind: "other", input: command, status: "pending", ["nativeToolCallId": "shell"])
+        let approval = SessionSample.Message.tool("Run: pnpm test", kind: "execute",
+            input: ["command": "pnpm test", "approvalKind": "command"], status: "pending")
+        for (rows, shown) in [
+            ([ask, approval], true), ([ask, bash], true), ([ask, question], true), ([ended, question], false),
+            ([ask, .raw("question", ["blocking": true, "questions": [["prompt": "Which runner?"]]])], true),
+            ([ask, .raw("question", ["blocking": false, "questions": [["prompt": "Which runner?"]]])], false),
+            ([ask, .raw("question", ["questions": [["prompt": "Which runner?", "answer": ["freeText": "Vitest"]]]])], false),
+            ([ended, question, .agent("Resumed", ago: -1)], false),
+            ([ask, .tool("Run: pnpm test", kind: "execute", input: ["approvalKind": "command"], status: "in_progress")], false),
+            ([ask, question, .user("Next turn")], false), ([ask, .tool("Bash", kind: "execute", input: command, status: "pending")], false),
+            ([ask, .tool("Bash", kind: "execute", input: command, status: "in_progress")], false),
+        ] {
+            let model = try await open("view-only") { $0.messages = rows }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(SessionAskCards.isShown(model) == shown)
+            if shown { #expect(model.chat.page?.items.count == 1) }
+        }
+    }
+
+    @Test(arguments: ["running", "cancelled", "disconnected"])
+    func aSteerAtTheStartOfAFullPageNeedsTheRealOpening(_ status: String) async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let key = ChatCacheKey(workspace: owner.workspace("44444444-4444-4444-8444-444444444444"), chatID: "chat-7")
+        let reader = TranscriptReader(transport: FixtureTransport(steerStatus: status), cache: GRDBChatCache.inMemory())
+        let read = try await reader.read(reader.cache.read(key), count: 501, older: false)
+        let snapshot = try #require(read.snapshot)
+        if status == "disconnected" {
+            #expect(snapshot.rows.count == 500)
+            #expect(snapshot.rows[1]?.msgId == "turn-1")
+            #expect(snapshot.turnOpenings[1] == nil)
+            #expect(read.nextRangeRequest != nil)
+        } else {
+            #expect(snapshot.rows[0]?.msgId == "turn-0" || snapshot.turnOpenings[1]?.msgId == "turn-0")
+        }
+        let page = await SessionPageMaker().make(snapshot, .init())
+        #expect((page.pendingAsk != nil) == (status == "running"))
+    }
+
+    @Test func aReaderHearsTheQuestionAndSeesItsAnswerWithoutLeaving() async throws {
+        let app = AppDependencies(transport: FixtureTransport(viewerQuestion: true), credentials: { FixtureTransport.account },
+                                  cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let workspace = scope.key.workspace("44444444-4444-4444-8444-444444444444")
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: ChatCacheKey(workspace: workspace, chatID: "chat-7")))
+        let model = SessionModel(store: store, scope: scope)
+        let before = model.desk.heard
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        await store.shown()
+        await store.open()
+        try await sessionWait { model.desk.readOnlyAsk != nil }
+        let heard = model.desk.heard
+        #expect(model.desk.spoken(from: before, to: heard) == "Which runner should the parity tests use?")
+        #expect(model.desk.spoken(from: heard, to: heard) == nil)
+        await store.noticed(revision: 2)
+        try await sessionWait { !model.desk.hasAsk }
+        #expect(model.chat.page?.items.filter { if case .answered = $0 { true } else { false } }.count == 1)
+        #expect(model.status(of: model.key.chatID) != .needsYou)
+    }
+
+    @Test func aReaderGetsTheSameFirstApprovalAndCounter() async throws {
+        let model = try await open("view-only") {
+            $0.messages = [.user("Check"), .raw("question", ["questions": [["prompt": "Which runner?"]]]),
+                           .tool("Bash", kind: "other", status: "pending", ["nativeToolCallId": "first"]),
+                           .tool("Edit", kind: "other", status: "pending", ["nativeToolCallId": "second"])]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(model.desk.place == SessionQuestionWords.counter(0, of: 3))
+        guard case .approval(let row)? = model.desk.readOnlyAsk else { throw SessionTestError.noAsk }
+        #expect(row.title == "Bash" && model.chat.page?.items.count == 1)
+    }
+
+    @Test(arguments: ["completed", "failed", "cancelled", "missing"])
+    func noRequestWithoutAnOpenTurn(_ status: String) async throws {
+        let model = try await open("view-only") {
+            $0.messages = [status == "missing" ? .user("Steer", ["steeredTurnId": "older"])
+                : .user("Check", ["turnSummary": ["status": .string(status)]]),
+                .raw("question", ["questions": [["prompt": "Which runner?"]]])]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(!model.desk.hasAsk && model.status(of: model.key.chatID) != .needsYou)
+    }
+
+    @Test func anAmbiguousToolNeedsTheWorkersPermissionMark() async throws {
+        let maker = SessionPageMaker()
+        let opening = try SessionTestRow.message(.said("Check"), at: 0)
+        for (index, state) in ["", "waiting", "allowed", "denied"].enumerated() {
+            var fields: [String: Any] = ["index": 1, "msgId": "tool", "kind": "tool", "createdAt": opening.createdAt + 1,
+                "payload": #"{"toolCallId":"t","title":"Inspect","toolKind":"other","status":"pending"}"#]
+            if !state.isEmpty { fields["permission"] = ["state": state] }
+            let tool = try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONSerialization.data(withJSONObject: fields))
+            let snapshot = TranscriptSnapshot(revision: index + 1, messageCount: 2, rows: [0: opening, 1: tool], historyState: nil)
+            let page = await maker.make(snapshot, SessionPageInputs())
+            #expect((page.pendingAsk != nil) == (state == "waiting"))
+        }
+    }
+
+    @Test(arguments: ["WebFetch", "Run: ls -l", "Run: git status", "Running git status"])
+    func nativePermissionsAreDifferentFromOrdinaryTools(_ title: String) async throws {
+        let web = title == "WebFetch"
+        let input: [String: CloudJSONValue] = switch title {
+        case "WebFetch": ["url": "https://example.com", "prompt": "Read it"]
+        case "Run: ls -l": ["command": "ls -l", "argv": ["ls", "-l"]]
+        default: ["command": "git status"]
+        }
+        for status in ["pending", "in_progress"] {
+            let model = try await open("view-only") {
+                $0.messages = [.user("Check"), .tool(title, kind: web ? "other" : "execute", input: input, status: status,
+                                                      ["nativeToolCallId": "native"])]
+            }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(model.desk.hasAsk == (status == "pending" && title != "Running git status"))
+        }
+    }
+
+    @Test func aLocalRejectionLeavesTheOtherWriterFreeToSend() async throws {
+        let id = UUID().uuidString
+        func writer(_ author: String) async throws -> SessionModel {
+            let model = try await open("chats-idle") {
+                $0.workspace["teamWriting"] = 1
+                $0.workspace["canExecute"] = true
+                $0.senders = ["opening": author]
+                $0.messages = [.user("Plan", id: "opening"), .agent("Build this", id: id, ["codexPlanReady": true])]
+            }
+            await model.workspaces.loadAgentOptions(model.workspace)
+            await model.composer.load()
+            return model
+        }
+        let a = try await writer(FixtureTransport.account.accountID), b = try await writer("teammate")
+        let first = Task { await a.chat.follow(a) }, second = Task { await b.chat.follow(b) }
+        defer { first.cancel(); second.cancel() }
+        try await sessionWait { a.desk.front != nil && b.desk.readOnlyAsk != nil }
+        guard case .plan(let plan) = a.desk.front else { throw SessionTestError.noAsk }
+        a.desk.answer(plan, .reject)
+        #expect(!a.desk.hasAsk && b.desk.readOnlyAsk != nil && b.desk.front == nil)
+        b.composer.text = ComposerText("Keep going")
+        #expect(b.canWrite && b.canSendMessage)
+    }
+
+    @Test func aMarkedCodexPlanCanBeReadUntilSuperseded() async throws {
+        for newer in [false, true] {
+            let model = try await open("view-only") {
+                $0.messages = [.user("Plan"), .agent("Build this", ["codexPlanReady": true])]
+                if newer { $0.messages.append(.user("Continue")) }
+            }
+            let reading = Task { await model.chat.follow(model) }
+            defer { reading.cancel() }
+            try await sessionWait { model.chat.page != nil }
+            #expect(model.desk.front == nil && model.desk.hasAsk == !newer)
+        }
+    }
+
+    @Test func aPlanDotDoesNotMakeClosingOrArchivingStopAnAgent() async throws {
+        let model = try await open("chats-idle") {
+            $0.messages = [.user("Plan"), .agent("Build this", ["codexPlanReady": true])]
+        }
+        #expect(model.status(of: model.key.chatID) == .needsYou)
+        #expect(!model.hasAgentAtWork(model.listedChat) && !model.hasAgentAtWork)
+    }
+
+    @Test(arguments: ["unknown", "someone", FixtureTransport.account.accountID])
+    func aSharedReviewBelongsToTheSenderOfItsTurn(_ actor: String) async throws {
+        let model = try await open("chats-idle") {
+            $0.workspace["teamWriting"] = 1
+            $0.workspace["canExecute"] = true
+            if actor != "unknown" { $0.senders = ["opening": actor] }
+            $0.messages = [.user("Plan", id: "opening"), .tool("ExitPlanMode", kind: "switch_mode", input: ["plan": "Build"],
+                output: ["zerosPlanReview": "99999999-9999-4999-8999-999999999999"], status: "pending")]
+        }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        let mine = actor == FixtureTransport.account.accountID
+        if mine { try await sessionWait { model.desk.front != nil } }
+        await sessionSettle()
+        #expect(model.desk.hasAsk && (model.desk.front != nil) == mine)
     }
 
     /// A workspace that needs a newer app opens on its chat, to read.
@@ -101,9 +355,8 @@ import ZerosCore
         await model.store.open()
         let notice = try #require(model.notice)
         #expect(notice.spoken == "Not up to date" && notice.action != nil && notice.action?.title == nil)
-        // A page further up that doesn't come has its own words.
         await model.store.open(older: true)
-        #expect(model.notice?.id != "not-up-to-date")
+        #expect(model.notice?.id == notice.id, "Reading earlier messages didn't bring the news")
     }
 
     @Test func aClosedChatIsNamedWithUndoAndOnlyItsNameCanBeCut() async throws {
@@ -236,4 +489,8 @@ import ZerosCore
         let task = await setup.task()
         #expect(task.text.contains("two") && task.bubble == "Try the setup again")
     }
+}
+
+private extension SessionSampleTransport {
+    func changeWorkspaceState(_ state: String) { changes["state"] = .string(state) }
 }

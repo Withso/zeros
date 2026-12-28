@@ -69,6 +69,199 @@ import ZerosCore
 
     // MARK: Allow for this chat
 
+    @Test func theChoiceOutlivesThirtyChatsButNotWorkspaceAccess() async throws {
+        let key = SessionTestServer.key
+        let chats = ChatRegistry(owner: SessionTestServer.owner, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        func visitOtherChats() {
+            for index in 1...30 {
+                _ = chats.store(for: ChatCacheKey(workspace: key.workspace, chatID: "other-\(index)"))
+            }
+        }
+        let first = try #require(chats.store(for: key)?.asks)
+        let run = try await listen(first)
+        first.allowForChat(try await approval(first, .approval("first")))
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        try await sessionWait { first.asks.isEmpty }
+        run.cancel()
+        await run.value
+        visitOtherChats()
+        #expect(chats.existing(key) == nil)
+        worker.ask(.approval("later"))
+        #expect(worker.answers.count == 1)
+
+        let next = try #require(chats.store(for: key)?.asks)
+        let again = try await listen(next)
+        try await sessionWait { worker.answers.last?.ask == "later" }
+        #expect(next.waiting.isEmpty && worker.answers.last?.ask == "later")
+        again.cancel()
+        await again.value
+        visitOtherChats()
+        chats.invalidate(workspace: key.workspace)
+
+        let restored = try #require(chats.store(for: key)?.asks)
+        let last = try await listen(restored)
+        defer { last.cancel() }
+        try await sessionWait { !restored.asks.isEmpty }
+        #expect(restored.waiting.map(\.id) == ["p:later"])
+    }
+
+    @Test func switchingOrganizationsKeepsOnlyTheOriginalChatsChoice() async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let first = try await approval(connection, .approval("a"))
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let a = try #require(app.session.scope)
+        let b = try #require(app.session.organizations.first { $0.id != a.key.organizationID })
+        let chat = ChatCacheKey(workspace: a.key.workspace("shared"), chatID: "chat")
+        a.chats.allowances.remember(rule, in: chat)
+        _ = a.chats.store(for: chat)
+        app.session.select(b.id)
+        let other = try #require(app.session.scope)
+        #expect(!other.chats.allowances.contains(rule, in: ChatCacheKey(workspace: other.key.workspace("shared"), chatID: "chat")))
+        app.session.select(a.key.organizationID)
+        let back = try #require(app.session.scope)
+        #expect(back.chats.allowances.contains(rule, in: chat))
+        #expect(!a.chats.allowances.mayUse(chat))
+    }
+
+    @Test func aManualDenialSurvivesARecreatedConnection() async throws {
+        let key = SessionTestServer.key
+        let chats = ChatRegistry(owner: SessionTestServer.owner, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        let first = try #require(chats.store(for: key)?.asks)
+        let run = try await listen(first)
+        let a = try await approval(first, .approval("a"))
+        let b = try await approval(first, .approval("b"))
+        first.allowForChat(a)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("a")
+        try await sessionWait { first.waiting.map(\.id) == ["p:b"] }
+        first.answer(.approve(b, optionId: "no"))
+        try await sessionWait { worker.answers.count == 2 }
+        run.cancel()
+        await run.value
+        for index in 1...30 { _ = chats.store(for: ChatCacheKey(workspace: key.workspace, chatID: "other-\(index)")) }
+        #expect(chats.existing(key) == nil)
+        let next = try #require(chats.store(for: key)?.asks)
+        let again = try await listen(next)
+        defer { again.cancel() }
+        worker.ask(.approval("later"))
+        try await sessionWait { worker.answers.contains { $0.ask == "later" } }
+        #expect(!worker.answers.contains { $0.ask == "b" && $0.option == "always" })
+        try #require(next.waiting.map(\.id) == ["p:b"])
+        #expect(next.state(of: .approval(b)) == .unconfirmed)
+        next.answerAgain(.approval(b))
+        try await sessionWait { worker.answers.filter { $0.ask == "b" }.count == 2 }
+        #expect(worker.answers.last?.option == "no")
+        worker.take("b")
+        try await sessionWait { !next.asks.contains(.approval(b)) }
+        #expect(chats.allowances.manual(b, in: key) == nil)
+    }
+
+    @Test func aChatClosingForgetsOnlyItsOwnAnswers() async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let approval = try await approval(connection, .approval("a"))
+        let rule = try #require(ChatAllowances.Rule(approval, agent: "claude"))
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let workspace = scope.key.workspace("one")
+        let chat = ChatCacheKey(workspace: workspace, chatID: "chat")
+        let other = ChatCacheKey(workspace: workspace, chatID: "other")
+        let choices = scope.chats.allowances
+        for key in [chat, other] {
+            choices.remember(rule, in: key)
+            choices.keep("no", for: approval, in: key)
+        }
+        scope.workspaces.chatEnded(chat)
+        #expect(!choices.contains(rule, in: chat) && choices.manual(approval, in: chat) == nil)
+        #expect(choices.contains(rule, in: other) && choices.manual(approval, in: other) == "no")
+    }
+
+    @Test func ownershipMustStillHoldWhenTheAnswerLeaves() async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let first = try await approval(connection, .approval("a"))
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        connection.allowForChat(first)
+        connection.mayAnswer = { _ in false }
+        try await sessionWait { connection.state(of: .approval(first)) != .sending }
+        #expect(worker.answers.isEmpty && !connection.allowances.contains(rule, in: SessionTestServer.key))
+        connection.allowForChat(first)
+        #expect(connection.waiting.contains(.approval(first)) && worker.answers.isEmpty)
+    }
+
+    @Test func aRedactedCommandCannotUseAChatChoice() async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let first = try await approval(connection, .approval("a"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("a")
+        let hidden = try await approval(connection, .approval("b", input: #"{"command":"echo [redacted]"}"#))
+        let face = SessionApprovalFace(hidden)
+        #expect(face.ways.isEmpty && face.rules.isEmpty && face.allow != nil && face.deny != nil)
+        #expect(connection.waiting.contains(.approval(hidden)))
+        #expect(ChatAllowances.Rule(hidden, agent: "claude") == nil)
+    }
+
+    @Test func aRuleCannotCrossAccountsChatsOrAgents() async throws {
+        let key = SessionTestServer.key
+        let connection = connection(), run = try await listen(connection)
+        let first = try await approval(connection, .approval("first"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        let other = OrganizationKey(account: .init(environment: "fixture", accountID: "someone-else"),
+                                    organizationID: SessionTestServer.owner.organizationID)
+        let sameName = ChatCacheKey(workspace: other.workspace(key.workspace.workspaceID), chatID: key.chatID)
+        #expect(connection.allowances.contains(rule, in: key))
+        #expect(!connection.allowances.contains(rule, in: sameName))
+        #expect(!connection.allowances.contains(rule, in: ChatCacheKey(workspace: key.workspace, chatID: "another")))
+        #expect(ChatAllowances.Rule(first, agent: "codex") == nil)
+        #expect(ChatAllowances.Rule(first, agent: "another") != rule)
+        run.cancel()
+    }
+
+    @Test func neitherAnOfflinePhoneNorAReaderUsesTheRuleAndSignOutForgetsIt() async throws {
+        let key = SessionTestServer.key
+        let chats = ChatRegistry(owner: SessionTestServer.owner, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        let connection = try #require(chats.store(for: key)?.asks)
+        let run = try await listen(connection)
+        let first = try await approval(connection, .approval("first"))
+        connection.allowForChat(first)
+        try await sessionWait { worker.answers.count == 1 }
+        worker.take("first")
+        chats.connection.network(online: false)
+        _ = try await approval(connection, .approval("offline"))
+        chats.mayAllow = { _ in false }
+        chats.connection.network(online: true)
+        _ = try await approval(connection, .approval("read-only"))
+        await sessionSettle()
+        #expect(connection.waiting.count == 2 && worker.answers.count == 1)
+        chats.invalidate()
+        await run.value
+        let rule = try #require(ChatAllowances.Rule(first, agent: "claude"))
+        #expect(!chats.allowances.contains(rule, in: key))
+    }
+
+    @Test func aChoiceMadeAfterDisconnectionCannotAllowTheNextCall() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let original = try await approval(connection, .approval("first"))
+        run.cancel()
+        await run.value
+        connection.allowForChat(original)
+        worker.forget("first")
+        worker.ask(.approval("next"))
+        let again = try await listen(connection)
+        defer { again.cancel() }
+        try await sessionWait { !connection.asks.isEmpty }
+        #expect(connection.waiting.map(\.id) == ["p:next"])
+    }
+
     @Test(.timeLimit(.minutes(1))) func allowingForTheChatAnswersLaterCallsOfTheToolWithoutACard() async throws {
         let connection = connection(), run = try await listen(connection)
         connection.allowForChat(try await approval(connection, .approval("a")))
@@ -593,6 +786,15 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
     func ask(_ ask: SessionTestAsk) {
         lock.withLock { asks.append(ask) }
         socket?.push(ask.frame)
+    }
+
+    func turn(_ user: String?, execution: String = "exec", chat: String = "chat", state: String = "running") {
+        let actor = user.map { #","actingUserId":"\#($0)""# } ?? ""
+        socket?.push(#"""
+        {"type":"AGENT_SESSION_UPDATE","agentId":"claude","chatId":"\#(chat)","executionId":"\#(execution)",
+         "notification":{"sessionId":"\#(execution)","update":{"sessionUpdate":"turn_state","turnId":"turn",
+         "state":"\#(state)","startedAt":1\#(actor)}}}
+        """#)
     }
 
     /// It takes the last answer to this ask. The real one tells the end first and confirms the answer after it.

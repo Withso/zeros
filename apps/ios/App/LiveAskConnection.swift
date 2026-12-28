@@ -35,9 +35,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var over: Set<String> = []
     /// The last answer to each ask, for "Try again": the same one goes out, never another.
     @ObservationIgnored private var last: [String: BridgeClientFrame] = [:]
-    /// "Allow for this chat", as on the Mac kept by the phone: the workspace itself remembers nothing. It lasts while the
-    /// chat stays open in the app.
-    @ObservationIgnored private var allowances: Set<LiveAllowance> = []
+    @ObservationIgnored var allowances = ChatAllowances()
+    @ObservationIgnored private var chat: ChatCacheKey?
     /// Asks an earlier "Allow for this chat" answers: no card for them unless that answer doesn't arrive.
     private var quiet: Set<String> = []
     /// The next message for an answer the agent didn't wait on, until the workspace takes the answer.
@@ -50,6 +49,8 @@ final class LiveAskConnection {
     @ObservationIgnored private var requests: [String: CheckedContinuation<Bool, Never>] = [:]
     /// An ask left the screen by itself or by an answer. What you wrote on its card is still kept while this runs.
     @ObservationIgnored var ended: @MainActor (LiveAskSession.Ending) -> Void = { _ in }
+    /// A shared workspace can let you write while someone else owns the turn.
+    @ObservationIgnored var mayAnswer: @MainActor (LiveAsk) -> Bool = { _ in true }
     /// An answer the agent didn't wait on also goes out as the next message.
     @ObservationIgnored var says: @MainActor (String) -> Void = { _ in }
     @ObservationIgnored private let transport: any ShellTransport
@@ -70,14 +71,19 @@ final class LiveAskConnection {
     /// What the agent waits on in this chat, oldest first.
     var asks: [LiveAsk] { session?.asks ?? [] }
 
-    func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? { session?.answers[ask.id] }
+    func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? {
+        if let state = session?.answers[ask.id] { return state }
+        if case .approval(let approval) = ask, let chat, asks.contains(ask),
+           allowances.manual(approval, in: chat) != nil { return .unconfirmed }
+        return nil
+    }
 
     /// The cards to show: not one an earlier choice is answering now, nor one that ended before your answer.
     var waiting: [LiveAsk] {
         asks.filter { ask in
             switch state(of: ask) {
             case .expired: false
-            case .sending, nil: !quiet.contains(ask.id)
+            case .sending, nil: !quiet.contains(ask.id) || !mayAnswer(ask)
             case .unconfirmed, .refused: true
             }
         }
@@ -89,9 +95,19 @@ final class LiveAskConnection {
 
     /// Answers this approval and every later call of the same tool in this chat, without a card.
     func allowForChat(_ approval: LiveApproval) {
-        guard let rule = LiveAllowance(approval), let option = rule.option(for: approval) else { return }
-        allowances.insert(rule)
-        answer(.approve(approval, optionId: option.id))
+        guard let (chat, rule, option) = choice(for: approval) else { return }
+        quiet.remove(LiveAsk.approval(approval).id)
+        post(.approve(approval, optionId: option.id), allowing: chat, remember: rule)
+    }
+
+    private func choice(for approval: LiveApproval) -> (ChatCacheKey, ChatAllowances.Rule, LiveApproval.Option)? {
+        let ask = LiveAsk.approval(approval)
+        guard mayAnswer(ask), let chat, chat.chatID == approval.chatId, let session, session.ready, socket != nil,
+              session.executionId == nil || session.executionId == approval.executionId,
+              session.asks.contains(ask), state(of: ask) != .expired, state(of: ask) != .sending,
+              allowances.mayUse(chat), let rule = ChatAllowances.Rule(approval, agent: session.agentId),
+              let option = rule.allowance.option(for: approval) else { return nil }
+        return (chat, rule, option)
     }
 
     /// Sends the last answer to this ask once more: the workspace takes a repeat of the same answer as the first.
@@ -140,6 +156,7 @@ final class LiveAskConnection {
                 opened = socket
                 guard !Task.isCancelled, owner == run else { break }
                 self.socket = socket
+                chat = key
                 session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted)
                 // A socket's receive doesn't end on cancel by itself: closing it does.
                 try await withTaskCancellationHandler {
@@ -184,21 +201,44 @@ final class LiveAskConnection {
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
             if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
+                if let key = self.chat, case .approval(let approval) = asks.first(where: { $0.id == askID }) {
+                    allowances.keep(nil, for: approval, in: key)
+                }
                 last[askID] = nil
                 quiet.remove(askID)
             }
             if case let .failed(id?, _, _) = frame { requests.removeValue(forKey: id)?.resume(returning: false) }
+            let previousActor = session?.actingUserId
             let replies = session?.receive(frame) ?? []
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
             if case .ask(let ask) = frame { forgetDrafts(before: ask) }
-            if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
+            if case .ask(.approval(let approval)) = frame, let chat, asks.contains(.approval(approval)) {
+                let id = LiveAsk.approval(approval).id
+                if let option = allowances.manual(approval, in: chat) {
+                    quiet.remove(id)
+                    last[id] = approval.options.contains { $0.id == option } ? .approve(approval, optionId: option) : nil
+                } else {
+                    if case .approve(let prior, _) = last[id], prior.executionId != approval.executionId {
+                        last[id] = nil
+                        quiet.remove(id)
+                    }
+                    allowQuietly(approval)
+                }
+            }
+            // The worker can replay the asks before naming the acting user.
+            if previousActor != session?.actingUserId, session?.actingUserId != nil {
+                for case .approval(let approval) in asks where state(of: .approval(approval)) == nil { allowQuietly(approval) }
+            }
         }
     }
 
     private func tellEndings() {
         for ending in session?.takeEndings() ?? [] {
+            if case .approval(let approval) = ending.ask, let chat {
+                allowances.keep(nil, for: approval, in: chat)
+            }
             if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
             ended(ending)
             over.insert(ending.ask.id)
@@ -242,10 +282,11 @@ final class LiveAskConnection {
     private func allowQuietly(_ approval: LiveApproval) {
         let ask = LiveAsk.approval(approval)
         // One you answered yourself keeps your answer, also when it didn't arrive: a No is never turned into a yes.
-        guard session?.asks.contains(where: { $0.id == ask.id }) == true, last[ask.id] == nil || quiet.contains(ask.id),
-              let option = allowances.lazy.compactMap({ $0.option(for: approval) }).first else { return }
+        guard last[ask.id] == nil || quiet.contains(ask.id), let (chat, rule, option) = choice(for: approval),
+              allowances.manual(approval, in: chat) == nil,
+              allowances.contains(rule, in: chat) else { return }
         quiet.insert(ask.id)
-        post(.approve(approval, optionId: option.id))
+        post(.approve(approval, optionId: option.id), allowing: chat)
     }
 
     /// Sends one answer. Nothing leaves while an earlier answer to the same ask is on its way. The deadline starts
@@ -256,11 +297,15 @@ final class LiveAskConnection {
         post(frame)
     }
 
-    private func post(_ frame: BridgeClientFrame) {
+    private func post(_ frame: BridgeClientFrame, allowing: ChatCacheKey? = nil, remember: ChatAllowances.Rule? = nil) {
         let requestId = nextID()
-        guard let socket, let outgoing = session?.send(frame, requestId: requestId) else { return }
+        guard let socket, let ask = frame.ask, mayAnswer(ask), asks.contains(ask),
+              let outgoing = session?.send(frame, requestId: requestId) else { return }
         if let askID = frame.askID {
             last[askID] = frame
+            if case .approve(let approval, let option) = frame, let chat, !quiet.contains(askID) {
+                allowances.keep(option, for: approval, in: chat)
+            }
             if case let .answer(question, answers) = frame, !question.blocking {
                 followUps[askID] = question.followUp(answers)
             } else {
@@ -271,6 +316,11 @@ final class LiveAskConnection {
         writing.insert(requestId)
         Task {
             do {
+                guard self.socket === socket, mayAnswer(ask), asks.contains(ask) else { throw CancellationError() }
+                if let allowing {
+                    guard chat == allowing, allowances.mayUse(allowing) else { throw CancellationError() }
+                    if let remember { allowances.remember(remember, in: allowing) }
+                }
                 try await socket.send(text)
                 writing.remove(requestId)
             } catch {
@@ -300,7 +350,8 @@ final class LiveAskConnection {
         kept = [:]
         over = []
         last = [:]
-        allowances = []
+        if let chat { allowances.forget(chat) }
+        chat = nil
         quiet = []
         followUps = [:]
         interrupted = []

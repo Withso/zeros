@@ -1815,8 +1815,11 @@ struct StoreTests {
         let tail = try #require(store.transcript.value)
         #expect(tail.read.snapshot?.rows.count == 500 && tail.read.snapshot?.rows[2] == nil)
         #expect(tail.groups.first?.id == "entry-0")
-        await store.open()
+        // A cached tail is visible while an unchanged refresh still owns the read.
+        let refresh = Task.immediate { await store.open() }
+        #expect(store.transcript.loading)
         await store.open(older: true)
+        await refresh.value
         let all = try #require(store.transcript.value)
         #expect(all.read.nextRangeRequest == nil && all.read.snapshot?.rows.count == 503)
         #expect(all.groups.map(\.id) == (0..<503).map { "entry-\($0)" })
@@ -1826,6 +1829,40 @@ struct StoreTests {
         await transport.refuseHistory()
         await store.open()
         #expect(store.transcript.failed && store.transcript.value?.groups.count == 503)
+    }
+
+    @Test func retriesDuringPagingReadTheNewsOnceAfterThePage() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        let key = ChatCacheKey(workspace: owner.workspace(FixtureTransport.writableID), chatID: "chat-2")
+        let transport = ListTransport { _, _ in throw ShellError.missingFixture }
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: transport, cache: GRDBChatCache.inMemory(),
+                                       isPersonal: false, now: { .now })
+        await scope.workspaces.openWorkspace(key.workspace)
+        let store = try #require(scope.chats.store(for: key))
+        let model = SessionModel(store: store, scope: scope)
+        await store.open()
+        await transport.refuseHistory()
+        await store.open()
+        try #require(model.notice?.id == "not-up-to-date")
+
+        let page = Gate()
+        await transport.holdNextRange(page)
+        let earlier = Task { await store.open(older: true) }
+        await page.started()
+        let pull = Task.immediate { await store.open() }
+        let tap = Task.immediate { await store.open() }
+        #expect(model.notice?.id == "not-up-to-date")
+        #expect(await transport.historyReads.count == 3)
+        page.finish(1)
+        await earlier.value
+        await pull.value
+        await tap.value
+        #expect(await transport.historyReads == [.range(chatId: key.chatID, fromIndex: 3, toIndex: 503),
+                                                 .since(chatId: key.chatID, revision: 1),
+                                                 .range(chatId: key.chatID, fromIndex: 0, toIndex: 3),
+                                                 .since(chatId: key.chatID, revision: 1)])
+        #expect(store.transcript.value?.read.snapshot?.rows.count == 503)
+        #expect(model.notice == nil)
     }
 
     @Test func transcriptResyncReplacesOldIndexesWithOneFreshTail() async throws {
@@ -2097,10 +2134,19 @@ private actor ListTransport: ShellTransport {
     var historyReads: [CloudHistoryRequest] = []
     private var historyRefused = false
     func refuseHistory() { historyRefused = true }
+    private var rangeGate: Gate?
+    func holdNextRange(_ gate: Gate) {
+        historyRefused = false
+        rangeGate = gate
+    }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
         historyReads.append(request)
         guard !historyRefused else { throw ShellError.missingFixture }
+        if let gate = rangeGate {
+            rangeGate = nil
+            _ = await gate.value()
+        }
         return try await FixtureTransport().range(key, request: request)
     }
 

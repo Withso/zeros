@@ -41,6 +41,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
                 case (_, "connect"): ", workspace-repositories-v1"
                 case ("POST", "github"): ", partial-checks-v1"
+                case ("POST", "history"): ", interaction-result-v1"
                 case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
                 default: ""
                 }
