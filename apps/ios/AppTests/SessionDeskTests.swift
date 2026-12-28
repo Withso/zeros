@@ -913,10 +913,11 @@ import ZerosCore
     }
 
     @Test func aRetryWithNoRecordedSpeedNeverTakesFastFromTheField() async throws {
+        await server.offer(try FixtureTransport.fieldOptions(SessionTestServer.key.workspace.workspaceID, scenario: "fast"))
         let screen = try await screen([.failed("Fix login")])
-        let list = try #require(screen.workspaces.agentOptions(screen.desk.key))
-        list.retain(.options(try FixtureTransport.fieldOptions(screen.desk.key.workspaceID, scenario: "fast")))
         screen.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", speed: .fast, permissionMode: "bypass")
+        let read = screen.workspaces.agentOptions(screen.desk.key)?.value
+        #expect(screen.store.sendOptions(read)?.speed == .fast)
         screen.desk.act(.tryAgain, on: try trouble(screen))
         try await sessionWait { await server.accepted.count == 1 }
         #expect(await server.accepted.first?.speed == .off)
@@ -1990,8 +1991,12 @@ actor SessionTestServer {
         return try decode(["result": ["chats": [["id": Self.key.chatID]], "chatDeletions": []]])
     }
 
+    private var offered: CloudAgentOptions?
+    func offer(_ options: CloudAgentOptions) { offered = options }
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         if readsFail { throw URLError(.notConnectedToInternet) }
+        if let offered { return offered }
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[
