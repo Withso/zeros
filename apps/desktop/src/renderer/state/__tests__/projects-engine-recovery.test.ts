@@ -38,6 +38,21 @@ describe("native project recovery after an empty renderer cache", () => {
     const destination = upsertProject({ repoRoot: "/repo/new", name: "Already added" });
     commitProjectMove(local.repoRoot, { ...destination, name: "Engine name" });
     expect(loadProjects()).toEqual([destination]);
+    // The same folder is selected again for a checkout whose disk just returned.
+    const sibling = upsertProject({ repoRoot: "/other" });
+    commitProjectMove(destination.repoRoot, destination);
+    expect(loadProjects()).toEqual(expect.arrayContaining([destination, sibling]));
+  });
+
+  it("sends the confirmed native identity on the next start so an offline clone is kept", async () => {
+    const old = upsertProject({ repoRoot: "/Volumes/Backup/api", name: "Backup" });
+    mocks.read.mockResolvedValue([{ ...old, canonicalId: "offline", originRevision: 0 }]);
+    await syncProjectsToEngine();
+    await syncProjectsToEngine();
+    expect(mocks.push).toHaveBeenLastCalledWith(mocks.bridge, [
+      expect.objectContaining({ repoRoot: old.repoRoot, canonicalId: "offline" }),
+    ]);
+    expect(loadProjects()).toMatchObject([{ name: "Backup", repoRoot: old.repoRoot }]);
   });
 
   it("replaces a stale boot entry after repository repair committed before the reply", async () => {

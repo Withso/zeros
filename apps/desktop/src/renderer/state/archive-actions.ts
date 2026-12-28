@@ -143,10 +143,6 @@ function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace
   });
 }
 
-export function reportRepositoryRepairFailure(workspace: Workspace, error: unknown): void {
-  toastWorkspaceFailure(`Couldn't restore "${workspaceDisplayLabel(workspace)}"`, error, workspace);
-}
-
 export function finishRepositoryRepair(original: Workspace, result: import("../platform/git").ReconnectedRepository): void {
   const from = original.repoRoot;
   const to = result.project.repoRoot;

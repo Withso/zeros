@@ -350,6 +350,7 @@ export async function requestProjectList(
 // clients; a local desktop client is not prompted.
 
 interface ProjectPush {
+  canonicalId?: string;
   repoRoot: string;
   repoSlug?: string;
   name?: string;

@@ -428,11 +428,12 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
     moveRepository(from, to) {
       // Explicit worktree proof also covers repositories without a remote.
       const before = projectIdForRoot(from), after = projectIdForRoot(to);
-      if (db.prepare("SELECT 1 FROM repo_settings WHERE repo_id = ?").get(after)) return;
-      db.prepare("UPDATE repo_settings SET repo_id = ?, root_path = ? WHERE repo_id = ?").run(after, to, before);
-      moveMcpRepository(before, after);
-      changed.set(`repo:${before}`, { layer: "repo-local", repoRoot: from });
-      changed.set(`repo:${after}`, { layer: "repo-local", repoRoot: to });
+      if (!db.prepare("SELECT 1 FROM repo_settings WHERE repo_id = ?").get(after)) {
+        db.prepare("UPDATE repo_settings SET repo_id = ?, root_path = ? WHERE repo_id = ?").run(after, to, before);
+        moveMcpRepository(before, after);
+        changed.set(`repo:${before}`, { layer: "repo-local", repoRoot: from });
+        changed.set(`repo:${after}`, { layer: "repo-local", repoRoot: to });
+      }
       const oldPath = workspaceSettingsKeyForPath(from), newPath = workspaceSettingsKeyForPath(to);
       if (db.prepare("SELECT 1 FROM workspace_settings WHERE workspace_key = ?").get(newPath)) return;
       db.prepare("UPDATE workspace_settings SET workspace_key = ?, root_path = ? WHERE workspace_key = ?").run(newPath, to, oldPath);

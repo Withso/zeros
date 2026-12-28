@@ -30,6 +30,9 @@ describe("workspace history", () => {
     expect(workspaceHistoryBanner(missing, recovery, { status: "working", name: "boston" })).toEqual({
       message: "Stop the agent in boston first", action: "Choose the new folder",
     });
+    expect(workspaceHistoryBanner(missing, recovery, { status: "failed", name: "boston" })).toEqual({
+      message: `Couldn't restore "boston"`, action: "Choose the new folder",
+    });
     for (const placement of ["remote", "cloud"] as const) {
       expect(workspaceHistoryBanner({ ...missing, placement }, recovery).action).toBeNull();
     }

@@ -73,6 +73,7 @@ export function projectGitRevision(id: string): number {
 }
 
 export interface Project {
+  canonicalId?: string;
   id: string;
   name: string;
   repoRoot: string;
@@ -202,6 +203,7 @@ function saveProjects(projects: Project[]): void {
 export function commitProjectMove(from: string, project: Project): void {
   const old = normalizeProjectRoot(from);
   const root = normalizeProjectRoot(project.repoRoot);
+  if (old === root) return;
   const projects = loadStoredProjects();
   const added = projects.some(p => p.repoRoot === root);
   saveProjects(projects.flatMap(p => p.repoRoot !== old ? [p] : added ? [] :
@@ -255,11 +257,11 @@ function applyNativeProjectOrigins(owners: ReturnType<typeof captureProjectOrigi
         owner.revision !== projectGitRevision(project.id)) return project;
     const row = origins.get(project.repoRoot);
     if (!row || row.originRevision === undefined || row.originRevision < (project.originRevision ?? 0) ||
-        row.originUrl === project.originUrl && row.originRevision === project.originRevision) return project;
+        row.originUrl === project.originUrl && row.originRevision === project.originRevision && row.canonicalId === project.canonicalId) return project;
     changed = true;
     if (project.originUrl !== row.originUrl)
       gitRevisions.set(project.id, projectGitRevision(project.id) + 1);
-    return { ...project, originUrl: row.originUrl, originRevision: row.originRevision };
+    return { ...project, canonicalId: row.canonicalId, originUrl: row.originUrl, originRevision: row.originRevision };
   });
   if (changed) saveProjects(next);
   return changed;
@@ -334,6 +336,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
     const skipped = await bridgeProjectBulkUpsert(
       bridge,
       projects.map((p) => ({
+        ...(p.canonicalId && { canonicalId: p.canonicalId }),
         repoRoot: p.repoRoot,
         repoSlug: p.repoSlug,
         name: p.name,
@@ -515,16 +518,17 @@ export function applyProjectGitInspection(
 /** Update both boot copies without re-upserting the engine's own result.
  * Engine IDs may differ from legacy renderer IDs; roots join the two, while
  * the captured renderer ID/revision fence removal, re-add and explicit edits. */
-export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision">): boolean {
+export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision" | "canonicalId">): boolean {
   const projects = loadStoredProjects();
   const project = projects.find(row => row.id === owner.id && row.repoRoot === owner.repoRoot);
   if (!project || normalizeProjectRoot(native.repoRoot) !== owner.repoRoot || projectGitRevision(owner.id) !== revision ||
       native.originRevision === undefined || native.originRevision < (project.originRevision ?? 0) ||
       project.originUrl !== owner.originUrl) return false;
-  if (project.originUrl === native.originUrl && project.originRevision === native.originRevision) return false;
+  if (project.originUrl === native.originUrl && project.originRevision === native.originRevision && (!native.canonicalId || native.canonicalId === project.canonicalId)) return false;
   // A revision-only acknowledgement does not invalidate a concurrent repair
   // of the same URL. A changed URL still fences every earlier observation.
   if (project.originUrl !== native.originUrl) gitRevisions.set(project.id, revision + 1);
+  if (native.canonicalId) project.canonicalId = native.canonicalId;
   project.originUrl = native.originUrl;
   project.originRevision = native.originRevision;
   saveProjects(projects);

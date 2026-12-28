@@ -32,13 +32,12 @@ import {
   RECOVERY_MAX_AGE_MS,
 } from "../state/workspace-recovery-cache";
 import { workspaceLabel } from "./workspace-tabs";
-import { type RepositoryRepairIssue, workspaceHistoryBanner } from "../state/workspace-history";
+import { type RepositoryRepairIssue, repairMessageParts, workspaceHistoryBanner } from "../state/workspace-history";
 import {
   commitConfirmedRestore,
   commitConfirmedRestoreWithFeedback,
   deleteWorkspacePermanently,
   finishRepositoryRepair,
-  reportRepositoryRepairFailure,
   undoArchiveInFlight,
 } from "../state/archive-actions";
 import { isWorkspaceArchiving, useWorkspaceArchiving } from "../state/pending-workspaces";
@@ -68,7 +67,10 @@ export function WorkspaceHistoryBar({
     { maxAgeMs: RECOVERY_MAX_AGE_MS, enabled: surfaceActive, connected, folder: workspace.path },
   );
   const [issue, setIssue] = useState<{ key: string | null; reason: RepositoryRepairIssue }>();
-  const banner = workspaceHistoryBanner(workspace, recovery.data, issue?.key === recoveryKey ? issue.reason : undefined);
+  const reason = issue?.key === recoveryKey ? issue.reason : undefined;
+  const banner = workspaceHistoryBanner(workspace, recovery.data, reason);
+  const parts = banner.action === "Choose the new folder" && reason && "name" in reason
+    ? repairMessageParts(reason) : null;
   const canDelete = surfaceActive && banner.action === "Delete workspace…";
   useEffect(() => {
     if (!canDelete) setConfirming(false);
@@ -143,8 +145,8 @@ export function WorkspaceHistoryBar({
           if (result.status === "repaired") finishRepositoryRepair(workspace, result);
           else setIssue({ key: recoveryKey, reason: result.status === "different" ? result
             : { status: "working", name: workspaceLabel(result.workspace) } });
-        } catch (cause) {
-          if (current()) reportRepositoryRepairFailure(workspace, cause);
+        } catch {
+          if (current()) setIssue({ key: recoveryKey, reason: { status: "failed", name: workspaceLabel(workspace) } });
         }
         return;
       }
@@ -199,7 +201,11 @@ export function WorkspaceHistoryBar({
     <>
     <ComposerReplacementBar
       icon={<Icon className="text-fg2 size-4 shrink-0" />}
-      message={banner.message}
+      message={parts ? (
+        <span className="flex whitespace-pre">
+          {parts[0]}<span className="truncate" title={parts[1]}>{parts[1]}</span>{parts[2]}
+        </span>
+      ) : banner.message}
       stacked
       details={<>
         {recovery.data?.action === "restore" &&

@@ -605,7 +605,6 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
-  "workspace.reconnectRepository",
 ]);
 
 /** Generic file/index operations that can alter the repository evidence from

@@ -58,7 +58,13 @@ export function selectWorkspaceHistory(
   return Array.from(rows.values());
 }
 
-export type RepositoryRepairIssue = { status: "different" } | { status: "working"; name: string };
+export type RepositoryRepairIssue = { status: "different" } | { status: "working" | "failed"; name: string };
+
+export function repairMessageParts(issue: Extract<RepositoryRepairIssue, { name: string }>) {
+  return issue.status === "working"
+    ? ["Stop the agent in ", issue.name, " first"] as const
+    : [`Couldn't restore "`, issue.name, '"'] as const;
+}
 
 export function workspaceHistoryBanner(
   workspace: Pick<Workspace, "id" | "archivedAt" | "present" | "placement">,
@@ -75,7 +81,7 @@ export function workspaceHistoryBanner(
       if (issue?.status === "different")
         return { message: "That’s a different repository", action: "Choose again" };
       return {
-        message: issue?.status === "working" ? `Stop the agent in ${issue.name} first`
+        message: issue ? repairMessageParts(issue).join("")
           : recovery.disk ? `The disk “${recovery.disk}” isn’t connected` : "Repository folder moved",
         action: "Choose the new folder",
       };

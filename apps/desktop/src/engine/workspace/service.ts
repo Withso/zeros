@@ -3475,6 +3475,7 @@ export class WorkspaceService {
           .map((p) => {
             const o = (p ?? {}) as Record<string, unknown>;
             return {
+              canonicalId: typeof o.canonicalId === "string" ? o.canonicalId : undefined,
               repoRoot: typeof o.repoRoot === "string" ? o.repoRoot : "",
               repoSlug: typeof o.repoSlug === "string" ? o.repoSlug : undefined,
               name: typeof o.name === "string" ? o.name : undefined,
@@ -3490,7 +3491,10 @@ export class WorkspaceService {
         const skippedRoots: string[] = [];
         const current = [];
         for (const row of rows) {
-          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot)) {
+          // A missing folder alone can just be an unplugged disk. Only skip
+          // a retired entry or one whose native identity now lives elsewhere.
+          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot) &&
+              (isRemovedRepoRoot(row.repoRoot) || row.canonicalId && listProjects([]).some(p => p.canonicalId === row.canonicalId))) {
             skippedRoots.push(row.repoRoot);
             continue;
           }
@@ -5876,7 +5880,13 @@ export class WorkspaceService {
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
       case "workspace.reconnectRepository":
         if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Local only." });
-        return reconnectRepository(reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false);
+        return reconnectRepository(
+          reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false,
+          (rows, repair) => this.withDesignTerritoryTransition(rows.map(ws => ({
+            workspaceId: ws.id,
+            designDirectory: nodePath.join(ws.path, ...designDirectoryNameFor(ws.path).split("/")),
+          })), repair),
+        );
       case "workspace.locate":
         return locateWorkspaceFolder(
           reqStr(params, "workspaceId"),

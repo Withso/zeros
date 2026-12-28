@@ -647,7 +647,8 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   expect(await page.evaluate(() => window.archiveFixture.requests.some(r => r.op === "workspace.reconnectRepository"))).toBe(false);
   await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/failure"));
   await choose.click();
-  await expect(page.getByText(`Couldn't restore "boston"`)).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: `Couldn't restore "boston"` })).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
   await expect(choose).toBeEnabled();
   await page.reload();
   await expect(choose).toBeEnabled();
@@ -656,8 +657,13 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   await expect(page.getByText("That’s a different repository")).toBeVisible();
   await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/working"));
   await page.getByRole("button", { name: "Choose again" }).click();
-  await expect(page.getByText("Stop the agent in boston first")).toBeVisible();
-  await expect(page.getByText(`Couldn't restore "boston"`)).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Stop the agent in boston first" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: `Couldn't restore "boston"` })).toHaveCount(0);
+  await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/long"));
+  await choose.click();
+  const longName = page.getByText("boston".repeat(60), { exact: true });
+  await expect(longName).toBeVisible();
+  expect(await longName.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis")).toBe(true);
   await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/new"));
   await choose.click();
   await expect(page.getByText("3 workspaces work again")).toBeVisible();

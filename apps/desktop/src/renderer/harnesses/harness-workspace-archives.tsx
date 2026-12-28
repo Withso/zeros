@@ -120,6 +120,9 @@ setActiveBridge({
     if (message.op === "workspace.reconnectRepository") {
       if (selectedFolder === "/fixture/failure") throw new Error("Fixture repair failed");
       if (selectedFolder === "/fixture/working") result = { status: "working", workspace: rows[0] };
+      else if (selectedFolder === "/fixture/long") result = { status: "working", workspace: {
+        ...rows[0], title: "boston".repeat(60),
+      } };
       else if (selectedFolder !== "/fixture/new") result = { status: "different" };
       else {
         repo.repoRoot = selectedFolder;
