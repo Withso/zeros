@@ -39,6 +39,7 @@ struct SessionComposer: View {
             #endif
         }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
+        .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }
         .onChange(of: composer.text) { changed() }
         .onChange(of: composer.selection) { follow() }
         .onChange(of: model.fieldFocused) { _, focused in
@@ -89,7 +90,7 @@ struct SessionComposer: View {
                 }
             }
         } else if let picking = field.picking, picking.isOpen {
-            ComposerListCard(picking: picking) { choose($0) }
+            ComposerListCard(picking: picking, model: model) { choose($0) }
         } else if let problem = voice.problem {
             ComposerDictationLine(problem: problem) { speak() }
         } else if let note = composer.note {

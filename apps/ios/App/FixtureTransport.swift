@@ -96,7 +96,7 @@ actor FixtureTransport: ShellTransport {
             revisited["canExecute"] = true
         }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
-        revisited["state"] = Self.asleep ? "stopped" : "running"
+        revisited["state"] = Self.asleep && !started ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
@@ -256,6 +256,14 @@ actor FixtureTransport: ShellTransport {
         return try decode(["teamSharing": 1,
                            "workspaces": query.cursor == nil ? Array(matches.prefix(limit)) : Array(matches.dropFirst(limit)),
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
+    }
+
+    private var started = false
+
+    func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        guard Self.asleep, !started, !Self.viewOnly, key.workspaceID == Self.writableID else { throw ShellError.missingFixture }
+        started = true
+        return try await detail(key)
     }
 
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
@@ -566,6 +574,9 @@ actor FixtureTransport: ShellTransport {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
         if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
+        if Self.asleep && started {
+            return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
+        }
         return FixtureBridge(answered: answeredAsks)
     }
 
