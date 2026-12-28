@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, open, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { authoredPathsFromMessages, commitShasFromMessages } from "@zeros/protocol/turn-attribution";
 import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "@zeros/protocol/turns";
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
-import { observedFiles, type SkippedFile, applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
+import { checkTurnFiles, observedFiles, type SkippedFile, applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { InboxEntry, SessionStore, StoredTurn } from "../sessions/session-store";
 import { boundedInteger, commandRunner, type CommandOptions, type CommandRunner } from "./commands";
@@ -99,14 +99,17 @@ export class TurnService {
   private async capture(reference?: string, skipped: SkippedFile[] = []): Promise<string | null> {
     const trees: [string, string][] = [];
     let deadline: number | undefined;
-    const retry = (path: string) => {
+    const retry = () => {
       const now = performance.now();
       deadline ??= now + 3_000;
-      skipped.push({ path });
       return Math.ceil(deadline - now);
     };
     for (const repository of this.repositories) {
-      const tree = await this.captureRepository(repository, retry, reference);
+      const prefix = this.inProject(repository, "");
+      const inside = skipped.filter(file => file.path.startsWith(prefix)).map(file => ({ ...file, path: file.path.slice(prefix.length) }));
+      const tree = await this.captureRepository(repository, inside, retry, reference);
+      const kept = skipped.filter(file => !file.path.startsWith(prefix));
+      skipped.splice(0, skipped.length, ...kept, ...inside.map(file => ({ ...file, path: prefix + file.path })));
       if (tree) trees.push([repository.folder, tree]);
     }
     if (!this.several) return trees[0]?.[1] ?? null;
@@ -121,15 +124,16 @@ export class TurnService {
     }
   }
 
-  private async captureRepository(repository: Repository, retry: (path: string) => number, reference?: string): Promise<string | null> {
+  private async captureRepository(repository: Repository, skipped: SkippedFile[], retry: () => number, reference?: string): Promise<string | null> {
     let directory: string | undefined;
     try {
-      if ((await this.git(repository, ["rev-parse", "--show-toplevel"])).trim() !== repository.scope.root) return null;
+      const locations = await this.git(repository, ["rev-parse", "--show-toplevel", "--path-format=absolute", "--git-path", "index"]);
+      if (!locations.startsWith(repository.scope.root + "\n")) return null;
+      const indexPath = locations.slice(repository.scope.root.length + 1, -1);
       directory = await mkdtemp(join(tmpdir(), "zeros-turn-"));
       const index = join(directory, "index");
       const run = commandRunner(repository.scope.root, { GIT_INDEX_FILE: index });
       const git = async (args: string[], input?: string) => (await run("git", ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", ...args], { input, timeout: 15_000 })).stdout;
-      const indexPath = (await this.git(repository, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
       try {
         const handle = await open(indexPath, constants.O_RDONLY | constants.O_NOFOLLOW);
         try {
@@ -145,18 +149,29 @@ export class TurnService {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         await git(["read-tree", "--empty"]);
       }
-      const paths = await git(["ls-files", "-z"]);
-      if (paths) {
-        await git(["update-index", "--no-assume-unchanged", "-z", "--stdin"], paths);
-        await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], paths);
+      // One listing against the copied index. Git marks untracked paths with ?,
+      // skip-worktree with S, and assume-unchanged by lowercasing the flag.
+      const listing = await git(["ls-files", "--cached", "--others", "--exclude-standard", "-v", "-z"]);
+      if (listing.includes("\uFFFD")) return null;
+      const others: string[] = [], assumed: string[] = [], sparse: string[] = [];
+      for (const row of listing.split("\0")) {
+        if (!row || row.startsWith("H ")) continue;
+        if (row.startsWith("? ")) others.push(row.slice(2));
+        if (/^[a-z]/.test(row)) assumed.push(row.slice(2));
+        if (/^[Ss]/.test(row)) sparse.push(row.slice(2));
       }
-      const add = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", "."];
+      if (assumed.length) await git(["update-index", "--no-assume-unchanged", "-z", "--stdin"], assumed.join("\0") + "\0");
+      if (sparse.length) await git(["update-index", "--no-skip-worktree", "-z", "--stdin"], sparse.join("\0") + "\0");
+      const excluded = await checkTurnFiles(others, skipped, reference ? "pre" : "post", path => lstat(join(repository.scope.root, path)));
+      if (excluded.length) await git(["update-index", "--force-remove", "-z", "--stdin"], excluded.join("\0") + "\0");
+      const add = ["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.sparseCheckout=false", "add", "--sparse", "-A", "--", ".", ...excluded.map(path => `:(exclude,literal)${path}`)];
       let blocked: string | undefined;
       try {
         await run("git", add, { timeout: 15_000, onSnapshotObstacle: path => { blocked = path; } });
       } catch (error) {
         if (!blocked || reference?.startsWith("refs/zeros/resets/")) throw error;
-        const timeout = retry(this.inProject(repository, blocked));
+        skipped.push({ path: blocked });
+        const timeout = retry();
         if (timeout <= 0) throw error;
         await run("git", [...add, `:(exclude,literal)${blocked}`], { timeout });
       }
@@ -191,7 +206,7 @@ export class TurnService {
     } while (refresh !== backgroundRefresh?.());
     onCheckpoint?.();
     if (!preSnapshot) return;
-    await this.store.saveTurn({ ...(skippedFiles.length && { skippedFiles }), chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
+    await this.store.saveTurn({ ...(skippedFiles.length ? { skippedFiles } : {}), chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
       folder: this.scope.root, agentId, ord: this.store.turnRecords(chatId).length + 1,
       summary: (entry.bubble?.displayText ?? entry.prompt.flatMap(block => block.type === "text" ? [block.text] : []).join(" ")).slice(0, 500),
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
@@ -219,13 +234,14 @@ export class TurnService {
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
     const snapshotStartedAt = Date.now();
-    const skippedFiles = [...turn.skippedFiles ?? []];
+    const skippedFiles = (turn.skippedFiles ?? []).map(file => ({ ...file }));
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post", skippedFiles) : null;
     // Retain the terminal merge base when a background refresh captures later edits.
     const summaryOnly = !state && turn.endedAt !== null;
     const lastObservation = turn.observation ?? turn;
     const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
-      ...(skippedFiles.length && { skippedFiles }), ...(commits?.length ? { commits } : {}) };
+      ...(skippedFiles.length ? { skippedFiles } : {}),
+      ...(commits?.length ? { commits } : {}) };
     if (turn.preSnapshot && postSnapshot) {
       try {
         const paths = new Set(authored);
@@ -244,8 +260,9 @@ export class TurnService {
             if (file.oldPath) paths.add(file.oldPath);
           }
         }
-        const nextFiles = observedFiles((await this.metadata(turn.preSnapshot, postSnapshot, [...paths], false, true)).map(({ path, oldPath, status, additions, deletions }) =>
-          ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions })), skippedFiles);
+        const diff = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths], false, true)).map(({ path, oldPath, status, additions, deletions }) =>
+          ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
+        const nextFiles = observedFiles(diff, skippedFiles, authored);
         if (summaryOnly) {
           if (postSnapshot !== turn.postSnapshot) await this.pin(ref(chatId, turnId, "observed"), postSnapshot);
           record.files = observedFiles(record.files, skippedFiles);
@@ -253,7 +270,7 @@ export class TurnService {
         } else {
           await this.pin(ref(chatId, turnId, "post"), postSnapshot);
           record.postSnapshot = postSnapshot;
-          record.files = nextFiles.filter(file => authored.has(file.path));
+          record.files = nextFiles.filter(file => !file.tooLarge && authored.has(file.path));
           record.observation = record.files.length < nextFiles.length ? { postSnapshot, files: nextFiles } : undefined;
         }
         record.snapshotStartedAt = snapshotStartedAt;
@@ -306,7 +323,7 @@ export class TurnService {
 
   async reset(chatId: string, resetUuid: string, turns: TurnInfo[]) {
     const reset = `${Date.now()}-${resetUuid}`;
-    return applyTurnSpanReset(this.resetHost(phase => this.capture(`refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`)),
+    return applyTurnSpanReset(this.resetHost((phase, omitted) => this.capture(`refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`, omitted)),
       turns.filter(turn => turn.files.length).map(turn => ({ paths: turn.files.map(file => file.path),
         preSnapshot: turn.preSnapshot, postSnapshot: turn.postSnapshot })));
   }
@@ -339,6 +356,7 @@ export class TurnService {
         return true;
       },
       blobOid: (revision, path) => { const { host, repository, path: inside } = at(path); return host.blobOid(tree(revision, repository), inside); },
+      canReset: path => { const { host, path: inside } = at(path); return host.canReset!(inside); },
       diskBlobOid: path => { const { host, path: inside } = at(path); return host.diskBlobOid(inside); },
       indexBlobOid: path => { const { host, path: inside } = at(path); return host.indexBlobOid(inside); },
       restore: (path, revision, expected) => { const { host, repository, path: inside } = at(path); return host.restore(inside, revision === null ? null : tree(revision, repository), expected); },
@@ -476,12 +494,12 @@ export class TurnService {
     if (op !== "turns.diff") return unsupported();
     if (!turn) throw new WorkspaceError("WORKSPACE_NOT_FOUND", "This turn is no longer available.");
     const path = params.path === undefined ? undefined : this.scope.relative(params.path);
-    const paths = turn.files.filter(file => path === undefined || path === file.path).map(file => file.path);
+    const paths = turn.files.filter(file => !file.tooLarge && (path === undefined || path === file.path)).map(file => file.path);
     if (!paths.length) return { patch: "" };
     if (!turn.preSnapshot || !turn.postSnapshot) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
     if (path !== undefined) {
       // Either name of a moved file opens the move itself.
-      const moved = (await this.metadata(turn.preSnapshot, turn.postSnapshot, turn.files.map(file => file.path), true))
+      const moved = (await this.metadata(turn.preSnapshot, turn.postSnapshot, turn.files.filter(file => !file.tooLarge).map(file => file.path), true))
         .find(file => file.oldPath && (file.path === path || file.oldPath === path));
       if (moved?.oldPath) paths.splice(0, paths.length, moved.oldPath, moved.path);
     }
@@ -512,6 +530,7 @@ export class TurnService {
     if (params.fullContext === true && !requested.length) throw new WorkspaceError("VALIDATION_FAILED", "Full context requires a file.");
     const spans = new Map<string, { pre: string; post: string }>();
     for (const turn of turns.reverse()) for (const file of turn.files) {
+      if (file.tooLarge) continue;
       if (requested.length && !requested.includes(file.path)) continue;
       if (within !== undefined && !file.path.startsWith(`${within}/`)) continue;
       if (!turn.preSnapshot || !turn.postSnapshot) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");

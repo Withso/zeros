@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, truncateSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -139,6 +139,37 @@ it.for([false, true])("never resets an unreadable pre-image after a retry (track
   expect(getTurn("a", "start")?.files.map(file => file.path)).toEqual(["new.txt"]);
 });
 
+it("persists a skipped file before prompt and protects a skipped-only change through reset and undo", async () => {
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+  const movie = path.join(root, "movie.mov");
+  writeFileSync(movie, "before");
+  truncateSync(movie, 51_000_000);
+  upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+  const sessionId = route("a", "claude");
+  let saved;
+  vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+    saved = getTurn("a", "opening", { resettableOnly: true });
+    writeFileSync(movie, "tiny");
+    state.agents.events.onSessionUpdate("claude", { sessionId, update: {
+      sessionUpdate: "tool_call", toolCallId: "edit", title: "Edit", kind: "edit",
+      status: "completed", rawInput: { path: "movie.mov" },
+    } });
+    return { stopReason: "end_turn" };
+  });
+  await state.handleMessage({ type: "AGENT_PROMPT", source: "browser", id: "opening", timestamp: Date.now(),
+    agentId: "claude", sessionId, userMessageId: "opening", prompt: [{ type: "text", text: "edit" }] }, client);
+  expect(saved).toMatchObject({ preSnapshot: expect.any(String), skippedFiles: [{ path: "movie.mov" }] });
+  expect(getTurn("a", "opening")?.files).toMatchObject([{ path: "movie.mov", status: "modified", tooLarge: true }]);
+  expect(getTurn("a", "opening", { resettableOnly: true })?.files).toEqual([]);
+  const { resetId } = await request("turns.reset", { chatId: "a", turnId: "opening" });
+  expect(readFileSync(movie, "utf8")).toBe("tiny");
+  writeFileSync(movie, "mine");
+  await request("turns.undoReset", { resetId });
+  expect(readFileSync(movie, "utf8")).toBe("mine");
+  expect(getTurn("a", "opening")?.files).toMatchObject([{ path: "movie.mov", tooLarge: true }]);
+});
+
 describe("Local background file history", () => {
   it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during", "with opaque output and a sibling settled during", "with opaque output and a sibling settled after"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
     execFileSync("git", ["init", "-q"], { cwd: root });
@@ -228,13 +259,13 @@ describe("Local background file history", () => {
       const heldSnapshot = new Promise<void>(resolve => { release = resolve; });
       const capture = turnsGit.snapshotWorkingTree;
       let held = false;
-      const spy = vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementation(async (cwd, ref) => {
+      const spy = vi.spyOn(turnsGit, "snapshotWorkingTree").mockImplementation(async (cwd, ref, options) => {
         if (!held && ref === turnsGit.snapshotRef("a", "follow-up", "pre")) {
           held = true;
           snapshotStarted();
           await heldSnapshot;
         }
-        return capture(cwd, ref);
+        return capture(cwd, ref, options);
       });
       try {
         const followUp = run("follow-up");

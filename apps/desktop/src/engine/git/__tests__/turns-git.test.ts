@@ -7,7 +7,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmod, mkdtemp, mkdir, rm, writeFile, readFile, rename, symlink, link } from "node:fs/promises";
+import { promises as fs } from "node:fs";
+import { chmod, truncate, mkdtemp, mkdir, rm, writeFile, readFile, rename, symlink, link } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -27,7 +28,7 @@ import {
   pruneResetSnapshots,
   resolveTurnCommits,
 } from "../turns-git";
-import { snapshotObstacle } from "@zeros/protocol/turns";
+import { checkTurnFiles, snapshotObstacle, type SkippedFile } from "@zeros/protocol/turns";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 
 const exec = promisify(execFile);
@@ -74,12 +75,63 @@ describe("turns-git", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("skips a new 51 MB file before Git reads it, including warm-up and the nested repository retry", async () => {
+    const file = path.join(root, "[movie].mov");
+    await writeFile(file, "small");
+    await snapshotWorkingTree(root, snapshotRef("c", "before", "pre"), { largeFiles: [] });
+    await truncate(file, 51_000_000);
+    await snapshotWorkingTree(root, "refs/zeros/warm", { warmOnly: true, largeFiles: [] });
+    const blob = (await exec("git", ["hash-object", file], { cwd: root })).stdout.trim();
+    await expect(exec("git", ["cat-file", "-e", blob], { cwd: root })).rejects.toThrow();
+    await exec("git", ["init", "-q", "backend"], { cwd: root });
+    await writeFile(path.join(root, "m.mov"), "still here");
+    const skipped: SkippedFile[] = [];
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles: skipped });
+    expect(pre).toBeTruthy();
+    expect(skipped).toMatchObject([{ path: "[movie].mov" }, { path: "backend" }]);
+    expect(await blobOid(root, pre!, "[movie].mov")).toBeNull();
+    expect(await blobOid(root, pre!, "m.mov")).toBeTruthy();
+    await expect(exec("git", ["cat-file", "-e", blob], { cwd: root })).rejects.toThrow();
+  });
+
+  it("keeps exactly 50,000,000 bytes and tracked files of any size, protecting a path skipped before staging", async () => {
+    const git = (...args: string[]) => exec("git", args, { cwd: root });
+    for (const [name, size] of [["limit", 50_000_000], ["over", 50_000_001], ["seed.txt", 51_000_000]] as const) {
+      await writeFile(path.join(root, name), "data");
+      await truncate(path.join(root, name), size);
+    }
+    const largeFiles: SkippedFile[] = [];
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles });
+    expect(largeFiles.map(file => file.path)).toEqual(["over"]);
+    for (const name of ["limit", "seed.txt"]) expect(await blobOid(root, pre!, name)).toBe((await git("hash-object", name)).stdout.trim());
+    await writeFile(path.join(root, "over"), "staged");
+    await git("add", "over");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, after: true });
+    expect(await blobOid(root, post!, "over")).toBeNull();
+    expect((await git("show", ":over")).stdout).toBe("staged");
+    const next = await snapshotWorkingTree(root, snapshotRef("c", "next", "pre"), { largeFiles: [] });
+    expect(await blobOid(root, next!, "over")).toBeTruthy();
+  });
+
+  it("leaves an unreadable or stalled path out while allowing the rest of the prompt through", async () => {
+    vi.useFakeTimers();
+    try {
+      const result = checkTurnFiles(["denied", "stalled", "ok"], [], "pre", async path => {
+        if (path === "denied") throw new Error("unavailable");
+        if (path === "stalled") return new Promise<never>(() => {});
+        return { size: 42, mtimeMs: 1, ctimeMs: 1, isFile: () => true };
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(await Promise.race([result, Promise.resolve("still pending")])).toEqual(["denied", "stalled"]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps siblings when a nested repository has no commit, without touching the real index", async () => {
     await exec("git", ["init", "-q", "my [app]"], { cwd: root });
     await writeFile(path.join(root, "my [app]/file"), "mine");
-    const pre = await snapshotWorkingTree(root, snapshotRef("nested", "one", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("nested", "one", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "my a"), "new");
-    const post = await snapshotWorkingTree(root, snapshotRef("nested", "one", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("nested", "one", "post"), { largeFiles: [] });
     expect(pre).toBeTruthy();
     expect(post).toBeTruthy();
     expect(await turnFileDiffs(root, pre!, post!)).toMatchObject([{ path: "my a" }]);
@@ -88,7 +140,7 @@ describe("turns-git", () => {
 
   it("does not broaden a retry to a second repository or change the real index", async () => {
     for (const name of ["first", "second"]) await exec("git", ["init", "-q", name], { cwd: root });
-    expect(await snapshotWorkingTree(root, snapshotRef("nested", "two", "pre"))).toBeNull();
+    expect(await snapshotWorkingTree(root, snapshotRef("nested", "two", "pre"), { largeFiles: [] })).toBeNull();
     expect((await exec("git", ["ls-files"], { cwd: root })).stdout).toBe("seed.txt\n");
   });
 
@@ -98,9 +150,9 @@ describe("turns-git", () => {
     await chmod(report, 0);
     try {
       if (await readFile(report).then(() => true, () => false)) skip("This account can read mode 000 files");
-      const pre = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "pre"));
+      const pre = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "pre"), { largeFiles: [] });
       await writeFile(path.join(root, "seed.txt"), "edit");
-      const post = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "post"));
+      const post = await snapshotWorkingTree(root, snapshotRef("unreadable", "one", "post"), { largeFiles: [] });
       expect(pre).toBeTruthy();
       expect(post).toBeTruthy();
       expect(await turnFileDiffs(root, pre!, post!)).toMatchObject([{ path: "seed.txt" }]);
@@ -117,7 +169,7 @@ describe("turns-git", () => {
 
   it("skips an authored path when its recorded snapshot object no longer exists", async () => {
     await writeFile(path.join(root, "a.txt"), "current file\n");
-    const post = await snapshotWorkingTree(root, snapshotRef("missing", "turn", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("missing", "turn", "post"), { largeFiles: [] });
     const result = await applyTurnSpanReset(root, "missing", [{ paths: ["a.txt"], preSnapshot: "a".repeat(40), postSnapshot: post }]);
     expect(result).toMatchObject({ applied: [], conflicts: [], skipped: [{ path: "a.txt", result: "skipped", reason: "no snapshot available" }] });
     expect(await read(root, "a.txt")).toBe("current file\n");
@@ -129,9 +181,9 @@ describe("turns-git", () => {
   it("never reads or merges a tracked file through an exchanged ancestor", async () => {
     await mkdir(path.join(root, "nested"));
     await writeFile(path.join(root, "nested/file.txt"), "L1\nL2\nL3\n");
-    const before = await snapshotWorkingTree(root, snapshotRef("safe", "one", "pre"));
+    const before = await snapshotWorkingTree(root, snapshotRef("safe", "one", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "nested/file.txt"), "L1\nL2\nX\n");
-    const after = await snapshotWorkingTree(root, snapshotRef("safe", "one", "post"));
+    const after = await snapshotWorkingTree(root, snapshotRef("safe", "one", "post"), { largeFiles: [] });
     const outside = await mkdtemp(path.join(tmpdir(), "zeros-turn-outside-"));
     try {
       await writeFile(path.join(outside, "file.txt"), "Y\nL2\nX\n");
@@ -145,9 +197,9 @@ describe("turns-git", () => {
 
   it("publishes a merge without mutating another hard link to the current inode", async () => {
     await writeFile(path.join(root, "file.txt"), "L1\nL2\nL3\n");
-    const before = await snapshotWorkingTree(root, snapshotRef("hard", "one", "pre"));
+    const before = await snapshotWorkingTree(root, snapshotRef("hard", "one", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "file.txt"), "L1\nL2\nX\n");
-    const after = await snapshotWorkingTree(root, snapshotRef("hard", "one", "post"));
+    const after = await snapshotWorkingTree(root, snapshotRef("hard", "one", "post"), { largeFiles: [] });
     await writeFile(path.join(root, "file.txt"), "Y\nL2\nX\n");
     await link(path.join(root, "file.txt"), path.join(root, "other.txt"));
     await applyTurnReset(root, "hard", ["file.txt"], before, after);
@@ -156,13 +208,14 @@ describe("turns-git", () => {
 
   it("snapshots the work tree to a hidden ref and resolves blobs", async () => {
     await writeFile(path.join(root, "a.txt"), "one\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c1", "t1", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c1", "t1", "pre"), { largeFiles: [] });
     expect(pre).toMatch(/^[0-9a-f]{40,64}$/);
 
     await writeFile(path.join(root, "a.txt"), "one\ntwo\nthree\n");
     const post = await snapshotWorkingTree(
       root,
       snapshotRef("c1", "t1", "post"),
+      { largeFiles: [] },
     );
     expect(post).toBeTruthy();
 
@@ -192,12 +245,12 @@ describe("turns-git", () => {
     await exec("git", ["add", ".context/shared/plan.md"], { cwd: root });
     await exec("git", ["commit", "-q", "-m", "share plan"], { cwd: root });
 
-    const pre = (await snapshotWorkingTree(root, snapshotRef("c", "t", "pre")))!;
+    const pre = (await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] }))!;
     await mkdir(path.join(root, ".context", "task"), { recursive: true });
     await writeFile(path.join(root, ".context", "task", "notes.md"), "notes\n");
     await writeFile(path.join(root, ".context", "shared", "plan.md"), "v2\n");
     await writeFile(path.join(root, "a.txt"), "source\n");
-    const post = (await snapshotWorkingTree(root, snapshotRef("c", "t", "post")))!;
+    const post = (await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] }))!;
 
     const diffs = await turnFileDiffs(root, pre, post);
     expect(diffs.map((file) => file.path).sort()).toEqual([".context/shared/plan.md", "a.txt"]);
@@ -207,7 +260,7 @@ describe("turns-git", () => {
     expect(reset.conflicts).toHaveLength(0);
     expect(await read(root, ".context/task/notes.md")).toBe("notes\n");
 
-    const archive = (await snapshotWorkingTree(root, "refs/zeros/archive/test", { keepContext: true }))!;
+    const archive = (await snapshotWorkingTree(root, "refs/zeros/archive/test", { largeFiles: [], keepContext: true }))!;
     expect(await blobOid(root, archive, ".context/task/notes.md")).toBeTruthy();
   });
 
@@ -216,12 +269,14 @@ describe("turns-git", () => {
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "1\n2\n3\n4\n");
     await writeFile(path.join(root, "b.txt"), "noise\n"); // concurrent / unrelated
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t", "post"),
+      { largeFiles: [] },
     ))!;
 
     const diffs = await turnFileDiffs(root, pre, post, ["a.txt"]);
@@ -241,6 +296,7 @@ describe("turns-git", () => {
     const sharedPre = (await snapshotWorkingTree(
       root,
       snapshotRef("shared", "pre", "pre"),
+      { largeFiles: [] },
     ))!;
 
     // Both agents overlap in wall-clock time and both changes are present by
@@ -250,10 +306,12 @@ describe("turns-git", () => {
     const postA = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t1", "post"),
+      { largeFiles: [] },
     ))!;
     const postB = (await snapshotWorkingTree(
       root,
       snapshotRef("chatB", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     const filesA = await turnFileDiffs(root, sharedPre, postA, ["a.txt"]);
@@ -283,11 +341,13 @@ describe("turns-git", () => {
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "shell-delete", "pre"),
+      { largeFiles: [] },
     ))!;
     await rm(path.join(root, "victim.txt"));
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "shell-delete", "post"),
+      { largeFiles: [] },
     ))!;
     const execute = {
       id: "tool-rm",
@@ -542,6 +602,7 @@ PATCH"`;
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "denied", "pre"),
+      { largeFiles: [] },
     ))!;
     const deniedPreview = {
       ...toolMsg("write", "never-created.txt"),
@@ -551,6 +612,7 @@ PATCH"`;
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "denied", "post"),
+      { largeFiles: [] },
     ))!;
     expect(authored).toEqual([]);
     expect(
@@ -648,16 +710,50 @@ PATCH"`;
     expect(got).toEqual(want);
   });
 
+  it("leaves a file alone when only its pre-reset check failed", async () => {
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles: [] });
+    const file = path.join(root, "added");
+    await writeFile(file, "mine");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: [] });
+    const stat = fs.lstat;
+    let failed = false;
+    vi.spyOn(fs, "lstat").mockImplementation(async (name, options) => {
+      if (!failed && name === file) {
+        failed = true;
+        throw new Error("transient failure");
+      }
+      return stat(name, options);
+    });
+    const reset = await applyTurnSpanReset(root, "c", [{ paths: ["added"], preSnapshot: pre, postSnapshot: post }]);
+    expect(failed).toBe(true);
+    expect(reset.applied).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("mine");
+  });
+
+  it("never deletes a large untracked file from a legacy reset or undo with no skip list", async () => {
+    const pre = await snapshotWorkingTree(root, snapshotRef("old", "one", "pre"), { largeFiles: "keep" });
+    const file = path.join(root, "movie");
+    await writeFile(file, "");
+    await truncate(file, 50_000_001);
+    const post = await snapshotWorkingTree(root, snapshotRef("old", "one", "post"), { largeFiles: "keep" });
+    const reset = await applyTurnSpanReset(root, "old", [{ paths: ["movie"], preSnapshot: pre, postSnapshot: post }]);
+    expect(reset.applied).toEqual([]);
+    expect(await undoTurnReset(root, pre!, ["movie"])).toMatchObject([{ result: "skipped" }]);
+    expect((await exec("git", ["hash-object", file], { cwd: root })).stdout.trim()).toEqual(await blobOid(root, post!, "movie"));
+  });
+
   it("reset (linear/fast path): restores the file to its pre-turn content", async () => {
     await writeFile(path.join(root, "a.txt"), "A\n");
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "A\nB\n"); // the turn's edit
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     // current on disk == post (nobody else touched it) → exact restore.
@@ -672,11 +768,13 @@ PATCH"`;
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "L1\nL2\nX\n"); // this chat changed L3
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "post"),
+      { largeFiles: [] },
     ))!;
     // A concurrent chat then changes L1 (different line) on disk:
     await writeFile(path.join(root, "a.txt"), "Y\nL2\nX\n");
@@ -692,11 +790,13 @@ PATCH"`;
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "CHAT\n"); // this chat
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "post"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "OTHER\n"); // concurrent, SAME line
 
@@ -711,11 +811,13 @@ PATCH"`;
     const pre1 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "L1\nL2\nA1\n");
     const post1 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     // Another agent changes a different line before chat A's next turn.
@@ -723,11 +825,13 @@ PATCH"`;
     const pre2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "OTHER\nA2\nA1\n");
     const post2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "post"),
+      { largeFiles: [] },
     ))!;
 
     const res = await applyTurnSpanReset(root, "chatA", [
@@ -745,11 +849,13 @@ PATCH"`;
     const pre2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "later\n");
     const post2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "post"),
+      { largeFiles: [] },
     ))!;
 
     const res = await applyTurnSpanReset(root, "chatA", [
@@ -768,11 +874,13 @@ PATCH"`;
     const pre1 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "TURN-1\n");
     const post1 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     // A concurrent overlapping edit exists before the later turn. Reverting t2
@@ -781,11 +889,13 @@ PATCH"`;
     const pre2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "a.txt"), "TURN-2\n");
     const post2 = (await snapshotWorkingTree(
       root,
       snapshotRef("chatA", "t2", "post"),
+      { largeFiles: [] },
     ))!;
 
     const res = await applyTurnSpanReset(root, "chatA", [
@@ -802,11 +912,13 @@ PATCH"`;
     const pre = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(root, "new.txt"), "created by turn\n");
     const post = (await snapshotWorkingTree(
       root,
       snapshotRef("c", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     const res = await applyTurnReset(root, "c", ["new.txt"], pre, post);
@@ -827,11 +939,13 @@ PATCH"`;
     const pre = (await snapshotWorkingTree(
       top,
       snapshotRef("c", "t1", "pre"),
+      { largeFiles: [] },
     ))!;
     await writeFile(path.join(sub, "app.ts"), "A\nB\n"); // the turn's edit
     const post = (await snapshotWorkingTree(
       top,
       snapshotRef("c", "t1", "post"),
+      { largeFiles: [] },
     ))!;
 
     // The agent (cwd = sub) reports a subdir-relative path; attribution must
@@ -865,9 +979,9 @@ PATCH"`;
 
   it("deleteAllChatSnapshotRefs drops a chat's turn + reset refs (only that chat)", async () => {
     await writeFile(path.join(root, "a.txt"), "a\n");
-    await snapshotWorkingTree(root, snapshotRef("chatA", "t1", "pre"));
-    await snapshotWorkingTree(root, snapshotRef("chatA", "t1", "post"));
-    await snapshotWorkingTree(root, snapshotRef("chatB", "t1", "pre")); // other chat
+    await snapshotWorkingTree(root, snapshotRef("chatA", "t1", "pre"), { largeFiles: [] });
+    await snapshotWorkingTree(root, snapshotRef("chatA", "t1", "post"), { largeFiles: [] });
+    await snapshotWorkingTree(root, snapshotRef("chatB", "t1", "pre"), { largeFiles: [] }); // other chat
     // A reset ref for chatA (the pre-reset escape-hatch snapshot).
     await applyTurnReset(root, "chatA", [], null, null);
 
@@ -890,7 +1004,7 @@ PATCH"`;
       "0000000000003",
       "0000000000004",
     ]) {
-      await snapshotWorkingTree(root, `refs/zeros/resets/chatA/${stamp}`);
+      await snapshotWorkingTree(root, `refs/zeros/resets/chatA/${stamp}`, { largeFiles: [] });
     }
     expect(await refsUnder("refs/zeros/resets/chatA/")).toHaveLength(4);
     await pruneResetSnapshots(root, "chatA", 2);
@@ -904,11 +1018,11 @@ PATCH"`;
   });
 
   it("treesIdentical: true across a no-op span, false once the tree changed", async () => {
-    const a = await snapshotWorkingTree(root, snapshotRef("cT", "t1", "pre"));
-    const b = await snapshotWorkingTree(root, snapshotRef("cT", "t1", "post"));
+    const a = await snapshotWorkingTree(root, snapshotRef("cT", "t1", "pre"), { largeFiles: [] });
+    const b = await snapshotWorkingTree(root, snapshotRef("cT", "t1", "post"), { largeFiles: [] });
     expect(await treesIdentical(root, a!, b!)).toBe(true);
     await writeFile(path.join(root, "seed.txt"), "changed\n");
-    const c = await snapshotWorkingTree(root, snapshotRef("cT", "t2", "post"));
+    const c = await snapshotWorkingTree(root, snapshotRef("cT", "t2", "post"), { largeFiles: [] });
     expect(await treesIdentical(root, a!, c!)).toBe(false);
     // Errors (bogus rev) resolve false — the conservative keep-the-refs answer.
     expect(await treesIdentical(root, a!, "0".repeat(40))).toBe(false);
@@ -918,14 +1032,14 @@ PATCH"`;
     await writeFile(path.join(root, "a.txt"), "base\n");
     await exec("git", ["add", "a.txt"], { cwd: root });
     await exec("git", ["commit", "-q", "-m", "base"], { cwd: root });
-    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
     // Agent edits AND the edit gets staged verbatim; agent also creates + stages
     // a new file. Without the index sync, committing after the reset would
     // resurrect both.
     await writeFile(path.join(root, "a.txt"), "agent\n");
     await writeFile(path.join(root, "new.txt"), "brand new\n");
     await exec("git", ["add", "a.txt", "new.txt"], { cwd: root });
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
 
     const res = await applyTurnSpanReset(root, "c", [
       { paths: ["a.txt", "new.txt"], preSnapshot: pre, postSnapshot: post },
@@ -952,7 +1066,7 @@ PATCH"`;
     await writeFile(path.join(root, "a.txt"), "base\n");
     await exec("git", ["add", "a.txt"], { cwd: root });
     await exec("git", ["commit", "-q", "-m", "base"], { cwd: root });
-    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
     // The user staged their own intermediate version, THEN the agent wrote the
     // worktree (unstaged). The staged copy is the user's work — hands off.
     await writeFile(path.join(root, "a.txt"), "user staged\n");
@@ -961,7 +1075,7 @@ PATCH"`;
       cwd: root,
     });
     await writeFile(path.join(root, "a.txt"), "agent\n");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
 
     await applyTurnSpanReset(root, "c", [
       { paths: ["a.txt"], preSnapshot: pre, postSnapshot: post },
@@ -977,9 +1091,9 @@ PATCH"`;
 
   it("span reset records a post-reset snapshot (undo's merge base)", async () => {
     await writeFile(path.join(root, "a.txt"), "before\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "a.txt"), "agent\n");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
     const res = await applyTurnSpanReset(root, "c", [
       { paths: ["a.txt"], preSnapshot: pre, postSnapshot: post },
     ]);
@@ -997,9 +1111,9 @@ PATCH"`;
 
   it("undo with a merge base preserves an edit made AFTER the reset (3-way)", async () => {
     await writeFile(path.join(root, "a.txt"), "l1\nl2\nl3\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "a.txt"), "l1 agent\nl2\nl3\n");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
     const res = await applyTurnSpanReset(root, "c", [
       { paths: ["a.txt"], preSnapshot: pre, postSnapshot: post },
     ]);
@@ -1020,9 +1134,9 @@ PATCH"`;
 
   it("undo with a merge base CONFLICTS instead of clobbering an overlapping post-reset edit", async () => {
     await writeFile(path.join(root, "a.txt"), "l1\nl2\nl3\n");
-    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"));
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "t", "pre"), { largeFiles: [] });
     await writeFile(path.join(root, "a.txt"), "l1 agent\nl2\nl3\n");
-    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "t", "post"), { largeFiles: [] });
     const res = await applyTurnSpanReset(root, "c", [
       { paths: ["a.txt"], preSnapshot: pre, postSnapshot: post },
     ]);

@@ -187,6 +187,7 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
     async capture({ workspaceId }) {
       let failure: unknown;
       snapshot = await snapshotWorkingTree(source.path, forkSnapshotRef(workspaceId), {
+        largeFiles: "keep",
         parent: head,
         keepContext: true,
         newFiles: files,

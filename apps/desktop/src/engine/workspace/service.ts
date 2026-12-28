@@ -6050,7 +6050,7 @@ export class WorkspaceService {
           return { patch: "" };
         }
         const only = optStr(params, "path");
-        const paths = only ? [only] : turn.files.map((f) => f.path);
+        const paths = turn.files.filter(file => !file.tooLarge && (!only || file.path === only)).map(file => file.path);
         return {
           patch: await turnPatch(
             turn.folder,
@@ -6138,7 +6138,7 @@ export class WorkspaceService {
               folder: folder || null,
               snapshot: fileResult.preResetSnapshot,
               postSnapshot: fileResult.postResetSnapshot,
-              resetPaths: authored,
+              resetPaths: fileResult.applied.map(file => file.path),
               cutOrd: captured?.cutOrd ?? null,
               messages: captured?.rows ?? [],
               turns: capturedTurns,

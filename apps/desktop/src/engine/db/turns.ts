@@ -34,6 +34,7 @@ export type TurnFileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export interface TurnFile {
   path: string;
+  tooLarge?: boolean;
   oldPath?: string;
   status: TurnFileStatus;
   additions: number;

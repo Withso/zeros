@@ -3469,6 +3469,7 @@ async function archiveWorkspaceInner(
       ws.path,
       pendingArchiveSnapshotRef(ws.id),
       {
+        largeFiles: "keep",
         ...(archivedHead ? { parent: archivedHead } : {}),
         forceAddPaths: archiveIncludePaths,
         ...omissions,
@@ -3669,6 +3670,7 @@ async function archiveWorkspaceInner(
       ws.path,
       pendingArchiveSnapshotRef(ws.id),
       {
+        largeFiles: "keep",
         ...(finalHead ? { parent: finalHead } : {}),
         ...(existsSync(ws.path) && await recheck(archiveIncludePaths)),
         forceAddPaths: archiveIncludePaths,

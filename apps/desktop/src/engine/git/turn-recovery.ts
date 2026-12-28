@@ -98,7 +98,7 @@ export async function settleOrphanRunningTurns(
         post = await snapshotWorkingTree(
           row.folder,
           snapshotRef(row.chatId, row.turnId, "post"),
-          { skippedFiles },
+          { largeFiles: skippedFiles, after: true },
         );
         if (post) {
           // row.folder is the worktree TOP (beginTurn stores the root); the
@@ -117,7 +117,7 @@ export async function settleOrphanRunningTurns(
               post,
               authored.map((a) => a.path),
             )) as TurnFile[];
-            files = observedFiles(files, skippedFiles);
+            files = observedFiles(files, skippedFiles, new Set(authored.map(file => file.path)));
           }
         }
       }

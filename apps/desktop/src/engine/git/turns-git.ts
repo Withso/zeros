@@ -29,7 +29,7 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { checkTurnFiles, TURN_FILE_LIMIT, type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
@@ -175,11 +175,11 @@ export async function snapshotWorkingTree(
   cwd: string,
   ref: string,
   opts: {
+    largeFiles: "keep" | SkippedFile[];
+    after?: boolean;
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
-    /** Accumulates paths left out by either turn snapshot. */
-    skippedFiles?: SkippedFile[];
     /** Confirmed unreadable files and unborn repositories, excluded before Git reads them. */
     omitPaths?: readonly string[];
     omitForcedPaths?: readonly string[];
@@ -196,7 +196,7 @@ export async function snapshotWorkingTree(
     warmOnly?: boolean;
     /** Abandons the capture (its Git processes are killed). */
     signal?: AbortSignal;
-  } = {},
+  },
 ): Promise<string | null> {
   const timings: SnapshotTimings = {
     seedMs: 0,
@@ -209,6 +209,21 @@ export async function snapshotWorkingTree(
   // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
   const cached = !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length;
   try {
+    const skipped = opts.largeFiles;
+    // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
+    const listing = skipped === "keep" ? undefined : runGit(cwd,
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z"],
+      { signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ stdout, stderr }) => {
+        if (stderr || stdout.includes("\uFFFD")) return;
+        const tracked: string[] = [], others: string[] = [];
+        for (const entry of stdout.split("\0")) {
+          if (entry) (entry.startsWith("? ") ? others : tracked).push(entry.slice(2));
+        }
+        return { tracked, others };
+      }).catch(() => undefined);
+    const checking = listing && skipped !== "keep" ? listing.then(files => files
+      ? checkTurnFiles(files.others, skipped, opts.after ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)))
+      : null) : [];
     const dir = await gitDir(cwd);
     if (!dir) return null;
     const scratch = nodePath.join(
@@ -219,7 +234,7 @@ export async function snapshotWorkingTree(
     );
     const env = { ...SNAPSHOT_ENV, GIT_INDEX_FILE: scratch };
     try {
-      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
+      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts, listing?.then(files => files?.tracked));
       timings.reusedIndex = indexCache.reused;
       // A warm is only worth its hashing when a later capture may reuse it.
       if (opts.warmOnly && !indexCache.cacheable) return null;
@@ -275,7 +290,11 @@ export async function snapshotWorkingTree(
           await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
       };
       await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
-      const omit = (opts.omitPaths ?? []).map(name => `:(exclude,literal)${name}`);
+      const excluded = await checking;
+      if (!excluded) return null;
+      // A small untracked file can still be present in the warmed index after growing.
+      await updateIndex(["--force-remove"], excluded);
+      const omit = [...opts.omitPaths ?? [], ...excluded].map(name => `:(exclude,literal)${name}`);
       const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length ? ["--", ".", ...omit] : [])];
       let blocked: string | undefined;
       try {
@@ -286,14 +305,14 @@ export async function snapshotWorkingTree(
       } catch (error) {
         // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
         if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
-        opts.skippedFiles?.push({ path: blocked });
-        await runGit(cwd, ["add", "-A", "--", ".", `:(exclude,literal)${blocked}`], { env, signal: opts.signal, timeoutMs: 3_000 });
+        if (skipped !== "keep") skipped.push({ path: blocked });
+        await runGit(cwd, ["add", "-A", "--", ".", ...omit, `:(exclude,literal)${blocked}`], { env, signal: opts.signal, timeoutMs: 3_000 });
       }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
-      const skipForced = opts.omitForcedPaths ?? opts.omitPaths ?? [];
+      const skipForced = [...opts.omitForcedPaths ?? opts.omitPaths ?? [], ...excluded];
       for (const candidate of opts.forceAddPaths ?? []) {
         if (!candidate || nodePath.isAbsolute(candidate)) continue;
         const normalized = nodePath.normalize(candidate);
@@ -415,7 +434,7 @@ async function dropUntrackedContext(
  *  hashing every file while the user waits. Writes no commit and no ref; the
  *  cache's own validation still decides whether a later capture may reuse it. */
 export async function warmSnapshotIndex(cwd: string, signal?: AbortSignal): Promise<boolean> {
-  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true, signal })) !== null;
+  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { largeFiles: [], warmOnly: true, signal })) !== null;
 }
 
 /** Best-effort delete of snapshot refs (on reset cleanup / chat delete). */
@@ -1030,6 +1049,12 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
       return checking;
     },
     blobOid: (revision, path) => blobOid(cwd, revision, path),
+    canReset: async path => {
+      try {
+        const info = await fs.lstat(turnPath(cwd, path));
+        return info.size <= TURN_FILE_LIMIT || !!await indexBlobOid(cwd, path);
+      } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    },
     diskBlobOid: path => diskBlobOid(cwd, path),
     indexBlobOid: path => indexBlobOid(cwd, path),
     restore: (path, revision, expected) => restoreTurnPath(cwd, path, revision, expected),
@@ -1055,7 +1080,7 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
       }
       return true;
     },
-    snapshot: phase => snapshotWorkingTree(cwd, resetRef(chatId, resetStamp(phase))),
+    snapshot: (phase, largeFiles = []) => snapshotWorkingTree(cwd, resetRef(chatId, resetStamp(phase)), { largeFiles }),
     prune: () => pruneResetSnapshots(cwd, chatId, RESET_SNAPSHOT_KEEP),
   };
 }

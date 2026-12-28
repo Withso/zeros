@@ -13,22 +13,34 @@ const row = (turnId: string, paths: string[]) => ({ turnId, files: paths.map(fil
 afterEach(() => turnRowCache.clear());
 
 describe("files from a turn onward", () => {
+  it("keeps skipped rows out of the count across the span and names them once", () => {
+    const movie = (path: string) => ({ ...file(path), tooLarge: true });
+    const messages = [prompt("first", { turnSummary: { files: [file("x.ts"), file("y.ts"), movie("filter-demo.mov")] } as never })];
+    expect(filesFromTurnOnward("chat", "first", messages)).toEqual({
+      count: 2, hint: "filter-demo.mov is too large to reset. It stays as it is.",
+    });
+    messages.push(prompt("second", { turnSummary: { files: [movie("x.ts"), movie("filter-demo.mov"), movie("z.mov")] } as never }));
+    expect(filesFromTurnOnward("chat", "first", messages)).toEqual({
+      count: 1, hint: "filter-demo.mov and 2 more are too large to reset. They stay as they are.",
+    });
+  });
+
   it("counts each file once across this turn and every later one", () => {
     turnRowCache.setData(turnRowKey("chat", "t1"), row("t1", ["a.ts", "b.ts"]));
     turnRowCache.setData(turnRowKey("chat", "t2"), row("t2", ["b.ts", "c.ts"]));
     turnRowCache.setData(turnRowKey("chat", "t0"), row("t0", ["old.ts"]));
     const messages = [prompt("t0"), reply("r0"), prompt("t1"), reply("r1"), prompt("t2"), reply("r2")];
-    expect(filesFromTurnOnward("chat", "t1", messages)).toBe(3);
-    expect(filesFromTurnOnward("chat", "t2", messages)).toBe(2);
+    expect(filesFromTurnOnward("chat", "t1", messages)).toEqual({ count: 3 });
+    expect(filesFromTurnOnward("chat", "t2", messages)).toEqual({ count: 2 });
   });
 
   it("reads a cloud turn's recorded summary when no row is loaded", () => {
     const messages = [prompt("t1", { turnSummary: { files: [file("x.ts")] } as never }), reply("r1")];
-    expect(filesFromTurnOnward("chat", "t1", messages)).toBe(1);
+    expect(filesFromTurnOnward("chat", "t1", messages)).toEqual({ count: 1 });
   });
 
   it("counts the turn's own row when its prompt is outside the loaded window", () => {
     turnRowCache.setData(turnRowKey("chat", "t9"), row("t9", ["a.ts"]));
-    expect(filesFromTurnOnward("chat", "t9", [])).toBe(1);
+    expect(filesFromTurnOnward("chat", "t9", [])).toEqual({ count: 1 });
   });
 });

@@ -605,7 +605,7 @@ export const TurnFooter = memo(function TurnFooter({
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Resetting rewinds the chat only, unless files are asked for each time.
   const [resetFiles, setResetFiles] = useState(false);
-  const [resetFileCount, setResetFileCount] = useState(0);
+  const [resetScope, setResetScope] = useState<ReturnType<typeof filesFromTurnOnward>>({ count: 0 });
   const resettable = !readOnly || rewinds;
   const forkSelectedRef = useRef(false);
   const changesId = useId();
@@ -971,7 +971,7 @@ export const TurnFooter = memo(function TurnFooter({
                       // menu→dialog race that would otherwise dismiss the dialog.
                       window.setTimeout(() => {
                         setResetFiles(false);
-                        setResetFileCount(filesFromTurnOnward(chatId, turnId,
+                        setResetScope(filesFromTurnOnward(chatId, turnId,
                           useSessionsStore.getState().sessions[chatId]?.messages ?? []));
                         setConfirmOpen(true);
                       }, 0);
@@ -1061,7 +1061,8 @@ export const TurnFooter = memo(function TurnFooter({
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
-                label={resetFileCount > 0 ? `Also reset files (${resetFileCount})` : "Also reset files"}
+                label={resetScope.count > 0 ? `Also reset files (${resetScope.count})` : "Also reset files"}
+                hint={resetScope.hint}
               />}
             </DialogBody>
             <DialogFooter>

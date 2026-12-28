@@ -8291,7 +8291,7 @@ export class ZerosEngine {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
           skippedFiles.length = 0;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { skippedFiles });
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"), { largeFiles: skippedFiles });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8389,7 +8389,7 @@ export class ZerosEngine {
         ? await snapshotWorkingTree(
             ctx.root,
             snapshotRef(ctx.chatId, ctx.turnId, "post"),
-            { skippedFiles: ctx.skippedFiles },
+            { largeFiles: ctx.skippedFiles, after: true },
           )
         : null;
       // What this turn's own shell tools reported committing, kept only when
@@ -8416,7 +8416,7 @@ export class ZerosEngine {
         // surface is Git-backed anyway), so snapshot-less turns record no files.
         files = [];
       }
-      files = observedFiles(files, ctx.skippedFiles);
+      files = observedFiles(files, ctx.skippedFiles, paths);
       finishTurnRow(ctx.chatId, ctx.turnId, {
         skippedFiles: ctx.skippedFiles,
         endedAt: Date.now(),
@@ -8516,8 +8516,9 @@ export class ZerosEngine {
         if (file.oldPath) paths.add(file.oldPath);
       }
       const snapshotStartedAt = Date.now();
+      const authored = new Set(paths);
       const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"),
-        { skippedFiles: ctx.skippedFiles });
+        { largeFiles: ctx.skippedFiles, after: true });
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
@@ -8533,7 +8534,7 @@ export class ZerosEngine {
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
         // Late captures can include edits made after this turn settled.
-        postSnapshot: post, files: observedFiles(files, ctx.skippedFiles), skippedFiles: ctx.skippedFiles,
+        postSnapshot: post, files: observedFiles(files, ctx.skippedFiles, authored), skippedFiles: ctx.skippedFiles,
         resetBaseline: reset, commits: settled.commits,
       });
       ctx.backgroundSnapshotStartedAt = snapshotStartedAt;

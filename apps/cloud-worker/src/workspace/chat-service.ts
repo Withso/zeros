@@ -79,13 +79,14 @@ export class ChatService {
               if (mode === "transcriptOnly") return;
               result = await this.turns.reset(id, resetUuid, span);
               if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
+              reset.paths = result.applied.map(file => file.path);
               reset.snapshot = result.preResetSnapshot;
               reset.postSnapshot = result.postResetSnapshot;
             };
             if (!guard) await apply();
             const truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined);
             await this.turns.prune(id).catch(() => {});
-            return { ...result, resetId, resetPaths, truncated };
+            return { ...result, resetId, resetPaths: reset.paths, truncated };
           });
         }, guard);
       }

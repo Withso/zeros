@@ -1,6 +1,9 @@
+import type { SkippedFile } from "./turn-copies";
+
 export interface TurnResetHost {
   snapshotAvailable(revision: string): Promise<boolean>;
   blobOid(revision: string, path: string): Promise<string | null>;
+  canReset?(path: string): Promise<boolean>;
   diskBlobOid(path: string): Promise<string | null>;
   indexBlobOid(path: string): Promise<string | null>;
   restore(path: string, revision: string | null, expectedOid?: string | null): Promise<void>;
@@ -12,7 +15,7 @@ export interface TurnResetHost {
   showText(revision: string, path: string): Promise<{ text: string; isBinary: boolean } | null>;
   mergeText(ours: string, base: string, theirs: string): Promise<{ merged: string; conflict: boolean }>;
   publishMerge(path: string, merged: string, expected: string): Promise<boolean>;
-  snapshot(phase: "pre" | "post"): Promise<string | null>;
+  snapshot(phase: "pre" | "post", omitted?: SkippedFile[]): Promise<string | null>;
   prune(): Promise<void>;
 }
 
@@ -28,10 +31,12 @@ async function resetPath(
   path: string,
   targetCommit: string | null,
   baseCommit: string | null,
+  omitted?: SkippedFile[],
 ): Promise<ResetFileOutcome> {
   if (!targetCommit || !baseCommit || !await host.snapshotAvailable(targetCommit) || !await host.snapshotAvailable(baseCommit)) {
     return { path, result: "skipped", reason: "no snapshot available" };
   }
+  if (omitted?.some(file => file.path === path) || (host.canReset && !await host.canReset(path))) return { path, result: "skipped", reason: "file not captured" };
   const targetOid = await host.blobOid(targetCommit, path);
   const baseOid = await host.blobOid(baseCommit, path);
   const currentOid = await host.diskBlobOid(path);
@@ -105,12 +110,13 @@ export async function applyTurnReset(
   targetCommit: string | null,
   baseCommit: string | null,
 ): Promise<TurnResetResult> {
-  const preResetSnapshot = await host.snapshot("pre");
+  const omitted: SkippedFile[] = [];
+  const preResetSnapshot = await host.snapshot("pre", omitted);
   await host.prune().catch(() => {});
   const outcomes: ResetFileOutcome[] = [];
   for (const path of paths) {
     try {
-      outcomes.push(await resetPath(host, path, targetCommit, baseCommit));
+      outcomes.push(await resetPath(host, path, targetCommit, baseCommit, omitted));
     } catch (err) {
       outcomes.push({
         path,
@@ -147,7 +153,8 @@ export async function applyTurnSpanReset(
   host: TurnResetHost,
   steps: TurnResetStep[],
 ): Promise<TurnResetResult> {
-  const preResetSnapshot = await host.snapshot("pre");
+  const omitted: SkippedFile[] = [];
+  const preResetSnapshot = await host.snapshot("pre", omitted);
   await host.prune().catch(() => {});
 
   const orderedPaths = [...new Set(steps.flatMap((step) => step.paths))];
@@ -190,6 +197,7 @@ export async function applyTurnSpanReset(
           path,
           step.preSnapshot,
           step.postSnapshot,
+          omitted,
         );
       } catch (err) {
         outcome = {
@@ -269,6 +277,10 @@ export async function undoTurnReset(
   const out: ResetFileOutcome[] = [];
   for (const path of paths) {
     try {
+      if (host.canReset && !await host.canReset(path)) {
+        out.push({ path, result: "skipped", reason: "file not captured" });
+        continue;
+      }
       const oid = await host.blobOid(snapshot, path);
       if (oid) {
         await host.restore(path, snapshot);

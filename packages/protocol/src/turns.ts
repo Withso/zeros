@@ -4,6 +4,7 @@ export type TurnFileStatus = "added" | "modified" | "deleted" | "renamed";
 
 export interface TurnFile {
   path: string;
+  tooLarge?: boolean;
   oldPath?: string;
   status: TurnFileStatus;
   additions: number;
@@ -107,17 +108,4 @@ export function snapshotObstacle(stderr: string): string | undefined {
   if (!path || /[\\\0\uFFFD]/.test(path) || path.split("/").some(part => !part || part === ".." || part === "." || part.toLowerCase() === ".git")) return;
   return path;
 }
-
-/** Paths missing from either snapshot must never look like additions or deletions. */
-export interface SkippedFile { path: string }
-
-export function observedFiles<T extends { path: string }>(files: T[], skipped: SkippedFile[]): T[] {
-  return skipped.length ? files.filter(file => !skipped.some(skip =>
-    file.path === skip.path || file.path.startsWith(skip.path + "/"))) : files;
-}
-
-/** An omission in one turn protects the path across the entire reset and its undo. */
-export function resettableSpan<T extends { files: TurnFile[]; skippedFiles?: SkippedFile[] }>(turns: T[]): T[] {
-  const skipped = turns.flatMap(turn => turn.skippedFiles ?? []);
-  return skipped.length ? turns.map(turn => ({ ...turn, files: observedFiles(turn.files, skipped) })) : turns;
-}
+export { checkTurnFiles, observedFiles, resettableSpan, TURN_FILE_LIMIT, type SkippedFile } from "./turn-copies";

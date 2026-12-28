@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { copyFile, link, lstat, mkdtemp, open, readlink, rename, rm, rmdir, symlink, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { TurnResetHost } from "@zeros/protocol/turns";
+import { TURN_FILE_LIMIT, type TurnResetHost } from "@zeros/protocol/turns";
 import { CheckedFiles, descriptorPath } from "./checked-files";
 import { commandRunner, type CommandOptions } from "./commands";
 import { WorkspaceError, type WorkspaceScope } from "./scope";
@@ -122,6 +122,12 @@ export function turnResetHost(scope: WorkspaceScope, snapshot: TurnResetHost["sn
     },
     blobOid: async (rev, path) => oid((await git(["rev-parse", `${revision(rev)}:${scope.relative(path)}`]).catch(() => "")).trim()),
     indexBlobOid: async path => oid((await git(["rev-parse", `:0:${scope.relative(path)}`]).catch(() => "")).trim()),
+    canReset: async path => {
+      try {
+        const info = await lstat(scope.path(path));
+        return info.size <= TURN_FILE_LIMIT || !!oid((await git(["rev-parse", `:0:${scope.relative(path)}`])).trim());
+      } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    },
     diskBlobOid, readDiskText,
     showText: async (rev, path) => {
       try { const text = await git(["show", `${revision(rev)}:${scope.relative(path)}`]); return { text, isBinary: text.includes("\0") }; }

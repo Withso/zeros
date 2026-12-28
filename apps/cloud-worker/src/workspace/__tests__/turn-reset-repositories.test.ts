@@ -2,7 +2,7 @@
 // repository's tree, and a reset or its undo touches exactly the files the
 // turn authored, in the repository that holds each one.
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { truncate, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -55,6 +55,21 @@ async function setup() {
     worktree: await git(name)("diff"), readme: await read(`${name}/readme.txt`) });
   return { root, scope, store, turns, chats, edit, read, git, state: state_ };
 }
+
+it("protects the skipped path across the span, without protecting its namesake in another repository", async () => {
+  const f = await setup();
+  await f.edit("one", { "web/demo": "small", "api/demo": "small" });
+  await truncate(join(f.root, "web/demo"), 51_000_000);
+  await f.edit("two", { "web/demo": "tiny" });
+  expect(f.store.turnRecord("chat", "two")?.files).toMatchObject([{ path: "web/demo", tooLarge: true }]);
+  const result = await f.chats.handle("turns.reset", { chatId: "chat", turnId: "one", mode: "filesOnly" }) as { resetId: string };
+  expect(result).toMatchObject({ resetPaths: ["api/demo"] });
+  expect(await f.read("web/demo")).toBe("tiny");
+  await expect(f.read("api/demo")).rejects.toMatchObject({ code: "ENOENT" });
+  await f.chats.handle("turns.undoReset", { resetId: result.resetId });
+  expect(await f.read("api/demo")).toBe("small");
+  expect(await f.read("web/demo")).toBe("tiny");
+});
 
 it("records a turn across two repositories with project-folder paths, and resets both", async () => {
   const f = await setup();
