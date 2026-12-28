@@ -16,9 +16,12 @@
 // user in a workspace; it just isn't this layer's job to arrange, and
 // this layer stays usable for a repo that should not get one.
 
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { moveToFreeName } from "../host/move-folder";
+import { CloneProgress } from "./clone-progress";
+import { stageClone } from "./clone-staging";
 import { GitError } from "./errors";
 import { classifyGitTransportError, runGit } from "./git-exec";
 
@@ -173,7 +176,7 @@ function deriveCloneDirName(url: string): string {
   return url.replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? "repo";
 }
 
-export async function cloneRepo(opts: CloneRepoOptions): Promise<CloneRepoResult> {
+export function cloneDestination(opts: CloneRepoOptions) {
   if (!opts.url || !URL_RE.test(opts.url)) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -189,39 +192,53 @@ export async function cloneRepo(opts: CloneRepoOptions): Promise<CloneRepoResult
   }
   const dirName = opts.directoryName?.trim() || deriveCloneDirName(opts.url);
   validateName(dirName);
-  const repoRoot = path.join(opts.parentFolder, dirName);
-  if (await pathExists(repoRoot)) {
-    throw new GitError({
-      code: "WORKSPACE_ALREADY_EXISTS",
-      message: `A folder already exists at ${repoRoot}.`,
-      remediation:
-        "Pick a different name (or remove the existing folder) before cloning.",
-    });
-  }
-  await mkdir(opts.parentFolder, { recursive: true });
-  await runGit(opts.parentFolder, ["clone", opts.url, dirName], {
-    timeoutMs: 120_000,
-    mapErrorCode: (stderr) => {
-      const transportError = classifyGitTransportError(stderr);
-      if (transportError) return transportError;
-      if (/repository .* not found|not a valid repository/i.test(stderr)) {
-        return "VALIDATION_FAILED";
-      }
-      return "GIT_COMMAND_FAILED";
-    },
+  return path.join(opts.parentFolder, dirName);
+}
+
+function occupied() {
+  return new GitError({
+    code: "WORKSPACE_ALREADY_EXISTS",
+    message: "A folder already exists here.",
+    remediation: "Pick a different name (or remove the existing folder) before cloning.",
   });
-  // Read the resulting branch (whatever the upstream's HEAD pointed at).
-  let defaultBranch = "main";
+}
+
+export async function cloneRepo(opts: CloneRepoOptions, progress = new CloneProgress(() => {}), records?: string): Promise<CloneRepoResult> {
+  let staging: Awaited<ReturnType<typeof stageClone>> | undefined;
+  const { signal } = progress.controller;
   try {
-    const { stdout } = await runGit(repoRoot, [
-      "symbolic-ref",
-      "--quiet",
-      "--short",
-      "HEAD",
-    ]);
-    defaultBranch = stdout.trim() || "main";
-  } catch {
-    // Empty repo with no HEAD — fall through to "main".
+    const repoRoot = cloneDestination(opts);
+    if (await pathExists(repoRoot)) throw occupied();
+    await mkdir(opts.parentFolder, { recursive: true });
+    signal.throwIfAborted();
+    staging = await stageClone(opts.parentFolder, records);
+    const folder = path.join(staging.root, "checkout");
+    progress.checkout = folder;
+    const relative = path.join(path.basename(staging.root), "checkout");
+    await runGit(opts.parentFolder, ["clone", "--progress", "--", opts.url, relative], {
+      signal,
+      onProgress: chunk => progress.feed(chunk),
+      mapErrorCode: stderr => classifyGitTransportError(stderr) ??
+        (/repository .* not found|not a valid repository/i.test(stderr) ? "VALIDATION_FAILED" : "GIT_COMMAND_FAILED"),
+    });
+    progress.dispose();
+    signal.throwIfAborted();
+    await staging.verify();
+    if (!(await lstat(folder)).isDirectory()) throw new Error("Checkout changed");
+    const branch = await runGit(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"], { signal })
+      .catch(() => null);
+    await staging.verify();
+    if (await realpath(opts.parentFolder) !== path.dirname(staging.root)) throw new Error("Parent folder changed");
+    signal.throwIfAborted();
+    try {
+      moveToFreeName(folder, repoRoot);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw occupied();
+      throw error;
+    }
+    return { repoRoot, defaultBranch: branch?.stdout.trim() || "main" };
+  } finally {
+    progress.dispose();
+    await staging?.clean();
   }
-  return { repoRoot, defaultBranch };
 }

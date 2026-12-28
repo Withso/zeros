@@ -106,6 +106,7 @@ export function runGitProbeSync(
 
 export interface RunFileOptions {
   backgroundFetch?: boolean;
+  onProgress?: (chunk: string) => void;
   beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
@@ -284,7 +285,9 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
       : new DOMException("The operation was aborted", "AbortError");
   }
   opts.beforeSpawn?.();
-  if (opts.backgroundFetch && opts.signal) return runGitTransfer(command, args, opts.cwd, opts.env, opts.signal);
+  if ((opts.backgroundFetch || opts.onProgress) && opts.signal) {
+    return runGitTransfer(command, args, opts.cwd, opts.env, opts.signal, opts.onProgress);
+  }
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -405,6 +408,7 @@ async function runFileInner(command: string, args: string[], opts: RunFileOption
 export interface RunGitOptions {
   retryLock?: false;
   backgroundFetch?: boolean;
+  onProgress?: (chunk: string) => void;
   /** Revalidate at each dispatch, including retries after index lock contention. */
   beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
@@ -596,7 +600,7 @@ export function classifyGitTransportError(
   if (
     // TLS/proxy/transport breakage is a network outcome, not a mystery command
     // failure: "you may be offline" is the honest thing to tell the user.
-    /could not resolve host|network is unreachable|failed to connect|connection (?:refused|reset)|operation timed out|connection timed out|couldn't connect to server|server certificate verification failed|ssl (?:certificate problem|connect error)|gnutls_handshake|early eof|rpc failed|(?:requested url returned error): (?:50\d|429)\b|proxy connect aborted|unexpected disconnect while reading sideband/i.test(
+    /could not resolve host|network is unreachable|failed to connect|connection (?:refused|reset)|operation timed out|connection timed out|couldn't connect to server|server certificate verification failed|ssl (?:certificate problem|connect error)|gnutls_handshake|early eof|empty reply from server|remote end hung up unexpectedly|connection closed by|rpc failed|(?:requested url returned error): (?:50\d|429)\b|proxy connect aborted|unexpected disconnect while reading sideband/i.test(
       stderr,
     )
   ) {
@@ -2074,6 +2078,8 @@ export async function runGit(
           : {}),
       })
     : null;
+  const renewal = opts.onProgress && credentialInvocation?.renew
+    ? setInterval(credentialInvocation.renew, 60_000) : undefined;
   try {
     // Policy probes must share this release boundary: a config failure can
     // occur before the final Git command starts.
@@ -2107,7 +2113,7 @@ export async function runGit(
     ];
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
-      ...(opts.backgroundFetch ? { LC_ALL: "C" } : {}),
+      ...(opts.backgroundFetch || opts.onProgress ? { LC_ALL: "C" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
       ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
@@ -2125,6 +2131,7 @@ export async function runGit(
           cwd,
           beforeSpawn: opts.beforeSpawn,
           backgroundFetch: opts.backgroundFetch,
+          onProgress: opts.onProgress,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates
@@ -2161,6 +2168,7 @@ export async function runGit(
         };
         const stderr = String(e.stderr ?? "");
         const stdout = String(e.stdout ?? "");
+        opts.signal?.throwIfAborted();
         // Transient lock contention from a concurrent git process in the same
         // checkout → wait and retry (bounded). git didn't mutate anything (it
         // couldn't take the lock), so re-running is safe. Checked BEFORE the
@@ -2234,6 +2242,7 @@ export async function runGit(
       }
     }
   } finally {
+    clearInterval(renewal);
     credentialInvocation?.release?.();
   }
 }

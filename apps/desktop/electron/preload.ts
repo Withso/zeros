@@ -237,6 +237,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "window_zoom_toggle",
   "window_close",
   "workspace_clone",
+  "workspace_clone_cancel",
   "workspace_init_repo",
   "workspace_inspect_folder",
   // Browser-tab + design-mode picker IPC — colon-namespaced

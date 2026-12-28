@@ -18,6 +18,9 @@ import type { ProcessMetricsSnapshot } from "../platform/process-metrics";
 const params = new URLSearchParams(location.search);
 const hoverCards = params.has("hover-cards");
 const baseRetry = params.get("older-base");
+const clonePreview = params.has("clone-progress");
+let showClone: (payload: unknown) => void = () => {};
+let stopClone: () => void = () => {};
 let behind = 0;
 const shortcutHarness = params.has("shortcuts");
 let shortcutCloudRows: () => readonly Workspace[] = () => [];
@@ -385,8 +388,20 @@ Object.assign(window, {
   },
   __ZEROS_NATIVE__: {
     localDevelopment: params.has("internal"),
-    on: () => () => {},
+    on: (name: string, handler: (payload: unknown) => void) => {
+      if (name === "workspace-clone-progress") showClone = handler;
+      return () => { if (showClone === handler) showClone = () => {}; };
+    },
     invoke: async (op: string, invokeParams?: Record<string, unknown>) => {
+      if (clonePreview && op === "workspace_clone_cancel") return stopClone();
+      if (clonePreview && op === "workspace_clone") return new Promise((resolve, reject) => {
+        stopClone = () => reject(new Error("NativeCommandError(CLONE_CANCELLED): Cancelled"));
+        Object.assign(window, {
+          cloneProgress: (progress: unknown) => showClone({ id: invokeParams?.id, progress }),
+          cloneDone: () => resolve({ repoRoot: "/Users/you/code/city-maps", defaultBranch: "main" }),
+          cloneTimeout: () => reject(new Error("NativeCommandError(CLONE_TIMEOUT): No data")),
+        });
+      });
       requests.push({ op, params: invokeParams });
       if (textFiles && op === "read_file") return readTextFile(String(invokeParams?.path));
       if (params.has("bots")) {
@@ -626,7 +641,7 @@ const { AddProjectProvider, useAddProject } =
 const { ActionsCtx } = await import("../features/agent/sessions-context");
 const { AuthContext } = await import("../features/auth/auth-context");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
-const { Toaster } = baseRetry ? await import("../shared/ui/primitives/elements/toast") : await import("sonner");
+const { Toaster } = baseRetry || clonePreview ? await import("../shared/ui/primitives/elements/toast") : await import("sonner");
 const { setHomeSidebarWidth } = await import("../shell/home-sidebar-width");
 const { triggerGitRefresh } = await import("../shell/use-git-refresh-key");
 
@@ -990,6 +1005,9 @@ function Harness() {
   const [workbenchCollapsed, setWorkbenchCollapsed] = useState(false);
   const toggleWorkbench = useCallback(() => setWorkbenchCollapsed(value => !value), []);
   const { openProject, openGithubProject, quickStart } = useAddProject();
+  useEffect(() => {
+    if (clonePreview) openGithubProject({ placement: "local", url: "https://github.com/example/city-maps" });
+  }, [openGithubProject]);
   const { projects: registered } = useProjects();
   const page = useWorkspaceStore((state) => state.activePage);
   const activeRepoId = useWorkspaceStore((state) => state.activeRepoId);

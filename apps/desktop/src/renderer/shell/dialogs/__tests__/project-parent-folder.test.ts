@@ -99,7 +99,7 @@ describe("the parent folder for new projects", () => {
     expect(field("og-parent")).toBe("/old");
     await click("Browse");
     await click("Clone");
-    expect(s.clone).toHaveBeenCalledWith({ url: "https://github.com/acme/zeros", parentFolder: "/code" });
+    expect(s.clone).toHaveBeenCalledWith({ url: "https://github.com/acme/zeros", parentFolder: "/code" }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(getSetting(KEY, "")).toBe("/code");
   });
 
@@ -135,4 +135,76 @@ describe("the parent folder for new projects", () => {
     await create();
     expect(field("qs-parent")).toBe("");
   });
+});
+
+it("keeps Cancel available during a Local clone and keeps both fields after stopping", async () => {
+  let stop!: AbortSignal;
+  s.clone.mockImplementationOnce((_args, { signal } = { signal: new AbortController().signal }) => new Promise((_resolve, reject) => {
+    stop = signal;
+    signal.addEventListener("abort", () => reject(new Error("cancelled")));
+  }));
+  await github();
+  await click("Browse");
+  await click("Clone");
+  expect(button("Cancel").disabled).toBe(false);
+  expect(button("Clone").disabled).toBe(true);
+  await click("Cancel");
+  expect(stop.aborted).toBe(true);
+  expect(field("og-url")).toBe("https://github.com/acme/zeros");
+  expect(field("og-parent")).toBe("/code");
+  expect(button("Clone").disabled).toBe(false);
+});
+
+it("shows the stage and its own numbers, keeps progress on close and rejoins the same folder", async () => {
+  let resolve!: (result: { repoRoot: string }) => void;
+  const done = new Promise<{ repoRoot: string }>(finish => { resolve = finish; });
+  s.clone.mockReturnValueOnce(done);
+  await github();
+  await click("Browse");
+  await click("Clone");
+  const { onProgress } = s.clone.mock.calls[0][1];
+  act(() => onProgress({ stage: "receiving", percent: 62, bytes: 1.2 * 1024 ** 3, speed: 4.1 * 1024 ** 2 }));
+  expect(document.body.textContent).toContain("62% · 1.2 GB · 4.1 MB/s");
+  act(() => onProgress({ stage: "receiving", percent: 62, quiet: 25 }));
+  expect(document.body.textContent).toContain("No data for 25 seconds. Still trying.");
+  expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("62");
+  await github(false);
+  act(() => onProgress({ stage: "unpacking", percent: 2 }));
+  await github();
+  await click("Browse");
+  await click("Clone");
+  expect(s.clone).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("Unpacking files");
+  expect(document.body.textContent).not.toContain("62%");
+  await act(async () => resolve({ repoRoot: "/code/zeros" }));
+});
+
+it("does not navigate after closing, including when a background retry succeeds", async () => {
+  const { useLocalClone } = await import("../local-clone");
+  const finished = vi.fn();
+  const open = vi.fn();
+  const fail = vi.fn();
+  let clone!: ReturnType<typeof useLocalClone>;
+  function Host({ visible }: { visible: boolean }) {
+    clone = useLocalClone(visible, finished);
+    return null;
+  }
+  let reject!: (error: Error) => void;
+  s.clone.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+  await show(createElement(Host, { visible: true }));
+  act(() => { void clone.start({ name: "zeros", url: "https://github.com/acme/zeros", parentFolder: "/code", open, fail }); });
+  await show(createElement(Host, { visible: false }));
+  const error = Object.assign(new Error("stopped"), { code: "CLONE_TIMEOUT" });
+  await act(async () => reject(error));
+  expect(fail).not.toHaveBeenCalled();
+  expect(finished).toHaveBeenCalledWith("zeros", { error, retry: expect.any(Function) });
+  await act(async () => {
+    finished.mock.calls[0][1].retry();
+    finished.mock.calls[0][1].retry();
+  });
+  expect(s.clone).toHaveBeenCalledTimes(2);
+  expect(open).not.toHaveBeenCalled();
+  expect(finished).toHaveBeenLastCalledWith("zeros", { open: expect.any(Function) });
+  act(() => finished.mock.calls[1][1].open());
+  expect(open).toHaveBeenCalledWith("/code/zeros", false);
 });

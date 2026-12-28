@@ -5,6 +5,7 @@ import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
+import type { CloneSnapshot } from "../../../shared/clone-progress";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 import type {
   GithubAuthMethod,
@@ -1401,6 +1402,7 @@ export interface CloneRepoResult {
 
 export async function workspaceClone(
   args: CloneRepoArgs,
+  watch?: { signal: AbortSignal; onProgress: (state: CloneSnapshot) => void },
 ): Promise<CloneRepoResult> {
   if (!isNativeRuntime()) {
     throw new Error(
@@ -1408,7 +1410,20 @@ export async function workspaceClone(
     );
   }
   refuseRemoteValues(args.parentFolder);
-  return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  if (!watch) return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  const id = crypto.randomUUID();
+  const unlisten = await nativeListen<{ id: string; progress: CloneSnapshot }>("workspace-clone-progress", event => {
+    if (event.id === id) watch.onProgress(event.progress);
+  });
+  const cancel = () => { void nativeInvoke("workspace_clone_cancel", { id }).catch(() => {}); };
+  try {
+    watch.signal.throwIfAborted();
+    watch.signal.addEventListener("abort", cancel, { once: true });
+    return await nativeInvoke<CloneRepoResult>("workspace_clone", { ...args, id });
+  } finally {
+    watch.signal.removeEventListener("abort", cancel);
+    unlisten();
+  }
 }
 
 export interface InspectFolderResult {

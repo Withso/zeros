@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   clone: vi.fn(),
   inspect: vi.fn(),
   pick: vi.fn(async () => "/code"),
-  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn() }),
+  toast: Object.assign(vi.fn(), { error: vi.fn(), info: vi.fn(), success: vi.fn(), dismiss: vi.fn(), isShown: vi.fn() }),
 }));
 vi.mock("../../../features/team/team-store", async (original) => ({
   ...(await original<typeof import("../../../features/team/team-store")>()),
@@ -111,4 +111,26 @@ describe("sameRepository", () => {
     expect(sameRepository("https://github.com/acme/zeros-2", "https://github.com/acme/zeros")).toBe(false);
     expect(sameRepository(null, "https://github.com/acme/zeros")).toBe(false);
   });
+});
+
+it("shows short background outcomes and opens only on request", async () => {
+  let stop!: (error: Error) => void;
+  mocks.clone.mockReturnValueOnce(new Promise((_resolve, reject) => { stop = reject; }))
+    .mockResolvedValueOnce({ repoRoot: "/code/zeros" });
+  const { onCloned, onOpenChange } = await clone("https://github.com/acme/zeros");
+  await act(async () => root.render(createElement(TooltipProvider, null,
+    createElement(OpenGithubProjectDialog, { open: false, onOpenChange, onCloned }))));
+  await act(async () => stop(Object.assign(new Error("timeout"), { code: "CLONE_TIMEOUT" })));
+  expect(mocks.toast.error).toHaveBeenCalledWith("Couldn’t clone zeros", expect.objectContaining({
+    description: "No data for 60 seconds.", action: expect.objectContaining({ label: "Try again" }),
+  }));
+  await act(async () => mocks.toast.error.mock.calls[0][1].action.onClick());
+  expect(mocks.toast.success).toHaveBeenCalledWith("zeros is ready", expect.objectContaining({
+    action: expect.objectContaining({ label: "Open" }),
+  }));
+  const ready = mocks.toast.success.mock.calls[0][1];
+  expect(ready.description).toBeUndefined();
+  expect(onCloned).not.toHaveBeenCalled();
+  act(() => ready.action.onClick());
+  expect(onCloned).toHaveBeenCalledWith({ repoRoot: "/code/zeros" });
 });

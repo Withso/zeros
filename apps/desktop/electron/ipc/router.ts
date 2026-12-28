@@ -367,6 +367,7 @@ const commandTable: Record<string, CommandHandler> = {
   // (lifecycle list/create/archive/etc. moved to the engine bridge; only the
   //  repo-bootstrap + folder-inspect commands run on this IPC channel.)
   workspace_init_repo: notImpl("workspace_init_repo", 3.7),
+  workspace_clone_cancel: notImpl("workspace_clone_cancel", 3.7),
   workspace_clone: notImpl("workspace_clone", 3.7),
   workspace_inspect_folder: notImpl("workspace_inspect_folder", 3.7),
   dialog_pick_folder: notImpl("dialog_pick_folder", 3.7),

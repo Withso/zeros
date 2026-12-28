@@ -26,6 +26,7 @@ import {
   listWorkspaceFiles,
   type DetectedTool,
 } from "../../../src/engine/git";
+import { cancelLocalClone, localClone } from "./local-clones";
 import type { CommandHandler } from "../router";
 import { listWorkspaceFilesWithDesign } from "../../../src/engine/design/file-listing";
 import { runFile } from "../../../src/engine/git/git-exec";
@@ -120,12 +121,18 @@ export const workspaceInitRepo: CommandHandler = async (args) => {
 // Open GitHub project dialog. Clones a remote repo to
 // <parentFolder>/<derived-name>.
 
-export const workspaceClone: CommandHandler = async (args) => {
+export const workspaceCloneCancel: CommandHandler = async (args, event) => {
+  cancelLocalClone(requireString(args, "id", "workspace_clone_cancel"), event.sender);
+};
+
+export const workspaceClone: CommandHandler = async (args, event) => {
   const cmd = "workspace_clone";
   const url = requireString(args, "url", cmd);
   const parentFolder = requireString(args, "parentFolder", cmd);
   const directoryName = optionalString(args, "directoryName");
+  const id = optionalString(args, "id");
   try {
+    if (id) return await localClone(id, event.sender, { url, parentFolder, directoryName });
     return await cloneRepo({ url, parentFolder, directoryName });
   } catch (err) {
     if (isGitError(err)) {
@@ -141,6 +148,12 @@ export const workspaceClone: CommandHandler = async (args) => {
           "NETWORK_ERROR",
         );
       }
+    }
+    if (id && !(err instanceof NativeCommandError)) {
+      if (isGitError(err) && (err.code === "WORKSPACE_ALREADY_EXISTS" || err.code === "VALIDATION_FAILED")) {
+        throw new NativeCommandError(err.code === "WORKSPACE_ALREADY_EXISTS" ? "A folder already exists here." : "Could not clone repository.", err.code);
+      }
+      throw new NativeCommandError("Could not clone repository.", "GIT_COMMAND_FAILED");
     }
     rethrow(err);
   }

@@ -43,6 +43,8 @@ import {
   withoutAgentGitCredentialBroker,
 } from "../credential-broker";
 import * as gitPrograms from "../git-programs";
+import { randomBytes } from "node:crypto";
+import { CloneProgress } from "../clone-progress";
 import { cloneRepo } from "../init-clone";
 import {
   answerGithubHttpsOffer,
@@ -157,6 +159,7 @@ async function serveGitHttpBackend(opts: {
   req: IncomingMessage;
   res: ServerResponse;
   projectRoot: string;
+  delay?: number;
 }): Promise<void> {
   const requestUrl = new URL(opts.req.url ?? "/", "http://localhost");
   const child = spawn("git", ["http-backend"], {
@@ -214,10 +217,19 @@ async function serveGitHttpBackend(opts: {
       opts.res.setHeader(name, value);
     }
   }
-  opts.res.end(response.subarray(headerEnd + separatorLength));
+  const body = response.subarray(headerEnd + separatorLength);
+  if (opts.delay && opts.req.method === "POST") {
+    const step = Math.ceil(body.length / 130);
+    for (let i = 0; i < body.length && !opts.res.destroyed; i += step) {
+      opts.res.write(body.subarray(i, i + step));
+      await new Promise(resolve => setTimeout(resolve, opts.delay));
+    }
+    opts.res.end();
+  } else opts.res.end(body);
 }
 
 async function startAuthenticatedGitServer(opts: {
+  beforeChallenge?: () => void;
   projectRoot: string;
   password: string;
 }): Promise<{
@@ -232,6 +244,7 @@ async function startAuthenticatedGitServer(opts: {
     requests.push(req.url ?? "/");
     const authorization = req.headers.authorization;
     if (!authorization?.startsWith("Basic ")) {
+      opts.beforeChallenge?.();
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="Zeros test"' });
       res.end("authentication required");
       return;
@@ -557,6 +570,67 @@ describe("runGit — transient lock retry", () => {
       /* best effort */
     }
   });
+
+  it("keeps the original grant available when a clone needs it after six minutes", async () => {
+    await execFileAsync("git", ["clone", "--bare", repo, path.join(dir, "remote.git")]);
+    setAgentGitCredentials("own");
+    setGitCredentialSourceForTesting({
+      supports: ({ host }) => host === "127.0.0.1",
+      async getCredential() { return { username: "x-access-token", password: "fixture" }; },
+    });
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const progress = new CloneProgress(() => {});
+    const beforeChallenge = vi.fn(() => {
+      for (let i = 0; i < 36; i++) {
+        vi.advanceTimersByTime(10_000);
+        progress.feed("remote: Counting objects\r");
+      }
+    });
+    const server = await startAuthenticatedGitServer({ projectRoot: dir, password: "fixture", beforeChallenge });
+    try {
+      await expect(cloneRepo({ url: server.url, parentFolder: dir }, progress)).resolves.toMatchObject({ defaultBranch: "main" });
+      expect(beforeChallenge).toHaveBeenCalled();
+      expect(server.observed).not.toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await server.close();
+    }
+  });
+
+  it("clones a slow pack over HTTP while reporting progress", async () => {
+    const slow = process.env.ZEROS_TEST_LONG_CLONE === "1";
+    // A command wrapper may buffer or discard Git's progress on success.
+    const gitCore = (await execFileAsync("git", ["--exec-path"])).stdout.trim();
+    for (let i = 0; i < 150; i++) await writeFile(path.join(repo, String(i)), randomBytes(8192));
+    await execFileAsync("git", ["add", "."], { cwd: repo });
+    await execFileAsync("git", ["commit", "-qm", "pack"], { cwd: repo });
+    await execFileAsync("git", ["clone", "--bare", repo, path.join(dir, "remote.git")]);
+    const server = createServer((req, res) => {
+      void serveGitHttpBackend({ req, res, projectRoot: dir, delay: slow ? 1000 : 3 });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing server");
+    const send = vi.fn();
+    const start = Date.now();
+    const previousPath = process.env.PATH;
+    try {
+      process.env.PATH = [gitCore, previousPath].join(path.delimiter);
+      const result = await cloneRepo({
+        url: `http://127.0.0.1:${address.port}/remote.git`, parentFolder: dir,
+      }, new CloneProgress(send));
+      expect(await readFile(path.join(result.repoRoot, "a.txt"), "utf8")).toBe("a\n");
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ stage: "receiving", percent: 100 }));
+      if (slow) {
+        expect(Date.now() - start).toBeGreaterThan(120_000);
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ speed: expect.any(Number) }));
+      }
+    } finally {
+      process.env.PATH = previousPath;
+      server.close();
+    }
+  }, process.env.ZEROS_TEST_LONG_CLONE === "1" ? 180_000 : 15_000);
 
   it("retries then surfaces a bounded GIT_COMMAND_FAILED when index.lock is held", async () => {
     // A held (here, stale) index.lock makes git refuse to write the index —
@@ -1239,7 +1313,7 @@ describe("runGit — transient lock retry", () => {
   });
 
   it.each(["fr_FR.UTF-8", "de_DE.UTF-8"])(
-    "pins missing-config diagnostics to C under %s",
+    "pins missing-config diagnostics and clone progress to C under %s",
     async (locale) => {
       const root = path.join(dir, `locale-${locale}`);
       const home = path.join(dir, `locale-home-${locale}`);
@@ -1285,7 +1359,7 @@ describe("runGit — transient lock retry", () => {
               }),
             ).toMatchObject({ defaultBranch: "main" });
             expect(await readFile(configLocale, "utf8")).toBe("C");
-            expect(await readFile(cloneLocale, "utf8")).toBe(locale);
+            expect(await readFile(cloneLocale, "utf8")).toBe("C");
           },
         });
       } finally {
