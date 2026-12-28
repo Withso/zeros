@@ -66,9 +66,9 @@ public struct ReviewComment: Codable, Identifiable, Sendable {
     public var file: String? { thread?.path.split(separator: "/").last.map(String.init) }
     public var line: Int? { thread?.line }
 
-    public static func all(_ inline: CloudReviewThreads?, _ timeline: [CloudReviewEvent]) -> [Self] {
+    public static func all(_ inline: CloudReviewThreads?, _ timeline: [CloudReviewEvent], reading: (String) -> String) -> [Self] {
         var rows = timeline.compactMap { event -> Self? in
-            guard ["review", "comment"].contains(event.kind), !visibleBody(event.body).isEmpty else { return nil }
+            guard ["review", "comment"].contains(event.kind), !reading(event.body).isEmpty else { return nil }
             let bot = event.author.lowercased().hasSuffix("[bot]")
             let author = Message.Author(login: bot ? String(event.author.dropLast(5)) : event.author, kind: bot ? "bot" : "human")
             let message = Message(id: String(event.id), author: author, body: event.body, url: event.url, createdAt: event.createdAt)
@@ -83,63 +83,8 @@ public struct ReviewComment: Codable, Identifiable, Sendable {
         return rows.sorted { $0.first.createdAt < $1.first.createdAt }
     }
 
-    /// Hide GitHub's multi-line annotations in both the reader and the attachment.
-    /// Literal markers in code examples are part of the example.
-    public static func visibleBody(_ body: String) -> String {
-        guard body.contains("<!--") else { return body.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var result = "", hidden = false
-        var fence: (mark: Character, length: Int)?
-        for line in body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            if !hidden {
-                let text = line.drop(while: { $0 == " " || $0 == ">" || $0 == "\t" })
-                if let open = fence {
-                    let marks = text.prefix(while: { $0 == open.mark })
-                    if marks.count >= open.length, text[marks.endIndex...].allSatisfy(\.isWhitespace) { fence = nil }
-                    result += line + "\n"
-                    continue
-                }
-                if line.hasPrefix("    ") || line.first == "\t" {
-                    result += line + "\n"
-                    continue
-                }
-                if let mark = text.first, mark == "`" || mark == "~" {
-                    let count = text.prefix(while: { $0 == mark }).count
-                    if count >= 3 {
-                        fence = (mark, count)
-                        result += line + "\n"
-                        continue
-                    }
-                }
-            }
-            var rest = line
-            while !rest.isEmpty {
-                if hidden {
-                    guard let end = rest.range(of: "-->") else { break }
-                    rest = rest[end.upperBound...]
-                    hidden = false
-                } else if rest.hasPrefix("<!--") {
-                    hidden = true
-                    rest = rest.dropFirst(4)
-                    result += "\n"
-                } else if rest.first == "`" {
-                    let open = rest.prefix(while: { $0 == "`" })
-                    result += open
-                    rest = rest[open.endIndex...]
-                    if let end = rest.range(of: open) {
-                        result += rest[..<end.upperBound]
-                        rest = rest[end.upperBound...]
-                    }
-                } else {
-                    result.append(rest.removeFirst())
-                }
-            }
-            if !hidden { result += "\n" }
-        }
-        return result.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// Matches the desktop's Markdown attachment, including quoted blank lines in replies.
-    public func document(repository: String, number: Int) -> String {
+    public func document(repository: String, number: Int, reading: (String) -> String) -> String {
         let bot = first.author.kind == "bot" || first.author.login.lowercased().hasSuffix("[bot]")
         var lines = ["# GitHub PR \(repository)#\(number) \(source) by \(first.author.login)" + (bot ? " (bot)" : ""), ""]
         if let thread, let line {
@@ -149,11 +94,11 @@ public struct ReviewComment: Codable, Identifiable, Sendable {
             lines.append("Status: unresolved")
         }
         if let url = first.url { lines.append("Link: " + url) }
-        lines += ["", Self.visibleBody(first.body)]
+        lines += ["", reading(first.body)]
         if !replies.isEmpty { lines += ["", "## Replies"] }
         for reply in replies {
             lines += ["", "**\(reply.author.login)**:"]
-            let body = Self.visibleBody(reply.body)
+            let body = reading(reply.body)
             lines += body.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 }
         }
         if commentsTruncated { lines += ["", "More replies are available on GitHub"] }

@@ -50,12 +50,23 @@ import ZerosCore
         await pull.read()
         let reviews = ReviewWork()
         await reviews.read(pull, transport: ReviewScript())
-        try #require(reviews.page(pull)?.rows.first?.id == "github:T1")
+        let held = try #require(reviews.page(pull)?.rows.first)
+        #expect(held.id == "github:T1")
+        #expect(reviews.canAdd(held, to: pull))
 
-        wire.pull(head: change == "head" ? "new" : "a", base: change == "base" ? "new" : "b")
+        let head = change == "head" ? "new" : "a", base = change == "base" ? "new" : "b"
+        wire.pull(head: head, base: base)
         await pull.read()
         try #require(pull.pull?.headSha == "new" || pull.pull?.baseSha == "new")
         #expect(reviews.page(pull)?.rows.map(\.id) == ["review:2"])
+        #expect(!reviews.canAdd(held, to: pull))
+        let next = ReviewScript(head: head, base: base)
+        for _ in 0..<2 { await reviews.read(pull, transport: next, ifChanged: true) }
+        #expect(await next.calls.count == 2)
+        let fresh = try #require(reviews.page(pull)?.rows.first)
+        #expect(fresh.id == held.id)
+        #expect(reviews.canAdd(fresh, to: pull))
+        #expect(!reviews.canAdd(held, to: pull))
     }
 
     @Test func reviewReadsNeedTheRepository() throws {

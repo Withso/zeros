@@ -2,38 +2,61 @@ import Foundation
 import Observation
 import ZerosCore
 
-/// Only the open sheet and a restored tile ask for comments, never the chat's timer.
+extension PullRequestWork {
+    var reviewRevision: ReviewRevision? {
+        number.map { ReviewRevision(number: $0, head: pull?.headSha, base: pull?.baseSha) }
+    }
+}
+
+nonisolated struct ReviewRevision: Equatable, Sendable {
+    let number: Int
+    let head: String?
+    let base: String?
+}
+
+/// Only the open sheet asks for comments. Checks on the same revision need no extra requests.
 @MainActor @Observable
 final class ReviewWork {
     nonisolated struct Page: Sendable {
         let repository: String
         let number: Int
-        let inline: CloudGithubReply<CloudReviewThreads>?
+        var inline: CloudGithubReply<CloudReviewThreads>?
         let timeline: CloudGithubReply<[CloudReviewEvent]>?
-        let rows: [ReviewRow]
+        var rows: [ReviewRow]
     }
 
     private struct Read {
-        let number: Int
-        let page = Resource<Page>()
+        let revision: ReviewRevision
+        let page: Resource<Page>
     }
     private var reads: [String?: Read] = [:]
 
     func page(_ pull: PullRequestWork) -> Page? {
-        guard let read = reads[pull.repository], read.number == pull.number else { return nil }
-        return read.page.value
+        guard var page = reads[pull.repository]?.page.value, page.number == pull.number else { return nil }
+        if page.inline?.result.matches(pull.pull) == false {
+            page.inline = nil
+            page.rows.removeAll { $0.comment.file != nil }
+        }
+        return page
     }
 
-    func read(_ pull: PullRequestWork, transport: any WorkspaceActions) async {
-        guard let number = pull.number else {
+    func canAdd(_ row: ReviewRow, to pull: PullRequestWork) -> Bool {
+        guard let current = page(pull), current.repository == row.reference.repository,
+              current.number == row.reference.number else { return false }
+        return current.rows.contains { $0.id == row.id && $0.revision == row.revision }
+    }
+
+    func read(_ pull: PullRequestWork, transport: any WorkspaceActions, ifChanged: Bool = false) async {
+        guard let revision = pull.reviewRevision else {
             reads.removeValue(forKey: pull.repository)?.page.invalidate()
             return
         }
-        let key = pull.workspace, repository = pull.repository
-        if reads[repository]?.number != number {
+        let key = pull.workspace, repository = pull.repository, number = revision.number
+        if reads[repository]?.revision != revision {
+            let previous = self.page(pull)
             reads[repository]?.page.invalidate()
-            reads[repository] = Read(number: number)
-        }
+            reads[repository] = Read(revision: revision, page: Resource(retaining: previous))
+        } else if ifChanged { return }
         guard let page = reads[repository]?.page else { return }
         let previous = page.value
         await page.load {
@@ -44,7 +67,7 @@ final class ReviewWork {
             let cached = thread.refused || event.refused ? nil : previous
             let lines = thread.reply ?? cached?.inline
             let history = event.reply ?? cached?.timeline
-            guard pull.number == number else { throw CancellationError() }
+            guard pull.reviewRevision == revision else { throw CancellationError() }
             guard let authority = lines?.authority ?? history?.authority,
                   case .string(let name) = authority.fields["repository"] else {
                 page.forget()
@@ -52,7 +75,7 @@ final class ReviewWork {
             }
             let inline = lines?.result.matches(pull.pull) == true ? lines : nil
             let timeline = history?.authority.fields["repository"] == .string(name) ? history : nil
-            return await Self.page(name, number, inline, timeline)
+            return await Self.page(name, revision, inline, timeline)
         }
     }
 
@@ -66,15 +89,18 @@ final class ReviewWork {
         do { return Answer(reply: try await transport.github(key, call)) }
         catch let refusal as CloudRefusal {
             return Answer(refused: refusal.status < 500 && ![408, 429].contains(refusal.status))
-        } catch {
-            return Answer(refused: !NativeAccount.unreachable(error) && !(error is CancellationError))
-        }
+        } catch let failure as AuthFailure {
+            return Answer(refused: [.refused, .invalidGrant, .signedOut, .clientDisabled].contains(failure))
+        } catch { return Answer() }
     }
 
-    @concurrent private nonisolated static func page(_ repository: String, _ number: Int, _ inline: CloudGithubReply<CloudReviewThreads>?,
+    @concurrent private nonisolated static func page(_ repository: String, _ revision: ReviewRevision,
+                                                      _ inline: CloudGithubReply<CloudReviewThreads>?,
                                                       _ timeline: CloudGithubReply<[CloudReviewEvent]>?) async -> Page {
-        let rows = ReviewComment.all(inline?.result, timeline?.result ?? []).map {
-            ReviewRow(comment: $0, reference: $0.reference(repository: repository, number: number))
+        let number = revision.number
+        let rows = ReviewComment.all(inline?.result, timeline?.result ?? [], reading: ReviewRow.visibleBody).map {
+            ReviewRow(comment: $0, reference: $0.reference(repository: repository, number: number),
+                      revision: $0.file == nil ? nil : revision)
         }
         return Page(repository: repository, number: number, inline: inline, timeline: timeline, rows: rows)
     }

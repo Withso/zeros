@@ -314,7 +314,7 @@ extension ComposerModel {
 
     @concurrent private nonisolated static func reviewFile(_ comment: ReviewComment, _ reference: ReviewComment.Reference,
                                                            _ tile: ComposerItem, _ files: AttachmentFiles, _ key: ChatCacheKey) async -> ComposerItem {
-        let words = comment.document(repository: reference.repository, number: reference.number)
+        let words = comment.document(repository: reference.repository, number: reference.number, reading: ReviewRow.visibleBody)
         var item = await ComposerIntake.read(Data(words.utf8), id: tile.id, kind: .comment, name: tile.name, label: tile.label,
                                              detail: tile.detail, mimeType: tile.mimeType, into: files, of: key)
         item.review = reference

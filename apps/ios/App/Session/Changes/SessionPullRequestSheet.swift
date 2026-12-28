@@ -14,6 +14,11 @@ struct SessionPullRequestSheet: View {
                 .navigationSubtitle(pulls.count == 1 ? pulls[0].number.map { Text(verbatim: "#\($0)") } ?? Text(verbatim: "") : Text(verbatim: ""))
         }
         .task { await read(pulls) }
+        .onChange(of: pulls.map { $0.loading ? nil : $0.reviewRevision }) {
+            for pull in pulls where !pull.loading {
+                Task { await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: true) }
+            }
+        }
         .sessionQuestions(model, inSheet: true)
     }
 
@@ -37,9 +42,10 @@ struct SessionPullRequestSheet: View {
     private func read(_ pulls: [PullRequestWork]) async {
         await withTaskGroup(of: Void.self) { group in
             for pull in pulls {
+                let before = pull.reviewRevision
                 group.addTask { [model] in
                     await pull.read()
-                    await model.work.reviews.read(pull, transport: model.store.transport)
+                    await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: before != pull.reviewRevision)
                 }
             }
         }

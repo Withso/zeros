@@ -35,7 +35,7 @@ import ZerosCore
     @Test func oneTileSendsTheWholeThreadAndRestoresItsReference() async throws {
         let server = ReviewScript()
         let threads: CloudGithubReply<CloudReviewThreads> = try await server.github(chat.workspace, .inlineReview(7))
-        let comment = try #require(ReviewComment.all(threads.result, []).first)
+        let comment = try #require(ReviewComment.all(threads.result, [], reading: ReviewRow.visibleBody).first)
         let row = ReviewRow(comment: comment, reference: comment.reference(repository: "org/api", number: 7))
         #expect(row.label == "Maya: Try shared")
         #expect(row.place == "Activity.swift, line 42")
@@ -50,7 +50,7 @@ import ZerosCore
         let item = try #require(model.items.first)
         let url = try #require(model.url(of: item))
         let file = try String(contentsOf: url, encoding: .utf8)
-        #expect(file == comment.document(repository: "org/api", number: 7))
+        #expect(file == comment.document(repository: "org/api", number: 7, reading: ReviewRow.visibleBody))
         #expect(file.hasSuffix("**Jonas**:\n> Agreed\n"))
         let restored = try JSONDecoder().decode(ComposerItem.self, from: JSONEncoder().encode(item))
         #expect(restored.review == row.reference)
@@ -68,7 +68,7 @@ import ZerosCore
         let server = ReviewScript()
         func row() async throws -> ReviewRow {
             let threads: CloudGithubReply<CloudReviewThreads> = try await server.github(chat.workspace, .inlineReview(7))
-            let comment = try #require(ReviewComment.all(threads.result, []).first)
+            let comment = try #require(ReviewComment.all(threads.result, [], reading: ReviewRow.visibleBody).first)
             return ReviewRow(comment: comment, reference: comment.reference(repository: "org/api", number: 7))
         }
         let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
@@ -101,6 +101,20 @@ import ZerosCore
         }
     }
 
+    @Test func attachmentsHideCommentsExceptInsideCode() throws {
+        let text = """
+        Use defaults <!-- hidden
+        across lines --> and `<!-- example -->`
+        ~~~html
+        <!-- fenced -->
+        ~~~
+        """
+        let words = ReviewRow.visibleBody(text)
+        #expect(!words.contains("hidden") && !words.contains("across lines"))
+        #expect(words.contains("<!-- example -->") && words.contains("<!-- fenced -->"))
+        #expect(ReviewRow.visibleBody("<!-- internal -->\n   ").isEmpty)
+    }
+
     @Test func longReferencesFallBackToPlainWords() {
         let body = String(repeating: "See [link][a] ", count: 300) + "\n\n[a]: https://example.org/" + String(repeating: "x", count: 5000)
         let blocks = ReviewRow.blocks(body)
@@ -131,6 +145,9 @@ import ZerosCore
 }
 
 actor ReviewScript: WorkspaceActions {
+    private let head: String, base: String
+    init(head: String = "a", base: String = "b") { self.head = head; self.base = base }
+
     private(set) var calls: [CloudGithubCall] = []
     private var edited = false
     func edit() { edited = true }
@@ -147,7 +164,7 @@ actor ReviewScript: WorkspaceActions {
             if resolved { throw URLError(.timedOut) }
             result = [["kind": "review", "id": 2, "author": "Jonas", "createdAt": 3, "body": "Looks good"]]
         } else {
-            result = ["headSha": "a", "baseSha": "b", "threadsTruncated": false, "threads": [
+            result = ["headSha": .string(head), "baseSha": .string(base), "threadsTruncated": false, "threads": [
                 ["id": "T1", "path": "App/Activity.swift", "side": "RIGHT", "line": 42, "isResolved": .bool(resolved),
                  "isOutdated": false, "commentsTruncated": false, "comments": [
                     ["id": "C1", "author": ["login": "Maya", "kind": "human"], "body": "<!-- hidden -->\nTry `shared`", "createdAt": 1],

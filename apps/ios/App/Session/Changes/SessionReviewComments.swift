@@ -43,13 +43,12 @@ struct SessionReviewComments: View {
     }
 
     @ViewBuilder private func actions(_ row: ReviewRow) -> some View {
-        if model.canWrite {
+        if model.canWrite, model.work.reviews.canAdd(row, to: pull) {
             Button {
-                guard model.work.reviews.page(pull) != nil else { return }
-                model.addReview(row)
+                model.addReview(row, from: pull)
             } label: { Label("Add to chat", image: "lucide-message-square") }
         }
-        Button { SessionClipboard.copy(ReviewComment.visibleBody(row.comment.first.body)) } label: { Label("Copy", image: "lucide-copy") }
+        Button { SessionClipboard.copy(ReviewRow.visibleBody(row.comment.first.body)) } label: { Label("Copy", image: "lucide-copy") }
         if let url = row.reference.url.flatMap(PullRequestWork.web) ?? pull.url {
             Divider()
             Button { openURL(url) } label: { Label("Open on GitHub", image: "lucide-arrow-up-right") }
@@ -119,8 +118,8 @@ private struct SessionReviewThread: View {
         .navigationBarTitleDisplayMode(.inline)
         .navigationSubtitle(row.comment.line.map { Text("line \($0)") } ?? Text(verbatim: ""))
         .safeAreaInset(edge: .bottom) {
-            if model.canWrite, pull.map({ model.work.reviews.page($0) != nil }) ?? true {
-                SessionCardButton(title: Text("Add to chat"), bright: true) { model.addReview(row) }
+            if model.canWrite, pull.map({ model.work.reviews.canAdd(row, to: $0) }) ?? true {
+                SessionCardButton(title: Text("Add to chat"), bright: true) { model.addReview(row, from: pull) }
                     .padding(.horizontal, SessionMetrics.margin).padding(.vertical, 12)
             }
         }
@@ -147,8 +146,8 @@ private struct SessionReviewMessage: View {
 }
 
 extension SessionModel {
-    fileprivate func addReview(_ row: ReviewRow) {
-        guard canWrite else { return }
+    fileprivate func addReview(_ row: ReviewRow, from pull: PullRequestWork?) {
+        guard canWrite, pull.map({ work.reviews.canAdd(row, to: $0) }) ?? true else { return }
         composer.addReview(row.comment, reference: row.reference, label: row.label, detail: row.place)
     }
 

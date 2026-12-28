@@ -149,6 +149,7 @@ private nonisolated struct SessionInnerLines {
 nonisolated struct SessionMarkdownReader {
     let inline: (String) -> AttributedString
     var picturesAsText = false
+    var codeLine: ((Substring) -> Void)?
     private var pictures = 0
 
     init(inline: @escaping (String) -> AttributedString) { self.inline = inline }
@@ -191,7 +192,10 @@ nonisolated struct SessionMarkdownReader {
         var body: [String] = []
         var isOpen = true
         while at < lines.count, isOpen {
-            if lines[at].closes(fence.mark, fence.count) { isOpen = false } else { body.append(lines[at].outdented(indent).whole) }
+            if lines[at].closes(fence.mark, fence.count) { isOpen = false } else {
+                codeLine?(lines[at].text)
+                body.append(lines[at].outdented(indent).whole)
+            }
             at += 1
         }
         // The first marks of the closing fence, while the text is still written.
@@ -203,6 +207,7 @@ nonisolated struct SessionMarkdownReader {
     private func indentedCode(_ lines: [SessionMarkdownLine], _ at: inout Int) -> SessionBlock {
         var body: [String] = []
         while at < lines.count, lines[at].isBlank || lines[at].indent >= 4 {
+            codeLine?(lines[at].text)
             body.append(lines[at].outdented(4).whole)
             at += 1
         }

@@ -5,6 +5,7 @@ import ZerosCore
 nonisolated struct ReviewRow: Identifiable, Sendable {
     let comment: ReviewComment
     let reference: ReviewComment.Reference
+    let revision: ReviewRevision?
     let preview: AttributedString
 
     var id: String { comment.id }
@@ -27,10 +28,11 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
         return "\(author): " + (line.count > 160 ? String(line.prefix(159)) + "…" : line)
     }
 
-    init(comment: ReviewComment, reference: ReviewComment.Reference) {
+    init(comment: ReviewComment, reference: ReviewComment.Reference, revision: ReviewRevision? = nil) {
+        self.revision = revision
         self.comment = comment
         self.reference = reference
-        let words = ReviewComment.visibleBody(comment.first.body)
+        let words = Self.visibleBody(comment.first.body)
         var preview = Self.words(in: Self.blocks(String(words.prefix(1024))))
         preview.link = nil
         self.preview = preview.characters.isEmpty ? AttributedString(String(localized: "Comment")) : preview
@@ -57,9 +59,53 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
         return result
     }
 
+    /// Hide GitHub's multi-line annotations in both the reader and the attachment.
+    /// Literal markers in code examples are part of the example.
+    static func visibleBody(_ body: String) -> String {
+        guard body.contains("<!--") else { return body.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var result = "", hidden = false
+        let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        // Outdenting a list or quote preserves the line's end index in the original source.
+        var code = Set<String.Index>()
+        var reader = SessionMarkdownReader { _ in AttributedString() }
+        reader.picturesAsText = true
+        reader.codeLine = { code.insert($0.endIndex) }
+        _ = reader.blocks(lines.map(SessionMarkdownLine.init), level: 0)
+        for line in lines {
+            if !hidden, code.contains(line.endIndex) {
+                result += line + "\n"
+                continue
+            }
+            var rest = line
+            while !rest.isEmpty {
+                if hidden {
+                    guard let end = rest.range(of: "-->") else { break }
+                    rest = rest[end.upperBound...]
+                    hidden = false
+                } else if rest.hasPrefix("<!--") {
+                    hidden = true
+                    rest = rest.dropFirst(4)
+                    result += "\n"
+                } else if rest.first == "`" {
+                    let open = rest.prefix(while: { $0 == "`" })
+                    result += open
+                    rest = rest[open.endIndex...]
+                    if let end = rest.range(of: open) {
+                        result += rest[..<end.upperBound]
+                        rest = rest[end.upperBound...]
+                    }
+                } else {
+                    result.append(rest.removeFirst())
+                }
+            }
+            if !hidden { result += "\n" }
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// No image views for GitHub content, even inside a list or quotation. Keep the picture's description.
     static func blocks(_ body: String) -> [SessionBlock] {
-        SessionBlock.parse(ReviewComment.visibleBody(body), picturesAsText: true) { line in
+        SessionBlock.parse(Self.visibleBody(body), picturesAsText: true) { line in
             guard line.contains("<") else { return SessionInline.read(line) }
             let words = line.replacingOccurrences(of: #"(?i)<img\b[^<>]*?\balt=["']([^"'<>]+)["'][^<>]*>"#,
                                                   with: "$1", options: .regularExpression)
