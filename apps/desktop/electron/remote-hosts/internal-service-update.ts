@@ -33,6 +33,8 @@ export interface PublishedVersion {
 }
 
 export interface ServiceUpdateDeps {
+  /** Replacing the launcher leaves the serving version and its data unchanged. */
+  installationFiles?: boolean;
   recoverOnly?: boolean;
   beforeStop?: () => void;
   /** Nobody asked for it, so a host also waits for a device that is being added. */
@@ -226,7 +228,9 @@ export function serviceAwareUpdate(root: string, publishLocked: (expected?: Upda
 function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild) => PublishedVersion, deps: ServiceUpdateDeps) {
   const log = deps.log ?? (line => console.log(line));
   const cli = deps.cli ?? (args => {
-    const run = spawnSync(process.execPath, ["--no-global-search-paths", join(root, "zeros.cjs"), ...args],
+    // The worker may be running from the staging file that just became node.
+    const node = deps.installationFiles ? join(root, process.platform === "win32" ? "node.exe" : "node") : process.execPath;
+    const run = spawnSync(node, ["--no-global-search-paths", join(root, "zeros.cjs"), ...args],
       { encoding: "utf8", timeout: 180_000, windowsHide: true });
     return { status: run.error ? null : run.status, output: (run.stdout ?? "") + (run.stderr ?? "") };
   });
@@ -513,6 +517,8 @@ function updateWithServices(root: string, publishLocked: (expected?: UpdateBuild
     }
     return published.version;
   }
+  if (deps.installationFiles)
+    throw new UpdateRefused(`Installation files updated. Check service status, then run ${startCommands(failed)}.`, 8);
   if (!rollingBack) goBack("rollback");
   // Every restarted service stops before the version under it is removed.
   const stillRunning = stopped.filter(target => !withheld.has(target) && end(target).status !== 0);

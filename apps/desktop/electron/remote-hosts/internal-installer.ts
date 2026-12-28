@@ -1,9 +1,10 @@
+import { exchangeInstallation, interruptedExchange, tryInstallation } from "../../src/engine/host/installation-exchange";
+import { transitionFile } from "../../../../scripts/internal-release/standalone.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { get, type IncomingMessage } from "node:http";
-import { get as getSecure } from "node:https";
+import { listing, download, type Fetch } from "../../src/engine/host/release-feed";
 import { setTimeout as pause } from "node:timers/promises";
 import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -474,8 +475,6 @@ const policy = z.discriminatedUnion("enabled", [
 ]);
 /** Where releases come from: an HTTPS folder, or a loopback port for tests. `listed`: the packages of a released build, see `listing`. */
 type Feed = URL | number | { listed: URL };
-/** A file of the release by its own name. */
-type Fetch = (name: string, limit: number) => Promise<Buffer>;
 
 /** For a released build only when to look: where is built in. A later version may say more here. */
 const schedule = z.object({ enabled: z.boolean(), hourUTC: z.int().min(0).max(23).optional(), deferUntil: z.iso.datetime().optional() });
@@ -492,64 +491,6 @@ function readPolicy(root: string, pressed = false) {
   return { text, feed: built ?? (feed ? new URL(feed.replace(/\/?$/, "/")) : port!) };
 }
 
-const ask = (url: URL, signal: AbortSignal) => new Promise<IncomingMessage>((done, fail) => {
-  (url.protocol === "http:" ? get : getSecure)(url, { agent: false, signal }, done).on("error", fail);
-});
-const FORWARDS = 5;
-/**
- * Where an answer sends a download on. This program keeps the address it was built with, so what lies behind that one can move:
- * from ours to GitHub, there to a repository's new name, and to the server with the file. Whoever answers can only hand out what
- * we signed, so any address will do that is encrypted and takes no name or password.
- */
-function forwarded(from: URL, response: IncomingMessage): URL | null {
-  if (from.protocol !== "https:" || ![301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) return null;
-  const to = URL.parse(response.headers.location ?? "", from.href);
-  return to?.protocol === "https:" && to.port === "" && !to.username && !to.password ? to : null;
-}
-/** A release's maker is known by its signature, so its address needs none of its own. Names are fixed. */
-async function download(feed: URL | number, name: string, limit: number, signal: AbortSignal) {
-  let url = typeof feed === "number" ? new URL(`http://127.0.0.1:${feed}/${name}`) : new URL(name, feed);
-  let response = await ask(url, signal);
-  for (let left = FORWARDS, to; left > 0 && (to = forwarded(url, response)); left--) {
-    response.destroy();
-    response = await ask(url = to, signal);
-  }
-  if (response.statusCode !== 200 || response.headers["content-encoding"]) {
-    response.destroy();
-    throw unavailable();
-  }
-  const data = Buffer.allocUnsafe(limit);
-  let size = 0;
-  for await (const chunk of response) {
-    if (size + chunk.length > limit) throw unavailable();
-    size += chunk.copy(data, size);
-  }
-  return data.subarray(0, size);
-}
-
-/**
- * A released build's packages: one list for each system, which names its newest version, and every file under its own
- * digest. So whoever loads during a release gets one version or the other, never a mix. The list needs no check here:
- * each record it leads to is signed by itself.
- */
-async function listing(feed: URL, signal: AbortSignal): Promise<Fetch> {
-  const text = (await download(feed, `zeros-${process.platform}-${process.arch}`, 32 * 1024, signal)).toString();
-  const files = new Map<string, z.infer<typeof listed>>();
-  for (const line of text.split("\n").slice(1)) {
-    const [digest, bytes, name, ...rest] = line.split(" ");
-    const file = listed.safeParse({ digest, bytes: Number(bytes) });
-    if (rest.length || !name || !file.success) break;
-    files.set(name, file.data);
-  }
-  return async (name, limit) => {
-    const file = files.get(name);
-    if (!file || file.bytes > limit) throw unavailable();
-    const data = await download(feed, file.digest, file.bytes, signal);
-    if (data.length !== file.bytes || digest(data) !== file.digest) throw unavailable();
-    return data;
-  };
-}
-const listed = asset.pick({ digest: true, bytes: true });
 const fetching = async (feed: Feed, signal: AbortSignal): Promise<Fetch> => typeof feed === "object" && "listed" in feed ? listing(feed.listed, signal)
   : (name, limit) => download(feed, name, limit, signal);
 
@@ -809,6 +750,7 @@ function installUser() {
     try {
       check(base, true);
       check(root, true);
+      if (!windows && read(join(root, launcher), 64 * 1024).includes("# zeros-exchange ")) finishInstallation(root);
       const { latest } = installedVersions(root);
       bootstrap(root, null, read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
       current = latest;
@@ -851,7 +793,11 @@ function installUser() {
 /** A staged manager uses its own issuers to read the proposed installation. The
  * caller owns the installation lock and kills this process after one minute. */
 function tryInstallationHere(root: string) {
-  const { versions, latest, dir, digest: release } = installedVersions(root);
+  const { versions, latest } = installedVersions(root);
+  const target = interruptedExchange(read(join(root, launcher), 64 * 1024).toString())?.target ?? latest;
+  if (!versions.includes(target)) throw unavailable();
+  const dir = join(root, "build-" + target);
+  const release = digest(inspect(dir, true).record);
   const pins = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
   if (!pins) throw unavailable();
   const staged = join(root, waitingFile("bootstrap.json"));
@@ -900,9 +846,65 @@ function tryInstallationHere(root: string) {
   console.log(JSON.stringify({ versions }));
 }
 
+/** The released version stages files, then hands off to a worker that can
+ * outlive the serving host. Recheck everything after taking the update lock. */
+function replaceInstallation(root: string) {
+  const unlock = updateLock(root);
+  try {
+    const available = () => {
+      const policy = readPolicy(root);
+      if (!policy || policy === "deferred" || automaticUpdatesOff(root) ||
+          [PENDING_UPDATE, UPDATE_REQUEST, READY].some(name => lstatSync(join(root, name), { throwIfNoEntry: false })))
+        throw new UpdateRefused("Installation file update deferred.");
+    };
+    available();
+    const { latest, dir, versions } = installedVersions(root);
+    const files = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
+    if (!files || digest(read(__filename, 8 * 1024 * 1024)) !== files.find(file => file.name === "manager.cjs")!.digest)
+      throw unavailable();
+    const manager = read(join(root, "zeros.cjs"), 8 * 1024 * 1024);
+    const previous = bootstrap(root, null, manager);
+    const before = { node: digest(previous.find(file => file.name === runtime)!.data), program: digest(manager) };
+    tryInstallation(root, files, versions);
+    serviceAwareUpdate(root, () => locked(root, (owned, current) => {
+      if (current !== latest) throw unavailable();
+      exchangeInstallation({ root, files, versions, before, owned });
+      return { version: latest, reject() { throw unavailable(); } };
+    }), { byItself: true, beforeStop: available, installationFiles: true });
+  } finally { unlock(); }
+}
+
+function finishInstallation(root: string) {
+  const unlock = updateLock(root);
+  try {
+    const held = lockHostInstallation(root, false);
+    try {
+      const current = read(join(root, launcher), 64 * 1024).toString();
+      const pending = interruptedExchange(current);
+      if (!pending) return;
+      const { target, before } = pending;
+      const { versions } = installedVersions(root);
+      if (!versions.includes(target) || lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) throw unavailable();
+      const dir = join(root, "build-" + target);
+      if (inspect(dir, true).version !== target) throw unavailable();
+      const files = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
+      if (!files) throw unavailable();
+      const after = { node: files.find(f => f.name === runtime)!.digest, program: files.find(f => f.name === "manager.cjs")!.digest };
+      if (current !== transitionFile(process.platform, before, after, target)) throw unavailable();
+      exchangeInstallation({ root, files, versions, target, before, owned: held.owned });
+    } finally { held.lock.release(); }
+  } finally { unlock(); }
+}
+
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
+  if (standalone && !windows && action === "--exchange-installation" && args.length === 1 &&
+      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
+    return replaceInstallation(dirname(__filename));
+  if (standalone && !windows && action === "--finish-installation" && args.length === 1 &&
+      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
+    return finishInstallation(dirname(__filename));
   if (standalone && action === "--try-installation" && args.length === 1 &&
       (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
     return tryInstallationHere(dirname(__filename));

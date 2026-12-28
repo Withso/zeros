@@ -61,7 +61,7 @@ function computer() {
     }
     return run(join(from, "manager.cjs"), "install-user");
   };
-  return { root, install, version: () => run(join(root, "zeros.cjs"), "build-version").said, uninstall: () => run(join(root, "zeros.cjs"), "uninstall") };
+  return { root, install, run, version: () => run(join(root, "zeros.cjs"), "build-version").said, uninstall: () => run(join(root, "zeros.cjs"), "uninstall") };
 }
 
 unix("brings the newer version when somebody runs the install command again, and never an older one", () => {
@@ -253,7 +253,7 @@ function nativeParts(folder: string) {
 }
 
 unix.each([1, 2] as const)("tries both installed versions and their native files before changing the first installation (form %i)", form => {
-  const { root, install, uninstall, version } = computer();
+  const { root, install, uninstall, version, run: cli } = computer();
   expect(install(7, { form, prepare: nativeParts }).status).toBe(0);
   let source = "";
   expect(install(8, { form, prepare(folder) {
@@ -275,8 +275,17 @@ unix.each([1, 2] as const)("tries both installed versions and their native files
     fs.writeFileSync(path, original);
   }
   expect(() => tryInstallation(root, files, [6, 8])).toThrow();
-  const hash = (file: string) => createHash("sha256").update(fs.readFileSync(join(root, file))).digest("hex");
-  exchangeInstallation({ root, files, versions: [7, 8], before: { node: hash("node"), program: hash("zeros.cjs") }, owned() {} });
+  fs.writeFileSync(waiting("attempt"), String(Date.now()), { mode: 0o600 });
+  const exchange = () => cli(waiting("manager.cjs"), "--exchange-installation");
+  const lock = acquireHostProfileLock({ ...hostProfileLayout(root), lockFile: join(root, "update.lock") });
+  try {
+    expect(exchange().status).not.toBe(0);
+    expect(cli(join(root, "zeros.cjs"), "update", "--automatic").status).not.toBe(0);
+    expect(uninstall().status).not.toBe(0);
+    expect(fs.existsSync(waiting("manager.cjs"))).toBe(true);
+  } finally { lock.release(); }
+  expect(exchange()).toMatchObject({ status: 0 });
+  expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
   expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
   expect(install(8, { form }).said).toMatch(/^Reused/);
   for (const n of [9, 10]) expect(install(n, { form, automatic: true })).toMatchObject({ status: 0, said: expect.stringContaining("Installed") });
@@ -301,6 +310,7 @@ unix.each([1, 2] as const)("replaces the start file first and last, resuming aft
   const hash = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   const prepare = (folder: string) => {
     nativeParts(folder);
+    fs.appendFileSync(join(folder, "zeros.cjs"), '\nif (process.argv.slice(2).join(" ") === "host relay") console.log("serving");');
     fs.writeFileSync(join(folder, "zeros"), startFile(process.platform, hash(join(folder, "node")), hash(join(folder, "manager.cjs"))));
   };
   expect(install(7, { form, prepare }).status).toBe(0);
@@ -335,13 +345,47 @@ unix.each([1, 2] as const)("replaces the start file first and last, resuming aft
       JSON.stringify({ root, files, before, next: join(root, next) })], { timeout: 10_000 });
     expect(killed.signal, killed.stderr?.toString()).toBe("SIGKILL");
     expect(version()).toBe("Zeros Alpha 0.4.1-alpha.8");
-    const command = spawnSync(join(root, "zeros"), ["build-version"], { encoding: "utf8" });
-    expect([i, command.status, command.stdout.trim()]).toEqual([i, 0, "Zeros Alpha 0.4.1-alpha.8"]);
+    const snapshot = join(root, "..", "..", "interrupted");
+    fs.cpSync(root, snapshot, { recursive: true });
+    const restore = () => {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.mkdirSync(join(root, ".."), { recursive: true, mode: 0o700 });
+      fs.cpSync(snapshot, root, { recursive: true });
+    };
+    const command = (...args: string[]) => spawnSync(join(root, "zeros"), args, { encoding: "utf8" });
+    const served = spawnSync(join(root, "node"), ["--no-global-search-paths", join(root, "zeros.cjs"), "host", "relay"], { encoding: "utf8" });
+    expect([i, served.status, served.stdout.trim()]).toEqual([i, 0, "serving"]);
+    restore();
+    if (i === 1) {
+      // Another updater has already put a newer signed build beside the interrupted pair.
+      expect(install(9, { form, prepare(folder) {
+        nativeParts(folder);
+        fs.appendFileSync(join(folder, "manager.cjs"), "\n// third program");
+        addExchangeList(folder, process.platform, true);
+      } }).status).toBe(0);
+      const newer = join(root, "..", "..", "newer");
+      fs.renameSync(join(root, "build-9"), newer);
+      restore();
+      fs.renameSync(newer, join(root, "build-9"));
+      expect(command("build-version").stdout.trim()).toBe("Zeros Alpha 0.4.1-alpha.9");
+      expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+      restore();
+    }
+    expect(command("build-version").stdout.trim()).toBe("Zeros Alpha 0.4.1-alpha.8");
+    expect(hash(join(root, "zeros"))).toBe(files.find(file => file.name === "zeros")!.digest);
+    restore();
+    expect(install(8, { form }).said).toMatch(/^Reused/);
+    expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
+    restore();
+    expect(command("uninstall").status).toBe(0);
+    expect(fs.existsSync(join(root, "zeros.cjs"))).toBe(false);
+    restore();
+    fs.rmSync(snapshot, { recursive: true });
   }
   exchangeInstallation({ root, files, versions: [7, 8], before, owned() {} });
   expect(fs.readdirSync(root).filter(f => f.endsWith(".tmp"))).toEqual([]);
   expect(uninstall().status).toBe(0);
-}, 60_000);
+}, 120_000);
 
 unix.each([7, 8])("leaves the original pair alone when version %i cannot start", broken => {
   const { root, install, uninstall } = computer();

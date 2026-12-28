@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { transitionFile } from "../../../../../scripts/internal-release/standalone.mjs";
 import { waitingFile, type ExchangeFile } from "../../../../../scripts/internal-release/exchange-files.mjs";
@@ -52,6 +52,7 @@ type Exchange = {
   root: string;
   files: ExchangeFile[];
   versions: number[];
+  target?: number;
   before: { node: string; program: string };
   owned(): void;
   replace?(from: string, to: string): void;
@@ -60,11 +61,11 @@ type Exchange = {
 /** The caller holds both locks and supplies the authenticated release and
  * original pair. A consumed staging slot means its destination must now
  * match the new release. The signed start file is always the final rename. */
-export function exchangeInstallation({ root, files, versions, before, owned, replace = renameSync }: Exchange): void {
+export function exchangeInstallation({ root, files, versions, target = versions.at(-1), before, owned, replace = renameSync }: Exchange): void {
   const start = process.platform === "win32" ? "zeros.cmd" : "zeros";
   const pin = (name: string) => files.find(file => file.name === name)!.digest;
   const after = { node: pin(runtime), program: pin(program) };
-  const bridge = Buffer.from(transitionFile(process.platform, before, after));
+  const bridge = Buffer.from(transitionFile(process.platform, before, after, target));
   const present = (name: string) => digest(readFileSync(join(root, name)));
   owned();
   tryInstallation(root, files, versions);
@@ -83,7 +84,56 @@ export function exchangeInstallation({ root, files, versions, before, owned, rep
     syncFolder(root);
     move("transition", start);
   }
+  // The launcher now carries the recovery state, including after a power cut.
+  const attempt = join(root, waitingFile("attempt"));
+  if (lstatSync(attempt, { throwIfNoEntry: false })) unlinkSync(attempt);
   for (const name of [runtime, program, ...(process.platform === "win32" ? ["zeros-start.exe"] : []), "NODE-LICENSE", "bootstrap.json", start]) {
     if (lstatSync(join(root, waitingFile(name)), { throwIfNoEntry: false })) move(name, installed(name));
   }
+}
+
+type Fetch = (name: string, limit: number) => Promise<Buffer>;
+
+/** The caller holds the update lock. Interrupted downloads belong to the
+ * previous attempt, even if the installed version has since changed. */
+export async function stageExchange(root: string, files: ExchangeFile[], release: Buffer, load: () => Promise<Fetch>,
+  space?: number): Promise<boolean> {
+  const start = process.platform === "win32" ? "zeros.cmd" : "zeros";
+  const missing = new Set<string>();
+  let required = 1024 * 1024;
+  for (const name of [...files.map(file => file.name), "bootstrap.json", "transition"]) {
+    const path = join(root, waitingFile(name));
+    if (lstatSync(path, { throwIfNoEntry: false })) unlinkSync(path);
+  }
+  for (const file of files) {
+    const path = join(root, installed(file.name));
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid installation file.");
+    if (!stat || stat.size !== file.bytes || digest(readFileSync(path)) !== file.digest) {
+      missing.add(file.name);
+      required += file.bytes;
+    }
+  }
+  if (!missing.size) return false;
+  const disk = statfsSync(root);
+  if ((space ?? disk.bavail * disk.bsize) < required) throw Error("Not enough space for installation files.");
+  const fetch = await load();
+  if (!(await fetch("release.json", 64 * 1024)).equals(release)) throw Error("Package list has moved on.");
+  for (const file of files) {
+    if (!missing.has(file.name) && file.name !== start) continue;
+    const data = missing.has(file.name) ? await fetch(file.name, file.bytes) : readFileSync(join(root, start));
+    if (data.length !== file.bytes || digest(data) !== file.digest) throw Error("Damaged installation download.");
+    stageInstallationFile(root, file.name, data);
+  }
+  stageInstallationFile(root, "bootstrap.json", await fetch("bootstrap.json", 16 * 1024));
+  syncFolder(root);
+  return true;
+}
+
+/** The temporary launcher names the signed version whose files are waiting.
+ * An update may have become current since its first rename. */
+export function interruptedExchange(start: string) {
+  const match = /^# zeros-exchange ([1-9][0-9]*) ([0-9a-f]{64}) ([0-9a-f]{64})$/m.exec(start);
+  if (!match || !Number.isSafeInteger(Number(match[1]))) return null;
+  return { target: Number(match[1]), before: { node: match[2]!, program: match[3]! } };
 }
