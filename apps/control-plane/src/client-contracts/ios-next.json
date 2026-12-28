@@ -4464,6 +4464,7 @@
         "expectedStopCount": "0.0.0"
       },
       "headers": {
+        "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
         "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
         "X-Zeros-Team-Sharing": "1"
@@ -4501,6 +4502,7 @@
         "expectedStopCount": "0.0.0"
       },
       "headers": {
+        "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
         "X-Zeros-Client-Features": "workspace-title-code-points, prompt-wake-v1",
         "X-Zeros-Team-Sharing": "1"
