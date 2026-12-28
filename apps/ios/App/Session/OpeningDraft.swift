@@ -42,6 +42,8 @@ final class OpeningDraft {
         saves.enqueue { try? await copy.journal.save([change], of: copy.owner.account, at: .now) }
     }
 
+    func settled() async { await saves.settled() }
+
     func move(to composer: ComposerModel) {
         guard !text.isBlank else { return }
         let prefix = composer.text.isBlank ? [] : composer.text.parts + [.words("\n\n")]

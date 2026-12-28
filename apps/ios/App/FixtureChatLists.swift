@@ -4,7 +4,7 @@ import ZerosCore
 
 extension FixtureTransport {
     static let listExample = ProcessInfo.processInfo.environment["CHAT_LIST_EXAMPLE"]
-    static var holdsList: Bool { ["opening", "failure", "viewer"].contains(listExample ?? "") }
+    static var holdsList: Bool { ["opening", "failure", "viewer", "paste"].contains(listExample ?? "") }
 
     /// A previous visit saved this draft but the phone has no saved chat list.
     func seedListDraft(in workspace: ChatCacheKey.Workspace) async throws {
@@ -22,6 +22,13 @@ extension FixtureTransport {
         if example == "viewer" {
             row["readOnly"] = true
             row["canExecute"] = false
+        }
+        if example == "repositories" {
+            let done = ["state": "succeeded", "startedAt": 100] as [String: Any]
+            row["setup"] = done
+            row["repositories"] = [("example/project", done), ("example/second", ["state": "failed", "startedAt": 200])].map {
+                ["repository": $0.0, "checkoutPath": $0.0, "branch": "work", "baseBranch": "main", "setup": $0.1]
+            }
         }
         if example == "setup" {
             row["setup"] = ["state": "failed", "startedAt": 1_800_000_000_000, "finishedAt": 1_800_000_001_000, "exitCode": 1]
@@ -100,11 +107,22 @@ extension FixtureTransport {
 }
 
 extension FixtureBridge {
-    static func listAnswer(_ frame: [String: Any], _ answered: Answered) -> [String: Any]? {
+    static func listAnswer(_ frame: [String: Any], _ answered: Answered, _ features: Set<String>) -> [String: Any]? {
         guard let op = frame["op"] as? String, let id = frame["id"] as? String,
               let params = frame["params"] as? [String: Any] else { return nil }
+        if op == "workspace.rerunSetup", !features.contains("setup-rerun-v1") {
+            return ["type": "WORKSPACE_ERROR", "requestId": id, "op": op, "code": "CLOUD_V2_UNSUPPORTED", "message": "Unsupported"]
+        }
         let result: [String: Any]
         switch (FixtureTransport.listExample, op) {
+        case ("repositories", "workspace.rerunSetup"):
+            guard params["repository"] as? String == "example/second", params["expectedStartedAt"] as? Int == 200 else { return nil }
+            answered.insert("second")
+            result = ["startedAt": 300]
+        case ("repositories", "workspace.setupInfo"):
+            guard params["repository"] as? String == "example/second" else { return nil }
+            result = ["hasCommand": true, "state": "failed", "truncated": false,
+                      "log": answered.contains("second") ? "Tried second repository" : "Failed second repository"]
         case ("setup", "workspace.rerunSetup"):
             guard params["repository"] as? String == "example/project", params["expectedStartedAt"] as? Int == 1_800_000_000_000
             else { return nil }

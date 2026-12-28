@@ -79,17 +79,22 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertTrue(words(app, "Check the notebook and the tests").waitForExistence(timeout: 5))
     }
 
+    /// The chat underneath the sheet still has the same words in its text views.
+    @MainActor private func prompt(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+    }
+
     @MainActor private func mine(_ example: String) {
         let app = home(example)
         XCTAssertTrue(words(app, "You said: Unknown writer").waitForExistence(timeout: 15))
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Your messages"].firstMatch)
-        let latest = words(app, "My latest note")
+        let latest = prompt(app, "My latest note")
         XCTAssertTrue(latest.waitForExistence(timeout: 12))
-        XCTAssertFalse(words(app, "Unknown writer").exists)
-        XCTAssertFalse(words(app, "Another writer").exists)
-        XCTAssertFalse(words(app, "Quiet context").exists || words(app, "Retracted context").exists)
-        let first = words(app, "My first note")
+        XCTAssertFalse(prompt(app, "Unknown writer").exists)
+        XCTAssertFalse(prompt(app, "Another writer").exists)
+        XCTAssertFalse(prompt(app, "Quiet context").exists || prompt(app, "Retracted context").exists)
+        let first = prompt(app, "My first note")
         press(first)
         XCTAssertTrue(app.navigationBars["Your messages"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(eventually(10) { self.words(app, "You said: My first note").isHittable })
@@ -128,6 +133,44 @@ final class OpeningListTests: SessionAsksCase {
         press(show)
         XCTAssertTrue(app.staticTexts["Second attempt failed"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.staticTexts["First attempt failed"].exists)
+    }
+
+    @MainActor func testALongPasteBecomesAFileBeforeTheChatOpens() {
+        let app = home("paste")
+        let event = waiting(app)
+        press(app.buttons["composer-field"])
+        let field = app.textViews["composer-text"].firstMatch
+        XCTAssertTrue(eventually { field.exists && field.value(forKey: "hasKeyboardFocus") as? Bool == true })
+        app.typeKey("v", modifierFlags: .command)
+        let pasted = words(app, "Pasted text")
+        XCTAssertTrue(pasted.waitForExistence(timeout: 5))
+        press(event)
+        XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
+        XCTAssertTrue(pasted.exists)
+    }
+
+    @MainActor func testSharedAuthorsAreKnownOnAnOfflineRestart() {
+        let cache = UUID().uuidString
+        let app = home("mine", cache: cache)
+        XCTAssertTrue(words(app, "You said: Unknown writer").waitForExistence(timeout: 15))
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Your messages"].firstMatch)
+        XCTAssertTrue(prompt(app, "My latest note").waitForExistence(timeout: 10))
+        app.terminate()
+        let offline = home("offline-list", cache: cache)
+        XCTAssertTrue(words(offline, "You said: Unknown writer").waitForExistence(timeout: 15))
+        press(offline.buttons["More"].firstMatch)
+        press(offline.buttons["Your messages"].firstMatch)
+        XCTAssertTrue(prompt(offline, "My latest note").waitForExistence(timeout: 8))
+        XCTAssertTrue(prompt(offline, "My first note").exists)
+        XCTAssertFalse(prompt(offline, "Another writer").exists || prompt(offline, "Unknown writer").exists)
+    }
+
+    @MainActor func testSetupOfASecondRepositoryCanBeRetried() {
+        let app = home("repositories")
+        press(app.buttons["setup-again"].firstMatch)
+        press(app.buttons["setup-show"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Tried second repository"].waitForExistence(timeout: 8))
     }
 
     @MainActor func testAMissingFileExplainsTheEmptyPreview() {

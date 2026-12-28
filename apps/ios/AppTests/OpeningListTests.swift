@@ -37,6 +37,70 @@ import ZerosCore
         #expect(try await first("", files: [file]) == nil)
     }
 
+    @Test func confirmationAfterTheTurnEndsStillNamesIt() async throws {
+        #expect(try await first("Keep this first name", example: "lost") == "Keep this first name")
+    }
+
+    @Test func aNameAddedAfterTheFirstListWins() async throws {
+        #expect(try await first("Late fallback", example: "renamed") == nil)
+    }
+
+    private func stores(_ cache: GRDBChatCache) -> OrganizationStores {
+        OrganizationStores(key: owner, generation: UUID(), transport: FixtureTransport(), cache: cache,
+                           isPersonal: false, now: Date.init)
+    }
+
+    @Test func openingWordsWaitBehindAnEditAndSurviveARestart() async throws {
+        let cache = GRDBChatCache.inMemory(), scope = stores(cache)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let draft = scope.workspaces.openingDraft(workspace)
+        await draft.restore()
+        draft.text = ComposerText("While opening")
+        let composer = try #require(scope.chats.store(for: key)?.composer)
+        await composer.load()
+        composer.text = ComposerText("Ordinary")
+        composer.beginEditing("Changed message")
+        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
+        await transfer(composer)
+        #expect(composer.text.copied == "Changed message")
+        #expect(try await cache.attachments.draft(key)?.text.copied == "Ordinary\n\nWhile opening")
+        composer.endEditing()
+        #expect(composer.text.copied == "Ordinary\n\nWhile opening")
+        let other = stores(cache).workspaces.openingDraft(workspace)
+        await other.restore()
+        #expect(other.text.isBlank)
+    }
+
+    @Test func aListPreloadedByAnotherChatAlsoLoadsOpeningWords() async throws {
+        let cache = GRDBChatCache.inMemory(), workspace = owner.workspace(FixtureTransport.writableID)
+        let previous = stores(cache).workspaces.openingDraft(workspace)
+        await previous.restore()
+        previous.text = ComposerText("Before the list")
+        await previous.settled()
+        let next = stores(cache)
+        await next.workspaces.load()
+        await next.workspaces.loadSessions(in: workspace)
+        #expect(next.workspaces.sessions(in: workspace)?.value != nil)
+        #expect(next.workspaces.openingDraft(workspace).text.copied == "Before the list")
+    }
+
+    @Test func aFailedTransferLeavesTheOpeningWords() async throws {
+        let cache = GRDBChatCache.inMemory(), scope = stores(cache)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let draft = scope.workspaces.openingDraft(workspace)
+        await draft.restore()
+        draft.text = ComposerText("Keep me")
+        let files = AttachmentFiles(directory: URL(fileURLWithPath: "/dev/null"))
+        let composer = ComposerModel(key: key, files: files)
+        await composer.load()
+        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
+        await transfer(composer)
+        #expect(draft.text.copied == "Keep me")
+        #expect(composer.text.isBlank)
+    }
+
     @Test func theFirstSendCannotNameARefusedOrAlreadyNamedChat() async throws {
         #expect(try await first("Must not win", example: "named") == nil)
         #expect(try await first("Never accepted", example: "refused") == nil)

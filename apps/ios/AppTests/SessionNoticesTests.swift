@@ -415,12 +415,12 @@ import ZerosCore
         #expect(try await open("chats-idle").setupStage == nil)
     }
 
-    @Test func theFailureGoesWithTheNextMessageAndNeverShowsInALaterChat() async throws {
+    @Test func theFailureStaysAcrossMessagesAndChatsUntilSetupSucceeds() async throws {
         let written = try await open("setup-failed") { $0.messages.append(.user("never mind, go on", ago: 1)) }
-        #expect(written.setupStage == nil)
+        #expect(written.setupStage == .failed)
         let later = try await open("setup-failed") { $0.chat = ["createdAt": .integer(Int64(SessionSample.time()))] }
-        #expect(later.setupStage == nil)
-        #expect(try await open("setup-failed", chat: "not-sent-yet").setupStage == nil)
+        #expect(later.setupStage == .failed)
+        #expect(try await open("setup-failed", chat: "not-sent-yet").setupStage == .failed)
         #expect(try await open("setup-failed") { $0.workspace["readOnly"] = true; $0.workspace["canExecute"] = false }.setupStage == nil)
     }
 
@@ -457,6 +457,28 @@ import ZerosCore
         #expect(model.setupStage == nil)
     }
 
+    @Test func aSuccessMovesToTheNextFailedRepository() async throws {
+        let model = try await open("setup-failed") {
+            $0.workspace["repositories"] = .array(["first", "second"].enumerated().map { index, name in
+                ["repository": .string("example/" + name), "checkoutPath": .string(name), "branch": "work",
+                 "baseBranch": "main", "setup": ["state": "failed", "startedAt": .integer(Int64(100 + index))]]
+            })
+        }
+        var tried: [CloudJSONValue] = []
+        model.workspaces.ask = { _, op, params in
+            if op == "workspace.setupInfo" { return ["hasCommand": true, "state": "passed"] }
+            tried.append(params["repository"] ?? .null)
+            return ["startedAt": 300]
+        }
+        for _ in 0..<2 {
+            #expect(model.setupStage == .failed)
+            model.repairSetup()
+            while model.work.setup.giving { await Task.yield() }
+        }
+        #expect(tried == ["example/first", "example/second"])
+        #expect(model.setupStage == nil)
+    }
+
     @Test func setupBusyOrALostAnswerNeverHandsTheLogToTheAgent() async throws {
         for error in [WorkspaceRequestFailure.refused(code: "SETUP_BUSY", message: "Busy"), .noAnswer(mayHaveRun: true)] {
             let model = try await open("setup-failed")
@@ -469,7 +491,7 @@ import ZerosCore
         }
     }
 
-    @Test func tryingAgainGivesTheAgentWhatItPrintedAndTheCardGoes() async throws {
+    @Test func anOlderWorkspaceGetsTheLogAndKeepsTheCard() async throws {
         // The agent works, so the task waits its turn like any message.
         let model = try await open("setup-failed")
         await model.workspaces.loadAgentOptions(model.workspace)
@@ -483,7 +505,7 @@ import ZerosCore
         }
         model.repairSetup()
         while model.work.setup.giving { await Task.yield() }
-        #expect(model.setupStage == nil && model.work.problem == nil)
+        #expect(model.setupStage == .failed && model.work.problem == nil)
         let task = try #require(model.store.sender.queue.entries.first)
         #expect(task.text == "Try the setup again")
         #expect(String(decoding: task.body, as: UTF8.self).contains("Cannot find module 'sharp'"))
@@ -529,8 +551,7 @@ import ZerosCore
             await setup.read()
             #expect(setup.stage == stage, "\(state)")
         }
-        setup.handOver()
-        #expect(setup.stage == nil)
+        #expect(setup.stage == .failed)
         // Another run of it is news again.
         computer.startedAt = 9_000
         #expect(setup.stage == .running(since: Date(timeIntervalSince1970: 9)))
