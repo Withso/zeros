@@ -185,6 +185,22 @@ class PullsAppTest {
     }
 
     @Test
+    fun joinedBackToChatChecksForAnExternalMerge() {
+        open()
+        waitFor(BOX)
+        button("More").performClick()
+        waitFor("Changes, 5")
+        tap("Changes, 5")
+        waitFor("ActivityLead.swift")
+        pull.merge()
+        compose.pressBack()
+        waitForSession()
+        compose.mainClock.advanceTimeBy(5_000)
+        text(LINE).assertIsDisplayed()
+        text("Merged").assertIsDisplayed()
+    }
+
+    @Test
     fun changesFromASecondReviewUseThatRepositoryAndTarget() {
         val other = "example/tools"
         val second = SamplePull(413, running, "Tools review", changedFiles = 5, repository = other)

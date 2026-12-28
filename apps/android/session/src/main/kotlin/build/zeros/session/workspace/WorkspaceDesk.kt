@@ -269,11 +269,20 @@ public class WorkspaceDesk internal constructor(
         val place = workspace?.pullRequestPlace() ?: return emptyList()
         val page = opened.pullRequest.collectAsState().value
         val records by opened.merges.collectAsState()
-        WhileStarted(opened, page, sessions.current?.id, place.repository, place.known?.number, place.known?.state) {
-            launch { opened.refreshMerges(place.repository) }
-            if (page != null && place.known?.number != null) {
-                home.isLive.collectLatest { connected ->
-                    if (connected) page.refreshMerge()
+        if (this.opened.pages.isEmpty()) {
+            WhileStarted(
+                opened,
+                page,
+                sessions.current?.id,
+                place.repository,
+                place.known?.number,
+                place.known?.state,
+            ) {
+                launch { opened.refreshMerges(place.repository) }
+                if (page != null && place.known?.number != null) {
+                    home.isLive.collectLatest { connected ->
+                        if (connected) page.refreshMerge()
+                    }
                 }
             }
         }
