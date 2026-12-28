@@ -594,19 +594,6 @@
         "name": "Claude",
         "available": true,
         "defaultModel": "contract-model",
-        "usage": {
-          "provider": "claude",
-          "plan": null,
-          "windows": [
-            {
-              "id": "five-hour",
-              "usedPercent": 38.5,
-              "resetsAt": 1790001000000,
-              "observedAt": 1790000000000,
-              "cycleId": null
-            }
-          ]
-        },
         "models": [
           {
             "id": "contract-model",

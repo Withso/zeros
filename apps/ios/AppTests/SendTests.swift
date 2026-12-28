@@ -19,6 +19,33 @@ struct SendTests {
                           }, settleDelay: settleDelay)
     }
 
+    @Test func aWaitingFileKeepsFastAndTheStopCountThroughEditingAndDelivery() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        await server.stopsAt("0.24.0")
+        let sender = sender(server, journal: journal)
+        let item = ComposerItem(id: "photo", kind: .photo, name: "one.png", detail: "1 KB", mimeType: "image/png",
+                                size: 4, file: "photo", state: .waiting)
+        let upload = WaitingUpload(target: .message, text: ComposerText("first"), items: [item], agent: .claude,
+                                   model: "opus", effort: "high", speed: .fast, permissionMode: .plan, preamble: nil)
+        try await sender.enqueue(upload)
+        await sender.drain()
+        #expect(sender.edit(upload.id)?.speed == .fast)
+        await sender.stopEditing()
+        #expect(sender.fileChanged("photo", state: .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png"), wait: nil))
+        try await waitUntil { sender.queue.delivered?.id == upload.id }
+        await sender.connectivityReturned()
+        let posts = await server.posts
+        #expect(posts.map(\.savedID) == [upload.id])
+        let body = try #require(posts.first?.body)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
+        #expect(request.speed == .fast && request.model == "opus" && request.effort == "high")
+        #expect(request.permissionMode == .plan && request.bubble?.displayText == "first")
+        #expect(request.bubble?.attachments?.first?.name == "one.png")
+        let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        #expect(fields?["expectedStopCount"] as? String == "0.24.0")
+    }
+
     @Test func aDelayedTextKeepsTheOriginalStopCountUntilResume() async throws {
         let journal = GRDBChatCache.inMemory()
         let server = SendScript(journal: journal, key: Self.key)

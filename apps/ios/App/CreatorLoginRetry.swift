@@ -43,6 +43,7 @@ import ZerosCore
                       options.missing(agent: request.agentId.rawValue, model: request.model) == nil else { continue }
                 guard let current = try? await transport.detail(key).workspace else { continue }
                 guard Rights(current, in: key) == rights, !Task.isCancelled, stillWaiting(sender) else { return }
+                guard sender.pathOnline, !sender.draining else { continue }
                 sender.choices = options
                 await sender.drain(afterLogin: self)
                 return

@@ -138,12 +138,4 @@ nonisolated enum FixtureTrouble: String, CaseIterable {
         return true
     }
 }
-
-extension FixtureTransport {
-    func members(_ owner: OrganizationKey) throws -> [CloudMember] {
-        guard FixtureTrouble.chosen != nil else { throw ShellError.missingFixture }
-        let member = ["id": FixtureTrouble.creatorID, "display_name": "Maya"]
-        return try JSONDecoder().decode([CloudMember].self, from: JSONEncoder().encode([member]))
-    }
-}
 #endif

@@ -284,7 +284,7 @@ final class ChatSender {
     private var resumed: String?
     private var drainAgain = false
     private var sleeping = false
-    private var draining = false
+    private(set) var draining = false
     /// The stream showed a turn start after the last Stop.
     private var turnSinceStop = false
     private var refreshing = false
@@ -561,7 +561,11 @@ final class ChatSender {
                 posting = Task { await drain() }
             }
         }
-        guard await prepareWaiting() else { return }
+        // A creator retry already has its saved request. Preparing later files can suspend or fail after
+        // the refusal was cleared, leaving a normal drain free to post without checking the creator again.
+        if retry == nil {
+            guard await prepareWaiting() else { return }
+        }
         while valid, pathOnline, !closing, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
             guard head.id != savingID, head.needsStopCount != true else { return }
             let stopped = stopGeneration, sent = sends
@@ -1446,7 +1450,7 @@ extension ChatSender {
             return try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
         }
         return CloudPromptRequest(chatId: key.chatID, userMessageId: entry.id, agentId: upload.agent,
-                                  model: upload.model, effort: upload.effort, permissionMode: upload.permissionMode,
+                                  model: upload.model, effort: upload.effort, speed: upload.speed, permissionMode: upload.permissionMode,
                                   prompt: [], startedAt: Self.milliseconds(entry.createdAt))
     }
 
@@ -1568,7 +1572,8 @@ extension ChatSender {
                 continue
             }
             let content = SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble, names: entry.attachments)
-            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort, permissionMode: upload.permissionMode)
+            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+                                      speed: upload.speed, permissionMode: upload.permissionMode)
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })
             guard let (pending, breaks) = try? pending(content, id: entry.id, options: options, at: entry.createdAt) else {
                 queue.settle(entry.id, .refused("payload_too_large"), at: now())

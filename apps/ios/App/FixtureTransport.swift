@@ -328,8 +328,20 @@ actor FixtureTransport: ShellTransport {
 
     private var closedChats: Set<ChatCacheKey> = []
 
-    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) throws -> CloudChatEditReply.Chat {
-        guard ownsChat(key), case .closed(let closed) = edit else { throw ShellError.missingFixture }
+    func members(_ owner: OrganizationKey) async throws -> [CloudMember] {
+        guard Self.remoteStop || FixtureTrouble.chosen != nil else { throw ShellError.missingFixture }
+        let id = Self.remoteStop ? "99999999-9999-4999-8999-999999999999" : FixtureTrouble.creatorID
+        let reply: CloudMembers = try decode(["members": [["id": id, "display_name": "Maya"]]])
+        return reply.members
+    }
+
+    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
+        guard ownsChat(key) else { throw ShellError.missingFixture }
+        if case .rename(let name) = edit, listScenario != nil {
+            listNames[key.chatID] = name
+            return try decode(["id": key.chatID, "title": name])
+        }
+        guard case .closed(let closed) = edit else { throw ShellError.missingFixture }
         if closed { closedChats.insert(key) } else { closedChats.remove(key) }
         return try decode(["id": key.chatID, "archived": closed] as [String: Any])
     }

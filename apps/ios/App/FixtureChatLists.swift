@@ -91,12 +91,6 @@ extension FixtureTransport {
     }
 
     func useListExample(_ example: String) { listScenario = example }
-
-    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
-        guard listScenario != nil, case .rename(let name) = edit else { throw ShellError.missingFixture }
-        listNames[key.chatID] = name
-        return try JSONDecoder().decode(CloudChatEditReply.Chat.self, from: JSONEncoder().encode(["id": key.chatID, "title": name]))
-    }
 }
 
 extension FixtureBridge {

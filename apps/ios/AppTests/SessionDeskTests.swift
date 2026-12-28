@@ -1331,7 +1331,7 @@ import ZerosCore
         #expect(await server.accepted.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: ["creator", "rights", "stop", "refused"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["creator", "rights", "stop", "refused", "later"])
     func aCreatorLoginRetryCannotOutliveItsPermissionOrStartAnotherRetry(change: String) async throws {
         let screen = try await screen([.said("Hello")])
         let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
@@ -1347,6 +1347,15 @@ import ZerosCore
         try await sessionWait { screen.sender.loginWatch != nil }
         let watch = try #require(screen.sender.loginWatch)
         switch change {
+        case "later":
+            // The second message needs a Stop count that the first one already went without.
+            await server.failPromptReads()
+            try await screen.sender.send("Afterwards", options: SendOptions())
+            await screen.sender.posting?.value
+            await watch.value
+            #expect(await server.accepted.map(\.said) == ["Read the notes"])
+            #expect(screen.sender.queue.entries.map(\.text) == ["Afterwards"])
+            return
         case "creator": await server.replaceCreator()
         case "rights": await server.begin([], writes: false)
         case "stop": await screen.sender.stopTurn()
@@ -2001,6 +2010,8 @@ actor SessionTestServer {
     /// The Stop doesn't reach the server.
     func loseNextStop() { losesStop = true }
     func failReads(_ on: Bool) { readsFail = on }
+    private var promptReadsFail = false
+    func failPromptReads() { promptReadsFail = true }
     func end(_ id: String, _ state: String, _ extra: [String: Bool] = [:]) {
         guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }) else { return }
         (turns[index].state, turns[index].extra) = (state, extra)
@@ -2032,7 +2043,7 @@ actor SessionTestServer {
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
-        if readsFail { throw URLError(.notConnectedToInternet) }
+        if readsFail || promptReadsFail { throw URLError(.notConnectedToInternet) }
         let items = turns.dropFirst(Int(query.after) ?? 0).prefix(query.limit).map { turn -> [String: Any] in
             let item: [String: Any] = ["receipt": turn.receipt, "state": turn.state, "payload": NSNull(), "cancelRequested": false]
             return item.merging(turn.extra) { $1 }
