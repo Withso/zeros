@@ -613,3 +613,25 @@ it("shares live local worktrees and skips another organization, Cloud and idle c
     vi.unstubAllEnvs();
   }
 }, 30000);
+
+it("archives a private Drive folder even when both intake attempts fail", async () => {
+  vi.stubEnv("ZEROS_DRIVE_ENABLED", "1");
+  try {
+    const { driveFolders } = await import("../../drive/folders");
+    const { upsertRepoByRoot } = await import("../../db/projects");
+    const io = await import("../../drive/folder-io");
+    upsertRepoByRoot({ repoRoot });
+    const from = await source();
+    await driveFolders()!.open(from.id);
+    const file = ".context/drive/last";
+    write(from.path, file, "unsaved");
+    const failure = vi.spyOn(io, "inspect").mockRejectedValue(new Error("disk unavailable"));
+    const archived = await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+    expect(failure.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(git(repoRoot, "show", archived.archiveSnapshot + ":" + file)).toBe("unsaved");
+    expect(Object.values(tree(path.join(workdir, "state/archived-contexts")))).toContain("unsaved");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
+}, 30000);

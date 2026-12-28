@@ -45,7 +45,8 @@ beforeEach(() => {
     upsertRepoByRoot({ repoRoot, originUrl: "https://github.com/org/one" });
   }
   git(a, "init", "-q");
-  vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);
+  const clock = Date.now;
+  vi.spyOn(Date, "now").mockImplementation(() => clock() + 5000);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -195,6 +196,7 @@ it("recovers a joined Finder folder and sleeping workspace marks after restart",
   await open(a);
   await open(b);
   const old = join(root, "data/drive/two");
+  write(join(old, ".DS_Store"), "Finder");
   write(join(old, "waiting"), "finder");
   const mark = text(join(folder(a), ".zeros-drive"));
   for (const repo of [a, b]) {
@@ -418,3 +420,24 @@ it("keeps every complete save through concurrent intake and Finder changes", asy
   }
   expect(expected.size).toBe(0);
 }, 40000);
+
+it("never promotes restored old contents after history expiry, including on a later scan", async () => {
+  write(note(folder(a)), "newest");
+  await open(a);
+  write(note(folder(b)), "uncaptured");
+  await driveFolders()!.open(null, b, { restore: true });
+  await open(b);
+  expect(text(note(folder(b)))).toBe("newest");
+  const store = openDriveStore()!;
+  const entries = store.list(text(join(folder(b), ".zeros-drive")));
+  expect(entries).toHaveLength(2);
+  const other = entries.find((row) => row.path !== "note")!;
+  expect(String(await store.read(other.id))).toBe("uncaptured");
+});
+
+it("keeps organization Drives out of the Local Finder sweep", async () => {
+  const store = openDriveStore()!;
+  const id = await store.project(projectForRoot(a)!.canonicalId, "org");
+  await driveFolders()!.poll();
+  expect(existsSync(join(root, "data/drive", store.details(id)!.finder_name))).toBe(false);
+});

@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 import { archiveDigest, type ArchivedDrive } from "./archive";
 import { digest, readSource } from "./blobs";
 import { inspect, mark, prepare, publish, readMark, reason, type Place, type Seen } from "./folder-io";
-import { pathKey, DriveError, Refusal } from "./names";
+import { beside, pathKey, DriveError, Refusal } from "./names";
 import { maxTextBytes } from "./merge";
 import type { DriveStore, Writer, Entry } from "./store";
 
@@ -30,7 +30,7 @@ export interface Options {
 }
 export interface Intake {
   changed: boolean;
-  stored: ArchivedDrive;
+  stored?: ArchivedDrive;
 }
 
 export class Reconciler {
@@ -84,7 +84,7 @@ export class Reconciler {
   async sync(place: Place, opts: Options): Promise<Intake> {
     const result = { changed: false, stored: new Map<string, Awaited<ReturnType<typeof archiveDigest>>>() };
     const { root, drive, key } = place;
-    if (!(await prepare(place))) return result;
+    if (!(await prepare(place))) return { changed: false };
     const owner = await readMark(root);
     const redirect = owner && owner.id !== drive;
     if (
@@ -92,7 +92,7 @@ export class Reconciler {
       !this.db.prepare("SELECT 1 FROM drive_redirects WHERE old_id=? AND drive_id=?").get(owner.id, drive)
     ) {
       this.warn(place);
-      return result;
+      return { changed: false };
     }
     if (!owner) {
       if (place.retiring) {
@@ -105,7 +105,7 @@ export class Reconciler {
       if (error instanceof DriveError) this.remember(key, new Map([["", reason(error)]]));
       throw error;
     });
-    const copies = this.copies(place);
+    let copies = this.copies(place);
     const missing = this.missing.get(key) ?? new Map<string, number>();
     this.missing.set(key, missing);
     const reset =
@@ -121,7 +121,14 @@ export class Reconciler {
       try {
         const match =
           copy && copy.bytes === stat.size && copy.mtime_ms === stat.mtimeMs && copy.ctime_ms === stat.ctimeMs;
-        if (!match && !opts.end && !opts.archive && !opts.removing && Date.now() - stat.ctimeMs < 1000) {
+        if (
+          !match &&
+          !opts.restore &&
+          !opts.end &&
+          !opts.archive &&
+          !opts.removing &&
+          Date.now() - stat.ctimeMs < 1000
+        ) {
           this.revisit(place, 1050);
           protectedPaths.add(name);
           continue;
@@ -133,6 +140,7 @@ export class Reconciler {
           const data = await readSource(root, path);
           hash = await digest(data);
           version = copy?.sha256 === hash ? copy.version_id : null;
+          let target = copy?.target ?? path;
           if (!version && opts.restore) {
             const previous = this.db
               .prepare(
@@ -141,19 +149,25 @@ export class Reconciler {
               )
               .pluck()
               .get(drive, name, hash) as string | undefined;
-            if (previous) version = previous;
+            if (previous && (await digest(await this.store.read(previous))) === hash) version = previous;
             else if (this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? AND path_key=?").get(drive, name)) {
               // A previously refused or uncaptured file may be the only copy.
               // Preserve it separately instead of publishing over the live name.
-              throw new DriveError("A restored file needs a different name.");
+              const exists = this.db.prepare("SELECT 1 FROM drive_files WHERE drive_id=? AND path_key=?");
+              target = beside(
+                path,
+                "archive",
+                Date.now(),
+                (candidate) => files.has(pathKey(candidate)) || !!exists.get(drive, pathKey(candidate)),
+              );
             }
           }
           if (!version) {
             const saved = await this.store.save(
               drive,
-              copy?.target ?? path,
+              target,
               data,
-              copy?.version_id ?? null,
+              target === copy?.target ? copy.version_id : null,
               opts.writer,
               randomUUID(),
               { place: key, path, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs },
@@ -202,6 +216,7 @@ export class Reconciler {
       const bytes = Buffer.from(redirect && refused.size ? owner!.id : drive);
       result.stored.set(mark, await archiveDigest(bytes, await digest(bytes)));
     }
+    if (opts.restore || redirect) copies = this.copies(place);
     for (const path of refused.keys()) protectedPaths.add(pathKey(path));
     for (const [name, copy] of copies) {
       if (files.has(name)) continue;
@@ -212,10 +227,9 @@ export class Reconciler {
       }
       const since = missing.get(name);
       if (!opts.end && (since === undefined || Date.now() - since < 5000)) {
-        if (since === undefined) {
-          missing.set(name, Date.now());
-          this.revisit(place);
-        }
+        const first = since ?? Date.now();
+        missing.set(name, first);
+        this.revisit(place, 5050 - (Date.now() - first));
         continue;
       }
       if ((await readMark(root))?.id !== drive) break;

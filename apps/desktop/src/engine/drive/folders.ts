@@ -4,7 +4,7 @@ import { projectForRoot } from "../db/projects";
 import { getWorkspaceById, getWorkspaceByPath, getWorkspaceLifecycle, worktreesRoot } from "../git/state";
 import type { Workspace } from "../git/types";
 import { openDriveStore, type DriveStore, type Writer } from "./store";
-import { relativeDrive, type Place, absent } from "./folder-io";
+import { relativeDrive, readMark, type Place, absent } from "./folder-io";
 import { watchFinder } from "./watch";
 import { Reconciler, type Options } from "./reconcile";
 
@@ -63,11 +63,11 @@ export class DriveFolders {
     }
   }
   private revisit(place: Place, delay = 5050) {
-    if (this.timers.has(place.key)) return;
+    if (!this.running || this.timers.has(place.key)) return;
     const timer = setTimeout(() => {
       this.timers.delete(place.key);
       const current = this.places.get(place.key);
-      if (current) void this.refresh(current);
+      if (current) this.background(this.refresh(current));
     }, delay);
     timer.unref();
     this.timers.set(place.key, timer);
@@ -122,7 +122,17 @@ export class DriveFolders {
       return await this.syncer.sync(place, input);
     } catch (error) {
       if (!options.end && !options.archive && !options.removing) throw error;
-      return this.syncer.sync(place, { ...input, retry: true });
+      try {
+        return await this.syncer.sync(place, { ...input, retry: true });
+      } catch (retryError) {
+        // Empty means we own the private folder but cannot vouch for any
+        // of its contents. The ordinary context walk skips private folders.
+        if (options.archive && (await readMark(place.root))?.id === place.drive) {
+          console.warn("[drive] Including the whole folder after failed intake.");
+          return { changed: false, stored: new Map() };
+        }
+        throw retryError;
+      }
     }
   }
   private async redirects(drive: string) {
@@ -246,7 +256,10 @@ export class DriveFolders {
     };
   }
   async poll() {
-    const drives = this.db.prepare("SELECT id FROM drives WHERE kind='project'").pluck().all() as string[];
+    const drives = this.db
+      .prepare("SELECT id FROM drives WHERE kind='project' AND organization_id IS NULL")
+      .pluck()
+      .all() as string[];
     await Promise.all(
       drives.map((drive) =>
         this.safely(async () => {
@@ -290,6 +303,7 @@ export class DriveFolders {
       clearInterval(daily);
       clearTimeout(turns);
       for (const timeout of this.timers.values()) clearTimeout(timeout);
+      this.timers.clear();
       await Promise.all([...this.active, ...this.tails.values(), ...[...this.watchers.values()].map((stop) => stop())]);
       this.watchers.clear();
     };

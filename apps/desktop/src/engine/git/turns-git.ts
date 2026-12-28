@@ -204,7 +204,7 @@ export async function snapshotWorkingTree(
   };
   const seedStartedAt = Date.now();
   // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
-  const cached = !opts.newFiles && !opts.unchangedPaths?.length && !opts.storedDrive?.size;
+  const cached = !opts.newFiles && !opts.unchangedPaths?.length && !opts.storedDrive;
   try {
     const dir = await gitDir(cwd);
     if (!dir) return null;
@@ -323,7 +323,7 @@ export async function snapshotWorkingTree(
           { env, signal: opts.signal },
         );
       }
-      if (opts.storedDrive?.size) {
+      if (opts.storedDrive) {
         // A private Drive directory may be absent from the ordinary context
         // selection. Include refused files even then, without adding nested repos.
         const options = { env, signal: opts.signal, maxBufferBytes: 32 * 1024 * 1024 };
