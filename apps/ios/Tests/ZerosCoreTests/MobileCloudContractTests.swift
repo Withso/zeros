@@ -26,7 +26,7 @@ struct MobileCloudContractTests {
         for (request, features) in try [
             (next.request(to: endpoint), title),
             (CloudPromptListQuery(chatId: "chat-42").request(to: endpoint),
-             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"),
+             title + ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-stopper-v1"),
         ] {
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
             #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == features)
@@ -91,6 +91,19 @@ struct MobileCloudContractTests {
         let request = CloudPromptStopRequest(chatId: "chat", throughEpoch: sent)
         let reply = try decode(CloudPromptStopReply.self, #"{"chatId":"chat","epoch":"10"}"#)
         #expect(request.outcome(for: reply) == .epochAdvanced)
+    }
+
+    @Test func aStopPreservesTheTargetAndTheStoppingMember() throws {
+        let request = try decode(CloudPromptStopRequest.self, #"{"chatId":"chat","throughEpoch":"3","expectedSequence":"18","expectedUserMessageId":"target"}"#)
+        let sent = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(request))
+        #expect(sent["expectedSequence"] == "18" && sent["expectedUserMessageId"] == "target")
+        let status = try decode(CloudPromptStatus.self, #"""
+        {"receipt":{"workspaceId":"w","chatId":"chat","userMessageId":"target","sequence":"18","epoch":"3",
+         "acceptedAt":"2026-01-01T00:00:00.000Z","workspaceState":"running"},"state":"cancelled","cancelRequested":true,
+         "cancelCause":"user","stoppedByUserId":"member","payload":null}
+        """#)
+        let kept = try JSONDecoder().decode([String: CloudJSONValue].self, from: JSONEncoder().encode(status))
+        #expect(kept["stoppedByUserId"] == .string("member"))
     }
 
     @Test func futureEpochConflictRequiresRereadAndAnotherTap() throws {

@@ -44,6 +44,19 @@ struct ChatEditTests {
         #expect(list.chats(closed: false)[1].title == nil)
     }
 
+    @Test func actualCloseDatesComeFirstAndReopeningKeepsTheLastMessageDate() throws {
+        let chats = try list([
+            ["id": "recent", "archived": true, "closedAt": 7_000, "updatedAt": 1_000],
+            ["id": "old", "archived": true, "closedAt": 5_000, "updatedAt": 3_000],
+            ["id": "legacy", "archived": true, "updatedAt": 9_000],
+            ["id": "older", "archived": true, "updatedAt": 8_000],
+        ])
+        #expect(chats.chats(closed: true).map(\.id) == ["recent", "old", "legacy", "older"])
+        let reopened = chats.applying(.closed(false), to: "recent", at: Date(timeIntervalSince1970: 10))
+        #expect(reopened.chats(closed: false).first?.date == Date(timeIntervalSince1970: 1))
+        #expect(reopened.chats.first?.fields["closedAt"] == nil)
+    }
+
     @Test func aChangeShowsAtOnceAndCanBeTakenBack() throws {
         let before = try list([["id": "a", "title": "A", "updatedAt": 1_000, "model": "m"], ["id": "b", "title": "B", "updatedAt": 2_000]])
         let closed = before.applying(.closed(true), to: "a", at: Date(timeIntervalSince1970: 5))

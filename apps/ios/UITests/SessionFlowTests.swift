@@ -238,6 +238,40 @@ final class SessionFlowTests: SessionAsksCase {
         return app
     }
 
+    @MainActor func testStopDoesNotReachANewerTurn() throws {
+        let app = try stopRun("newer")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testAlreadyFinishedAtTheServer() throws {
+        let app = try stopRun("finished")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testWhoStoppedTheSharedTurn() throws {
+        for (scenario, line) in [("teammate", "Stopped by Maya"), ("mine", "Stopped on another device"),
+                                 ("unnamed", "Stopped on another device")] {
+            let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+            XCTAssertTrue(words(app, line).waitForExistence(timeout: 10))
+            XCTAssertFalse(words(app, "Stopped by you").exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
+        press(title(app))
+        press(app.buttons["All chats"].firstMatch)
+        press(words(app, "Closed chats"))
+        let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
+        XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
+        XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
+        XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
+        XCTAssertLessThan(known.frame.minY, old.frame.minY)
+    }
+
     @MainActor func testStopWaitsForTheWorker() throws {
         let app = try stopRun("pending")
         XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))

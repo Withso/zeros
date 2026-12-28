@@ -333,6 +333,14 @@ actor FixtureTransport: ShellTransport {
                  "agentId": "claude", "model": "claude-opus-5-5", "historyCache": ["revision": 1, "messageCount": 2]]
             }
         }
+        if Self.slow.contains("-fixture-closed-dates") {
+            let today = Calendar.current.startOfDay(for: Date())
+            let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
+            chats = Array(chats.prefix(2))
+            chats.append(["id": "glass", "title": "Try the glass bar", "archived": true,
+                          "closedAt": Int(yesterday.timeIntervalSince1970 * 1000), "updatedAt": 1700000000000])
+            chats.append(["id": "icons", "title": "Icon sizes", "archived": true, "updatedAt": Int(today.timeIntervalSince1970 * 1000)])
+        }
         openingChats(&chats)
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
@@ -434,6 +442,10 @@ actor FixtureTransport: ShellTransport {
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            if Self.remoteStop, key.chatID == "chat-1", index == 0 {
+                return ["index": 0, "msgId": "plan-1", "kind": "text", "createdAt": 1700000000000,
+                        "payload": #"{"role":"user","text":"What changed in the notebook?","turnSummary":{"status":"cancelled","endedAt":1700000000020}}"#]
+            }
             if let steerStatus, key.chatID == "chat-7" {
                 if index == 0, steerStatus == "disconnected" { throw URLError(.networkConnectionLost) }
                 if index == 500 {
@@ -619,6 +631,15 @@ actor FixtureTransport: ShellTransport {
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
+        if Self.remoteStop, key.chatID == "chat-1" {
+            let receipt = ["workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": "plan-1",
+                           "sequence": "1", "epoch": "0", "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running"]
+            var item: [String: Any] = ["receipt": receipt, "state": "cancelled", "payload": NSNull(),
+                                       "cancelRequested": true, "cancelCause": "user", "stoppedByUserId": NSNull()]
+            if Self.stopScenario == .mine { item["stoppedByUserId"] = Self.account.accountID }
+            if Self.stopScenario == .teammate { item["stoppedByUserId"] = "99999999-9999-4999-8999-999999999999" }
+            return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
+        }
         if mine.isEmpty && epoch == 0 {
             guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
             return try decode("FixturePrompts")
@@ -677,6 +698,14 @@ actor FixtureTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        if Self.stopScenario == .newer || Self.stopScenario == .finished {
+            let body = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(stop))
+            guard let receipt = sent.last, body["expectedSequence"] == receipt.sequence,
+                  body["expectedUserMessageId"] == receipt.userMessageId else { throw ShellError.missingFixture }
+            let reply: CloudPromptStopReply = try decode(["chatId": key.chatID, "epoch": String(epoch),
+                                                          "result": Self.stopScenario == .newer ? "newer_turn" : "already_finished"])
+            return stop.outcome(for: reply)
+        }
         if Self.stopScenario == .disconnected { throw URLError(.cannotConnectToHost) }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         if Self.stopScenario == .lost { throw URLError(.timedOut) }
