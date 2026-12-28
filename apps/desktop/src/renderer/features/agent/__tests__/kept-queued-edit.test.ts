@@ -18,9 +18,11 @@ import { publishLocalQueue, replayLocalQueues } from "../local-queue-presence";
 import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 import { beginQueuedEdit, endQueuedEdit, queuedEdit, registerQueuedEditComposer, returnQueuedEdit } from "../queued-edits";
 import { queuedMessagesInSendOrder, QueueHolds, SendQueue } from "../send-queue";
+import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
 import * as lifecycle from "../session-reload-lifecycle";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { BLANK, useSessionsStore } from "../sessions-store";
+import { invalidateTranscriptRequest } from "../transcript-retention";
 import type { AgentSessionState } from "../use-agent-session";
 import { remoteGuardGlobals } from "./remote-guard-harness";
 
@@ -30,7 +32,7 @@ const source = readFileSync(new URL("../sessions-provider.tsx", import.meta.url)
 const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const callbacks = ["pauseQueue", "resumeQueue", "markQueuedDelivery", "flushQueuedPrompt", "drainNextQueued", "drainOrDropQueue", "drainAfterTranscript",
   "holdQueue", "releaseQueue", "editQueued", "removeQueued", "syncQueuedOrder", "prioritizeQueued", "steerQueued", "sendPrompt", "migrateCloudSends", "handOverToCloud", "beginCloudSendWait", "onItsWay", "showWaiting",
-  "isLocalQueueChat", "saveLocalQueue", "publishQueue", "restoreLocalQueue", "discardLocalQueue", "settleQueuedEdit", "queuedEditsChanged"];
+  "isLocalQueueChat", "saveLocalQueue", "publishQueue", "restoreLocalQueue", "discardLocalQueue", "settleQueuedEdit", "queuedEditsChanged", "getCloseActivity", "closeSession"];
 const pieces: string[] = [], found: string[] = [];
 let followQueue = "", followCloud = "";
 (function collect(node: ts.Node): void {
@@ -69,11 +71,11 @@ function harness({ folder = "/personal/repo", queued = ["one", "two", "three"], 
   const context: Record<string, unknown> = {
     ...lifecycle, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, backgroundBlocksPrompt, hasBackgroundAgentWork, useWorkspaceStore, providerFollowUpPolicy, sessionOptionsBlockSend,
     takeQueuedPromptDispatch, queuedMessagesInSendOrder, acceptsProvisionalLocalSend, tryRestoreLiveChatDraft, queuedEdit, returnQueuedEdit,
-    getStore: useSessionsStore.getState, bridge: { executionIdentity: { kind: "local" }, send: vi.fn(), on: () => () => {}, request: vi.fn() },
+    getStore: useSessionsStore.getState, bridge: { executionIdentity: { kind: "local" }, send: vi.fn(), on: () => () => {}, request: vi.fn(async () => ({})) },
     sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds((chatId: string) => useWorkspaceStore.getState().queuedEdits[chatId]?.messageId) },
     sendingChatsRef: { current: sending }, cancelGenerationsRef: map(), flushBubbleRef: { current: flush }, cloudFlushRef: map(),
     localQueueReadRef: { current: new Set(read ? ["chat"] : []) }, localQueueSavesRef: { current: new Set() }, localQueueJournal: () => journal,
-    localQueuedPrompt, restoredLocalQueue, publishLocalQueue, replayLocalQueues, authPromptsRef: { current: { remember: vi.fn() } }, persistAuthPrompt: vi.fn(),
+    localQueuedPrompt, restoredLocalQueue, publishLocalQueue, replayLocalQueues, authPromptsRef: { current: { remember: vi.fn(), delete: vi.fn() } }, persistAuthPrompt: vi.fn(),
     cloudComputerV2: cloud, hasCloudWorkspaceAccountAccess: () => true, cloudCatalogGeneration: () => 1, getAgentsSnapshot: () => [], askForNotifications: vi.fn(), prepareForSend: async () => {},
     cloudHandoffRef: { current: handoff }, cloudSendWaitRef: { current: { cancel: vi.fn(), start: (_chatId: string, wait: { current(): boolean; ready(): void }) => { if (wait.current()) wait.ready(); } } }, cloudSendPreparationRef: { current: { cancel: vi.fn(), has: () => false } },
     cloudPrompts: { available: () => available, refresh: vi.fn(async () => {}), send: vi.fn(async (_chatId: string, message: { text: string }) => { await slow; delivered.push(message.text); }) },
@@ -81,6 +83,10 @@ function harness({ folder = "/personal/repo", queued = ["one", "two", "three"], 
     hasPromptAttachmentReferences: () => false, refreshQueuedAttachments: async () => true, evictUnretainedTranscripts: vi.fn(), capUserAppend: (list: unknown[], message: unknown) => [...list, message],
     crypto: { randomUUID: () => `id-${++sequence}` }, toast: { error: vi.fn(), warning: vi.fn() }, backgroundChatToast: (_chatId: string, options: object) => options, redactLogSecrets: (s: string) => s,
     WorkspaceRuntimeClient: class {}, performance, cloudWorkspaceStopVersion: () => 0, cloudWorkspaceDocument: () => null, pendingAuthenticationPrompts: () => [], returnedEditDraft,
+    ...Object.fromEntries(["cloudClosesRef", "prebindDirtySessionsRef", "prebindGoalSnapshotsRef", "hydrateInFlightRef", "reconcileInFlightRef", "ensureInFlightRef",
+      "loadFlightKeysRef", "loadFlightAdoptOnlyRef", "turnProducedOutputRef", "announcedDirsRef", "promptActivityRef"].map(name => [name, map()])),
+    pendingHydratesRef: { current: new Set() }, prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, transcriptRereadsRef: { current: { forget: vi.fn() } },
+    closeActivityForSession, closeRouteForSession, invalidateTranscriptRequest,
     steerQueuedRef: { current: null }, releaseQueueRef: { current: vi.fn() }, queueMicrotask, setTimeout, console,
     sendPromptRef: { current: (_chatId: string, prompt: string) => {
       const dispatch = takeQueuedPromptDispatch(flush, "chat");
@@ -93,6 +99,7 @@ function harness({ folder = "/personal/repo", queued = ["one", "two", "three"], 
   // As the provider declares them: these reach later callbacks through refs.
   const actions = new Proxy({} as Record<string, (...args: any[]) => any>, { get: (_target, name: string) => (context.actions as Record<string, () => void>)[name] ?? (() => undefined) });
   context.beginCloudSendWaitRef = { get current() { return actions.beginCloudSendWait; } };
+  context.discardLocalQueueRef = { get current() { return actions.discardLocalQueue; } };
   context.settleQueuedEditRef = { get current() { return actions.settleQueuedEdit; } };
   Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
@@ -266,6 +273,34 @@ describe.each([["a local", "/personal/repo", false], ["an organization's local",
   });
 });
 
+describe.each([["a local", "/personal/repo"], ["an organization's local", "/organization/repo"], ["a cloud", CLOUD]])("Send now of a message being changed in %s chat", (_name, folder) => {
+  it.each([["after a restart", "idle", "reload"], ["after a failed turn", "failed", undefined], ["between two turns", "ready", "stop"]] as const)("sends it with one click %s", async (_when, status, paused) => {
+    for (const background of [false, true]) {
+      const h = harness({ folder, status });
+      if (paused) h.actions.pauseQueue!("chat", paused);
+      h.edit("two", "two, longer", true);
+      if (background) (h.context.queueHeldRef as { current: QueueHolds }).current.add("chat", "restart");
+      h.actions.editQueued!("chat", "two", { text: "two, longer" });
+      // As the row does it: the message is picked before its edit lets go.
+      const delivery = h.actions.steerQueued!("chat", "two", true);
+      endQueuedEdit("chat"); h.actions.releaseQueue!("chat");
+      expect(await delivery).toBe(true);
+      await settled();
+      // A restart of the agent still comes first.
+      expect([h.sent, h.waiting()]).toEqual(background ? [[], ["two", "one", "three"]] : [["two, longer"], ["one", "three"]]);
+      for (const dispose of disposers.splice(0)) dispose();
+      useWorkspaceStore.setState({ queuedEdits: {}, chatComposerDrafts: {} });
+    }
+  });
+  it("sends nothing while somebody is still changing it", async () => {
+    const h = harness({ folder, status: "idle" });
+    h.edit("two", "two, longer", true);
+    await h.actions.steerQueued!("chat", "two", true);
+    await settled();
+    expect([h.sent, h.waiting().length, h.editing()?.messageId]).toEqual([[], 3, "two"]);
+  });
+});
+
 describe("a failed turn does what it did with the waiting messages", () => {
   it("keeps them while one is being changed on screen", async () => {
     const h = harness({ status: "streaming" });
@@ -378,15 +413,29 @@ describe("after a restart", () => {
     await settled();
     expect([h.sent, h.queue.isPaused("chat"), h.queue.get("chat")![1]!.args[1]]).toEqual([[], true, "two, longer"]);
   });
-  it("leaves no second copy when the tab is closed before the queue is read", async () => {
-    const h = await restart(["one", "two"]);
+  it.each([true, false])("brings every waiting message back when the tab was closed before its chat was opened (one being changed: %s)", async changing => {
+    const h = await restart(["one", "two", "three"]);
+    if (!changing) useWorkspaceStore.setState({ queuedEdits: {} });
+    useSessionsStore.getState().detachSession("chat");
+    // As the tab strip does it: nothing seems to wait, so the session ends as well.
+    expect(h.actions.getCloseActivity!("chat")).toMatchObject({ running: false, queuedCount: 0 });
+    h.actions.closeSession!("chat");
     useWorkspaceStore.getState().dispatch({ type: "ARCHIVE_CHAT", id: "chat" });
     await settled();
-    expect([h.editing()?.draft.text, h.saved()]).toEqual(["two, longer", undefined]);
+    expect(h.saved()).toBeUndefined();
     useWorkspaceStore.getState().dispatch({ type: "UNARCHIVE_CHAT", id: "chat" });
+    useSessionsStore.getState().setSession("chat", { ...BLANK, agentId: "claude", cwd: "/personal/repo", status: "idle", transcriptState: "resident", messages: [] });
     await h.actions.restoreLocalQueue!("chat");
     await settled();
-    expect([h.editing()?.draft.text, h.waiting(), h.saved()]).toEqual(["two, longer", ["one", "two"], undefined]);
+    expect([h.waiting(), h.slot().messages.map(message => message.id), h.slot().queuePaused, h.sent]).toEqual([["one", "two", "three"], ["one", "two", "three"], true, []]);
+    expect([h.editing()?.draft.text, h.saved()]).toEqual([changing ? "two, longer" : undefined, undefined]);
+  });
+  it("forgets the queue of a closed chat that was read back", async () => {
+    const h = await restart(["one"]);
+    await h.actions.restoreLocalQueue!("chat");
+    h.actions.closeSession!("chat");
+    await settled();
+    expect([h.waiting(), await h.journal.read("chat")]).toEqual([[], { entries: [] }]);
   });
   it.each([[["one"]], [[]]])("gives it back when the message didn't come back (%j)", async saved => {
     const h = await restart(saved);
@@ -428,6 +477,19 @@ describe("the cloud takes over the messages while one is being changed", () => {
     endQueuedEdit("chat");
     await settled();
     expect([h.delivered, h.waiting(), h.sent]).toEqual([["one", "two, longer", "three", "four"], [], []]);
+  });
+
+  it("keeps a new message behind one whose edit starts while the first is on its way", async () => {
+    const h = harness({ folder: CLOUD, status: "streaming", outbox: true }), go = h.slowCloud();
+    const accepted = vi.fn(), sending = h.actions.sendPrompt!("chat", "four", undefined, undefined, undefined, undefined, undefined, accepted, undefined, undefined, "queue");
+    h.edit("two", "two, longer");
+    go();
+    await sending;
+    expect([h.delivered, h.waiting().length, h.slot().messages.map(message => message.kind === "text" && message.text), accepted.mock.calls.length]).toEqual([["one"], 3, ["two", "three", "four"], 1]);
+    h.actions.editQueued!("chat", "two", { text: "two, longer" });
+    endQueuedEdit("chat");
+    await settled();
+    expect([h.delivered, h.waiting(), h.slot().messages]).toEqual([["one", "two, longer", "three", "four"], [], []]);
   });
 
   it("stops before a message whose edit starts meanwhile", async () => {

@@ -1319,7 +1319,7 @@ describe("Local queued follow-ups across a restart", () => {
     expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["saved"]);
   });
 
-  it("erases a closed chat's saved follow-ups even when they were never read back", async () => {
+  it("erases a reset chat's saved follow-ups even when they were never read back", async () => {
     const journal = createMemoryLocalQueueJournal();
     await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);
     const h = restart(journal);

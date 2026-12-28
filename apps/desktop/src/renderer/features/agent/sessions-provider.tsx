@@ -1587,8 +1587,8 @@ export function AgentSessionsProvider({
   }, [getStore, isLocalQueueChat, pauseQueue, publishQueue, saveLocalQueue, showWaiting]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
-  /** Closing, resetting or switching a chat discards its follow-ups, in memory
-   * and on disk, even when they were never read back this session. */
+  /** Resetting a chat discards its follow-ups, in memory and on disk, even when
+   * they were never read back this session. Closing one keeps those. */
   const discardLocalQueue = useCallback((chatId: string) => {
     if (parseCloudScopedId(chatId) || isRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return;
     localQueueReadRef.current.add(chatId);
@@ -2738,10 +2738,13 @@ export function AgentSessionsProvider({
         const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
         await migrateCloudSends(chatId);
         if (cancelledSince(cancelGenerationsRef.current, chatId, generation)) throw new Error("Stopped before sending. Your draft has been kept.");
-        await cloudPrompts.send(chatId, { text, displayText, attachments, bubbleAttachments, segments, cloudQueue }, {
-          autoAction, mode: followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
-        });
-        return;
+        // An edit that started meanwhile keeps messages here, and this one waits behind them too.
+        if (!sendQueueRef.current.get(chatId)?.length) {
+          await cloudPrompts.send(chatId, { text, displayText, attachments, bubbleAttachments, segments, cloudQueue }, {
+            autoAction, mode: followUpBehavior === "steer" ? "steer" : "prompt", accepted: onAccepted, committed: onCommitted,
+          });
+          return;
+        }
       }
       const flushedCloud = cloudSend && dispatch ? cloudFlushRef.current.get(chatId) : undefined;
       const cloudAccount = isCloudWorkspace(chat?.folder ?? original?.cwd) ? cloudCatalogGeneration() : undefined;
@@ -2749,8 +2752,9 @@ export function AgentSessionsProvider({
       // Accept before wake/session initialization. Readiness owns no payload;
       // the existing FIFO supplies editing, removal and exactly-once promotion.
       if (cloudSend && !dispatch) {
-        const slot = original ?? { ...BLANK, agentId: chat?.agentId ?? null, cwd: chat?.folder ?? null };
-        if (!original) getStore().setSession(chatId, slot);
+        const current = getStore().sessions[chatId];
+        const slot = current ?? { ...BLANK, agentId: chat?.agentId ?? null, cwd: chat?.folder ?? null };
+        if (!current) getStore().setSession(chatId, slot);
         const bubbleId = `queued-${crypto.randomUUID()}`;
         const queuedMsg: AgentTextMessage = {
           id: bubbleId, kind: "text", role: "user", text: displayText ?? text,
@@ -5729,6 +5733,11 @@ export function AgentSessionsProvider({
             slot.status !== "streaming"))
       ) {
         resumeQueue(chatId);
+        if (queueHeldRef.current.waits(chatId, messageId) && sendQueueRef.current.claim(chatId, messageId)) {
+          // Its own edit is saved, and ends right after this call. Until then nothing else may go.
+          await Promise.resolve();
+          sendQueueRef.current.release(chatId, messageId);
+        }
         if (
           !sendingChatsRef.current.has(chatId) &&
           !queueHeldRef.current.waits(chatId, messageId) &&
@@ -7283,7 +7292,8 @@ export function AgentSessionsProvider({
         loadFlightKeysRef.current.delete(chatId);
         loadFlightAdoptOnlyRef.current.delete(chatId);
         sendQueueRef.current.delete(chatId);
-        discardLocalQueueRef.current(chatId);
+        // Before its queue is read back after a restart nobody knows what waits in it: that comes back with the chat.
+        if (localQueueReadRef.current.has(chatId)) discardLocalQueueRef.current(chatId);
         queueHeldRef.current.delete(chatId);
         flushBubbleRef.current.delete(chatId);
         authPromptsRef.current.delete(chatId);

@@ -522,7 +522,7 @@ export function ConversationPaneLayout({
         draftState.pendingAutoSend[chat.id] !== undefined ||
         // A parked turn that didn't send is still the user's message.
         draftState.parkedTurns[chat.id] !== undefined);
-      const discard = !busy && isChatDiscardableOnClose({
+      const discard = !busy && !draftState.queuedEdits[chat.id] && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
         messageCount,

@@ -135,7 +135,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
     cloudClosesRef: mapRef(), cloudCatalogGeneration: () => account.value,
     prebindDirtySessionsRef: mapRef(), prebindGoalSnapshotsRef: mapRef(),
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn(), clear: vi.fn() } },
-    discardLocalQueueRef: { current: vi.fn() },
+    discardLocalQueueRef: { current: vi.fn() }, localQueueReadRef: { current: new Set([chat]) },
     pendingHydratesRef: { current: new Set() }, hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(), transcriptRereadsRef: { current: { clear: () => {}, forget: () => {} } },
     nativeTranscriptSnapshotsRef: mapRef(), cloudFlushRef: mapRef(), queueHeldRef: mapRef(), flushBubbleRef: mapRef(),
     authPromptsRef: mapRef(), turnProducedOutputRef: mapRef(), announcedDirsRef: mapRef(), promptActivityRef: mapRef(),
