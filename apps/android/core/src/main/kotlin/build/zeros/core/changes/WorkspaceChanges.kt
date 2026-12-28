@@ -112,7 +112,16 @@ public class WorkspaceChanges(
     private var askedFile: FileKey? = null
 
     /** What the last read was about. */
-    private var baseBranch = workspace.value.baseBranch
+    private var checkout = workspace.value
+    private val baseBranch get() = checkout.baseBranch
+    private var generation = 0L
+
+    private fun sameCheckout(): Boolean {
+        val current = workspace.value
+        return checkout.repository == current.repository && checkout.checkoutPath == current.checkoutPath &&
+            checkout.branch == current.branch && checkout.baseBranch == current.baseBranch
+    }
+
     private var wasAwake = false
 
     private data class AfterMerge(
@@ -265,7 +274,11 @@ public class WorkspaceChanges(
             refusal = null
             publish()
             try {
-                val result = job.write(instructions)
+                val began = generation
+                val result =
+                    job.write(instructions) {
+                        began == generation && sameCheckout() && mayOffer(hasChanges)
+                    }
                 refusal = result.refusal
                 result.job?.let { mutableOutcome.value = JobOutcome(give(it), createsPullRequest = true) }
             } finally {
@@ -319,15 +332,21 @@ public class WorkspaceChanges(
     }
 
     private fun surroundingsChanged() {
-        val isSameBase = baseBranch == workspace.value.baseBranch
+        val same = sameCheckout()
         val merge = currentMerge()
-        val isSame = isSameBase && wasAwake == isAwake && merge == afterMerge
-        if (!isSame) hasNewWork = false
+        val isSame = same && wasAwake == isAwake && merge == afterMerge
+        // A visible cached list cannot authorize a new job after sleep or a checkout change.
+        if (!isSame) {
+            generation++
+            hasNewWork = false
+            hasChanges = null
+        }
         afterMerge = merge
-        baseBranch = workspace.value.baseBranch
+        checkout = workspace.value
         wasAwake = isAwake
-        if (!isSameBase) {
-            lists -= Comparison.WholeBranch
+        if (!same) {
+            lists.clear()
+            failures.clear()
             contents.clear()
         }
         if (comparison !in comparisons) comparisons.firstOrNull()?.let { comparison = it }

@@ -1,8 +1,11 @@
 package build.zeros.core.changes
 
+import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspacePullRequest
 import build.zeros.core.WorkspaceRepository
+import build.zeros.core.WorkspaceState
+import build.zeros.core.link.LinkState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
 import build.zeros.core.pulls.MergeRecord
@@ -21,6 +24,45 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChangesPullRequestTest {
+    @Test
+    fun sleepDuringTheCountDoesNotHandAJobToTheAgent() =
+        runTest {
+            val phone = phone()
+            val counts = CompletableDeferred<String>()
+            val changes = phone.opened()
+            phone.answers["git.changeCounts"] = { counts.await() }
+            val job = async { changes.job() }
+            runCurrent()
+            assertTrue(changes.state.value.isAskingForPullRequest)
+            phone.link.value = LinkState.Asleep
+            phone.change { copy(state = ServerValue.Known(WorkspaceState.Stopped)) }
+            runCurrent()
+            counts.complete("""{"uncommitted":2}""")
+            assertNull(job.await())
+            assertFalse(changes.state.value.offersPullRequest)
+            assertTrue(phone.posted.none { it.first == "start" })
+        }
+
+    @Test
+    fun aNewBranchCannotUseThePreviousBranchesCount() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertTrue(changes.state.value.offersPullRequest)
+            val next = CompletableDeferred<String>()
+            phone.answers["git.diff"] = { next.await() }
+            phone.change { copy(branch = "zeros/next", baseBranch = "release") }
+            runCurrent()
+            assertFalse(changes.state.value.offersPullRequest)
+            next.complete(ChangesPhone.diff("new.kt +1 -0"))
+            runCurrent()
+            assertTrue(changes.state.value.offersPullRequest)
+            phone.routes["github"] = { access(branch = "zeros/next", baseBranch = "release") }
+            val job = assertNotNull(changes.job())
+            assertTrue("The current branch is zeros/next." in job.text)
+            assertTrue("The target branch is example/project/release." in job.text)
+        }
+
     @Test
     fun `it is offered only when an agent could do it now`() {
         fun offers(
