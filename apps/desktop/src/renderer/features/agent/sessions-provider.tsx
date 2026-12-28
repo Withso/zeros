@@ -86,7 +86,7 @@ import { mergeStreamingWindow } from "./cloud-stream-gap";
 import type { LocalToolFrame } from "../../../../shared/local-tool-output";
 import { LocalToolResults } from "./local-tool-results";
 import { chatInView, subscribeChatsInView } from "./chat-unread";
-import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
+import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
   deriveProviderEnv,
@@ -4594,8 +4594,9 @@ export function AgentSessionsProvider({
       if (current && !isCloudWorkspace(current.cwd)) {
         getStore().patchSession(chatId, {
           ...loadedBackgroundTaskState(),
-          // OpenCode reports command exits independently of the interrupted reply.
-          ...(current.agentId === "opencode" ? { backgroundTasks: current.backgroundTasks } : {}),
+          // Only the owning adapter can confirm which commands survived Stop.
+          ...((current.agentId === "claude" || current.agentId === "opencode") && hasRunningBackgroundCommand(current)
+            ? { backgroundTasks: current.backgroundTasks } : {}),
           activeTurnStartedAt: null,
           lastStopReason: "cancelled",
         });
