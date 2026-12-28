@@ -130,6 +130,40 @@ struct AccessTests {
         #expect(try copy.read(at: 0, count: 4) == Data("data".utf8))
     }
 
+    @Test func deletionKeepsTheEditInItsQueuePositionAndTheDraftAfterIt() async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        let scope = await launch(server, cache)
+        scope.chats.setLive([Self.writable.workspaceID: [Self.writing.chatID: .working]], workspaceID: { $0 })
+        let old = try #require(scope.chats.store(for: Self.writing))
+        for words in ["First", "Original", "Third"] {
+            try await old.sender.send(words, options: SendOptions())
+            await old.sender.posting?.value
+        }
+        await old.composer.load()
+        old.composer.insert(ComposerText("Set aside"))
+        let middle = try #require(old.sender.queue.entries.first { $0.text == "Original" })
+        let request = try #require(old.sender.edit(middle.id))
+        await old.composer.beginEditing(request)
+        old.composer.text = ComposerText("Revised")
+        let photo = ComposerItem(id: "edit", kind: .photo, name: "edit.png", detail: "4 bytes",
+                                 mimeType: "image/png", size: 4, file: "edit", state: .failed)
+        let bytes = Data([0x89, 0x50, 0x4e, 0x47])
+        try await cache.attachments.write(bytes, as: photo.id, in: Self.writing)
+        try #require(old.composer.hold(photo))
+
+        await server.omit(Self.writing.chatID, deleted: true)
+        await scope.workspaces.loadSessions(in: Self.writable, fresh: true)
+        await scope.accessSettled()
+        let new = try #require(scope.workspaces.startSession(in: Self.writable))
+        let draft = try #require(try await cache.attachments.draft(new))
+        #expect(draft.text == ComposerText("First\n\nRevised\n\nThird\n\nSet aside"))
+        #expect(draft.items.map(\.name) == [photo.name])
+        #expect(await server.posted.isEmpty)
+        #expect(try await cache.sendQueue(Self.writing).isEmpty)
+        let copy = try await cache.attachments.open(photo.id, in: new)
+        #expect(try copy.read(at: 0, count: bytes.count) == bytes)
+    }
+
     @Test func aPhotoAloneCanBeFoundInNewChatAfterRelaunch() async throws {
         let cache = GRDBChatCache.inMemory(), server = AccessScript()
         let photo = ComposerItem(id: "photo", kind: .photo, name: "photo.png", detail: "4 bytes",
