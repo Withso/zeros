@@ -631,3 +631,23 @@ it("streams a different chat per device and renders all five exactly as recorded
     expect(rendered.flatMap(m => m.kind === "text" && m.role === "agent" ? [m.text] : []).join("")).toBe(recorded);
   }
 });
+
+it("keeps the original cadence for an older viewer alongside a focused one", async () => {
+  const { h, connect } = await setup();
+  const session = await connect({ announce: APP_SESSION_CAPABILITIES, focus: () => [] });
+  const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
+  const chatId = crypto.randomUUID();
+  await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  expect(view()).toBe("hidden");
+  await session.focus([{ workspaceId, chatId }]);
+  expect(view()).toBe("visible");
+  const other = await testController(socketCarrier(() => h.socketPath));
+  await pairWithHarness(h, other, { web: AGENT });
+  const older = await other.controller.connect(HOST, {});
+  if (!older.ok) throw new Error("second device refused");
+  sessions.push(older.session);
+  expect(view()).toBe("standard");
+  await session.focus([]);
+  expect(view()).toBe("standard");
+});

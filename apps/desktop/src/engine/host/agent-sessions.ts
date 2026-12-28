@@ -246,6 +246,10 @@ const HOST_REST_MS = 2_000;
 const TEXT_PIECE = 8_192;
 /** Activity is gathered this long before it goes out: a tool's changes within it go out as one update. */
 export const HOST_UPDATE_FLUSH_MS = 100;
+const STEADY_MS = 250;
+const UNSEEN_MS = 1_000;
+const PAUSE_MS = 1_000;
+export type StreamView = "standard" | "visible" | "hidden";
 /**
  * What every turn on the host sends together, at most: per second and in one
  * burst, as Relay records and as JSON bytes. The turns share it in turn, one
@@ -361,6 +365,10 @@ interface Turn {
   outbox: Outgoing[];
   waiting: { bytes: number; updates: number };
   readyAt?: number;
+  streamView?: () => StreamView;
+  lastSentAt?: number;
+  gathering?: StreamView;
+  lastPiece?: Pick<TextPiece, "kind" | "messageId" | "parentToolId">;
   /** When it last sent something, as a number that only grows. The one that waited longest is next. */
   served?: number;
   /** A digest of the output last published for each tool, so an unchanged one isn't sent and kept again, and each tool's last status. */
@@ -449,6 +457,7 @@ export type HostPromptChoice = ReturnType<HostChatChoices["get"]>;
 export type HostSteerOutcome = "steered" | "queued" | "interrupted" | "turn-ended";
 
 export type HostSessionStart = {
+  streamView?: () => StreamView;
   gitActor?: HostGitActor | null;
   /** Whose name commits get where Git there has none. Unlike `gitActor`, it leaves the account's own Git login to the agent. */
   gitAuthor?: GitAuthor;
@@ -511,6 +520,7 @@ export class HostAgentSessions {
   /** The host-wide update budget left, when it was last worked out, its timer, and how many updates went out. */
   private readonly pace: { messages: number; bytes: number; at: number } = { messages: HOST_UPDATE_RATE.burst, bytes: HOST_UPDATE_RATE.byteBurst, at: Date.now() };
   private paceTimer?: ReturnType<typeof setTimeout>;
+  private scheduledAt = Infinity;
   private served = 0;
 
   /** The gateway's events, for the host to pass when it creates the gateway. */
@@ -563,7 +573,7 @@ export class HostAgentSessions {
     if (!selected || !authorized(input.authorize) || input.dispatch?.() === false) return false;
     const runtime = { ...selected, interpreter: selected.interpreter && { ...selected.interpreter } };
     const turn: Turn = {
-      chatId, turnId, provider, cwd: input.cwd, controllerId,
+      chatId, turnId, provider, cwd: input.cwd, controllerId, streamView: input.streamView,
       approvals: input.approvals, sender: input.sender && { ...input.sender }, choice: input.choice && { ...input.choice }, exactModel: input.exactModel,
       // Runtime changes cancel preparation only. Access checks continue through the running turn.
       authorize: () => input.authorize() && (!turn.free || turn.mayActFreely()) && (!!turn.sessionId || sameRuntime(runtime, this.runtime(provider))),
@@ -1235,7 +1245,17 @@ export class HostAgentSessions {
   /** `size` is a text entry's, which its caller works out from what changed. */
   private enqueue(turn: Turn, entry: Outgoing, size?: number): void {
     turn.outbox.push(entry);
-    turn.readyAt ??= Date.now() + HOST_UPDATE_FLUSH_MS;
+    if (turn.readyAt === undefined) {
+      const now = Date.now(), view = turn.streamView?.() ?? "standard";
+      turn.gathering = view;
+      const last = turn.lastPiece;
+      const fresh = entry.kind === "text" && (!last || last.kind !== entry.piece.kind ||
+        last.messageId !== entry.piece.messageId || last.parentToolId !== entry.piece.parentToolId);
+      if (view === "hidden") turn.readyAt = now + UNSEEN_MS;
+      else if (view === "visible" && !fresh && turn.lastSentAt !== undefined && now - turn.lastSentAt < PAUSE_MS)
+        turn.readyAt = Math.max(now + HOST_UPDATE_FLUSH_MS, turn.lastSentAt + STEADY_MS);
+      else turn.readyAt = now + HOST_UPDATE_FLUSH_MS;
+    }
     this.measure(turn, entry, size);
     this.schedule();
   }
@@ -1273,16 +1293,31 @@ export class HostAgentSessions {
     this.pace.bytes = Math.max(-HOST_UPDATE_RATE.byteBurst, this.pace.bytes - bytes);
   }
 
+  /** A new viewer should not have to wait for a hidden chat's full gathering window. */
+  viewsChanged(): void {
+    const ready = Date.now() + HOST_UPDATE_FLUSH_MS;
+    for (const turn of this.turns.values()) {
+      if (turn.readyAt === undefined || turn.readyAt <= ready) continue;
+      const view = turn.streamView?.();
+      if (view === "standard" || (view === "visible" && turn.gathering === "hidden")) turn.readyAt = ready;
+    }
+    this.schedule();
+  }
+
   /** Sends what waits once a turn's gathering window has passed and the host may send again. */
   private schedule(): void {
-    if (this.paceTimer) return;
     let ready = Infinity;
     for (const turn of this.turns.values()) if (turn.outbox.length && !turn.tripped && turn.readyAt !== undefined) ready = Math.min(ready, turn.readyAt);
-    if (ready === Infinity) return;
+    // A new foreground turn may be due before an unseen turn that set the shared timer.
+    if (ready === Infinity || (this.paceTimer && this.scheduledAt <= ready)) return;
     this.refill();
     const messages = this.pace.messages >= 1 ? 0 : (1 - this.pace.messages) * 1000 / HOST_UPDATE_RATE.perSecond;
     const bytes = this.pace.bytes > 0 ? 0 : (1 - this.pace.bytes) * 1000 / HOST_UPDATE_RATE.bytesPerSecond;
     const wait = Math.max(ready - Date.now(), messages, bytes, 0);
+    const due = Date.now() + Math.ceil(wait);
+    if (this.paceTimer && this.scheduledAt <= due) return;
+    clearTimeout(this.paceTimer);
+    this.scheduledAt = due;
     this.paceTimer = setTimeout(() => this.drain(), Math.ceil(wait));
   }
 
@@ -1325,8 +1360,10 @@ export class HostAgentSessions {
    */
   private sendNext(turn: Turn): number {
     const entry = turn.outbox[0]!;
+    turn.lastSentAt = Date.now();
     if (entry.kind === "text") {
       const { kind, messageId, parentToolId, text } = entry.piece;
+      turn.lastPiece = { kind, messageId, parentToolId };
       let piece = text.slice(0, TEXT_PIECE);
       // A piece never ends in half a surrogate pair.
       if (piece.length < text.length && /[\uD800-\uDBFF]$/.test(piece)) piece = piece.slice(0, -1);

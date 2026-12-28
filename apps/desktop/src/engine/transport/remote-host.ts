@@ -262,7 +262,7 @@ export interface RemoteHostTransportDeps {
   /** First admitted session and last disconnect of each device. */
   connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -925,6 +925,7 @@ export class RemoteHostTransport {
       }
       // The acknowledgement and the change share one ordered step with live delivery and replay.
       session.focused = request.chats ? new Set(request.chats.map(c => c.workspaceId + "/" + c.chatId)) : undefined;
+      if (session.live) this.deps.adapter.viewsChanged?.();
       if (!session.focused) session.deferred = undefined;
       else for (const key of session.focused) session.deferred?.delete(key);
       this.send(session, { type: "result", id: request.id, result: { ok: true, result: true } });
@@ -1088,7 +1089,7 @@ export class RemoteHostTransport {
         return;
       }
       this.noteShown(session, captured);
-      if (this.write(session, frame)) session.live = true;
+      if (this.write(session, frame)) { session.live = true; this.deps.adapter.viewsChanged?.(); }
       return;
     }
     failed("failed");
@@ -1174,6 +1175,7 @@ export class RemoteHostTransport {
     const last = stream.next - 1;
     const start = (replayed: number): RemoteResumeResult => {
       session.live = true;
+      this.deps.adapter.viewsChanged?.();
       return { ok: true, result: { bootId: this.deps.bootId, cursor: this.cursor(principal, last), replayed } };
     };
     if (request.cursor === undefined && request.bootId === undefined) return start(0);
@@ -1275,6 +1277,21 @@ export class RemoteHostTransport {
     }
     this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
+  }
+
+  /** Only a live reader who sent a selection opts into collecting larger updates. */
+  streamView(scope: RemoteEventScope, workspaceId: string, chatId: string): import("../host/agent-sessions").StreamView {
+    let view: "hidden" | "visible" | undefined;
+    for (const peers of this.sessions.values()) for (const session of peers) {
+      if (!session.live || session.ended) continue;
+      const { principal } = session;
+      if (!remoteEventVisible(this.deps.authority.grant(principal.controllerId), principal, scope, this.now()).ok ||
+        this.deps.adapter.eventAllowed?.(principal, scope, workspaceId) === false) continue;
+      if (!session.focused) return "standard";
+      if (session.focused.has(workspaceId + "/" + chatId)) view = "visible";
+      else view ??= "hidden";
+    }
+    return view ?? "standard";
   }
 
   /** Whether somebody who `may` answer has an app open that shows several questions at once. Null while none of theirs is open. */
