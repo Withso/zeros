@@ -897,6 +897,33 @@ import ZerosCore
         #expect(sent.said == (worked ? ChatSender.continuation : "") + "Check the notebook")
     }
 
+    @Test func anInterruptedRetryReadsPastAnAnswerAlreadyOnItsWay() async throws {
+        let screen = try await screen([.said("Earlier")])
+        let id = try await screen.sender.send(SendContent(text: "Check the notebook"), options: SendOptions())
+        try await sessionWait { screen.sender.queue.delivered != nil }
+        await server.append(.said("Check the notebook", id: id))
+        await screen.store.open()
+
+        // The server has answered with just the opening. The phone hasn't received that answer yet.
+        let (hold, release) = AsyncStream.makeStream(of: Void.self)
+        defer { release.finish() }
+        await server.holdNextHistory(until: hold)
+        let earlier = Task { await screen.store.open() }
+        try await sessionWait { await server.historyHold == nil }
+        await server.append(.agent("Done"))
+        await server.end(id, "interrupted")
+        await screen.sender.refreshDelivered()
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        await sessionSettle()
+        #expect(screen.desk.acting)
+        #expect(await server.accepted.count == 1)
+
+        release.finish()
+        await earlier.value
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.said == ChatSender.continuation + "Check the notebook")
+    }
+
     @Test func anUnresolvedFailureDoesNotRestartTheAgent() async throws {
         let screen = try await screen([.said("Old")])
         let id = try await screen.sender.send(SendContent(text: "New"), options: SendOptions())
@@ -1604,9 +1631,19 @@ actor SessionTestServer {
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
     }
 
-    func since(_ key: ChatCacheKey, revision from: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        try decode(["result": ["resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
-                               "rows": try messages((first + from - 1)..<rows.count)] as [String: Any]])
+    private(set) var historyHold: AsyncStream<Void>?
+    func holdNextHistory(until signal: AsyncStream<Void>) { historyHold = signal }
+
+    func since(_ key: ChatCacheKey, revision from: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        let answer: CloudHistoryReply<CloudMessageDeltaResult> = try decode(["result": [
+            "resync": false, "fromRevision": from, "revision": revision, "messageCount": rows.count,
+            "rows": try messages((first + from - 1)..<rows.count),
+        ] as [String: Any]])
+        if let hold = historyHold {
+            historyHold = nil
+            for await _ in hold { break }
+        }
+        return answer
     }
 
     func openBridge(_ key: ChatCacheKey.Workspace) -> any BridgeSocket { worker.connect() }
