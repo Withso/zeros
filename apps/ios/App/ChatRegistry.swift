@@ -218,6 +218,8 @@ final class ChatRegistry {
     private let drafts: UnsentDrafts
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
+    let allowances = ChatAllowances()
+    var mayAllow: @MainActor (ChatCacheKey) -> Bool = { _ in true }
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
     /// `live` as last known, kept for a workspace the stream doesn't speak for now.
     private var lastLive: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -262,6 +264,10 @@ final class ChatRegistry {
         self.capacity = max(1, capacity)
         began = now()
         bridges = WorkspaceBridges { try await transport.openBridge($0) }
+        allowances.mayUse = { [weak self] key in
+            guard let self, valid, online, owner.workspace(key.workspace.workspaceID) == key.workspace else { return false }
+            return mayAllow(key)
+        }
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
@@ -283,6 +289,7 @@ final class ChatRegistry {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
         store.place = places[key]?.id
+        store.asks.allowances = allowances
         store.placeTop = places[key]?.top
         store.composer.adopt(drafts.text(key))
         // A store whose access ended, or one this registry no longer holds, keeps nothing.
@@ -402,6 +409,7 @@ final class ChatRegistry {
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
+        allowances.forget(workspace)
         let prefix = mark(id)
         lastChats.removeAll { $0.hasPrefix(prefix) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
@@ -416,6 +424,7 @@ final class ChatRegistry {
         recent.removeAll()
         live.removeAll()
         places.removeAll()
+        allowances.forgetAll()
         bridges.close()
     }
 }

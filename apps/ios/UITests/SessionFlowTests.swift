@@ -162,6 +162,29 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Answering
 
+    @MainActor func testARedactedCommandCanOnlyBeAllowedOnceOrDenied() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-redacted-command")
+        XCTAssertTrue(app.buttons["ask-allow"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["ask-more"].exists)
+        press(app.buttons["ask-deny"])
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testAllowForThisChatOnReturning() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
+        press(app.buttons["ask-more"])
+        press(app.buttons["Allow for this chat"])
+        goes(app, "ask-approval")
+        choose("Planning session", app)
+        XCTAssertTrue(message(app, "What changed in the notebook?").waitForExistence(timeout: 10))
+        choose("Needs you", app)
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        XCTAssertFalse(element(app, "ask-approval").exists)
+        app.terminate()
+        let fresh = try open("Needs you", in: Self.own, "-fixture-repeat-approval")
+        XCTAssertTrue(element(fresh, "ask-approval").waitForExistence(timeout: 10))
+    }
+
     @MainActor func testAPlanIsApproved() throws {
         let app = try open("Plan review")
         XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))

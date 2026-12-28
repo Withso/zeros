@@ -655,8 +655,15 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
+        let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         switch type {
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            if repeatApproval {
+                var approval = Self.approval
+                if answered.contains("p:delete-runner") { approval["permissionId"] = "next-run" }
+                push(approval)
+                return
+            }
             if let actor = FixtureTransport.sharedActor {
                 push(["type": "AGENT_SESSION_LOADED", "agentId": "claude", "sessionId": "exec-7",
                       "executionId": "exec-7", "promptActive": true])
@@ -676,6 +683,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                   "result": ["accepted": true]])
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
+            if repeatApproval, id == "next-run" { push(Self.question) }
         default: break
         }
     }
@@ -706,7 +714,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             "request": [
                 "sessionId": "exec-7", "executionId": "exec-7",
                 "toolCall": ["toolCallId": "bash-7", "title": "Bash",
-                             "rawInput": ["command": "rm -rf scripts/old-runner && pnpm test:parity",
+                             "rawInput": ["command": ProcessInfo.processInfo.arguments.contains("-fixture-redacted-command")
+                                          ? "echo [redacted]" : "rm -rf scripts/old-runner && pnpm test:parity",
                                           "description": "Deletes the old runner, then runs the parity tests."]],
                 "options": [
                     ["optionId": "allow", "name": "Allow once", "kind": "allow_once"],

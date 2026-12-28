@@ -52,6 +52,8 @@ final class WorkspaceStore {
     private var removals: UInt64 = 0
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
+    @ObservationIgnored var writingEnded: @MainActor (ChatCacheKey.Workspace) -> Void = { _ in }
+    @ObservationIgnored var chatEnded: @MainActor (ChatCacheKey) -> Void = { _ in }
     private var unread = WorkspaceUnread()
     /// The read of what an earlier launch kept as unread, until it ends.
     @ObservationIgnored private var unreadRead: Task<Void, Never>?
@@ -292,6 +294,7 @@ final class WorkspaceStore {
 
     private func confirm(_ row: CloudWorkspaceDocument, _ order: UInt64) {
         guard confirmed[row.id].map({ $0.order <= order }) ?? true else { return }
+        if row.archivedAt != nil || !row.access(for: owner.account.accountID).allowsExecution { writingEnded(owner.workspace(row.id)) }
         let creation = CloudWorkspaceDocument.instant(row.createdAt) ?? .distantPast
         confirmed[row.id] = Record(order: order, document: row, activity: CloudWorkspaceDocument.instant(row.activeAt) ?? creation,
                                    creation: creation)
@@ -721,6 +724,9 @@ final class WorkspaceStore {
                 throw error
             }
             self.savedSessions.remove(key)
+            for id in reply.result.chatDeletions + reply.result.chats.filter(\.isClosed).map(\.id) {
+                self.chatEnded(ChatCacheKey(workspace: key, chatID: id))
+            }
             if let copy = self.savedReads {
                 let at = self.now(), result = reply.result
                 self.saves.enqueue { await copy.save(result, of: key.workspaceID, at: at) }
@@ -759,6 +765,7 @@ final class WorkspaceStore {
             while true {
                 do {
                     _ = try await transport.editChat(key, edit)
+                    if case .closed(true) = edit { chatEnded(key) }
                     break
                 } catch let refusal as CloudRefusal where refusal.code == "session_busy" && clock.now < end {
                     try await Task.sleep(for: pause)
