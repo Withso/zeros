@@ -1195,10 +1195,8 @@ export function managedWorkspacePath(
  *  never arrives) must not hold a name out of the pool forever. The TTL is far
  *  longer than any real prepare→create gap, so it only ever collects garbage.
  *
- *  Keyed `<repoSlug>\u0000<lowercased display name>` — reservations are
- *  per-repo, exactly like the DB constraint. NUL is an unambiguous separator:
- *  it cannot occur in a repo slug (validated /^[a-z0-9][a-z0-9-]*$/) or in a
- *  branch name, so no pair of inputs can produce the same key.
+ *  Keyed by repository folder and lowercased display name. Neither a path
+ *  nor a branch name can contain the NUL separator.
  *
  *  Written as the ESCAPE `\u0000`, not a literal NUL byte. It was a literal
  *  until 2026-07-29, which made this whole 3.5k-line file read as binary:
@@ -1207,16 +1205,16 @@ export function managedWorkspacePath(
 const preparedNameReservations = new Map<string, number>();
 const PREPARED_NAME_TTL_MS = 10 * 60_000;
 
-function reservationKey(repoSlug: string, name: string): string {
-  return `${repoSlug}\u0000${name.toLowerCase()}`;
+function reservationKey(repoRoot: string, name: string): string {
+  return `${repoRoot}\u0000${name.toLowerCase()}`;
 }
 
 /** Atomically claim a prepared name after the allocator's async snapshot.
  * Concurrent prepares may all select the same candidate before any of them
  * reaches this synchronous compare-and-set; exactly one wins and the others
  * retry against the now-visible reservation. */
-function tryReservePreparedName(repoSlug: string, branch: string): boolean {
-  const key = reservationKey(repoSlug, branchDisplayName(branch));
+function tryReservePreparedName(repoRoot: string, branch: string): boolean {
+  const key = reservationKey(repoRoot, branchDisplayName(branch));
   const now = Date.now();
   const currentExpiry = preparedNameReservations.get(key);
   if (currentExpiry != null && currentExpiry > now) return false;
@@ -1225,15 +1223,15 @@ function tryReservePreparedName(repoSlug: string, branch: string): boolean {
 }
 
 /** Called once a DB row owns the name — the row is now the reservation. */
-function releasePreparedName(repoSlug: string, branch: string): void {
+function releasePreparedName(repoRoot: string, branch: string): void {
   preparedNameReservations.delete(
-    reservationKey(repoSlug, branchDisplayName(branch)),
+    reservationKey(repoRoot, branchDisplayName(branch)),
   );
 }
 
-function activePreparedNames(repoSlug: string): string[] {
+function activePreparedNames(repoRoot: string): string[] {
   const now = Date.now();
-  const prefix = `${repoSlug}\u0000`;
+  const prefix = `${repoRoot}\u0000`;
   const out: string[] = [];
   for (const [key, expiresAt] of preparedNameReservations) {
     if (expiresAt <= now) {
@@ -1274,10 +1272,10 @@ async function collectUsedWorkspaceNames(
 }> {
   const used = new Set<string>();
   const branches = new Set<string>();
-  for (const branch of listWorkspaceBranches(repoSlug)) {
+  for (const branch of listWorkspaceBranches(repoRoot)) {
     used.add(branchDisplayName(branch).toLowerCase());
   }
-  for (const name of activePreparedNames(repoSlug)) used.add(name);
+  for (const name of activePreparedNames(repoRoot)) used.add(name);
   // Refs. A failure here (corrupt repo, git missing) must not block creation:
   // the DB and filesystem checks still apply, and `git worktree add -b` is the
   // final authority — it refuses to clobber an existing branch.
@@ -1401,7 +1399,7 @@ function branchPrefixIsBlocked(
  *  Settings → Git configures) for this repo.
  *
  *  Snapshot-based, so it cannot by itself prevent two concurrent creates from
- *  picking the same name — the UNIQUE index on (repo_slug, lower(branch))
+ *  picking the same name — the UNIQUE index on (repo_root, lower(branch))
  *  does that, and callers retry. Calling this in the retry loop is what makes
  *  the retry converge: each attempt re-reads the used-set, so the loser of a
  *  race sees the winner's name and picks a different one.
@@ -1719,13 +1717,13 @@ export async function prepareWorkspaceCreate(input: {
       candidate,
     );
     if (
-      !getWorkspaceByBranch(repoSlug, candidate) &&
+      !getWorkspaceByBranch(input.repoRoot, candidate) &&
       !(await refExists(input.repoRoot, `refs/heads/${candidate}`)) &&
       !existsSync(candidatePath)
     ) {
       // Everything above can overlap with another prepare. Claim only after
       // the final await, with no yield between this check and the map write.
-      if (!tryReservePreparedName(repoSlug, candidate)) continue;
+      if (!tryReservePreparedName(input.repoRoot, candidate)) continue;
       branch = candidate;
       workspacePath = candidatePath;
       // Hold the name until create inserts a row for it, so a second prepare
@@ -1912,7 +1910,7 @@ async function createWorkspaceInner(
   // Sanity: branch should be unique. The 4-char hex suffix means a
   // collision is ~1/65k per adj-noun pair — vanishingly rare, but
   // we'd rather catch it early than fail mid-`git worktree add`.
-  if (getWorkspaceByBranch(repoSlug, branch)) {
+  if (getWorkspaceByBranch(input.repoRoot, branch)) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message: `Generated branch ${branch} collides with an existing workspace. Retry.`,
@@ -1974,7 +1972,7 @@ async function createWorkspaceInner(
       message: "Cloud workspace copy identity was created concurrently",
     });
   }
-  if (getWorkspaceByBranch(repoSlug, branch)) {
+  if (getWorkspaceByBranch(input.repoRoot, branch)) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
       message: `Branch ${branch} was registered concurrently. Create again for a fresh name.`,
@@ -2067,7 +2065,7 @@ async function createWorkspaceInner(
   // The row now owns the name; the in-memory hold is redundant. Released here
   // rather than in a finally: if this create fails later, rollback deletes the
   // row, and the TTL returns the name to the pool on its own.
-  releasePreparedName(repoSlug, branch);
+  releasePreparedName(input.repoRoot, branch);
 
   // Create the branch as its own atomic Git step. This proves ownership before
   // rollback is ever allowed to delete it: `worktree add -b` can fail because

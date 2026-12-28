@@ -17,7 +17,7 @@
 //      THIS repo and returns one that isn't. See allocation notes there.
 //
 //      Losing the tail means the name is no longer self-uniquifying, so the
-//      DB carries a UNIQUE index on (repo_slug, branch) (migration 24) and
+//      DB carries a UNIQUE index on (repo_root, lower(branch)) and
 //      every caller retries on violation. Do not reintroduce a caller that
 //      generates a name without consulting the used-set.
 //
@@ -169,7 +169,7 @@ const MAX_NUMBER_NAME_VARIANTS = 99;
  *  `usedNames` is the same lowercased used-set the colour allocator reads
  *  (collectUsedWorkspaceNames). Returns null only when every variant is taken;
  *  callers surface that as a retryable error. Like pickFreeColourName this is
- *  a pure snapshot: the UNIQUE (repo_slug, lower(branch)) index still decides
+ *  a pure snapshot: the UNIQUE (repo_root, lower(branch)) index still decides
  *  a race. */
 export function pickFreeWorkspaceNumberName(
   number: number,
@@ -217,7 +217,7 @@ const MAX_SUFFIX_ROUNDS = 100;
  *
  *  NOTE: this is a pure function over a snapshot. It cannot prevent two
  *  concurrent creates from being handed the same free set and picking the
- *  same name — that's what the UNIQUE index on (repo_slug, branch) is for.
+ *  same name — that's what the UNIQUE index on (repo_root, lower(branch)) is for.
  *  Callers MUST retry on constraint violation rather than trusting this. */
 export function pickFreeColourName(usedNames: Iterable<string>): string | null {
   const used = new Set<string>();

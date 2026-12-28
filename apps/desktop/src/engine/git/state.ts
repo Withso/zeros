@@ -372,16 +372,17 @@ export function getLocalWorkspaceOwnerForPath(
 }
 
 export function getWorkspaceByBranch(
-  repoSlug: string,
+  repoRoot: string,
   branch: string,
 ): Workspace | null {
   const handle = open();
+  // Use both columns of the unique index, then match the Git ref exactly.
   const row = handle
-    .prepare<
-      [string, string],
-      WorkspaceRow
-    >(`SELECT * FROM workspaces WHERE repo_slug = ? AND branch = ?`)
-    .get(repoSlug, branch);
+    .prepare<{ repoRoot: string; branch: string }, WorkspaceRow>(
+      `SELECT * FROM workspaces
+       WHERE repo_root = @repoRoot AND lower(branch) = lower(@branch) AND branch = @branch`,
+    )
+    .get({ repoRoot, branch });
   return row ? rowToWorkspace(row) : null;
 }
 
@@ -395,13 +396,13 @@ export function getWorkspaceByBranch(
  *
  *  One query rather than 350 point lookups: the name allocator tests the whole
  *  dictionary at once. */
-export function listWorkspaceBranches(repoSlug: string): string[] {
+export function listWorkspaceBranches(repoRoot: string): string[] {
   const handle = open();
   return handle
     .prepare<[string], { branch: string }>(
-      `SELECT branch FROM workspaces WHERE repo_slug = ?`,
+      `SELECT branch FROM workspaces WHERE repo_root = ?`,
     )
-    .all(repoSlug)
+    .all(repoRoot)
     .map((r) => r.branch);
 }
 

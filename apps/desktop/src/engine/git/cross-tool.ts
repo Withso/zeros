@@ -239,7 +239,7 @@ export async function listAllBranches(
 
     // If this branch is checked out in one of our Zeros workspaces,
     // surface the PR URL from the DB row.
-    const zerosWs = getWorkspaceByBranch(opts.repoSlug, name);
+    const zerosWs = getWorkspaceByBranch(opts.repoRoot, name);
 
     // A DB row is PROOF this branch is ours, and it outranks the name
     // heuristic below. That matters since Settings → Git made the prefix a
@@ -330,12 +330,8 @@ export function getCreateWorkspaceFromBranchStatus(args: {
   const flight = createFromBranchFlights.get(
     createFromBranchFlightKey(args.repoRoot, args.branchName),
   );
-  const candidate = getWorkspaceByBranch(args.repoSlug, args.branchName);
-  const row =
-    candidate &&
-    path.resolve(candidate.repoRoot) === path.resolve(args.repoRoot)
-      ? getWorkspace(candidate.id)
-      : null;
+  const candidate = getWorkspaceByBranch(args.repoRoot, args.branchName);
+  const row = candidate ? getWorkspace(candidate.id) : null;
   const lifecycle = row
     ? getWorkspaceLifecycleStatus(row.id)
     : {
@@ -504,7 +500,7 @@ async function createWorkspaceFromBranchInner(
   // has one. Without this, adopting a branch that maps to an *archived*
   // Zeros workspace inserts a duplicate active row pointing at a
   // different path — divergent state for the same branch.
-  const existing = getWorkspaceByBranch(repoSlug, opts.branchName);
+  const existing = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
   if (existing) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -560,7 +556,7 @@ async function createWorkspaceFromBranchInner(
   // single SQLite writer, so no competing row can interleave before insert.
   if (
     getWorkspaceById(workspaceId) ||
-    getWorkspaceByBranch(repoSlug, opts.branchName)
+    getWorkspaceByBranch(opts.repoRoot, opts.branchName)
   ) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -801,7 +797,7 @@ async function adoptExistingWorktreeInner(
     };
   }
   // Don't create a second row for a branch that already has a workspace.
-  const existingByBranch = getWorkspaceByBranch(repoSlug, opts.branchName);
+  const existingByBranch = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
   if (existingByBranch) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",
@@ -892,7 +888,7 @@ async function adoptExistingWorktreeInner(
       path: concurrentPathOwner.path,
     };
   }
-  const concurrentBranchOwner = getWorkspaceByBranch(repoSlug, opts.branchName);
+  const concurrentBranchOwner = getWorkspaceByBranch(opts.repoRoot, opts.branchName);
   if (concurrentBranchOwner) {
     throw new GitError({
       code: "WORKSPACE_ALREADY_EXISTS",

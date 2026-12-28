@@ -27,7 +27,7 @@ type BeforeTheRule = UpTo<57>;
 /**
  * Every step since says whether the app that lacks it can go on with a database that has it, so that an older version can take
  * the place of a newer one again. `works` allows a new table, an index on it, and a new column that is empty or has a default:
- * the steps' own test reads `up` for that. Everything else is `refuses`, and the older app then says why it doesn't open.
+ * the steps' own test reads `up` for that. The one index replacement in 58 has its own reopening test.
  */
 export type Migration = Step & ({ version: BeforeTheRule; older?: undefined } | { version: number; older: "works" | "refuses" });
 
@@ -2038,6 +2038,13 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 58,
+  name: "reserve workspace branches per repository folder",
+  older: "works",
+  up: "DROP INDEX idx_workspaces_branch_unique; CREATE UNIQUE INDEX idx_workspaces_branch_unique ON workspaces(repo_root, lower(branch));",
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to
@@ -2301,6 +2308,14 @@ export function runMigrations(db: Database.Database): void {
         skipSql = true;
       }
       if (m.version === 33) repairDraftChatIdentityColumns(db);
+      // Different historical slugs could claim the same branch in one folder.
+      // Leave those databases on the old index without renaming anyone's branch.
+      if (m.version === 58 && db.prepare(
+        "SELECT 1 FROM workspaces GROUP BY repo_root, lower(branch) HAVING count(*) > 1 LIMIT 1",
+      ).get()) {
+        console.warn("Duplicate workspace branches in one folder. Keeping the previous idx_workspaces_branch_unique.");
+        skipSql = true;
+      }
       // Early dev builds applied a draft v21 before payload_json existed.
       // SQLite has no portable ADD COLUMN IF NOT EXISTS, so v22 is an ordinary
       // tracked ALTER for those databases and a recorded no-op for fresh/final

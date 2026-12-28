@@ -69,6 +69,36 @@ describe("cross-tool interop", () => {
     }
   });
 
+  it.each(["create", "adopt"])("can %s the same branch in two clones independently", async (action) => {
+    const branchName = "shared-topic", repoSlug = "api";
+    const cloneAt = (dir: string) => ({
+      repoRoot: path.join(workdir, dir, "api"), repoSlug, branchName,
+    });
+    const first = cloneAt("work"), second = cloneAt("private");
+    for (const clone of [first, second]) {
+      await execFileAsync("git", ["clone", "-q", repoRoot, clone.repoRoot]);
+      await execFileAsync("git", ["-C", clone.repoRoot, "branch", branchName]);
+    }
+    const a = await createWorkspaceFromBranch(first);
+    expect(getCreateWorkspaceFromBranchStatus(second).workspace).toBeNull();
+    const branches = await listAllBranches(second);
+    expect.soft(branches.find(b => b.name === branchName)?.origin).toBe("unknown");
+
+    const worktreePath = path.join(workdir, "external");
+    if (action === "adopt") {
+      await execFileAsync("git", ["-C", second.repoRoot, "worktree", "add", worktreePath, branchName]);
+    }
+    const b = action === "adopt"
+      ? await adoptExistingWorktree({ ...second, worktreePath })
+      : await createWorkspaceFromBranch(second);
+    expect(a.path).not.toBe(b.path);
+    expect(getCreateWorkspaceFromBranchStatus(first).workspace?.id).toBe(a.workspaceId);
+    expect(getCreateWorkspaceFromBranchStatus(second).workspace?.id).toBe(b.workspaceId);
+    await expect(createWorkspaceFromBranch(second)).rejects.toMatchObject({
+      code: "WORKSPACE_ALREADY_EXISTS", context: { workspaceId: b.workspaceId },
+    });
+  });
+
   describe("listAllBranches", () => {
     it.each(["topic|review", "topic||review|"])("keeps the full %s name, tip and checked-out worktree", async (name) => {
       await execFileAsync("git", ["-C", repoRoot, "switch", "-c", name]);

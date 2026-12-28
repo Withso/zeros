@@ -8,6 +8,8 @@ import {
   advanceLifecycle,
   closeState,
   getDetachState,
+  getWorkspaceByBranch,
+  listWorkspaceBranches,
   getWorkspaceById,
   getWorkspaceMeta,
   insertWorkspace,
@@ -32,8 +34,8 @@ function sampleWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     canonicalId: overrides.canonicalId ?? randomUUID(),
     repoSlug: "test-repo",
     repoRoot: "/tmp/test-repo",
-    // Derived from the id, not a constant: (repo_slug, lower(branch)) is
-    // UNIQUE since migration 24, so fixtures in one repo that differ only by
+    // Derived from the id, not a constant: (repo_root, lower(branch)) is
+    // UNIQUE, so fixtures in one repo that differ only by
     // id must still differ by branch.
     branch: `zeros/${id}`,
     baseBranch: "main",
@@ -205,7 +207,7 @@ describe("state", () => {
 
   // Workspace names are allocated colours with no random tail (2026-07-29),
   // so the DB — not the improbability of a hex collision — is what keeps them
-  // unique. See migration 24.
+  // unique.
   describe("workspace name uniqueness", () => {
     it("rejects a duplicate branch within one repo", () => {
       insertWorkspace(
@@ -226,29 +228,18 @@ describe("state", () => {
       ).toThrow(/UNIQUE/i);
     });
 
-    it("allows the SAME name in a different repo", () => {
-      // The whole point of scoping to repo_slug: "Cream" in two projects is
-      // two unrelated workspaces, with separate refs and separate folders.
-      insertWorkspace(
-        sampleWorkspace({
-          id: "ws_1",
-          repoSlug: "alpha",
-          branch: "zeros/Cream",
-        }),
-      );
-      insertWorkspace(
-        sampleWorkspace({
-          id: "ws_2",
-          repoSlug: "beta",
-          branch: "zeros/Cream",
-        }),
-      );
-      expect(
-        listWorkspaces({ repoSlug: "alpha" }).map((w) => w.branch),
-      ).toEqual(["zeros/Cream"]);
-      expect(listWorkspaces({ repoSlug: "beta" }).map((w) => w.branch)).toEqual(
-        ["zeros/Cream"],
-      );
+    it("looks up archived and live branches by repository folder even with the same slug", () => {
+      const branch = "zeros/Cream";
+      const a = sampleWorkspace({ id: "ws_a", repoRoot: "/work/api", branch, archivedAt: 1 });
+      const b = sampleWorkspace({ id: "ws_b", repoRoot: "/private/api", branch });
+      insertWorkspace(a);
+      expect(listWorkspaceBranches(a.repoRoot)).toEqual([branch]);
+      expect(listWorkspaceBranches(b.repoRoot)).toEqual([]);
+      insertWorkspace(b);
+      expect(getWorkspaceByBranch(a.repoRoot, branch)?.id).toBe(a.id);
+      // Git ref names are exact even though the index reserves case variants.
+      expect(getWorkspaceByBranch(a.repoRoot, branch.toLowerCase())).toBeNull();
+      expect(getWorkspaceByBranch(b.repoRoot, branch)?.id).toBe(b.id);
     });
 
     it("treats names differing only by case as the same name", () => {
@@ -265,7 +256,7 @@ describe("state", () => {
         insertWorkspace(
           sampleWorkspace({
             id: "ws_2",
-            repoSlug: "alpha",
+            repoSlug: "renamed",
             branch: "zeros/cream",
           }),
         ),
