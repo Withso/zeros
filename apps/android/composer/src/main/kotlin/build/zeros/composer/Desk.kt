@@ -80,8 +80,7 @@ internal class Desk(
         message: WaitingMessage,
         draft: OpenDraft,
         tapped: Draft,
-        /** The files need the workspace to run. */
-        startWorkspace: () -> Unit,
+        session: ComposerSession,
         onReady: (Draft, Words) -> Unit,
     ) {
         val job =
@@ -89,12 +88,12 @@ internal class Desk(
                 val owner = coroutineContext.job
                 val watching =
                     launch {
-                        untilItStops(startWorkspace)
+                        untilItStops(session::startWorkspace)
                         owner.cancel()
                     }
                 // Only the copies and uploads of the tiles present at Send may join the submission.
                 var keptStart = true
-                val ready =
+                val snapshots =
                     draft
                         .all(message.changed)
                         .map snapshot@{ current ->
@@ -108,19 +107,27 @@ internal class Desk(
                                     if (it.state is TileState.Ready) it else latest
                                 }
                             tapped.copy(tiles = completed)
-                        }.first { it?.sendState != SendState.Waiting }
+                        }
+                val ready = snapshots.first { it?.sendState != SendState.Waiting }
+                if (ready?.sendState != SendState.Ready) return@launch owner.cancel()
+                // Keep tracking replacements of the typed prefix and removal of a tile during the read.
+                val editing =
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        snapshots.first { it?.sendState != SendState.Ready }
+                        owner.cancel()
+                    }
+                if (!session.checkAfterUpload()) return@launch owner.cancel()
+                editing.cancel()
                 watching.cancel()
                 if (!waiting.take(message, owner)) return@launch
                 val now = draft.of(message.changed)?.words ?: return@launch
-                if (ready != null) {
-                    val left =
-                        if (keptStart && now.startsWith(tapped.words)) {
-                            now.copy(text = now.text.drop(tapped.words.text.length))
-                        } else {
-                            now
-                        }
-                    onReady(ready, left)
-                }
+                val left =
+                    if (keptStart && now.startsWith(tapped.words)) {
+                        now.copy(text = now.text.drop(tapped.words.text.length))
+                    } else {
+                        now
+                    }
+                onReady(ready, left)
             }
         waiting.start(message, job)
     }

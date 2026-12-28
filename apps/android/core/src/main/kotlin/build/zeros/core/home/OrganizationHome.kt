@@ -242,6 +242,8 @@ public class OrganizationHome internal constructor(
 
         override fun withdrawSend(chat: ChatAddress): Boolean = drafts?.withdrawSend(chat) == true
 
+        override fun deleted(chat: ChatAddress) = senders.deleted(chat)
+
         override suspend fun count(chat: ChatAddress) =
             chat.sender.state
                 .first { it.isReady }

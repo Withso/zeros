@@ -54,6 +54,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -416,6 +417,16 @@ internal class OpenSession(
     }
 
     private suspend fun checkoutPath(): String? = home.workspace(workspaceId).first()?.sharedCheckoutPath
+
+    override suspend fun checkAfterUpload(): Boolean {
+        var wait = 2_000L
+        while (isCurrent && !rooms.refresh()) {
+            if (rooms.state.value.isGone) return false
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(60_000L)
+        }
+        return isCurrent && chat.chatId !in rooms.deleted.value && !rooms.state.value.isGone
+    }
 
     override fun stopAgent(): Unit = desk.stop()
 

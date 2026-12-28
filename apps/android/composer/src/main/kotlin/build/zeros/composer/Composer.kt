@@ -331,7 +331,7 @@ public class Composer internal constructor(
                     }
                 val send = { ready: Draft, left: Words -> go(tapped.changed, ready, left, deliver) }
                 if (now.sendState == SendState.Waiting) {
-                    desk.waitFor(tapped, draft, now, session::startWorkspace, send)
+                    desk.waitFor(tapped, draft, now, session, send)
                 } else {
                     send(now, Words())
                 }
