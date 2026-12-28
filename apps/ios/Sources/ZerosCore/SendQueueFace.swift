@@ -71,7 +71,8 @@ public struct SendQueueFace: Sendable, Equatable {
         public init() {}
     }
 
-    public init?(_ queue: ChatSendQueue, _ now: Surroundings) {
+    /// A login can return on its own. Offer a switch only when another agent can take this message.
+    public init?(_ queue: ChatSendQueue, _ now: Surroundings, canReplaceLogin: (String) -> Bool = { _ in false }) {
         let waiting = Self.waitingForWorkspace(queue, now)
         let shown = Self.outgoing(queue, now).map(\.id)
         let entries = queue.entries.filter { !shown.contains($0.id) }
@@ -84,7 +85,7 @@ public struct SendQueueFace: Sendable, Equatable {
         } else if let failed = entries.first(where: { $0.state == .notSent && !$0.wasStopped })
                     ?? (waiting == nil && queue.pause != .stop && entries.allSatisfy(\.wasStopped) ? entries.first : nil) {
             wait = .refused(failed.reason)
-            action = Self.recovery(failed, canChooseAgent: now.canChooseAgent)
+            action = Self.recovery(failed, canChooseAgent: now.canChooseAgent, canReplaceLogin: canReplaceLogin)
             first = failed.id
         } else if let waiting {
             (wait, action, first) = (.workspace, nil, waiting.id)
@@ -144,11 +145,13 @@ public struct SendQueueFace: Sendable, Equatable {
 
     /// The one button for a message that wasn't taken. None where the same message can't be taken any more: it can be
     /// changed, copied or deleted from its menu.
-    static func recovery(_ failed: QueuedSend, canChooseAgent: Bool) -> Action? {
+    private static func recovery(_ failed: QueuedSend, canChooseAgent: Bool, canReplaceLogin: (String) -> Bool) -> Action? {
         switch failed.reason {
         case "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
-             "payload_too_large", "http_413", CloudSendOutcome.creatorLoginRequired, "workspace_creator_required":
+             "payload_too_large", "http_413", "workspace_creator_required":
             nil
+        case CloudSendOutcome.creatorLoginRequired, "agent_login_required":
+            canReplaceLogin(failed.id) ? .chooseAgent(failed.id) : nil
         case ChatSendQueue.missingModel, ChatSendQueue.missingAgent: .chooseAgent(failed.id)
         case "agent_credentials_unavailable": canChooseAgent ? .chooseAgent(failed.id) : .retry(failed.id)
         default: .retry(failed.id)

@@ -41,11 +41,12 @@ import ZerosCore
                 delay = min(30, delay * 2)
                 let key = sender.key.workspace
                 guard let options = try? await transport.agentOptions(key), options.workspaceId == key.workspaceID,
-                      options.missing(agent: request.agentId.rawValue, model: request.model) == nil else { continue }
+                      !Task.isCancelled, stillWaiting(sender) else { continue }
+                sender.choices = options
+                guard options.missing(agent: request.agentId.rawValue, model: request.model) == nil else { continue }
                 guard let current = try? await transport.detail(key).workspace else { continue }
                 guard Rights(current, in: key) == rights, !Task.isCancelled, stillWaiting(sender) else { return }
                 guard sender.pathOnline, !sender.draining else { continue }
-                sender.choices = options
                 await sender.drain(afterLogin: self)
                 return
             }

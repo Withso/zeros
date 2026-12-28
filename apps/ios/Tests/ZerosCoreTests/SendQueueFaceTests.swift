@@ -146,7 +146,7 @@ struct SendQueueFaceTests {
     }
 
     @Test(arguments: ["http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
-                      "payload_too_large", "http_413", "agent_login_required", "creator_login_required", "workspace_creator_required"])
+                      "payload_too_large", "http_413", "workspace_creator_required"])
     func aMessageThatCanNotBeTakenAnyMoreHasNoButton(reason: String) throws {
         #expect(try button(reason) == nil)
         #expect(try button(reason, canChooseAgent: true) == nil)
@@ -156,6 +156,14 @@ struct SendQueueFaceTests {
     func anyOtherRefusalCanBeTriedAgain(reason: String) throws {
         #expect(try button(reason) == .retry("a"))
         #expect(try button(reason, canChooseAgent: true) == .retry("a"))
+    }
+
+    @Test(arguments: ["agent_login_required", "creator_login_required"])
+    func aLoginOffersOnlyAnAvailableReplacement(reason: String) throws {
+        let waiting = try queue("a", settled: .refused(reason))
+        #expect(SendQueueFace(waiting, surroundings { $0.canChooseAgent = true })?.action == nil)
+        let face = SendQueueFace(waiting, surroundings()) { $0 == "a" }
+        #expect(face?.action == .chooseAgent("a"))
     }
 
     @Test func anAgentThatIsNotSetUpIsChangedOnlyInAChatThatHasNotRun() throws {
