@@ -52,6 +52,36 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Sending
 
+    @MainActor func testTryAgainShowsTheRequestOnce() throws {
+        try retry(missingModel: false)
+    }
+
+    @MainActor func testChoosingAnotherModelShowsTheRequestOnce() throws {
+        try retry(missingModel: true)
+    }
+
+    @MainActor private func retry(missingModel: Bool) throws {
+        let chat = missingModel ? "Missing model" : "Stopped session"
+        let app = try open(chat, in: Self.own, "-fixture-retry")
+        let request = "Check the notebook"
+        XCTAssertTrue(message(app, request).waitForExistence(timeout: 10))
+        press(app.buttons["trouble-act"])
+        if missingModel { press(app.buttons["Sonnet 5.5"]) }
+        goes(app, "trouble-card")
+        let bubbles = app.descendants(matching: .any).matching(identifier: "message-text")
+        func check() {
+            XCTAssertTrue(eventually { bubbles.count == 2 })
+            XCTAssertEqual(bubbles.matching(NSPredicate(format: "label CONTAINS %@", request)).count, 1)
+            XCTAssertTrue(message(app, "Continue").exists)
+        }
+        check()
+        choose(missingModel ? "Stopped session" : "Missing model", app)
+        XCTAssertTrue(app.buttons["trouble-act"].waitForExistence(timeout: 10))
+        choose(chat, app)
+        check()
+        shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
+    }
+
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
         let app = try open("Planning session")
