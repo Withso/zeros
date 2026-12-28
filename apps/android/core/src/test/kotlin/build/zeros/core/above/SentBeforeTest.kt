@@ -28,6 +28,26 @@ class SentBeforeTest {
         assertEquals(continued, continued.continued(false, "Continue"))
     }
 
+    @Test
+    fun aSegmentOnlyPhotoSurvivesAChangeOfModel() {
+        val photo =
+            """{"type":"attachment","name":"a.png","kind":"image","mimeType":"image/png","diskPath":".context/a.png"}"""
+        val content = checkNotNull(sent(""""text":"Look","segments":[$photo]""").content).continued(false, "Continue")
+        assertEquals(
+            ".context/a.png",
+            content.bubble
+                ?.attachments
+                ?.single()
+                ?.diskPath,
+        )
+        assertEquals(true, content.parts.any { it is PromptPart.Text && ".context/a.png" in it.text })
+        assertNull(
+            sent(
+                """"text":"Look","segments":[{"type":"attachment","name":"a.png","kind":"image","mimeType":"image/png"}]""",
+            ).content,
+        )
+    }
+
     private fun sent(
         fields: String,
         kind: String = "text",

@@ -35,6 +35,43 @@ private val TOO_LONG: TroubledChat.() -> Unit = { prompt("u1", stopReason = "pro
 
 /** What a tap on the card does. */
 class HelpTest {
+    @Test
+    fun aFailedManualCompactionSupersedesTheProviderFailure() =
+        desk { phone ->
+            val screen =
+                phone.shown {
+                    prompt("u1", status = "failed")
+                    failure("u1", provider("provider-error"))
+                    tool("compaction", "failed", extra = ""","rawInput":{"trigger":"manual"}""", at = now + 120_000)
+                }
+            val card = assertIs<Trouble.TooLong>(screen.trouble)
+            assertEquals(true, card.failed)
+            assertEquals(listOf(Action.Compact), card.actions)
+        }
+
+    @Test
+    fun aLongPromptStillFitsAfterChoosingAModel() =
+        desk { phone ->
+            val words = "abc ".repeat(35000)
+            val screen =
+                phone.shown {
+                    row(
+                        "u1",
+                        "text",
+                        """{"id":"u1","role":"user","text":"$words","createdAt":$now,
+                "turnSummary":{"status":"failed","agentId":"claude","endedAt":$now}}""",
+                    )
+                    failure("u1", provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertEquals(1, phone.chat.prompts.items.size)
+            assertEquals(
+                words,
+                phone.chat.prompts.texts
+                    .single(),
+            )
+        }
+
     private fun DeskPhone.shown(
         options: () -> SendOptions? = { null },
         build: TroubledChat.() -> Unit,

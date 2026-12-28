@@ -76,8 +76,25 @@ internal data class PutAway(
     ): PutAway {
         val next = change(of(chatId))
         if (next == of(chatId)) return this
-        val others = (chats - chatId).entries.toList().takeLast(MOST - 1)
-        return copy(chats = others.associate { it.key to it.value } + (chatId to next))
+        val others = chats - chatId
+        val recent =
+            others.keys
+                .toList()
+                .takeLast(MOST - 1)
+                .toSet()
+        val kept =
+            buildMap {
+                for ((id, chat) in others) {
+                    if (id in recent) {
+                        put(id, chat)
+                    } else {
+                        val hints = chat.tools.filterNot { it.waiting }
+                        if (hints.isNotEmpty()) put(id, OfChat(tools = hints))
+                    }
+                }
+                put(chatId, next)
+            }
+        return copy(chats = kept)
     }
 
     private fun <T> List<T>.and(item: T): List<T> = (this - item + item).takeLast(MOST)

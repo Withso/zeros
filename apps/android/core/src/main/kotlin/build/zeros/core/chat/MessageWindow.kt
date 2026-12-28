@@ -28,8 +28,9 @@ internal class WindowRow(
     val payload: String,
     val createdAt: Long,
     val payloadLength: Long?,
+    val contextFull: Boolean? = null,
 ) {
-    fun asOpening() = TurnOpening(id, kind, payload, createdAt)
+    fun asOpening() = TurnOpening(id, kind, payload, createdAt, contextFull)
 }
 
 /** The running workspace numbers changes independently of the history server. */

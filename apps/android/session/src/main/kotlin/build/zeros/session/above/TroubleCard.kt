@@ -69,8 +69,8 @@ public fun TroubleCard(
                 )
             }
 
-            trouble is Trouble.UsageLimit && words.note != null -> {
-                stringResource(R.string.above_continue_then)
+            trouble is Trouble.UsageLimit -> {
+                Action.Continue.word
             }
 
             else -> {
@@ -284,7 +284,7 @@ internal fun agentName(agent: ServerValue<AgentId>?): String =
 /** Null once it has passed. */
 @Composable
 @ReadOnlyComposable
-internal fun again(
+private fun again(
     at: Instant,
     now: ZonedDateTime,
 ): String? {

@@ -74,7 +74,7 @@ internal class LiveTranscript(
         val joined =
             base.with(live) { old, row ->
                 if (old.matches(row)) return@with old
-                val incoming = Message(old.index, row.id, row.kind, row.payload, row.createdAt)
+                val incoming = Message(old.index, row.id, row.kind, row.payload, row.createdAt, row.contextFull)
                 if (replacing) return@with incoming
                 // A feed number orders edits within this worker, never relative to a different mirror version.
                 val previous = if (advanced) prior.row(old.id) else null
@@ -180,7 +180,13 @@ private inline fun Transcript.with(
         val old = messages.getOrNull(index - first)
         if (!replacing && old != null && old.id != row.id) return null
         joined +=
-            if (old?.id == row.id) update(old, row) else Message(index, row.id, row.kind, row.payload, row.createdAt)
+            if (old?.id ==
+                row.id
+            ) {
+                update(old, row)
+            } else {
+                Message(index, row.id, row.kind, row.payload, row.createdAt, row.contextFull)
+            }
     }
     val turn =
         when {
@@ -192,10 +198,11 @@ private inline fun Transcript.with(
 }
 
 private fun WindowRow.same(row: WindowRow) =
-    this === row || (kind == row.kind && payload == row.payload && createdAt == row.createdAt)
+    this === row ||
+        (kind == row.kind && payload == row.payload && createdAt == row.createdAt && contextFull == row.contextFull)
 
 private fun Message.matches(row: WindowRow): Boolean =
-    kind == row.kind && payload == row.payload && createdAt == row.createdAt
+    kind == row.kind && payload == row.payload && createdAt == row.createdAt && contextFull == row.contextFull
 
 /** The feed and the mirror have independent cursors. Only versions inside the same row cross that boundary. */
 private fun Message.newer(
@@ -203,6 +210,9 @@ private fun Message.newer(
     preferMirrorIdentity: Boolean = false,
     changed: Boolean = false,
 ): Message? {
+    if (payload == next.payload && createdAt == next.createdAt && contextFull != next.contextFull) {
+        return if (next.contextFull != null) next else this
+    }
     val before = payload.fields()
     val after = next.payload.fields()
     if (after?.text("retracted") == "true") return next

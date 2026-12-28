@@ -205,7 +205,6 @@ public class ChatSender internal constructor(
         id: String = newId(),
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
-        notBefore: Long? = null,
     ): SendResult =
         here {
             val message =
@@ -214,7 +213,6 @@ public class ChatSender internal constructor(
                     content = content,
                     options = options,
                     createdAt = clock.millis(),
-                    notBefore = notBefore,
                     planReview = planReview,
                     replaces = replaces,
                 )
@@ -558,7 +556,6 @@ public class ChatSender internal constructor(
         val state = workspace?.state?.known
         val facts =
             SendFacts(
-                now = clock.millis(),
                 live = signs.live.value,
                 // In the archive nothing is about to go.
                 isAwake =
@@ -615,26 +612,15 @@ public class ChatSender internal constructor(
     private suspend fun work(): Nothing {
         while (true) {
             val before = news.value
-            val now = clock.millis()
             step()
-            val reset =
-                queue.messages
-                    .mapNotNull { it.notBefore }
-                    .filter { it > now }
-                    .minOrNull()
-            if (reset == null) {
-                news.first { it != before }
-            } else {
-                // Only wake the queue. A deletion or pause may have won while it waited.
-                withTimeoutOrNull(reset - clock.millis()) { news.first { it != before } }
-            }
+            news.first { it != before }
         }
     }
 
     /** Does the one thing that is next. There is news when that is done, and when there may be something else. */
     private suspend fun step() {
         if (hasEnded || !signs.isOnline.value || trying.isOn || stop == StopState.Stopping) return
-        val next = queue.next(isBusy, clock.millis()).takeUnless { isHeld }
+        val next = queue.next(isBusy).takeUnless { isHeld }
         val slipped = queue.slipped
         when {
             queue.stop != null -> if (!asking.isOn) settleStop()
@@ -708,7 +694,7 @@ public class ChatSender internal constructor(
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
             change {
-                val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy, clock.millis()) == message
+                val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
                 if (isNext) it.sending(message.id, body) else it
             }
         if (!isSaved) {
@@ -852,7 +838,7 @@ public class ChatSender internal constructor(
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
-        if (stop == StopState.Stopping || isHeld || queue.next(isBusy, clock.millis()) != message) return
+        if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
         // What runs ends with it, and that isn't someone's Stop.
         isStopKnown = true
         var isAnswered = false
@@ -1267,7 +1253,7 @@ public class ChatSender internal constructor(
                 permissionMode = options.permissionMode.takeUnless { isAnswer },
                 planReview = planReview,
                 prompt = content.parts,
-                startedAt = notBefore ?: createdAt,
+                startedAt = createdAt,
                 bubble = content.bubble,
             ),
         )

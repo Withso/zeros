@@ -47,7 +47,6 @@
     <string name="above_trouble_tool_unknown">A tool needs you to sign in</string>
     <string name="above_trouble_tool_waits">The agent waits for it</string>
     <string name="above_compact_failed">Couldn’t make room</string>
-    <string name="above_continue_then">Continue then</string>
     <string name="above_notice_attach_again">Attach the files again</string>
     <string name="above_trouble_too_long">This chat is too long</string>
     <string name="above_trouble_verify">%1$s needs a verification</string>

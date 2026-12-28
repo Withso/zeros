@@ -2,6 +2,7 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,6 +11,8 @@ import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.WorkspaceState
+import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -48,26 +51,75 @@ class RecoveryFlowTest : AboveFlow() {
         assertEquals("Continue", prompts.single().shown)
     }
 
-    @Test
-    fun theResetTimeComesBesideTheProvider() {
+    private fun limit(openChat: Boolean = true) {
         val failed = SampleMessages.failure("start", "rate-limited")
-        val reset = System.currentTimeMillis() + 3600000L
+        val reset = System.currentTimeMillis() + 60_000L
         val limit =
             SampleMessage(failed.id, failed.kind) {
                 JsonObject(failed.payload(it) + ("limitResetsAt" to JsonPrimitive(reset)))
             }
         app.cloud.say(chat, SampleMessages.person("Resume later", "start", "failed"), limit)
-        open()
+        if (openChat) open()
         waitFor(hasText("Usage limit reached"))
-        compose.onNodeWithText("Continue then").assertIsDisplayed()
+    }
+
+    @Test
+    fun theResetTimeComesBesideTheProvider() {
+        limit()
+        compose.onNodeWithText("Continue").assertIsDisplayed()
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
         save("117")
-        press("Continue then")
-        waitUntilGone(hasText("Usage limit reached"))
-        press("More for this message")
-        press("Delete")
-        waitFor(hasText("Message deleted"))
-        waitFor(hasText("Usage limit reached"))
+        press("Continue")
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Resume later", prompts.single().text)
+    }
+
+    @Test
+    fun aLimitDoesNotResumeAPausedMessage() {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Keep paused")
+        waitFor(hasText("Keep paused") and !hasSetTextAction())
+        press("Stop the agent")
+        app.waitUntil { chat.state == LiveState.Idle }
+        waitFor(hasText("Paused after Stop"))
+        limit(openChat = false)
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(65_000)
+        compose.waitForIdle()
+        assertEquals(listOf("First"), prompts.map { it.text })
+        press("Continue")
+        app.waitUntil { prompts.size >= 2 }
+        assertEquals(listOf("First", "Resume later"), prompts.map { it.text })
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aReplacedTurnNeverGetsAnAutomaticRetry() {
+        limit()
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        compose.runOnIdle {
+            chat.takeOut("start")
+            app.cloud.say(chat, SampleMessages.person("Replacement", "replacement", "completed"))
+        }
+        waitFor(hasText("Replacement"))
+        compose.mainClock.advanceTimeBy(65_000)
+        compose.waitForIdle()
         assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun aResetCannotStartAStoppedWorkspace() {
+        limit()
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        compose.runOnIdle {
+            app.cloud.change(workspace, WorkspaceState.Stopped)
+        }
+        compose.mainClock.advanceTimeBy(65_000)
+        compose.waitForIdle()
+        assertEquals(0, prompts.size)
+        assertEquals(0, app.cloud.requests.count { it.path.endsWith("/start") })
     }
 
     @Test

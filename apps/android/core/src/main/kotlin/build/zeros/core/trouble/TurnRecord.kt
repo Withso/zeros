@@ -97,7 +97,8 @@ public data class TurnRecord(
             val start = messages.indexOfLast { Row(it).beginsTurn }
             if (start >= 0) return of(messages[start], messages.subList(start + 1, messages.size))
             return transcript.opening?.let {
-                of(Message(0, it.id, it.kind, it.payload, it.createdAt, it.contextFull), messages)
+                // A detached opening does not prove that the missing interval contains no work.
+                of(Message(0, it.id, it.kind, it.payload, it.createdAt, it.contextFull), messages)?.copy(worked = true)
             }
         }
 

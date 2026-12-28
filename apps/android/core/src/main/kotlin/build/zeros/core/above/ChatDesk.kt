@@ -26,6 +26,7 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
+import build.zeros.core.send.SendPlace
 import build.zeros.core.send.SendResult
 import build.zeros.core.send.SendState
 import build.zeros.core.trouble.Compaction
@@ -408,15 +409,14 @@ public class ChatDesk internal constructor(
         action: Action,
     ): Boolean {
         val messageId = trouble.messageId
-        val reset = (trouble as? Trouble.UsageLimit)?.until?.takeIf { it > clock.instant() }?.toEpochMilli()
         return when (action) {
             Action.TryAgain -> {
-                val retry = trouble is Trouble.ModelUnavailable || reset != null
-                messageId != null && sendAgain(messageId, retry = retry, notBefore = reset)
+                val retry = trouble is Trouble.ModelUnavailable || trouble is Trouble.UsageLimit
+                messageId != null && sendAgain(messageId, retry = retry)
             }
 
             Action.Continue -> {
-                send(MessageContent(CONTINUE), reset)
+                send(MessageContent(CONTINUE))
             }
 
             Action.Start -> {
@@ -446,7 +446,6 @@ public class ChatDesk internal constructor(
         messageId: String,
         isAsked: Boolean = true,
         retry: Boolean = false,
-        notBefore: Long? = null,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
@@ -461,8 +460,20 @@ public class ChatDesk internal constructor(
 
             content != null -> {
                 val request = content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
-                val next = if (retry) request.continued(turn?.worked == true, CONTINUE) else request
-                send(next, notBefore, selected)
+                val next = if (retry) request.continued(turn?.worked != false, CONTINUE) else request
+                val options = selected ?: return false
+                val place = if (retry && sender.state.value.isPaused) SendPlace.First else SendPlace.Last
+                val result = sender.send(next, options, place)
+                if (retry && result == SendResult.TooLarge) {
+                    // Rejected before enqueue. Keep the full prompt and omit only its duplicate in the bubble.
+                    sender.send(
+                        next.copy(bubble = next.bubble?.copy(retryText = null)),
+                        options,
+                        place,
+                    ) is SendResult.Saved
+                } else {
+                    result is SendResult.Saved
+                }
             }
 
             text != null -> {
@@ -478,11 +489,11 @@ public class ChatDesk internal constructor(
 
     private suspend fun send(
         content: MessageContent,
-        notBefore: Long? = null,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
     ): Boolean {
         val options = selected ?: return false
-        return sender.send(content, options, notBefore = notBefore) is SendResult.Saved
+        val place = if (sender.state.value.isPaused) SendPlace.First else SendPlace.Last
+        return sender.send(content, options, place) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */

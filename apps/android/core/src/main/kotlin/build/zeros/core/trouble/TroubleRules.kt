@@ -169,7 +169,7 @@ private class TroubleRules(
         val reason = turn?.stopReason?.known?.takeIf { it in UNFINISHED }
         val failure = turn?.failure?.takeIf { hasFailed || it.isOfBackground }
         return when {
-            turn?.contextFull == true -> {
+            turn?.roomFailed == true || turn?.contextFull == true -> {
                 tooLong(turn, turn.endedAt)
             }
 
@@ -183,10 +183,6 @@ private class TroubleRules(
 
             turn != null && failure != null -> {
                 failed(turn, failure)
-            }
-
-            turn?.roomFailed == true -> {
-                tooLong(turn, turn.endedAt)
             }
 
             isUndelivered -> {

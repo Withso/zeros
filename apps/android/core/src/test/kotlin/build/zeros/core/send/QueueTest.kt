@@ -23,45 +23,13 @@ import kotlin.time.Duration.Companion.seconds
 
 /** What waits on the phone, and everything a person does with it. */
 class QueueTest {
-    private fun SendPhone.schedule() {
-        tap { send(MessageContent("Continue"), OPTIONS, notBefore = SendPhone.START + 5_000) }
-    }
-
     @Test
-    fun `a reset sends once whether the app was open or was away`() {
-        for (restart in listOf(false, true)) {
-            phone { phone ->
-                phone.schedule()
-                phone.wait(4.seconds)
-                assertEquals(emptyList(), phone.server.texts)
-                if (restart) phone.close()
-                phone.wait(2.seconds)
-                if (restart) phone.start()
-                phone.wait(1.seconds)
-                assertEquals(listOf("Continue"), phone.server.texts)
-                phone.close()
-                phone.start()
-                phone.wait(1.minutes)
-                assertEquals(listOf("Continue"), phone.server.texts)
-            }
-        }
+    fun anEarlierBuildsScheduledRetryRequiresAnotherTap() {
+        val retry = QueuedMessage("retry", MessageContent("Continue"), OPTIONS, 1, notBefore = 2)
+        val restored = SendQueue(messages = listOf(retry)).restored()
+        assertNull(restored.next(isBusy = false))
+        assertEquals(QueuedMessage.State.NotSent, restored.messages.single().state)
     }
-
-    @Test
-    fun `an ordinary send can pass a reminder and a deletion survives restart`() =
-        phone { phone ->
-            phone.schedule()
-            phone.type("Other model")
-            assertEquals(listOf("Other model"), phone.server.texts)
-            val scheduled = phone.id("Continue")
-            assertEquals(true, phone.tap { delete(scheduled) })
-            phone.begin("Other model")
-            phone.end("Other model")
-            phone.close()
-            phone.start()
-            phone.wait(1.minutes)
-            assertEquals(listOf("Other model"), phone.server.texts)
-        }
 
     private fun phone(
         sends: Boolean = true,

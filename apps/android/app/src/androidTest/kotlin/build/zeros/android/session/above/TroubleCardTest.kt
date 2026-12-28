@@ -93,14 +93,7 @@ class TroubleCardTest {
         frame("117-limit", limit, "Usage limit reached", button = CONTINUE)
 
         val timed = limit.copy(until = Instant.parse("2026-12-26T10:30:00Z"))
-        frame(
-            "117-limit-time",
-            timed,
-            "Usage limit reached",
-            "Works again at 4:00 PM",
-            button =
-                "Continue then" to Action.Continue,
-        )
+        frame("117-limit-time", timed, "Usage limit reached", "Works again at 4:00 PM", button = CONTINUE)
         show(limit.copy(until = Instant.parse("2026-12-28T10:30:00Z")))
         compose.onNodeWithText("Works again Monday 4:00 PM").assertIsDisplayed()
         show(limit.copy(until = Instant.parse("2027-01-02T10:30:00Z")))

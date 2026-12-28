@@ -50,8 +50,6 @@ import build.zeros.core.send.SendState
 import build.zeros.core.send.WaitReason
 import build.zeros.design.ZerosColors
 import build.zeros.session.R
-import java.time.Instant
-import java.time.ZonedDateTime
 import build.zeros.design.R as DesignR
 
 /** What a person can do with the messages that wait. Each is named by its ID. */
@@ -308,7 +306,7 @@ internal val WaitReason.help: QueueHelp?
             is WaitReason.Problem -> problem.help
 
             WaitReason.Nothing, WaitReason.Agent, WaitReason.Workspace, WaitReason.Connection, WaitReason.Update,
-            WaitReason.Editing, is WaitReason.Scheduled,
+            WaitReason.Editing,
             -> null
         }
 
@@ -368,8 +366,7 @@ internal fun QueueActions.choices(
             problem == SendProblem.CreatorMissing
     // The answer to a plan is no text to be changed, and a chat that is gone takes nothing more.
     val canEdit =
-        isInHand && id != editing && message.planReview == null &&
-            row.reason !is WaitReason.Scheduled && problem != SendProblem.SessionDeleted
+        isInHand && id != editing && message.planReview == null && problem != SendProblem.SessionDeleted
     return listOfNotNull(
         AboveChoice(stringResource(R.string.above_queue_send_now), R.drawable.ic_above_send_now) { sendNow(id) }
             .takeIf { row.canSendNow },
@@ -405,7 +402,6 @@ private val WaitReason.rank: Int
             WaitReason.Connection -> 3
             WaitReason.Update -> 4
             WaitReason.Workspace -> 5
-            is WaitReason.Scheduled -> 6
             WaitReason.Agent -> 6
             WaitReason.Nothing -> 7
         }
@@ -425,10 +421,6 @@ internal fun WaitReason.words(
 ): String {
     val one = isOneOfSeveral
     return when (this) {
-        is WaitReason.Scheduled -> {
-            again(Instant.ofEpochMilli(at), ZonedDateTime.now()) ?: stringResource(R.string.above_queue_soon)
-        }
-
         WaitReason.Nothing -> {
             stringResource(R.string.above_queue_soon)
         }

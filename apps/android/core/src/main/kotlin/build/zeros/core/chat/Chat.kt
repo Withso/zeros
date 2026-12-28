@@ -177,7 +177,17 @@ public class Chat internal constructor(
             val before = opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt) }
             if (before?.beginsTurn == true) break
             if (current.messages.none { it.isByPerson } && before?.isByPerson != true) break
-            val more = older(current)
+            val more =
+                try {
+                    older(current)
+                } catch (failure: CloudFailure) {
+                    // Keep the page already on the phone. The outer read reports the failure and retries.
+                    if (!hasEnded && failure.reason == CloudFailure.Reason.Unreachable) {
+                        mutableState.update { it.copy(transcript = current, readAt = clock.instant()) }
+                        save(current)
+                    }
+                    throw failure
+                }
             if (more.first >= current.first) break
             current = more
         }

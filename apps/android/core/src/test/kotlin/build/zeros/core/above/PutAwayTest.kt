@@ -40,6 +40,12 @@ class PutAwayTest {
             backgroundScope,
         )
 
+    @Test
+    fun laterChatsDoNotBringBackDismissedSignInHints() {
+        val away = (1..51).fold(PutAway()) { all, n -> all.with(tool("tool:s"), "chat-$n", "turn") }
+        assertEquals(setOf("tool:s"), away.keys("chat-1", "next"))
+    }
+
     private fun tool(key: String) = Trouble.ToolSignIn("s", null, isWaiting = false, key, emptyList())
 
     @Test

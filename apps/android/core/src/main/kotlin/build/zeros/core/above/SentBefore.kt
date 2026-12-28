@@ -38,7 +38,40 @@ internal class SentBefore(
     val content: MessageContent?
         get() {
             val text = text ?: return null
-            val attachments = read<List<PromptAttachment>>("attachments")
+            val segments = read<List<PromptSegment>>("segments")
+            if (segments == null && (fields?.get("segments") as? JsonArray)?.any {
+                    (it as? JsonObject)?.text("type") == "attachment"
+                } == true
+            ) {
+                return null
+            }
+            val named = read<List<PromptAttachment>>("attachments")
+            if (hasFiles && named == null) return null
+            val inline =
+                segments.orEmpty().filterIsInstance<PromptSegment.Attachment>().map {
+                    PromptAttachment(
+                        it.name,
+                        it.mimeType,
+                        it.kind,
+                        it.delivery,
+                        it.size,
+                        it.thumbnailUri,
+                        it.diskPath,
+                        it.attachmentId,
+                    )
+                }
+            val attachments =
+                if (inline.isEmpty()) {
+                    named
+                } else {
+                    named.orEmpty() +
+                        inline.filterNot { file ->
+                            named.orEmpty().any {
+                                (it.diskPath != null && it.diskPath == file.diskPath) ||
+                                    (it.attachmentId != null && it.attachmentId == file.attachmentId)
+                            }
+                        }
+                }
             val files = attachments.orEmpty().map { it.reference ?: return null }
             if (hasFiles && files.isEmpty()) return null
             val bubble =
@@ -46,7 +79,7 @@ internal class SentBefore(
                     retryText = fields?.text("retryText"),
                     displayText = fields?.text("text")?.takeIf { it != text },
                     attachments = attachments,
-                    segments = read<List<PromptSegment>>("segments"),
+                    segments = segments,
                     autoAction = fields?.text("autoAction"),
                 )
             val words = listOf(text).filter { it.isNotBlank() }

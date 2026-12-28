@@ -65,10 +65,6 @@ public sealed interface WaitReason {
     /** The agent is at work, or a message before it is. */
     public data object Agent : WaitReason
 
-    public data class Scheduled(
-        val at: Long,
-    ) : WaitReason
-
     /** The workspace starts. */
     public data object Workspace : WaitReason
 
@@ -170,7 +166,6 @@ internal data class SendFacts(
     val isStopping: Boolean = false,
     /** The messages that the session shows. */
     val inChat: Set<String> = emptySet(),
-    val now: Long = Long.MIN_VALUE,
 )
 
 /**
@@ -178,7 +173,7 @@ internal data class SendFacts(
  * while it waits for something.
  */
 internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<OutgoingMessage>> {
-    val next = next(facts.live.isBusy, facts.now)?.id.takeUnless { facts.isStopping || facts.waits != null }
+    val next = next(facts.live.isBusy)?.id.takeUnless { facts.isStopping || facts.waits != null }
     val rows = mutableListOf<QueueRow>()
     val outgoing = mutableListOf<OutgoingMessage>()
     for (message in messages) {
@@ -247,7 +242,6 @@ private fun SendQueue.reason(
         State.Waiting -> {
             when {
                 message.id == editing -> WaitReason.Editing
-                message.notBefore != null && message.notBefore > facts.now -> WaitReason.Scheduled(message.notBefore)
                 isPaused && !message.isFirst && !message.joinsTurn -> WaitReason.Paused
                 facts.waits != null -> facts.waits
                 isNext && facts.isAwake != false -> null
