@@ -154,6 +154,8 @@ final class ChatSender {
         didSet { if let stopNote, stopNote != oldValue { sayStop(stopNote) } }
     }
     @ObservationIgnored var sayStop: (StopNote) -> Void = { _ in }
+    enum StopHistory { case current, unavailable, newer }
+    @ObservationIgnored var refreshStopOpening: (Int) async -> StopHistory = { _ in .current }
     @ObservationIgnored var stopOpening: () -> (id: String, result: CloudPromptState?)? = { nil }
     /// A local send can still be missing from the chat at the tap. Its predecessor is not a later turn.
     private var previousOpening: String?
@@ -633,21 +635,33 @@ final class ChatSender {
         stop = .stopping
         stopNote = nil
         let tapped = now(), delivered = queue.delivered
-        let opening = stopOpening()
+        stopTappedAt = tapped
+        sendsAtStop = sends
+        turnSinceStop = false
+        var opening = stopOpening()
+        waitingForIdle = atWork || delivered != nil || opening != nil
+        // What is queued at the tap is what the Stop covers: a message sent while it gets under way means "go on". One
+        // on its way then that comes back to wait is not a new one.
+        let fence = queue.entries.map(\.id)
+        var missingHistory = false
+        if delivered == nil, opening?.result != nil {
+            switch await refreshStopOpening(Self.milliseconds(tapped)) {
+            case .current: opening = stopOpening()
+            case .unavailable:
+                opening = nil
+                missingHistory = true
+            case .newer: turnSinceStop = true
+            }
+            guard valid else { return }
+        }
         let target = delivered?.id ?? opening?.id
         previousOpening = delivered.flatMap { inChat($0.id) == true ? nil : opening?.id }
         queue.stopTarget = target.map { .init(id: $0, tapped: tapped) }
         if opening?.id == target { queue.stopTarget?.result = opening?.result }
-        stopTappedAt = tapped
-        sendsAtStop = sends
-        turnSinceStop = false
-        waitingForIdle = target != nil || atWork
-        // What is queued at the tap is what the Stop covers: a message sent while it gets under way means "go on". One
-        // on its way then that comes back to wait is not a new one.
-        let fence = queue.entries.map(\.id)
         let epoch: String?
         do {
-            epoch = queue.stopTarget?.result == nil ? try await stopEpoch(for: delivered) : nil
+            epoch = turnSinceStop || queue.stopTarget?.result != nil ? nil
+                : try await stopEpoch(for: delivered, missingHistory: missingHistory)
         } catch {
             stopNotSent()
             await drain()
@@ -682,14 +696,22 @@ final class ChatSender {
 
     /// A phone receipt already names the epoch. For a turn started elsewhere, look up its opening by id.
     /// Never replace a turn's epoch with the chat's newer one.
-    private func stopEpoch(for delivered: ChatSendQueue.Delivered?) async throws -> String? {
+    private func stopEpoch(for delivered: ChatSendQueue.Delivered?, missingHistory: Bool) async throws -> String? {
         let id = queue.stopTarget?.id
         var after = String(max(0, (delivered?.place ?? 1) - 1))
-        let lookup = delivered == nil && id != nil
+        let lookup = delivered == nil && (id != nil || missingHistory)
         var epoch = delivered?.epoch
         while true {
             let query = CloudPromptListQuery(chatId: key.chatID, after: after, limit: lookup ? 100 : 1, includePayload: .omitted)
             let page = try await transport.prompts(key, query: query)
+            // If history failed, the old completion says nothing. A receipt after the tap still rules out a Stop.
+            if missingHistory, let tapped = stopTappedAt, page.items.contains(where: {
+                guard let accepted = CloudWorkspaceDocument.instant($0.receipt.acceptedAt) else { return false }
+                return accepted > tapped
+            }) {
+                turnSinceStop = true
+                return nil
+            }
             let status = page.items.first { $0.receipt.userMessageId == id }
             if lookup, status == nil, let next = page.nextAfter, valid, !stopEnded {
                 guard let position = Int64(next), position > (Int64(after) ?? 0) else { throw CloudPromptPagingError.noContinuation }
@@ -705,7 +727,7 @@ final class ChatSender {
                 }
             }
             // A legacy opening can predate receipts. An unrelated receipt cannot identify this turn.
-            if lookup, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
+            if lookup, !missingHistory, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
             let through = epoch ?? status?.receipt.epoch ?? page.epoch
             guard through == page.epoch, status == nil || status?.receipt.epoch == through else {
                 queue.observe(epoch: page.epoch)

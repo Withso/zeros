@@ -46,10 +46,12 @@ final class SessionChat {
             }
         }
         defer { naming.cancel() }
-        await follow { [weak self, weak model] in
+        let source: @MainActor () -> SessionPageSource? = { [weak self, weak model] in
             guard let self, let model else { return nil }
             return SessionPageSource(model, self)
         }
+        model.store.shownRows = { source()?.snapshot }
+        await follow(source)
     }
 
     /// Makes a page for each version of the source. One is made at a time, and what changed meanwhile is made as one, so an
