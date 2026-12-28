@@ -561,7 +561,6 @@ export async function workspaceCreate(
     requireBridge("create a workspace"),
     args as unknown as Record<string, unknown>,
   )) as CreatedWorkspace;
-  if (created?.baseRefresh) void import("../shell/workspace-base-toast").then(({ observeBaseRefresh }) => observeBaseRefresh(created)).catch(() => {});
   // Refresh detected apps after creation without delaying navigation.
   void refreshDetectedOpenApps();
   return created;
