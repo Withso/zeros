@@ -842,10 +842,15 @@ internal class SampleCloud(
             }
             val response = operation(workspace, params)
             val result =
-                if (name == "messages.window" && workspace.historyReplacement &&
+                if ((name == "messages.window" || name == "messages.changes") && workspace.historyReplacement &&
                     workspace.supportsCutRevision && request.hasFeature("cut-revision-v1")
                 ) {
-                    JsonObject(response.jsonObject + ("cutRevision" to JsonPrimitive(true)))
+                    val chat = workspace.chats.find { it.id == params.text("chatId") }
+                    buildJsonObject {
+                        response.jsonObject.forEach { (key, value) -> put(key, value) }
+                        if (name == "messages.window") put("cutRevision", true)
+                        put("userRevision", chat?.userRevision ?: 0)
+                    }
                 } else {
                     response
                 }

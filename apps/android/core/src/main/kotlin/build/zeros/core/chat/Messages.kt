@@ -14,6 +14,10 @@ import kotlinx.serialization.json.JsonPrimitive
 public data class CutHistory(
     val revision: Long,
     val lastMsgId: String,
+    val userRevision: Long = 0,
+    val sequence: Long? = null,
+    /** While receipts are unavailable, only these messages can establish the starting sequence. */
+    val visible: Set<String> = emptySet(),
 )
 
 /** Names one session in requests and saved data. */

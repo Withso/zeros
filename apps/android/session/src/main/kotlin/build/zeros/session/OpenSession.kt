@@ -14,7 +14,6 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
 import build.zeros.core.chat.ChatAddress
-import build.zeros.core.chat.CutHistory
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
@@ -268,9 +267,7 @@ internal class OpenSession(
 
     fun editing(draft: Draft): Draft {
         val transcript = home.chats.open(workspaceId, chat.chatId).displayed
-        val revision = transcript?.historyState?.revision
-        val last = transcript?.messages?.lastOrNull()?.id
-        val expected = if (revision != null && last != null) CutHistory(revision, last) else null
+        val expected = transcript?.let(desk.sender::editingHistory)
         return draft.copy(expectedRevision = transcript?.revision ?: -1, expectedHistory = expected)
     }
 
@@ -286,7 +283,7 @@ internal class OpenSession(
         val accepted =
             unlessLeft(false) {
                 isSent(
-                    message.message(checkoutPath()),
+                    desk.sender.preparedEdit(message).message(checkoutPath()),
                     target,
                     replaces = id,
                     submitted = SubmittedDraft(rest),
@@ -372,7 +369,8 @@ internal class OpenSession(
     ): Boolean {
         val result =
             unlessLeft(SendResult.NotSaved) {
-                desk.sender.saveEdit(message.message(checkoutPath()), options, id, SubmittedDraft(rest))
+                val content = desk.sender.preparedEdit(message).message(checkoutPath())
+                desk.sender.saveEdit(content, options, id, SubmittedDraft(rest))
             }
         if (result is SendResult.Saved) return true
         val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }

@@ -2,6 +2,7 @@ package build.zeros.core.link
 
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.CutHistory
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -9,14 +10,19 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.time.Duration.Companion.seconds
 
+internal class CutRequest(
+    val frozen: CutHistory?,
+    val prepare: suspend (tail: List<String>) -> CutHistory?,
+)
+
 /** Ask on the very socket that will make the cut, including when this edit waited through a restart. */
-private suspend fun LinkSocket.canCheckHistory(chatId: String): Boolean {
+private suspend fun LinkSocket.cutWindow(chatId: String): List<String>? {
     val window =
         buildJsonObject {
             put("op", LinkProtocol.WINDOW)
             putJsonObject("params") {
                 put("chatId", chatId)
-                put("limit", 1)
+                put("limit", 40)
                 put("maxBytes", 64 * 1024)
             }
         }
@@ -24,10 +30,14 @@ private suspend fun LinkSocket.canCheckHistory(chatId: String): Boolean {
         val reply =
             ask(LinkProtocol.OPERATION, window, 10.seconds) as? JsonObject
                 ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
-        reply["cutRevision"] == JsonPrimitive(true)
+        if (reply["cutRevision"] != JsonPrimitive(true)) return null
+        (reply["messages"] as? JsonArray)
+            ?.map { row ->
+                (row as? JsonObject)?.text("msgId") ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
+            }.orEmpty()
     } catch (failure: CloudFailure) {
         if (failure.code != "CLOUD_V2_UNSUPPORTED") throw failure
-        false
+        null
     }
 }
 
@@ -35,7 +45,7 @@ private suspend fun LinkSocket.canCheckHistory(chatId: String): Boolean {
 internal suspend fun WorkspaceConnection.takeOut(
     chatId: String,
     messageId: String,
-    history: CutHistory?,
+    history: CutRequest,
     check: suspend (guarded: Boolean) -> Boolean,
 ): Boolean =
     withSocket { link ->
@@ -50,6 +60,8 @@ internal suspend fun WorkspaceConnection.takeOut(
                             putJsonObject("expectedHistory") {
                                 put("revision", expected.revision)
                                 put("lastMsgId", expected.lastMsgId)
+                                put("userRevision", expected.userRevision)
+                                put("sequence", checkNotNull(expected.sequence).toString())
                             }
                         }
                     }
@@ -59,10 +71,15 @@ internal suspend fun WorkspaceConnection.takeOut(
             return true
         }
 
-        if (link.canCheckHistory(chatId)) {
-            if (history == null) throw CloudFailure(CloudFailure.Reason.Refused, code = "CHAT_HISTORY_CHANGED")
+        val tail = link.cutWindow(chatId)
+        if (history.frozen != null) {
+            if (tail == null) throw CloudFailure(CloudFailure.Reason.Refused, code = "CHAT_HISTORY_CHANGED")
+            return@withSocket cut(history.frozen)
+        }
+        if (tail != null) {
+            val expected = history.prepare(tail) ?: return@withSocket false
             try {
-                return@withSocket cut(history)
+                return@withSocket cut(expected)
             } catch (failure: CloudFailure) {
                 // Only an explicit lack of support permits a legacy cut after another read.
                 if (failure.code != "CLOUD_V2_UNSUPPORTED") throw failure

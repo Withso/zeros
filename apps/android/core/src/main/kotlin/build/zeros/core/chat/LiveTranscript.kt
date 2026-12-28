@@ -189,7 +189,13 @@ private inline fun Transcript.with(
             start == 0 -> null
             else -> live.opening?.asOpening() ?: opening?.takeIf { start == first }
         }
-    return copy(messageCount = end, messages = joined, opening = turn, historyState = live.historyState ?: historyState)
+    return copy(
+        messageCount = end,
+        messages = joined,
+        opening = turn,
+        historyState = live.historyState ?: historyState,
+        userRevision = live.userRevision,
+    )
 }
 
 private fun WindowRow.same(row: WindowRow) =

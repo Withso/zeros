@@ -9,6 +9,7 @@ public data class Transcript(
     /** What began the turn that [messages] starts in the middle of. */
     val opening: TurnOpening?,
     val historyState: HistoryState?,
+    val userRevision: Long? = null,
 ) {
     val isComplete: Boolean get() = messages.size == messageCount
 
