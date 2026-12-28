@@ -1842,7 +1842,7 @@ public class ChatSender internal constructor(
         try {
             if (!isCancelled(message)) return null
             val again = again(id)
-            change(mustSave = false) { it.renamed(id, again, problem = null) }
+            change(mustSave = false) { it.renamed(id, again, problem = null).afterEdit(latestCount) }
             return again
         } finally {
             takenBack = null
@@ -1860,7 +1860,9 @@ public class ChatSender internal constructor(
             } catch (_: CloudFailure) {
                 // What the server says next counts.
             }
-            val end = client.prompts(chat, receipt.sequence - 1, limit = 1).items.singleOrNull()
+            val result = client.prompts(chat, receipt.sequence - 1, limit = 1, readWake = true)
+            latestCount = result.stopCount
+            val end = result.items.singleOrNull()
             val isEnded = end?.receipt?.userMessageId == message.id && end.state.known == PromptState.Cancelled
             return isEnded && isInChat(message) == false
         } catch (_: CloudFailure) {

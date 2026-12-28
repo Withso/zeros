@@ -45,6 +45,24 @@ class QueueFlowTest : AboveFlow() {
     }
 
     @Test
+    fun takingBackAnAcceptedMessageWhileStartingSendsOnlyTheReplacement() {
+        val asleep = app.cloud.asleep
+        open(asleep)
+        send("Original")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for the workspace"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Replacement")
+        press("Save")
+        compose.runOnIdle { app.cloud.wake(asleep) }
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+        assertEquals(listOf("Replacement"), prompts.filter { it.state != "cancelled" }.map { it.text })
+    }
+
+    @Test
     fun aServerWithoutTheStopCountStillTakesTheMessage() {
         app.cloud.prompts.supportsWake = false
         open()
