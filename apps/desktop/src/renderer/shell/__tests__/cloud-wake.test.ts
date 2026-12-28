@@ -12,6 +12,7 @@ import type { AgentSessionState } from "../../features/agent/use-agent-session";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog, manageCloudWorkspace } from "../../state/cloud-workspace-catalog";
 import { subscribeCloudWorkspaceOpens } from "../../state/cloud-workspace-open-intent";
+import { useCloudWake } from "../../state/use-cloud-wake";
 import { CloudWakeRow, CloudWakeTab, PutToSleepMenu } from "../cloud-wake";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
@@ -133,6 +134,22 @@ describe("when it couldn't start", () => {
     expect(host.textContent).toBe("Waiting for workspace");
     await now("ready", { wakesOnUseUntil: null });
     expect(host.innerHTML).toBe("");
+  });
+
+  it("keeps a connection trouble from before an ordinary sleep out of the row and the tab", async () => {
+    const trouble = { code: "live_connection_unavailable", message: "Zeros couldn't connect. The work is kept. Wake it to try again." };
+    await now("stopped", { wakesOnUseUntil: inMinutes(10), error: trouble });
+    const both = createElement("div", null, createElement(CloudWakeRow, { folder: FOLDER }), createElement(Tab));
+    function Tab() {
+      const state = useCloudWake(FOLDER);
+      return state && createElement(CloudWakeTab, { icon: "i", folder: FOLDER, state });
+    }
+    await act(async () => root.render(both));
+    expect([reason(), host.textContent]).toEqual([undefined, "The workspace is asleepWake workspace"]);
+    await now("stopped", { wakesOnUseUntil: null, error: trouble });
+    expect([reason(), host.textContent]).toEqual([undefined, "Wake workspaceThe workspace is asleepWake workspace"]);
+    await now("failed", { wakesOnUseUntil: null, error: trouble, capabilities: can({ recoverable: true }) });
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(2);
   });
 
   it("offers no button to somebody who can't start it, and leaves the reason to a message's own card", async () => {
