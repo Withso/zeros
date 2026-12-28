@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   bridge: { status: "connected" } as { status: string } | null,
-  read: vi.fn(), push: vi.fn(async () => {}), remove: vi.fn(async () => {}),
+  read: vi.fn(), push: vi.fn(async (): Promise<string[]> => []), remove: vi.fn(async () => {}),
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../platform/bridge/workspace-bridge", () => ({
@@ -13,7 +13,7 @@ vi.mock("../../platform/bridge/workspace-bridge", () => ({
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
 
-import { loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
+import { commitProjectMove, loadProjects, removeProject, refreshNativeProjectOrigins, syncProjectsToEngine, upsertProject } from "../projects-store";
 
 const local = { id: "saved-repository", repoRoot: "/repo/local", repoSlug: "local",
   name: "Local repository", originUrl: null as string | null, addedAt: 1 };
@@ -31,6 +31,25 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("native project recovery after an empty renderer cache", () => {
+  it("keeps a curated entry on move and defers to the destination if already added", () => {
+    const old = upsertProject({ repoRoot: "/repo/old", name: "My name", repoSlug: local.repoSlug });
+    commitProjectMove(old.repoRoot, local);
+    expect(loadProjects()).toMatchObject([{ id: old.id, name: old.name, repoRoot: local.repoRoot }]);
+    const destination = upsertProject({ repoRoot: "/repo/new", name: "Already added" });
+    commitProjectMove(local.repoRoot, { ...destination, name: "Engine name" });
+    expect(loadProjects()).toEqual([destination]);
+  });
+
+  it("replaces a stale boot entry after repository repair committed before the reply", async () => {
+    const old = upsertProject({ repoRoot: "/repo/old" });
+    const kept = upsertProject({ repoRoot: "/repo/kept", name: "Personal" });
+    mocks.push.mockResolvedValueOnce([old.repoRoot]);
+    mocks.read.mockResolvedValue([local, { ...kept, name: "Other" }]);
+    expect(await syncProjectsToEngine()).toBe(true);
+    expect(loadProjects()).toHaveLength(2);
+    expect(loadProjects()).toEqual(expect.arrayContaining([local, kept]));
+  });
+
   it("shares concurrent native reads for the same bridge and cache generation", async () => {
     let resolve!: (rows: typeof local[]) => void;
     mocks.read.mockReturnValue(new Promise((done) => { resolve = done; }));

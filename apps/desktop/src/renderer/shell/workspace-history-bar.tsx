@@ -20,6 +20,7 @@ import {
   workspaceGet,
   workspaceLocate,
   workspaceRecover,
+  workspaceReconnectRepository,
   workspaceRestore,
 } from "../platform/git";
 import { useRecoveringRead } from "../state/use-recovering-read";
@@ -30,16 +31,22 @@ import {
   readWorkspaceRecovery,
   RECOVERY_MAX_AGE_MS,
 } from "../state/workspace-recovery-cache";
-import { workspaceHistoryBanner } from "../state/workspace-history";
+import { workspaceLabel } from "./workspace-tabs";
+import { type RepositoryRepairIssue, workspaceHistoryBanner } from "../state/workspace-history";
 import {
   commitConfirmedRestore,
   commitConfirmedRestoreWithFeedback,
   deleteWorkspacePermanently,
+  finishRepositoryRepair,
+  reportRepositoryRepairFailure,
   undoArchiveInFlight,
 } from "../state/archive-actions";
 import { isWorkspaceArchiving, useWorkspaceArchiving } from "../state/pending-workspaces";
 import { useWorkspaceStore } from "../state/store";
-import { notifyWorkspacesChanged } from "../state/use-projects";
+import { getActiveBridge } from "../platform/bridge/active-bridge";
+import { getActiveTeamId } from "../features/team/active-team";
+import { syncProjectsToEngine } from "../state/projects-store";
+import { notifyProjectsChanged, notifyWorkspacesChanged } from "../state/use-projects";
 
 export function WorkspaceHistoryBar({
   workspace,
@@ -60,7 +67,8 @@ export function WorkspaceHistoryBar({
     readWorkspaceRecovery,
     { maxAgeMs: RECOVERY_MAX_AGE_MS, enabled: surfaceActive, connected, folder: workspace.path },
   );
-  const banner = workspaceHistoryBanner(workspace, recovery.data);
+  const [issue, setIssue] = useState<{ key: string | null; reason: RepositoryRepairIssue }>();
+  const banner = workspaceHistoryBanner(workspace, recovery.data, issue?.key === recoveryKey ? issue.reason : undefined);
   const canDelete = surfaceActive && banner.action === "Delete workspace…";
   useEffect(() => {
     if (!canDelete) setConfirming(false);
@@ -81,6 +89,11 @@ export function WorkspaceHistoryBar({
           current.present !== false &&
           current.archivedAt == null
         ) {
+          if (current.repoRoot !== workspace.repoRoot) {
+            if (await syncProjectsToEngine()) notifyProjectsChanged();
+            if (cancelled) return;
+            notifyWorkspacesChanged();
+          }
           commitConfirmedRestore(workspace, {
             workspace: current,
             path: current.path,
@@ -118,6 +131,23 @@ export function WorkspaceHistoryBar({
     setBusy(true);
     setError(null);
     try {
+      if (recovery.data?.action === "repository" && workspace.archivedAt == null) {
+        const bridge = getActiveBridge(), team = getActiveTeamId();
+        const current = () => getActiveBridge() === bridge && getActiveTeamId() === team;
+        try {
+          const folder = await dialogPickFolder({ title: banner.action });
+          if (!folder || !current()) return;
+          setIssue(undefined);
+          const result = await workspaceReconnectRepository(workspace.id, folder);
+          if (!current()) return;
+          if (result.status === "repaired") finishRepositoryRepair(workspace, result);
+          else setIssue({ key: recoveryKey, reason: result.status === "different" ? result
+            : { status: "working", name: workspaceLabel(result.workspace) } });
+        } catch (cause) {
+          if (current()) reportRepositoryRepairFailure(workspace, cause);
+        }
+        return;
+      }
       let result;
       if (banner.action === "Locate") {
         const folder = await dialogPickFolder({

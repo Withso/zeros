@@ -632,6 +632,39 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
     "The normal conversation pane reads empty, terminal-only, unbound and closed history without starting or changing chats",
     true,
   );
+  await page.goto(`${fixtureUrl}?moved&disk`);
+  await expect(page.getByText("The disk “Backup” isn’t connected")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Choose the new folder" })).toBeEnabled();
+  await page.evaluate(() => window.archiveFixture.reconnectDisk());
+  await expect(page.getByText("The disk “Backup” isn’t connected")).toHaveCount(0);
+  await expect(page.locator("[contenteditable=true]").first()).toBeVisible();
+  expect(await page.evaluate(() => window.archiveFixture.requests.some(r => r.op === "workspace.reconnectRepository"))).toBe(false);
+  await page.goto(`${fixtureUrl}?moved`);
+  const choose = page.getByRole("button", { name: "Choose the new folder" });
+  await expect(page.getByText("Repository folder moved")).toBeVisible();
+  await choose.click();
+  await expect(choose).toBeEnabled();
+  expect(await page.evaluate(() => window.archiveFixture.requests.some(r => r.op === "workspace.reconnectRepository"))).toBe(false);
+  await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/failure"));
+  await choose.click();
+  await expect(page.getByText(`Couldn't restore "boston"`)).toBeVisible();
+  await expect(choose).toBeEnabled();
+  await page.reload();
+  await expect(choose).toBeEnabled();
+  await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/other"));
+  await choose.click();
+  await expect(page.getByText("That’s a different repository")).toBeVisible();
+  await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/working"));
+  await page.getByRole("button", { name: "Choose again" }).click();
+  await expect(page.getByText("Stop the agent in boston first")).toBeVisible();
+  await expect(page.getByText(`Couldn't restore "boston"`)).toHaveCount(0);
+  await page.evaluate(() => window.archiveFixture.selectFolder("/fixture/new"));
+  await choose.click();
+  await expect(page.getByText("3 workspaces work again")).toBeVisible();
+  await expect(page.locator("[contenteditable=true]").first()).toBeVisible();
+  await expect(choose).toHaveCount(0);
+  expect(await page.evaluate(() => window.archiveFixture.snapshot().activeChatId)).toBe("boston-chat");
+  check("A moved repository can be retried and all siblings return to the same conversation", true);
   await runWorkspaceHistoryDraftSmoke({ page, check });
 }
 

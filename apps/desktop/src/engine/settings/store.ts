@@ -3,6 +3,7 @@ import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { isZerosDbSealedForRuntimeHandoff, openZerosDb } from "../db/database";
+import { moveMcpRepository } from "../db/mcp-servers";
 import { canonicalRepoRoot, projectIdForRoot } from "../db/projects";
 import { applySettingsPatch, type ReadSettingsResult } from "./files";
 import {
@@ -389,6 +390,8 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
 export interface SettingsTransaction {
   /** Move a registered checkout's path-keyed rows under its workspace id; true when rows moved. */
   relink(ref: SettingsLayerRef): boolean;
+  /** The caller proved the move using the checkout registrations. Leave existing settings alone. */
+  moveRepository(from: string, to: string): void;
   /**
    * A repository folder with no rows takes over those of the moved folder it replaces (see adoptMovedRepoRows);
    * `accept`, when given, must also agree to the folder the rows would come from.
@@ -421,6 +424,20 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
       const moved = relinkRows(db, scope);
       if (moved) changed.set(scope.cacheKey, ref);
       return moved;
+    },
+    moveRepository(from, to) {
+      // Explicit worktree proof also covers repositories without a remote.
+      const before = projectIdForRoot(from), after = projectIdForRoot(to);
+      if (db.prepare("SELECT 1 FROM repo_settings WHERE repo_id = ?").get(after)) return;
+      db.prepare("UPDATE repo_settings SET repo_id = ?, root_path = ? WHERE repo_id = ?").run(after, to, before);
+      moveMcpRepository(before, after);
+      changed.set(`repo:${before}`, { layer: "repo-local", repoRoot: from });
+      changed.set(`repo:${after}`, { layer: "repo-local", repoRoot: to });
+      const oldPath = workspaceSettingsKeyForPath(from), newPath = workspaceSettingsKeyForPath(to);
+      if (db.prepare("SELECT 1 FROM workspace_settings WHERE workspace_key = ?").get(newPath)) return;
+      db.prepare("UPDATE workspace_settings SET workspace_key = ?, root_path = ? WHERE workspace_key = ?").run(newPath, to, oldPath);
+      for (const checkout of [from, to])
+        changed.set(`workspace:${workspaceSettingsKeyForPath(checkout)}`, { layer: "workspace-local", checkout });
     },
     adoptMovedRepoSettings(ref, accept) {
       const scope = scopeFor(ref);

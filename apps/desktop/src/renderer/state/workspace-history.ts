@@ -58,14 +58,27 @@ export function selectWorkspaceHistory(
   return Array.from(rows.values());
 }
 
+export type RepositoryRepairIssue = { status: "different" } | { status: "working"; name: string };
+
 export function workspaceHistoryBanner(
-  workspace: Pick<Workspace, "id" | "archivedAt" | "present">,
+  workspace: Pick<Workspace, "id" | "archivedAt" | "present" | "placement">,
   recovery?: WorkspaceRecoveryInfo,
-): { message: string; action: "Unarchive" | "Restore" | "Locate" | "Delete workspace…" | null } {
+  issue?: RepositoryRepairIssue,
+): { message: string; action: "Unarchive" | "Restore" | "Locate" | "Choose the new folder" | "Choose again" | "Delete workspace…" | null } {
   if (workspace.archivedAt != null) {
     return { message: "This workspace is archived.", action: "Unarchive" };
   }
   switch (recovery?.action) {
+    case "repository":
+      if (workspace.placement === "remote" || workspace.placement === "cloud" || isCloudWorkspace(workspace.id))
+        return { message: "Workspace folder missing. No recovery", action: null };
+      if (issue?.status === "different")
+        return { message: "That’s a different repository", action: "Choose again" };
+      return {
+        message: issue?.status === "working" ? `Stop the agent in ${issue.name} first`
+          : recovery.disk ? `The disk “${recovery.disk}” isn’t connected` : "Repository folder moved",
+        action: "Choose the new folder",
+      };
     case "restore":
       return { message: "Workspace folder missing", action: "Restore" };
     case "locate":

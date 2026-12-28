@@ -388,8 +388,9 @@ export async function bridgeProjectRename(
 export async function bridgeProjectBulkUpsert(
   bridge: RuntimeClient,
   projects: ProjectPush[],
-): Promise<void> {
-  await workspaceOp(bridge, "project.bulkUpsert", { projects });
+): Promise<string[]> {
+  const result = await workspaceOp(bridge, "project.bulkUpsert", { projects }) as { skippedRoots?: string[] };
+  return result?.skippedRoots ?? [];
 }
 
 // Only the Local owner can change relay visibility; a restricted workspace hides its chats as well.

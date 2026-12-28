@@ -197,6 +197,18 @@ function saveProjects(projects: Project[]): void {
   }
 }
 
+/** The engine already committed the move. Preserve the curated project id
+ * or, when already added, the destination's own entry. */
+export function commitProjectMove(from: string, project: Project): void {
+  const old = normalizeProjectRoot(from);
+  const root = normalizeProjectRoot(project.repoRoot);
+  const projects = loadStoredProjects();
+  const added = projects.some(p => p.repoRoot === root);
+  saveProjects(projects.flatMap(p => p.repoRoot !== old ? [p] : added ? [] :
+    [{ ...p, repoRoot: root, repoSlug: project.repoSlug || p.repoSlug,
+      originUrl: project.originUrl, originRevision: project.originRevision }]));
+}
+
 // ── Engine write-through ─────────────────────────────────────
 //
 // localStorage stays the desktop's boot cache, but the engine's `repos` table
@@ -319,7 +331,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
       }
     }
     const owners = captureProjectOrigins(projects);
-    await bridgeProjectBulkUpsert(
+    const skipped = await bridgeProjectBulkUpsert(
       bridge,
       projects.map((p) => ({
         repoRoot: p.repoRoot,
@@ -332,6 +344,15 @@ export function syncProjectsToEngine(): Promise<boolean> {
     try {
       const native = await requestProjectList(bridge);
       if (getActiveBridge() !== bridge || bridge.status !== "connected") return false;
+      if (skipped?.length && projectMutationRevision === revision) {
+        const kept = projects.filter(p => !skipped.includes(p.repoRoot));
+        const local = native.filter(p => !isCloudWorkspace(p.repoRoot));
+        if (local.length) {
+          saveProjects(normalizeProjectList([...kept, ...local]).projects);
+          applyNativeProjectOrigins(owners, native);
+          return true;
+        }
+      }
       return applyNativeProjectOrigins(owners, native);
     } catch { return false; }
   })().finally(() => {

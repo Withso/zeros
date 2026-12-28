@@ -289,6 +289,8 @@ import {
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
+  reconnectRepository,
+  workspacePathIsAbsent,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
   repositoryRemovalWorkspaces,
@@ -3484,11 +3486,19 @@ export class WorkspaceService {
           .filter((p) => p.repoRoot);
         // Fail-closed: a remote batch with ANY path outside ~ is rejected whole.
         for (const r of rows) assertRemoteRepoRootAllowed(r.repoRoot, remote);
+        // A stale renderer may reconnect after Git and SQLite committed a move.
+        const skippedRoots: string[] = [];
+        const current = [];
         for (const row of rows) {
+          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot)) {
+            skippedRoots.push(row.repoRoot);
+            continue;
+          }
           if (isRemovedRepoRoot(row.repoRoot)) await reconcileReaddedRepoWorkspaces(row.repoRoot);
+          current.push(row);
         }
-        bulkUpsertRepos(rows);
-        return { ok: true };
+        bulkUpsertRepos(current);
+        return { ok: true, skippedRoots };
       }
 
       // ── Team context — the team settings layer ──
@@ -5864,6 +5874,9 @@ export class WorkspaceService {
         return recoverMissingWorkspace(reqStr(params, "workspaceId"));
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
+      case "workspace.reconnectRepository":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Local only." });
+        return reconnectRepository(reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false);
       case "workspace.locate":
         return locateWorkspaceFolder(
           reqStr(params, "workspaceId"),
