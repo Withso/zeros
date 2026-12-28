@@ -268,13 +268,46 @@ struct AttachmentUploadsTests {
     @MainActor private final class Transfer: AttachmentActivity {
         var expire: (@Sendable () async -> Void)?
         var reported: [Int] = []
+        var batches: [AttachmentProgress] = []
+        var starts = 0
         var finished: [Bool] = []
         var probes = 0
         var offsets: [Int] = []
         var received = 0
 
-        func progress(_ bytes: Int) { reported.append(bytes) }
+        func progress(_ batch: AttachmentProgress) {
+            if reported.last != batch.sent { reported.append(batch.sent) }
+            batches.append(batch)
+        }
         func finish(_ success: Bool) { finished.append(success) }
+
+        var resolved = 0
+        var conflict = false
+        var short = false
+
+        func finalReply(_ params: [String: CloudJSONValue], size: Int) async throws -> CloudJSONValue {
+            let saved: CloudJSONValue = ["bytes": .integer(Int64(short ? size - 1 : size)),
+                                         "relativePath": "one.bin", "absolutePath": "/w/one.bin"]
+            if params["resolve"] == true {
+                #expect(params["resume"] == nil && params["base64"] == "")
+                resolved += 1
+                return saved
+            }
+            guard case .object(let resume) = params["resume"] else { throw AttachmentRequestError.closed }
+            if resume["probe"] == true {
+                probes += 1
+                return ["pending": true, "bytes": 0]
+            }
+            guard case .integer(let offset) = params["offset"] else { throw AttachmentRequestError.closed }
+            offsets.append(Int(offset))
+            if offset == 0 { return ["pending": true, "bytes": .integer(Int64(mebibyte))] }
+            if conflict {
+                throw AttachmentRequestError.refused(code: "ATTACHMENT_INVALID",
+                    message: "An attachment already exists at this path. Resolve it before uploading again.")
+            }
+            await expire?()
+            return saved
+        }
 
         func answer(_ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
             guard case .object(let resume) = params["resume"], params["abort"] == nil else {
@@ -297,6 +330,90 @@ struct AttachmentUploadsTests {
         }
     }
 
+    @MainActor @Test func threeFilesShareOneTaskThroughSleepAndAcceptance() async throws {
+        let bench = Bench(), transfer = Transfer()
+        let files = try await bench.items("one", "two", "three", data: bytes(mebibyte + 3))
+        await bench.workspace.leave(.asleep)
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { op, params, _ in
+            try await bench.workspace.answer(op, params)
+        }, now: { bench.clock.now }, begin: { _, expire in
+            transfer.starts += 1
+            transfer.expire = expire
+            return transfer
+        }, updated: { _ in })
+        await uploads.add(Array(files.prefix(2)))
+        await uploads.settled()
+        #expect(transfer.starts == 1 && transfer.finished.isEmpty)
+        await uploads.add([files[2]])
+        await uploads.sending(Set(files.map(\.id)), userInitiated: true)
+        #expect(transfer.batches.last?.title == "3 files")
+        #expect(transfer.batches.last?.total == (mebibyte + 3) * 3)
+        await bench.workspace.leave(nil)
+        await uploads.workspaceAwake()
+        await uploads.settled()
+        #expect(transfer.starts == 1 && transfer.finished.isEmpty)
+        #expect(transfer.batches.last?.sent == (mebibyte + 3) * 3)
+        await uploads.sending([])
+        await uploads.sending([])
+        #expect(transfer.finished == [true])
+    }
+
+    @MainActor @Test func sendCanRequestTimeAgainAfterTheFirstRequestWasDenied() async throws {
+        let bench = Bench(), transfer = Transfer()
+        await bench.workspace.leave(.offline)
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { op, params, _ in
+            try await bench.workspace.answer(op, params)
+        }, begin: { _, _ in
+            transfer.starts += 1
+            return transfer.starts == 1 ? nil : transfer
+        }, updated: { _ in })
+        await uploads.add([try await bench.item("one", bytes(mebibyte + 3))])
+        await uploads.settled()
+        await uploads.sending(["one"], userInitiated: true)
+        #expect(transfer.starts == 2 && transfer.finished.isEmpty)
+        await uploads.cancelAll()
+        await uploads.settled()
+        #expect(transfer.finished == [false])
+    }
+
+    @MainActor @Test func anExpiredFinalReplyWaitsForAProbeEvenWhenTheReceiptHasGone() async throws {
+        let bench = Bench(), transfer = Transfer()
+        let file = try await bench.item("one", bytes(mebibyte + 3))
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            try await transfer.finalReply(params, size: file.size)
+        }, sleep: { _ in }, begin: { _, expire in transfer.expire = expire; return transfer },
+           updated: { await bench.heard.hear($0) })
+        await uploads.add([file])
+        await uploads.settled()
+        #expect(transfer.finished == [false])
+        #expect(await bench.heard.last("one")?.state == .waiting)
+        #expect(transfer.probes == 1)
+        await uploads.foreground()
+        await uploads.settled()
+        #expect(transfer.probes == 2 && transfer.offsets == [0, mebibyte])
+        #expect(transfer.resolved == 1)
+        #expect(await bench.heard.last("one")?.state == .uploaded(path: "one.bin", absolutePath: "/w/one.bin"))
+    }
+
+    @MainActor @Test(arguments: [true, false])
+    func restoredFilesAndConflictsResolveOnlyAtTheRightSize(restored: Bool) async throws {
+        for matches in [true, false] {
+            let bench = Bench(), transfer = Transfer()
+            let file = try await bench.item("one", bytes(mebibyte + 3))
+            transfer.conflict = true
+            transfer.short = !matches
+            let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+                try await transfer.finalReply(params, size: file.size)
+            }, sleep: { _ in }, updated: { await bench.heard.hear($0) })
+            await uploads.add([file], fromDraft: restored)
+            await uploads.settled()
+            let state = await bench.heard.last("one")?.state
+            #expect(transfer.resolved == 1)
+            #expect(transfer.offsets == (restored ? [] : [0, mebibyte]))
+            #expect(state == (matches ? .uploaded(path: "one.bin", absolutePath: "/w/one.bin") : .failed))
+        }
+    }
+
     @MainActor @Test func expirationLeavesThePartUntilThePhoneComesBack() async throws {
         let bench = Bench(), transfer = Transfer()
         let item = try await bench.item("file", bytes(mebibyte + 3))
@@ -304,7 +421,7 @@ struct AttachmentUploadsTests {
             bench.clock.advance()
             return try await transfer.answer(params)
         }, now: { bench.clock.now }, sleep: { _ in }, begin: { file, expire in
-            #expect(file.name == "file.bin")
+            #expect(file.title == "file.bin")
             #expect(transfer.expire == nil)
             transfer.expire = expire
             return transfer
