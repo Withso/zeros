@@ -82,6 +82,23 @@ describe("trusted per-request native write observation", () => {
 });
 
 describe("JSON-RPC frame handling", () => {
+  it.each(['{"id":1,', '{"jsonrpc":"2.0","id":1,'])("rejects only the oversized resume response with prefix %s", async prefix => {
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+    const client = new JsonRpcStdioClient(child as unknown as ChildProcess);
+    clients.push(client);
+    const message = "Codex could not resume this conversation.";
+    const resume = client.request("thread/resume", {}, { oversizedResponseMessage: message }).catch(error => error.message);
+    const other = client.request("thread/read", {}, { oversizedResponseMessage: message });
+    const large = "x".repeat(8 * 1024 * 1024);
+    child.stdout.write('{"method":"update","params":{"id":2,"result":"' + large + '"}}\n');
+    child.stdout.write(prefix + '"result":{"thread":{"turns":["' + large);
+    const result = await Promise.race([resume, new Promise(resolve => setImmediate(resolve))]);
+    child.stdout.write('{"id":2,"result":false}\n{"id":2,"result":true}\n');
+    await expect(other).resolves.toBe(true);
+    expect(result).toBe(message);
+    expect(client.idle).toBe(true);
+  });
+
   it.each(["startup banner", "{}", "oversized"])("only strict clients stop on %s", input => {
     const line = input === "oversized" ? "x".repeat(8 * 1024 * 1024) : input;
     for (const strictFrames of [undefined, true]) {

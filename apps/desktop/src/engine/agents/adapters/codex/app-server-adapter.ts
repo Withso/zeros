@@ -1,7 +1,9 @@
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
-import type { ThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
+import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
+import type { ThreadUnarchiveResponse } from "./generated/v2/ThreadUnarchiveResponse";
+import { JsonRpcRequestError } from "../shared/jsonrpc";
 import type { ThreadReadResponse } from "./generated/v2/ThreadReadResponse";
 import type { ThreadQueueListResponse } from "./generated/v2/ThreadQueueListResponse";
 import { homedir } from "node:os";
@@ -375,6 +377,7 @@ export interface CodexSession {
   idleStop?: Promise<void>;
   waking?: Promise<CodexSession>;
   deleted?: boolean;
+  restoringIdleTurn?: boolean;
   idleTurn?: { id: string; status: "completed" | "interrupted" };
   interruptFlights: number;
   idleInventory?: Awaited<ReturnType<typeof readCodexSessionInventory>>;
@@ -1310,8 +1313,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       resumeThreadId,
       zerosSessionId: executionId,
     });
-    // An empty start or a replacement thread has no last saved turn.
-    if (session.idleTurn && !resumedFresh) this.armIdle(session);
+    if (this.ctx.localRuntimeIdle && !this.ctx.onHost && !resumedFresh &&
+        session.threadId === resumeThreadId && !this.promptCancellations.has(executionId)) {
+      void this.restoreIdleTurn(session);
+    }
     // Populate the live model catalog for resumed chats too. Fire-and-forget:
     // loadSession returns no initialize, so the gateway re-poll (modelsDynamic)
     // surfaces `_meta.models` once discovery completes.
@@ -1467,6 +1472,24 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return listCodexSessions({ cwd: opts.cwd });
   }
 
+  private async restoreIdleTurn(session: CodexSession): Promise<void> {
+    // A prompt or native turn supersedes this optional observation, even if it
+    // finishes or fails before the reply arrives.
+    session.restoringIdleTurn = true;
+    try {
+      const { data } = await session.runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
+        "thread/turns/list", { threadId: session.threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" });
+      if (!session.restoringIdleTurn || this.sessions.get(session.zerosSessionId) !== session ||
+          !session.runtimeAlive || session.deleted) return;
+      const last = data[0];
+      if (last?.id && (last.status === "completed" || last.status === "interrupted")) {
+        session.idleTurn = { id: last.id, status: last.status };
+        this.armIdle(session);
+      }
+    } catch { /* Without a saved turn the runtime stays up until the next turn finishes. */ }
+    finally { session.restoringIdleTurn = false; }
+  }
+
   private async savedTurn(runtime: CodexAppServerHandle, threadId: string, expected: CodexSession["idleTurn"]): Promise<boolean> {
     if (!expected?.id) return false;
     const { data } = await runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
@@ -1594,6 +1617,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // "unknown codex session" Error → protocol-error → red "Agent error"
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
+    if (staged) staged.restoringIdleTurn = false;
     if (staged?.idleStop) {
       await this.wake(staged);
       this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
@@ -3047,7 +3071,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // Resume can emit the restored cumulative snapshot before its RPC returns.
     // Capture it before constructing the transcript translator.
     let restoredUsage: unknown;
-    let restoredTurn: CodexSession["idleTurn"];
     const stopUsageCapture = runtime.onNotification("thread/tokenUsage/updated", (params) => {
       if (params && typeof params === "object" && "threadId" in params && params.threadId === opts.resumeThreadId) restoredUsage = params;
     });
@@ -3070,8 +3093,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // developerInstructions rides along so a resumed thread keeps (or,
           // for pre-native sessions, gains) the workspace orientation on the
           // proper channel.
-          const result = await runtime.resumeThread({
+          const params: ThreadResumeParams = {
             threadId: opts.resumeThreadId,
+            excludeTurns: true,
             cwd: opts.cwd,
             ...(this.ctx.hostSandboxDenied ? { permissions: codexHostProfile(startMode) } : {}),
             ...(requireExplicitModel(opts.env, "OPENAI_MODEL") !== null
@@ -3086,16 +3110,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
               requireExplicitModel(opts.env, "OPENAI_MODEL") !== null ? opts.env!.OPENAI_MODEL : null,
               startMode,
             ),
-          });
+          };
+          const result = await resumeCodexThread(runtime, params);
           threadId = result.threadId;
-          if (this.ctx.localRuntimeIdle && !opts.idleOwner && threadId === opts.resumeThreadId) {
-            // Reuse the resume response. A failure may still be retrying or
-            // leave the native thread in systemError, even with a saved input.
-            const thread = (result.raw as ThreadResumeResponse)?.thread;
-            const last = thread?.turns?.at(-1);
-            if (thread?.id === threadId && last?.id && (last.status === "completed" || last.status === "interrupted"))
-              restoredTurn = { id: last.id, status: last.status };
-          }
           providerSessionId = result.providerSessionId ?? result.threadId;
           threadModel = result.model ?? null;
           modelProvider = nativeModelProvider(result.raw);
@@ -3301,7 +3318,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       quotaUpdatesSuppressed: false,
       turnActive: false,
       interruptFlights: 0,
-      idleTurn: opts.idleOwner?.idleTurn ?? restoredTurn,
+      idleTurn: opts.idleOwner?.idleTurn,
       firstToken: new FirstTokenLatency("codex"),
       sawFirstTurnOutput: false,
       runtimeAlive: true,
@@ -4036,7 +4053,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         session.backgroundThreadIds.add(threadId);
       }
       if (threadId !== session.threadId) session.sawCollabTurns = true;
-      else session.recorded = true;
+      else {
+        session.recorded = true;
+        session.restoringIdleTurn = false;
+      }
       const known = session.activeTurns.get(threadId) === turnId;
       if (!known) session.activeTurns.set(threadId, turnId);
       if (!known && session.backgroundWaiting) {
@@ -5169,6 +5189,28 @@ export function codexDisconnectedFailure(runtimeCause?: "process-exited", exit?:
     ...(runtimeCause ? { runtimeCause } : {}),
     ...(exit ? { exit: { code: exit.code, signal: exit.signal, stderrTail: "" } } : {}),
   });
+}
+
+async function resumeCodexThread(runtime: CodexAppServerHandle, params: ThreadResumeParams) {
+  const { threadId } = params;
+  try {
+    return await runtime.resumeThread(params);
+  } catch (error) {
+    if (!(error instanceof JsonRpcRequestError) || error.code !== -32600 || error.method !== "thread/resume" ||
+        error.message !== `thread/resume: session ${threadId} is archived. Run \`codex unarchive ${threadId}\` to unarchive it first.`) throw error;
+  }
+
+  // A failed restore must never enter the missing-rollout fallback and silently
+  // replace a known archived conversation with a new one.
+  try {
+    const { thread } = await runtime.requestTyped<"thread/unarchive", ThreadUnarchiveResponse>("thread/unarchive", { threadId });
+    if (thread.id === threadId) {
+      const result = await runtime.resumeThread(params);
+      if (result.threadId === threadId) return result;
+    }
+  } catch { /* Keep the original binding available for another attempt. */ }
+  throw new AgentFailureError({ kind: "protocol-error", stage: "loadSession", agentId: AGENT_ID,
+    message: "Codex could not resume this conversation." });
 }
 
 async function withRuntimeDisposeFailure(

@@ -43,6 +43,7 @@ interface PendingRequest {
   reject: (err: Error) => void;
   timer?: NodeJS.Timeout;
   method: string;
+  oversizedResponseMessage?: string;
 }
 
 export interface JsonRpcError {
@@ -111,13 +112,14 @@ export class JsonRpcStdioClient {
     NotificationHandler
   >();
   private stdoutBuffer = "";
+  private discardingLine = false;
   private closed = false;
   private inboundRequests = 0;
 
   /** A parked provider request (including host authentication) is live work
    * even when no outgoing request or model turn is outstanding. */
   get idle(): boolean {
-    return !this.closed && !this.pending.size && !this.inboundRequests && !this.stdoutBuffer;
+    return !this.closed && !this.pending.size && !this.inboundRequests && !this.stdoutBuffer && !this.discardingLine;
   }
 
   private readonly strictFrames: boolean;
@@ -155,6 +157,7 @@ export class JsonRpcStdioClient {
     opts: {
       /** A null deadline delegates liveness and cancellation to the adapter. */
       timeoutMs?: number | null;
+      oversizedResponseMessage?: string;
       /** Submission only, after stdin.write returns (including backpressure).
        * Native acknowledgement is owned by the matching response. */
       onWritten?: () => void;
@@ -182,6 +185,7 @@ export class JsonRpcStdioClient {
         reject,
         timer,
         method,
+        oversizedResponseMessage: opts.oversizedResponseMessage,
       });
       this.writeFrame(frame, opts.onWritten);
     });
@@ -233,30 +237,40 @@ export class JsonRpcStdioClient {
 
   private feedStdout(chunk: string): void {
     if (this.strictFrames && this.closed) return;
-    this.stdoutBuffer += chunk;
-    // Cap an un-newlined line so a runaway CLI cannot grow the buffer until
-    // the engine OOMs. On overflow drop the partial line and resync to the next
-    // newline.
-    if (this.stdoutBuffer.length > MAX_JSONRPC_LINE_BYTES) {
-      if (this.strictFrames) {
-        this.stdoutBuffer = "";
-        return this.close("oversized JSON-RPC frame");
-      }
-      const nlOverflow = this.stdoutBuffer.indexOf("\n");
-      this.stdoutBuffer =
-        nlOverflow === -1 ? "" : this.stdoutBuffer.slice(nlOverflow + 1);
-      console.warn(
-        `[${this.logTag}] JSON-RPC line exceeded ${MAX_JSONRPC_LINE_BYTES} bytes — dropped + resynced`,
-      );
-      return;
+    if (this.discardingLine) {
+      const end = chunk.indexOf("\n");
+      if (end === -1) return;
+      this.discardingLine = false;
+      chunk = chunk.slice(end + 1);
     }
-    let nl = this.stdoutBuffer.indexOf("\n");
-    while (nl !== -1) {
+    this.stdoutBuffer += chunk;
+    while (this.stdoutBuffer) {
+      const nl = this.stdoutBuffer.indexOf("\n");
+      const length = nl === -1 ? this.stdoutBuffer.length : nl + 1;
+      if (length > MAX_JSONRPC_LINE_BYTES) {
+        if (this.strictFrames) {
+          this.stdoutBuffer = "";
+          return this.close("oversized JSON-RPC frame");
+        }
+        // Only a leading response envelope can identify a request before the
+        // line ends. A notification or nested payload can also contain an id.
+        const id = /^\{(?:"jsonrpc":"2\.0",)?"id":(\d+),"result":/.exec(this.stdoutBuffer.slice(0, 64))?.[1];
+        const pending = id && this.pending.get(id);
+        if (pending && pending.oversizedResponseMessage) {
+          this.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.reject(new Error(pending.oversizedResponseMessage));
+        }
+        console.warn(`[${this.logTag}] JSON-RPC line exceeded ${MAX_JSONRPC_LINE_BYTES} bytes — dropped + resynced`);
+        this.discardingLine = nl === -1;
+        this.stdoutBuffer = this.stdoutBuffer.slice(length);
+        continue;
+      }
+      if (nl === -1) return;
       const line = this.stdoutBuffer.slice(0, nl);
-      this.stdoutBuffer = this.stdoutBuffer.slice(nl + 1);
+      this.stdoutBuffer = this.stdoutBuffer.slice(length);
       if (line.trim()) this.handleLine(line);
       if (this.strictFrames && this.closed) return;
-      nl = this.stdoutBuffer.indexOf("\n");
     }
   }
 

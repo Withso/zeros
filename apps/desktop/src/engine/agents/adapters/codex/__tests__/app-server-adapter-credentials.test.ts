@@ -4,6 +4,7 @@
 // before the next turn — never interrupt a running turn, never require the
 // user to reconnect the chat.
 
+import { JsonRpcRequestError } from "../../shared/jsonrpc";
 import * as sessionPaths from "../../../session-paths";
 import { LocalRuntimeClocks } from "../../../local-runtime-idle";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -15,6 +16,7 @@ import type { AgentAdapterContext, ContentBlock, ProviderCredentialUpdate } from
 
 const rt = vi.hoisted(() => ({
   compact: vi.fn(async () => ({})),
+  calls: vi.fn(),
   replies: new Map<string, unknown>(),
   stop: null as null | (() => Promise<void>),
   boots: [] as Array<{
@@ -56,8 +58,12 @@ vi.mock("../app-server", () => ({
       };
       rt.boots.push(record);
       const request = vi.fn(async (method: string, params?: { threadId?: string }) => {
+        rt.calls(method, params);
         if (method === "thread/compact/start") return rt.compact();
-        if (rt.replies.has(method)) return rt.replies.get(method);
+        if (rt.replies.has(method)) {
+          const reply = rt.replies.get(method);
+          return typeof reply === "function" ? reply() : reply;
+        }
         if (method === "thread/turns/list") return { data: [{ id: "saved-turn", status: "completed" }] };
         if (method === "thread/read") return { thread: { id: params?.threadId ?? rt.startedThread(boot), path: "/fixture/thread", ephemeral: false, status: { type: "idle" } } };
         if (method === "thread/queue/list") return { data: [], nextCursor: null };
@@ -131,6 +137,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   rt.boots = [];
   rt.compact.mockReset();
+  rt.calls.mockClear();
   rt.replies.clear();
   rt.stop = null;
   vi.useRealTimers();
@@ -139,7 +146,7 @@ afterEach(async () => {
   rt.requirements = null;
 });
 
-function makeAdapter(localRuntimeIdle?: () => boolean) {
+function makeAdapter(localRuntimeIdle?: () => boolean, onHost = false) {
   const emit = {
     onSessionUpdate: vi.fn(),
     onPermissionRequest: vi.fn(),
@@ -148,6 +155,7 @@ function makeAdapter(localRuntimeIdle?: () => boolean) {
     onAgentExit: vi.fn(),
   };
   const ctx: AgentAdapterContext = {
+    ...(onHost ? { onHost: true } : {}),
     localRuntimeIdle, localRuntimeClocks: new LocalRuntimeClocks(),
     projectRoot: "/tmp/proj",
     mcpServers: [],
@@ -166,6 +174,97 @@ function makeAdapter(localRuntimeIdle?: () => boolean) {
     } satisfies ProviderCredentialUpdate);
   return { adapter, emit, update, clocks: ctx.localRuntimeClocks! };
 }
+
+describe("resuming a saved Codex chat", () => {
+  const load = { cwd: "/tmp/proj", sessionId: "thread-1", executionId: "execution" };
+  const archived = (id = load.sessionId, code = -32600) => new JsonRpcRequestError("thread/resume", {
+    code, message: `session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first.`,
+  });
+
+  it("resumes on a remote host without fetching turns or arming Local retirement", async () => {
+    const { adapter } = makeAdapter(() => true, true);
+    await adapter.loadSession(load);
+    expect(rt.boots[0].nativeResume).toMatchObject({ threadId: load.sessionId, excludeTurns: true });
+    expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
+  });
+
+  it("lets the first send finish before the last-turn lookup and ignores its late result", async () => {
+    const { adapter } = makeAdapter(() => true);
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    expect(rt.calls).toHaveBeenCalledWith("thread/turns/list", {
+      threadId: load.sessionId, limit: 1, sortDirection: "desc", itemsView: "notLoaded",
+    });
+    await adapter.prompt({ sessionId: load.executionId, prompt: TEXT("continue") });
+    expect(rt.boots[0].turns).toEqual([{ threadId: load.sessionId }]);
+    finish({ data: [{ id: "older", status: "interrupted" }] });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual({ id: "saved-turn", status: "completed" });
+  });
+
+  it.each(["completed", "interrupted", "failed", "inProgress", "unsupported"])(
+    "only arms a restored chat with confirmed terminal metadata (%s)", async status => {
+      const { adapter, clocks } = makeAdapter(() => true);
+      const arm = vi.spyOn(clocks, "arm");
+      rt.replies.set("thread/turns/list", status === "unsupported" ? () => { throw new Error("unsupported"); }
+        : { data: [{ id: "last", status }] });
+      await adapter.loadSession(load);
+      await new Promise(resolve => setImmediate(resolve));
+      const safe = status === "completed" || status === "interrupted";
+      expect(arm).toHaveBeenCalledTimes(safe ? 1 : 0);
+      expect(adapter["sessions"].get(load.executionId)?.idleTurn).toEqual(safe ? { id: "last", status } : undefined);
+    },
+  );
+
+  it("does not arm a replacement execution from a previous load", async () => {
+    const { adapter, clocks } = makeAdapter(() => true);
+    const arm = vi.spyOn(clocks, "arm");
+    let finish!: (value: unknown) => void;
+    rt.replies.set("thread/turns/list", new Promise(resolve => { finish = resolve; }));
+    await adapter.loadSession(load);
+    rt.replies.set("thread/turns/list", { data: [] });
+    await adapter.loadSession({ ...load, sessionId: "thread-2" });
+    finish({ data: [{ id: "old", status: "completed" }] });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(arm).not.toHaveBeenCalled();
+  });
+
+  it.each(["success", "still archived", "missing on retry", "wrong thread", "refused"])(
+    "only unarchives once and never replaces an archived chat (%s)", async outcome => {
+      const { adapter } = makeAdapter();
+      rt.resumeFailure = archived();
+      rt.replies.set("thread/unarchive", () => {
+        if (outcome === "refused") throw new Error("no rollout found");
+        if (outcome === "missing on retry") rt.resumeFailure = new Error("no rollout found");
+        if (outcome === "success") rt.resumeFailure = null;
+        return { thread: { id: outcome === "wrong thread" ? "other" : load.sessionId } };
+      });
+      const loading = adapter.loadSession(load);
+      if (outcome === "success") {
+        await expect(loading).resolves.toMatchObject({ resumedFresh: false, providerBinding: { resumeId: load.sessionId } });
+        expect(rt.boots[0].nativeResume).toMatchObject({ excludeTurns: true, cwd: load.cwd });
+      } else {
+        await expect(loading).rejects.toMatchObject({ failure: { kind: "protocol-error" } });
+        expect(rt.boots[0].disposed).toBe(true);
+      }
+      expect(rt.calls.mock.calls.filter(([method]) => method === "thread/unarchive")).toEqual([
+        ["thread/unarchive", { threadId: load.sessionId }],
+      ]);
+      expect(rt.boots[0].resumed).toHaveLength(["refused", "wrong thread"].includes(outcome) ? 1 : 2);
+    },
+  );
+
+  it.each([archived("other"), archived("thread-1", -32000), new Error("session thread-1 is archived"),
+    new JsonRpcRequestError("thread/resume", { code: -32600, message: "session thread-1 is archived elsewhere" })])(
+    "does not unarchive on a different error (%s)", async error => {
+      const { adapter } = makeAdapter();
+      rt.resumeFailure = error;
+      await expect(adapter.loadSession(load)).rejects.toThrow();
+      expect(rt.calls).not.toHaveBeenCalledWith("thread/unarchive", expect.anything());
+    },
+  );
+});
 
 describe("Codex Local connection changes", () => {
   it("resumes the same thread in a new app-server under the new connection", async () => {
@@ -186,6 +285,7 @@ describe("Codex Local connection changes", () => {
       // Composer configuration survives; only connection variables change.
       ZEROS_THINKING_EFFORT: "high",
     });
+    expect(rt.boots[1]!.nativeResume).toMatchObject({ excludeTurns: true });
     expect(rt.boots[1]!.resumed).toEqual([{ threadId: "thread-1" }]);
 
     await expect(
@@ -217,7 +317,7 @@ describe("Codex Local connection changes", () => {
   });
 
   it("lets a running turn finish on its process and switches at the next turn", async () => {
-    const { adapter, update } = makeAdapter();
+    const { adapter, update } = makeAdapter(() => true);
     const { session } = await adapter.newSession({
       cwd: "/tmp/proj",
       env: { OPENAI_API_KEY: "old-fixture-key" },
@@ -242,6 +342,7 @@ describe("Codex Local connection changes", () => {
     expect(rt.boots).toHaveLength(2);
     expect(rt.boots[1]!.env?.OPENAI_API_KEY).toBe("new-fixture-key");
     expect(rt.boots[1]!.resumed).toEqual([{ threadId: "thread-1" }]);
+    expect(rt.calls).not.toHaveBeenCalledWith("thread/turns/list", expect.anything());
     expect(rt.boots[1]!.turns).toEqual([{ threadId: "thread-1" }]);
   });
 
@@ -377,7 +478,7 @@ it("retires a finished Local Codex child at thirty minutes and resumes only on s
     await adapter.prompt({ sessionId, prompt: TEXT("next") });
     expect(rt.boots[1].resumed).toEqual([{ threadId: "thread-1" }]);
     expect(rt.boots[1].turns).toEqual([{ threadId: "thread-1" }]);
-    expect(rt.boots[1].nativeResume).toMatchObject({ cwd: "/tmp/proj", threadId: "thread-1" });
+    expect(rt.boots[1].nativeResume).toMatchObject({ excludeTurns: true, cwd: "/tmp/proj", threadId: "thread-1" });
     expect(rt.boots[1].servers).toEqual(rt.boots[0].servers);
     expect(rt.boots[1].nativeTurn).toMatchObject({ model: "gpt-5", effort: "high",
       approvalPolicy: rt.boots[0].nativeTurn!.approvalPolicy, sandboxPolicy: rt.boots[0].nativeTurn!.sandboxPolicy });
