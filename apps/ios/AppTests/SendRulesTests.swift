@@ -110,7 +110,28 @@ import ZerosCore
         #expect(composer.note == nil && composer.isEmpty)
         let entry = try #require(store.sender.queue.entries.first)
         let sent = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
-        #expect(sent.words == String(repeating: "文", count: 84_000))
+        var expected = String(repeating: "文", count: 84_000)
+        #expect(sent.words == expected)
+
+        // There is no history left to trim. Each edit must still reach the actual request check.
+        for letter in ["a", "b"] {
+            let queued = try #require(store.sender.edit(entry.id))
+            await composer.beginEditing(queued)
+            expected += letter
+            composer.text = ComposerText(composer.text.sent + letter)
+            composer.send { content in
+                try await store.sender.change(entry.id, to: content)
+                composer.endEditing()
+            }
+            try await waitUntil { !composer.isLeaving }
+            try #require(composer.note == nil && !composer.isChanging)
+            let changed = try #require(store.sender.queue.entries.first)
+            #expect(changed.body.count == entry.body.count + expected.utf8.count - sent.words.utf8.count)
+        }
+        store.sender.live = nil
+        try await waitUntil { await server.accepted.count == 1 }
+        let posted = try #require(await server.accepted.first)
+        #expect(posted.userMessageId == entry.id && posted.words == expected)
     }
 
     /// Lets every queued message run, one turn after the other.
