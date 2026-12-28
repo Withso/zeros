@@ -470,6 +470,8 @@ class QueueCardTest {
                 SendProblem.FilesFailed to same("Couldn’t upload the files", "Try again"),
                 SendProblem.EarlierVersionArrived to
                     Triple("An earlier version arrived", "An earlier version of one arrived", "Send anyway"),
+                SendProblem.FastUnavailable to
+                    Triple("Fast isn’t available right now", "Fast isn’t available right now", "Try again"),
                 SendProblem.Refused to Triple("Couldn’t be sent", "One couldn’t be sent", "Try again"),
             )
         assertEquals(SendProblem.entries.toSet(), expected.keys)

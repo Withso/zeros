@@ -786,6 +786,16 @@ public class ChatSender internal constructor(
                 stoppedTurns = queue.stoppedTurns.toSet(),
                 ends = ends,
                 hasUnreadable = queue.unreadable.any(),
+                sentSpeeds = queue.sentSpeeds,
+                acceptedAt = queue.acceptedAt,
+                waitingSpeed =
+                    queue.messages
+                        .lastOrNull {
+                            it.state != State.Delivered && it.state != State.NotSent && it.planReview == null &&
+                                it.id != queue.editing && it.options.speed != null
+                        }?.options
+                        ?.speed,
+                lastAcceptedSpeed = queue.lastAcceptedSpeed,
             )
     }
 
@@ -1576,6 +1586,7 @@ public class ChatSender internal constructor(
             // The answer to a plan names nothing that the plan has settled.
             model = options.model.takeUnless { isAnswer },
             effort = options.effort.takeUnless { isAnswer },
+            speed = options.speed.takeUnless { isAnswer || it == PromptSpeed.Inherited },
             mode =
                 when {
                     isAnswer -> PromptMode.Prompt

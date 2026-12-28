@@ -3,6 +3,7 @@ package build.zeros.core.turns
 import build.zeros.core.asks.Answered
 import build.zeros.core.composer.TileContent
 import build.zeros.core.markdown.Block
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Stopped
 
@@ -33,6 +34,7 @@ public data class Asked(
     val original: Asked? = null,
     /** The request behind a retry whose bubble says only Continue. */
     val editText: String? = null,
+    val speed: PromptSpeed? = null,
 ) : ChatItem
 
 public data class Author(

@@ -11,6 +11,7 @@ import build.zeros.core.send.PromptAttachment
 import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.transcripts.handoff
 import build.zeros.core.transcripts.retryHandoff
@@ -107,7 +108,14 @@ internal class SentBefore(
             val turn = fields?.part("turnSummary") ?: return null
             val agent = turn.value<AgentId>("agentId")?.known ?: return null
             val run = turn.part("run")
-            return SendOptions(agent, run?.text("model")?.ifBlank { null }, run?.text("effort")?.ifBlank { null })
+            return SendOptions(
+                agent,
+                run?.text("model")?.ifBlank {
+                    null
+                },
+                run?.text("effort")?.ifBlank { null },
+                speed = PromptSpeed.recorded(run?.text("speed")),
+            )
         }
 
     private inline fun <reified T> read(name: String): T? =

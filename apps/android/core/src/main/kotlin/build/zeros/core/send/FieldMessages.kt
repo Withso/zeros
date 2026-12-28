@@ -161,11 +161,11 @@ public val AgentChoice.options: SendOptions?
     get() {
         val agent = AgentId.entries.find { it.wireName == agent } ?: return null
         val mode = PermissionMode.entries.find { it.wireName == permissionMode }
-        return SendOptions(agent, model.ifBlank { null }, effort, mode)
+        return SendOptions(agent, model.ifBlank { null }, effort, mode, speed)
     }
 
 public val SendOptions.choice: AgentChoice get() =
-    AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL)
+    AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL, speed)
 
 private val PermissionMode.wireName get() = PermissionMode.serializer().descriptor.getElementName(ordinal)
 

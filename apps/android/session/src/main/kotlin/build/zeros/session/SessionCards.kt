@@ -257,7 +257,13 @@ internal class SessionCards(
     }
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, session.editing(asked.asDraft))
+    fun change(asked: Asked) {
+        val speed = asked.speed ?: desk.sender.state.value.sentSpeeds[asked.id]
+        val selected =
+            composer.look.value.agent.choice
+                ?.copy(speed = speed)
+        sayAgain(asked.id, session.editing(asked.asDraft), selected)
+    }
 
     private fun sayAgain(
         id: String,

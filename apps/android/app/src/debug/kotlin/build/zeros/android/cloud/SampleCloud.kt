@@ -117,7 +117,7 @@ internal class SampleCloud(
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
             "GET /v1/cloud-v2/workspaces/{id}/agent-options" to
-                { composer.options(workspace(it), it.hasFeature("plan-usage-v1")) },
+                { composer.options(workspace(it), it.hasFeature("plan-usage-v1"), it.hasFeature("prompt-speed-v1")) },
         )
 
     /** By operation, what a workspace answers to its parameters. */
@@ -835,6 +835,9 @@ internal class SampleCloud(
             val workspace = workspace(request)
             val params = frame.getValue("params").jsonObject
             if (name == "messages.truncateFrom" && "expectedHistory" in params && !workspace.supportsCutRevision) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            if (name == "attachment.write" && "resume" in params && !request.hasFeature("attachment-resume-v1")) {
                 throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
             }
             val response = operation(workspace, params)

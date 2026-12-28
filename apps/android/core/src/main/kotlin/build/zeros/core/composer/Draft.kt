@@ -184,6 +184,7 @@ public sealed interface TileState {
     @SerialName("uploading")
     public data class Uploading(
         val sent: Long,
+        val checking: Boolean = false,
     ) : TileState
 
     @Serializable

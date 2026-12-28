@@ -81,17 +81,19 @@ internal class FeedReader(
         val author =
             from?.ifBlank { null }?.let { Author(it) }
                 ?: state.authors.senderOf(id, state.sentIds, null, state.unknownWriter)
-        val asked = Asked(
-            id = id,
-            text = text,
-            at = at,
-            attachments = attachments,
-            author = author,
-            canChange = canChange && author == null,
-            handoff = handoff,
-            editText = editText,
-            names = names,
-        )
+        val asked =
+            Asked(
+                id = id,
+                text = text,
+                at = at,
+                attachments = attachments,
+                author = author,
+                canChange = canChange && author == null,
+                handoff = handoff,
+                editText = editText,
+                names = names,
+                speed = summary?.speed,
+            )
         return state.sentNames[id]?.applyTo(asked) ?: asked
     }
 

@@ -10,6 +10,7 @@ import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.Suggestions
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileFiles
 import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Uploads
 import build.zeros.core.composer.Words
@@ -64,7 +65,8 @@ class SampleComposerTest {
     fun aFileArrivesInParts() {
         val size = 2_500_000
         val content = TileContent.File("rows.png", "image/png", size.toLong(), "rows.png")
-        val uploads = Uploads(workspace.id, link.link, { _, _, length -> ByteArray(length) }, screen)
+        val files = TileFiles { _, offset, length -> if (offset + length <= size) ByteArray(length) else null }
+        val uploads = Uploads(workspace.id, link.link, files, screen)
         uploads.keep("message", listOf(Tile("photo", content)))
         app.waitUntil { uploads.states.value["photo"] is TileState.Ready }
         assertEquals(

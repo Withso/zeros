@@ -166,8 +166,9 @@ public class CloudClient internal constructor(
         withUsage: Boolean = false,
     ): AgentOptions {
         val url = "$workspaces/${encoded(workspaceId)}/agent-options"
-        if (!withUsage) return get(url, AgentOptions.serializer())
-        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, plan-usage-v1")
+        val base = "${HEADERS[FEATURES]}, prompt-speed-v1"
+        val headers = HEADERS + (FEATURES to if (withUsage) "$base, plan-usage-v1" else base)
+        if (!withUsage) return ask(HttpRequest("GET", url, headers), AgentOptions.serializer())
         var offset = 0L
         val options =
             ask(HttpRequest("GET", url, headers), AgentOptions.serializer()) { response ->
@@ -210,7 +211,8 @@ public class CloudClient internal constructor(
         body: String,
     ): Posted =
         try {
-            val reply = send(HttpRequest("POST", prompts(chat.workspace), JSON, body.encodeToByteArray()))
+            val headers = JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-speed-v1")
+            val reply = send(HttpRequest("POST", prompts(chat.workspace), headers, body.encodeToByteArray()))
             val receipt = WireJson.decodeFromString<PromptReply>(reply.body.decodeToString()).receipt
             // Any other one says nothing about this message.
             val isIts = receipt.chatId == chat.chatId && receipt.userMessageId == messageId

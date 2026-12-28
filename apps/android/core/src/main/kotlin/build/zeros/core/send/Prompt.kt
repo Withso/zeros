@@ -141,6 +141,31 @@ public enum class PermissionMode {
     FullAccess,
 }
 
+@Serializable
+public enum class PromptSpeed {
+    @SerialName("off")
+    Off,
+
+    @SerialName("fast")
+    Fast,
+
+    /** The chat uses a speed that this phone can turn off but cannot request. */
+    Inherited,
+    ;
+
+    public val isOn: Boolean get() = this != Off
+
+    public companion object {
+        internal fun recorded(value: String?): PromptSpeed? =
+            when (value) {
+                null, "" -> null
+                "fast" -> Fast
+                "off" -> Off
+                else -> Inherited
+            }
+    }
+}
+
 /** What a message runs with. Null leaves it to the server. */
 @Serializable
 public data class SendOptions(
@@ -148,6 +173,7 @@ public data class SendOptions(
     val model: String? = null,
     val effort: String? = null,
     val permissionMode: PermissionMode? = null,
+    val speed: PromptSpeed? = null,
 )
 
 @Serializable
@@ -194,6 +220,7 @@ internal data class PromptBody(
     /** In milliseconds. */
     val startedAt: Long,
     val bubble: PromptBubble?,
+    val speed: PromptSpeed? = null,
 )
 
 @Serializable

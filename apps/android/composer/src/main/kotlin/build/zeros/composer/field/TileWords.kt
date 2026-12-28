@@ -28,7 +28,7 @@ internal val TileContent.isFilm: Boolean
 /** From 0 to 100 while it is on its way. */
 internal val Tile.percent: Int?
     get() {
-        val sent = (state as? TileState.Uploading)?.sent ?: return null
+        val sent = (state as? TileState.Uploading)?.takeUnless { it.checking }?.sent ?: return null
         return if (size > 0) (sent * 100 / size).toInt().coerceIn(0, 100) else 0
     }
 

@@ -117,15 +117,24 @@ private fun notice(
     return Notification
         .Builder(context, CHANNEL)
         .setSmallIcon(shown.icon)
-        .setContentTitle(context.getString(R.string.composer_upload, upload.name))
-        .setContentText(
-            context.getString(
-                R.string.composer_upload_progress,
-                upload.chat,
-                megabytes(upload.sent),
-                megabytes(upload.total),
-            ),
-        ).setProgress(PARTS, (upload.sent * PARTS / upload.total.coerceAtLeast(1)).toInt(), false)
+        .setContentTitle(
+            if (upload.count > 1) {
+                context.resources.getQuantityString(R.plurals.composer_upload_files, upload.count, upload.count)
+            } else {
+                context.getString(R.string.composer_upload, upload.name)
+            },
+        ).setContentText(
+            if (upload.checking) {
+                upload.chat
+            } else {
+                context.getString(
+                    R.string.composer_upload_progress,
+                    upload.chat,
+                    megabytes(upload.sent),
+                    megabytes(upload.total),
+                )
+            },
+        ).setProgress(PARTS, (upload.sent * PARTS / upload.total.coerceAtLeast(1)).toInt(), upload.checking)
         .setCategory(Notification.CATEGORY_PROGRESS)
         .setOngoing(true)
         .setOnlyAlertOnce(true)

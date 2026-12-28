@@ -324,7 +324,7 @@ private val SendProblem.help: QueueHelp?
     get() =
         when (this) {
             SendProblem.NotReceived, SendProblem.NotDelivered, SendProblem.WorkspaceDidNotStart,
-            SendProblem.FilesFailed, SendProblem.Refused,
+            SendProblem.FilesFailed, SendProblem.Refused, SendProblem.FastUnavailable,
             -> QueueHelp.TryAgain
 
             SendProblem.EarlierVersionArrived -> QueueHelp.SendAnyway
@@ -490,6 +490,10 @@ private fun WaitReason.Problem.words(
 ): String {
     val agent = agentName(agent?.let { ServerValue.Known(it) })
     return when (problem) {
+        SendProblem.FastUnavailable -> {
+            stringResource(R.string.above_queue_fast_unavailable)
+        }
+
         SendProblem.NotReceived, SendProblem.Refused -> {
             stringResource(if (one) R.string.above_queue_not_sent_one else R.string.above_queue_not_sent)
         }

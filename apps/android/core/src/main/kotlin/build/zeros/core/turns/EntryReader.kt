@@ -6,6 +6,7 @@ import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
 import build.zeros.core.chat.messageFiles
 import build.zeros.core.composer.Pill
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.handoff
 import build.zeros.core.transcripts.retryHandoff
 import build.zeros.core.transcripts.withoutHandoff
@@ -287,6 +288,7 @@ private fun JsonObject.toSummary(): Entry.Summary {
         agent = this["agentId"].string,
         model = run?.get("model").string,
         effort = run?.get("effort").string,
+        speed = PromptSpeed.recorded(run?.get("speed").string),
         usage = this["usage"].fields?.toUsage(),
         hasChanges = !this["files"].elements.isNullOrEmpty(),
     )

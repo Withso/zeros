@@ -21,13 +21,18 @@ import java.util.Base64
 /** What the message field asks: agents and models, files and skills to name, pull requests, uploads and tools. */
 internal class SampleComposer {
     /** By file, what arrived of it. */
+    private val partial = mutableMapOf<String, Arrived>()
     private val arrived = mutableMapOf<String, Arrived>()
 
     /** Large ones are only counted, because the sample lives in the memory of the phone. */
     private class Arrived(
         val total: Long,
+        val hash: String?,
+        val id: String,
+        val file: String,
     ) {
         val bytes = if (total <= KEPT) ByteArray(total.toInt()) else null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
         var size = 0L
     }
 
@@ -41,6 +46,7 @@ internal class SampleComposer {
             "tools.session.repositoryInventory" to { _, _ -> TOOLS },
         )
 
+    var offersSpeed = true
     var reportsUsage = false
     var payer = SampleAccount.ID
     var usage: JsonObject? = null
@@ -49,8 +55,10 @@ internal class SampleComposer {
     fun options(
         workspace: SampleWorkspace,
         requested: Boolean = false,
+        speed: Boolean = false,
     ): JsonObject {
-        val options = OPTIONS + buildJsonObject { put("workspaceId", workspace.id) }
+        val options =
+            (if (offersSpeed && speed) FAST else OPTIONS) + buildJsonObject { put("workspaceId", workspace.id) }
         if (!reportsUsage || !requested) return JsonObject(options)
         val agents =
             options.getValue("agents").jsonArray.map {
@@ -68,19 +76,53 @@ internal class SampleComposer {
     /** Whole, in parts, or only the question whether it is there already. */
     private fun write(asked: JsonObject): JsonObject {
         val file = "${asked.text("attachmentId")}/${asked.text("filename")}"
-        val size = asked["totalBytes"]?.jsonPrimitive?.long
-        if ("abort" in asked) arrived -= file
-        if ("resolve" in asked && file !in arrived) throw SampleRefusal(NOT_FOUND, "ATTACHMENT_UNAVAILABLE")
-        if (size != null) {
-            val upload = arrived[file]?.takeIf { it.total == size } ?: Arrived(size).also { arrived[file] = it }
-            val part = Base64.getDecoder().decode(asked.text("base64").orEmpty())
-            val offset = asked.getValue("offset").jsonPrimitive.long
-            upload.bytes?.let { part.copyInto(it, offset.toInt()) }
-            upload.size = offset + part.size
+        if ("resolve" in asked) {
+            val saved = arrived[file] ?: throw SampleRefusal(NOT_FOUND, "ATTACHMENT_UNAVAILABLE")
+            return receipt(asked, file, saved.size, false)
         }
-        return buildJsonObject {
-            val bytes = arrived[file]?.size ?: 0L
-            val pending = "abort" in asked || (size != null && bytes != size)
+        val id = checkNotNull(asked.text("uploadId"))
+        val resume = asked["resume"]?.jsonObject
+        val hash = resume?.text("sha256")
+        val size = asked["totalBytes"]?.jsonPrimitive?.long
+        val current = partial[id]
+        if (current != null && (current.hash != hash || current.file != file)) invalid()
+        if ("abort" in asked) {
+            partial.remove(id)
+            return receipt(asked, file, 0, true)
+        }
+        if (resume != null) {
+            check("base64" !in asked && hash != null)
+            if ("probe" in resume) {
+                val saved = arrived[file]?.takeIf { it.id == id && it.hash == hash }
+                return receipt(asked, file, saved?.size ?: current?.size ?: 0L, saved == null)
+            }
+        }
+        val upload = current ?: Arrived(checkNotNull(size), hash, id, file)
+        val offset = asked.getValue("offset").jsonPrimitive.long
+        if (upload.size != offset || upload.total != size) invalid()
+        val part = Base64.getDecoder().decode(checkNotNull(resume?.text("chunk") ?: asked.text("base64")))
+        upload.bytes?.let { part.copyInto(it, offset.toInt()) }
+        upload.digest.update(part)
+        upload.size += part.size
+        if (upload.size < upload.total) {
+            partial[id] = upload
+            return receipt(asked, file, upload.size, true)
+        }
+        partial.remove(id)
+        if (hash != null && upload.digest.digest().toHexString() != hash) invalid()
+        arrived[file] = upload
+        return receipt(asked, file, upload.size, false)
+    }
+
+    private fun invalid(): Nothing = throw SampleRefusal(400, "ATTACHMENT_INVALID")
+
+    private fun receipt(
+        asked: JsonObject,
+        file: String,
+        bytes: Long,
+        pending: Boolean,
+    ): JsonObject =
+        buildJsonObject {
             put("absolutePath", if (pending) "" else "/workspace/$FOLDER$file")
             put("relativePath", if (pending) "" else "$FOLDER$file")
             put("mimeType", asked.text("mimeType"))
@@ -88,7 +130,6 @@ internal class SampleComposer {
             if (pending) put("pending", true)
             if ("resolve" in asked) put("skipped", true)
         }
-    }
 
     /** Only of what went up. */
     private fun read(asked: JsonObject): JsonObject =
@@ -178,21 +219,24 @@ internal class SampleComposer {
                 """,
             )
 
-        val OPTIONS =
+        val OPTIONS = catalog(false)
+        val FAST = catalog(true)
+
+        fun catalog(speed: Boolean) =
             json(
                 """
                 {"agents": [
                   {"id": "claude", "name": "Claude Code", "available": true, "defaultModel": "claude-opus-5-6", "models": [
-                    ${model("claude-fable-5-2", "Fable 5.2")},
-                    ${model("claude-opus-5-6", "Opus 5.6")},
-                    ${model("claude-sonnet-5-6", "Sonnet 5.6")},
-                    ${model("claude-haiku-5-5", "Haiku 5.5")}
+                    ${model(speed, "claude-fable-5-2", "Fable 5.2")},
+                    ${model(speed, "claude-opus-5-6", "Opus 5.6")},
+                    ${model(speed, "claude-sonnet-5-6", "Sonnet 5.6")},
+                    ${model(speed, "claude-haiku-5-5", "Haiku 5.5")}
                   ]},
                   {"id": "codex", "name": "Codex", "available": true, "defaultModel": "gpt", "models": [
-                    ${model("gpt", "GPT")}
+                    ${model(speed, "gpt", "GPT")}
                   ]},
                   {"id": "cursor", "name": "Cursor", "available": true, "defaultModel": "auto", "models": [
-                    ${model("auto", "Auto")}
+                    ${model(speed, "auto", "Auto")}
                   ]}
                 ],
                 "permissionModes": [{"id": "bypass", "label": "Full access"}, {"id": "plan", "label": "Plan"}],
@@ -201,10 +245,12 @@ internal class SampleComposer {
             )
 
         fun model(
+            speed: Boolean,
             id: String,
             label: String,
         ) = """
-            {"id": "$id", "label": "$label", "effortLevels": ["low", "medium", "high", "max"], "defaultEffort": "high"}
+            {"id": "$id", "label": "$label", "effortLevels": ["low", "medium", "high", "max"], "defaultEffort": "high"
+            ${if (speed) ""","supportsFast":${id == "claude-opus-5-6"}""" else ""}}
             """
 
         fun json(text: String): JsonObject = WireJson.parseToJsonElement(text).jsonObject

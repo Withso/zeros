@@ -9,6 +9,7 @@ import build.zeros.core.send.CancelCause
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.PromptPart
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.PromptState
 import build.zeros.core.send.SendOptions
 import build.zeros.core.trouble.LostWork
@@ -220,6 +221,53 @@ class HelpTest {
             assertIs<Trouble.CutOff>(screen.trouble)
             phone.taps(screen, Action.Continue)
             assertEquals(listOf("Continue"), phone.chat.prompts.texts)
+        }
+
+    @Test
+    fun retryingAnUnrecognizedSpeedDoesNotSubstituteTheCurrentChoice() =
+        desk { phone ->
+            val screen =
+                phone.shown({ SendOptions(AgentId.Claude, "other", speed = PromptSpeed.Fast) }) {
+                    row(
+                        "u1",
+                        "text",
+                        """{"role":"user","text":"Fix the tests",
+                            "turnSummary":{"status":"failed","agentId":"claude","run":{"model":"old","speed":"ultrafast"}}}""",
+                    )
+                    failure("u1")
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertNull(
+                phone.chat.prompts.items
+                    .single()
+                    .request["speed"],
+            )
+        }
+
+    @Test
+    fun aReplacementModelDoesNotInheritTheUnavailableModelsSpeed() =
+        desk { phone ->
+            var choice: SendOptions? = null
+            val screen =
+                phone.shown({ choice }) {
+                    row(
+                        "u1",
+                        "text",
+                        """{"role":"user","text":"Fix the tests",
+                            "turnSummary":{"status":"failed","agentId":"claude","run":{"model":"old","speed":"fast"}}}""",
+                    )
+                    failure("u1", provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.ChooseModel)
+            choice = SendOptions(AgentId.Claude, "claude-sonnet-5")
+            phone.taps(screen, Action.TryAgain)
+            assertEquals(
+                "off",
+                phone.chat.prompts.items
+                    .single()
+                    .request
+                    .text("speed"),
+            )
         }
 
     @Test

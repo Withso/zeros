@@ -13,5 +13,9 @@
     <string name="composer_uploads">Uploads</string>
     <string name="composer_upload">Uploading %1$s</string>
     <string name="composer_upload_progress">%1$s · %2$d of %3$d MB</string>
+    <plurals name="composer_upload_files">
+        <item quantity="one">Uploading %1$d file</item>
+        <item quantity="other">Uploading %1$d files</item>
+    </plurals>
     <string name="composer_upload_cancel">Cancel</string>
 </resources>

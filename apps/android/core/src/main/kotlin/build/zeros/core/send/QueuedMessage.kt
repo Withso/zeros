@@ -69,6 +69,7 @@ public enum class SendProblem {
     /** What it said before it was changed had arrived after all. */
     EarlierVersionArrived,
     HistoryChanged,
+    FastUnavailable,
     Refused,
 }
 

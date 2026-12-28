@@ -89,6 +89,7 @@ internal class Desk(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext.job
+                uploads.protect(tapped.tiles, owner)
                 val watching =
                     launch {
                         untilItStops(session::startWorkspace)
@@ -106,6 +107,7 @@ internal class Desk(
                             val completed =
                                 tapped.tiles.map {
                                     val latest = tiles[it.id] ?: return@snapshot null
+                                    if (!it.state.isFaulty && latest.state.isFaulty) return@snapshot null
                                     // A comment can be updated in place while a file travels.
                                     if (it.state is TileState.Ready) it else latest
                                 }

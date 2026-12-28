@@ -21,6 +21,8 @@ public data class BigUpload(
     val chat: String,
     val sent: Long,
     val total: Long,
+    val count: Int = 1,
+    val checking: Boolean = false,
 )
 
 /**
