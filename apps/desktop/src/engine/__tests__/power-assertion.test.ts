@@ -7,6 +7,8 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pidAlive } from "../../../../../scripts/exclusive-file-lock.mjs";
 import { holdPower, onExternalPower } from "../power-assertion";
 
+vi.mock("node:child_process", { spy: true });
+
 function folder() {
   const dir = mkdtempSync(path.join(tmpdir(), "zeros-power-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -100,26 +102,86 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
     power.release();
     await vi.waitFor(() => expect(fake.held()).toBe(false));
     expect(log).not.toHaveBeenCalled();
-    expect(new Set(fake.asked())).toEqual(new Set(["--what=sleep:idle"]));
+    expect(new Set(fake.asked())).toEqual(new Set(["--what=sleep"]));
   });
 
-  it("blocks idle sleep where logind refuses more, and logs once when it refuses everything", async () => {
-    const dir = folder(), log = vi.fn();
-    const partly = inhibitor(dir, "sleep:idle");
-    const power = holdPower(log, { platform: "linux", inhibitor: partly.file, gnome: desktop(folder()).gnome, supplies: supplies(dir, PLUGGED), pollMs: 10 });
-    await vi.waitFor(() => expect(partly.held()).toBe(true));
-    expect(partly.asked()).toEqual(["--what=sleep:idle", "--what=idle"]);
-    power.release();
-    expect(log).not.toHaveBeenCalled();
+  function retries(dir: string, file: string) {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.mocked(spawn).mockClear();
+    const log = vi.fn();
+    const power = holdPower(log, { platform: "linux", inhibitor: file, gnome: desktop(folder()).gnome, supplies: supplies(dir, PLUGGED) });
+    onTestFinished(() => { power.release(); vi.useRealTimers(); });
+    const poll = (times = 1) => vi.advanceTimersByTime(30_000 * times);
+    const last = () => vi.mocked(spawn).mock.results.at(-1)!.value;
+    return { power, log, poll, last };
+  }
 
-    for (const file of [inhibitor(folder(), "all").file, path.join(dir, "missing")]) {
-      const refused = holdPower(log, { platform: "linux", inhibitor: file, gnome: desktop(folder()).gnome, supplies: supplies(dir, PLUGGED), pollMs: 10 });
-      await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
-      await new Promise(resolve => setTimeout(resolve, 50));
+  it("retries only sleep, backs off to ten minutes and logs each loss and recovery once", async () => {
+    const dir = folder(), fake = inhibitor(dir, "all");
+    const { power, log, poll, last } = retries(dir, fake.file);
+    await once(last(), "close");
+    expect(log.mock.calls).toEqual([["This computer may go to sleep while Zeros runs."]]);
+    for (const delay of [1, 2, 4, 8, 16, 20, 20]) {
+      const attempts = fake.asked().length;
+      poll(delay - 1);
+      expect(spawn).toHaveBeenCalledTimes(attempts);
+      poll();
+      expect(spawn).toHaveBeenCalledTimes(attempts + 1);
+      await once(last(), "close");
       expect(log).toHaveBeenCalledTimes(1);
-      refused.release();
-      log.mockClear();
     }
+    inhibitor(dir);
+    poll(20);
+    await once(last().stdout, "data");
+    poll(3);
+    expect(fake.asked()).toEqual(Array(9).fill("--what=sleep"));
+    expect(log.mock.calls.slice(1)).toEqual([["Zeros is keeping this computer awake again."]]);
+
+    // A successful helper can also go away without a refusal.
+    const closed = once(last(), "close");
+    last().stdin.end();
+    await closed;
+    expect(log).toHaveBeenCalledTimes(3);
+    poll();
+    await once(last().stdout, "data");
+    poll();
+    expect(log).toHaveBeenCalledTimes(4);
+    power.release();
+    await once(last(), "close");
+    poll(20);
+    expect(spawn).toHaveBeenCalledTimes(10);
+    expect(log).toHaveBeenCalledTimes(4);
+  });
+
+  it("tries again immediately on returning to external power, even during backoff", async () => {
+    const dir = folder(), fake = inhibitor(dir, "all");
+    const { log, poll, last } = retries(dir, fake.file);
+    await once(last(), "close");
+    poll();
+    await once(last(), "close");
+    poll(2);
+    await once(last(), "close");
+    supplies(dir, UNPLUGGED);
+    poll();
+    expect(spawn).toHaveBeenCalledTimes(3);
+    supplies(dir, PLUGGED);
+    poll();
+    expect(spawn).toHaveBeenCalledTimes(4);
+    await once(last(), "close");
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["missing", "throw"])("recovers when the helper could not start (%s)", async failure => {
+    const dir = folder();
+    if (failure === "throw") vi.mocked(spawn).mockImplementationOnce(() => { throw new Error("failed to spawn"); });
+    const { log, poll, last } = retries(dir, path.join(dir, "inhibit"));
+    await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(1));
+    inhibitor(dir);
+    poll();
+    expect(spawn).toHaveBeenCalledTimes(2);
+    await once(last().stdout, "data");
+    poll();
+    expect(log).toHaveBeenCalledTimes(2);
   });
 
   it("follows GNOME on its user's bus across login and replacement, on AC only", async () => {

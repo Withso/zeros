@@ -22,6 +22,7 @@ interface Deps {
 }
 
 const POLL_MS = 30_000;
+const MAX_RETRY_POLLS = 10 * 60_000 / POLL_MS;
 const UNAVAILABLE = "This computer may go to sleep while Zeros runs.";
 
 // SetThreadExecutionState lasts as long as its thread, so one method sets it and waits.
@@ -80,7 +81,7 @@ export function holdPower(log: (line: string) => void = console.warn, deps: Deps
   return { release() {} };
 }
 
-function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () => void, input: "pipe" | "ignore" = "pipe"): PowerAssertion {
+function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () => void, input: "pipe" | "ignore" = "pipe", ready?: () => void): PowerAssertion {
   let child: ChildProcess;
   let done = false;
   const end = () => {
@@ -88,13 +89,22 @@ function hold(file: string, args: string[], env: NodeJS.ProcessEnv, ended: () =>
     done = true;
     ended();
   };
-  try { child = spawn(file, args, { env, stdio: [input, "ignore", "ignore"], windowsHide: true }); } catch {
-    end();
-    return { release() {} };
+  try { child = spawn(file, args, { env, stdio: [input, ready ? "pipe" : "ignore", "ignore"], windowsHide: true }); } catch {
+    // Let the caller store the handle before reporting a failed start.
+    if (ready) queueMicrotask(end);
+    else end();
+    return { release() { done = true; } };
   }
   child.once("error", end);
   child.once("exit", end);
   child.stdin?.on("error", () => { /* the helper already ended */ });
+  if (ready && child.stdout) {
+    // Only after taking the inhibitor can cat echo our byte.
+    child.stdout.on("error", () => { /* the helper already ended */ });
+    child.stdout.once("data", data => { if (!done && data[0] === 10) ready(); });
+    child.stdin?.write("\n");
+    (child.stdout as { unref?(): void }).unref?.();
+  }
   // Never the reason this process stays running.
   child.unref();
   (child.stdin as { unref?(): void } | null)?.unref?.();
@@ -153,25 +163,36 @@ function gnomeSuspend(deps: Deps) {
 function holdLinux(log: (line: string) => void, deps: Deps): PowerAssertion {
   const gnome = gnomeSuspend(deps);
   let held: PowerAssertion | undefined;
-  // Outside a login session logind lets a user block only idle sleep.
-  const kinds = ["sleep:idle", "idle"];
-  const take = () => {
-    held = hold(deps.inhibitor ?? "/usr/bin/systemd-inhibit",
-      [`--what=${kinds[0]}`, "--mode=block", "--who=Zeros", "--why=Serving this computer's projects", "cat"], { PATH: "/usr/bin:/bin" }, () => {
-        held = undefined;
-        kinds.shift();
-        if (kinds.length) return check();
-        log(UNAVAILABLE);
-      });
-  };
+  let warned = false, ready = false, delay = 1, skip = 0;
   const check = () => {
     const plugged = onExternalPower(deps.supplies);
     gnome(plugged);
-    if (plugged && !held && kinds.length) take();
-    else if (!plugged && held) {
-      held.release();
+    if (!plugged) {
+      held?.release();
       held = undefined;
+      skip = 0;
+      delay = 1;
+      return;
     }
+    if (held) {
+      // An immediately exiting helper must not reset the retry delay.
+      if (ready && warned) {
+        log("Zeros is keeping this computer awake again.");
+        warned = false;
+        delay = 1;
+      }
+      return;
+    }
+    if (skip > 0) { skip--; return; }
+    ready = false;
+    held = hold(deps.inhibitor ?? "/usr/bin/systemd-inhibit",
+      ["--what=sleep", "--mode=block", "--who=Zeros", "--why=Serving this computer's projects", "cat"], { PATH: "/usr/bin:/bin" }, () => {
+        held = undefined;
+        if (!warned) log(UNAVAILABLE);
+        warned = true;
+        skip = delay - 1;
+        delay = Math.min(MAX_RETRY_POLLS, delay * 2);
+      }, "pipe", () => { ready = true; });
   };
   const timer = setInterval(check, deps.pollMs ?? POLL_MS);
   timer.unref();
