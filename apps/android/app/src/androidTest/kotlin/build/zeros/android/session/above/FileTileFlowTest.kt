@@ -38,7 +38,7 @@ class FileTileFlowTest : AboveFlow() {
         val files =
             listOf(
                 other.offer(ByteArray(120), "brand-guide.pdf", "application/pdf"),
-                other.offer("a,b".encodeToByteArray(), "measurements.csv", "text/csv"),
+                other.offer(ByteArray(212_000) { 65 }, "measurements.csv", "text/csv"),
                 other.offer(code.encodeToByteArray(), "PuzzleGlyph.swift", "text/plain"),
                 other.offer(ByteArray(150), "interview.m4a", "audio/mp4"),
                 other.offer(ByteArray(200), "film-of-home.mp4", "video/mp4"),
@@ -66,6 +66,7 @@ class FileTileFlowTest : AboveFlow() {
         waitFor(hasText("Send follow up"))
         waitFor(hasText("PuzzleGlyph.swift"))
         waitFor(hasText("notes.docx"))
+        compose.onNodeWithText("212 KB", useUnmergedTree = true).assertExists()
         Screenshots.save(compose.pictureWithDialogs(), "composer-037-files")
         compose.onNodeWithText("PuzzleGlyph.swift").performClick()
         waitFor(hasText(code, substring = true))

@@ -93,7 +93,7 @@ internal fun AskedMessage(
             .padding(
                 start =
                     if (asked.attachments.size > 1) {
-                        16.dp
+                        12.dp
                     } else if (isLargeText()) {
                         24.dp
                     } else {

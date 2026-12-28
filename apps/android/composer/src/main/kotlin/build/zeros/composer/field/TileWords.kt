@@ -151,7 +151,7 @@ private val String.oneLine: String
     get() = trim().replace(spaces, " ").take(MOST_LETTERS)
 
 /** As people count: a thousand bytes are one KB. */
-internal fun Resources.size(bytes: Long): String {
+public fun Resources.size(bytes: Long): String {
     val tenths = (bytes / (MEGABYTE / 10.0)).roundToInt()
     return when {
         bytes < 1_000 -> {
