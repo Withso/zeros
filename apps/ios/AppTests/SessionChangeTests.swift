@@ -5,6 +5,28 @@ import ZerosCore
 
 /// A message that the agent has already is changed: the workspace takes it and what followed away, once.
 @MainActor struct SessionChangeTests {
+    @Test func changingOnlyModeAfterReopeningKeepsTheQueuedModel() async throws {
+        var model = try await open([:], live: .working)
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let sender = model.store.sender
+        let original = "claude-opus-5-5"
+        let id = try await sender.send(SendContent(text: "First"), options: SendOptions(model: original))
+        let field = AgentChoice(agent: "claude", model: "claude-sonnet-5-5", permissionMode: "bypass")
+        model.store.picked = field
+        model.edit(queued: id, try #require(sender.edit(id)))
+        try await sessionWait { model.composer.text.sent == "First" }
+
+        model = SessionModel(store: model.store, scope: model.scope)
+        #expect(model.agentMenu?.now.model == original)
+        model.choose(.mode("plan"))
+        model.send()
+        try await sessionWait { !model.composer.isLeaving }
+        let entry = try #require(sender.queue.entries.first { $0.id == id })
+        let saved = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
+        #expect(saved.agentId == .claude && saved.model == original && saved.permissionMode == .plan)
+        #expect(model.store.picked == field)
+    }
+
     private func open(_ answers: [String: CloudJSONValue], live: AccountStreamLiveState = .idle, sends: [CloudSendOutcome] = [],
                       cache: GRDBChatCache? = nil) async throws -> SessionModel {
         var sample = SessionSample(messages: SessionSample.finished)
