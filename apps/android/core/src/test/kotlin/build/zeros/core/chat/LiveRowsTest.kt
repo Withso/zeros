@@ -121,6 +121,36 @@ class LiveRowsTest {
         }
 
     @Test
+    fun aLivePlanDecisionCanArriveWithoutEditingTheText() =
+        phone { phone ->
+            phone.watch()
+            runCurrent()
+            phone.window(row(1), row(2, "plan"))
+            phone.change()
+            val decided =
+                row(2, "plan").dropLast(1) + ""","permission":{"state":"allowed"},"result":{"reason":"answered"}}"""
+            phone.answer(""""ids":["message-1","message-2"],"messages":[$decided]""", 2)
+            val plan = phone.shown?.messages?.last()
+            assertEquals(JsonPrimitive("answered"), plan?.result?.get("reason"))
+            assertEquals(JsonPrimitive("allowed"), plan?.permission?.get("state"))
+        }
+
+    @Test
+    fun aLiveRowKeepsTheFullContextSignal() =
+        phone { phone ->
+            phone.watch()
+            runCurrent()
+            phone.window(row(1), row(2, "failure").dropLast(1) + ""","contextFull":true}""")
+            assertEquals(
+                true,
+                phone.shown
+                    ?.messages
+                    ?.last()
+                    ?.contextFull,
+            )
+        }
+
+    @Test
     fun oneReaderCoalescesNewsUntilTheLastScreenLeaves() =
         phone { phone ->
             phone.change()

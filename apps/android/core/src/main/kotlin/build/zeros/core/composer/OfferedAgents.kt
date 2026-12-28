@@ -20,7 +20,10 @@ public class OfferedAgents(
         val isLoading: Boolean = false,
         /** Only the list is missing: a chat keeps its model and can still send. */
         val hasFailed: Boolean = false,
-    )
+    ) {
+        /** False while the phone doesn't know yet. */
+        public val hasNone: Boolean get() = options?.offered?.isEmpty() == true
+    }
 
     private val mutableState = MutableStateFlow(State())
     public val state: StateFlow<State> = mutableState.asStateFlow()

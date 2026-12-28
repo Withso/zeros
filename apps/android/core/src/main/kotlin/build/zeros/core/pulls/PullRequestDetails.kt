@@ -57,6 +57,8 @@ public data class PullRequestDetails(
     /** Null where nothing is wrong that an agent could put right. */
     val fix: PullRequestFix? = null,
     val mergedAt: Instant? = null,
+    val revision: PullRequestRevision? = null,
+    val comments: PullComments? = null,
 )
 
 public data class MergedPullRequest(
@@ -126,6 +128,7 @@ internal fun PullRequestPlace.details(
             } else {
                 null
             },
+        revision = reply.revision,
         mergedAt = pull.mergedAt?.let(Instant::ofEpochMilli),
     )
 }

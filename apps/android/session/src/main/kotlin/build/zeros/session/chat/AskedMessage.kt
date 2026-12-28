@@ -1,5 +1,6 @@
 package build.zeros.session.chat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,12 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -37,14 +41,18 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.core.markdown.Target
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.Author
@@ -65,6 +73,7 @@ internal fun AskedMessage(
     onFold: (isFolded: Boolean) -> Unit,
     pictures: Pictures,
     onOpen: (Attachment) -> Unit,
+    onWeb: (String) -> Unit,
     onShare: (String) -> Unit,
     /** Of the words, or of each thing that was sent without any. */
     onMenu: OnMenu?,
@@ -91,7 +100,7 @@ internal fun AskedMessage(
                     maxLines = 1,
                     style = NameStyle,
                 )
-                FirstLetter(author)
+                AuthorPicture(author, pictures.portraits)
             }
         }
         if (asked.attachments.isNotEmpty()) {
@@ -107,7 +116,7 @@ internal fun AskedMessage(
                 } else {
                     Modifier.sharesSelection(selection, onShare)
                 }
-            Bubble(asked.text, isHeld, selection, onFold, ground.then(state))
+            Bubble(asked.text, isHeld, selection, onFold, onWeb, ground.then(state))
         }
     }
 }
@@ -118,6 +127,7 @@ private fun Bubble(
     isHeld: Boolean,
     selection: SelectionState?,
     onFold: (isFolded: Boolean) -> Unit,
+    onWeb: (String) -> Unit,
     modifier: Modifier,
 ) {
     val isLarge = isLargeText()
@@ -135,7 +145,7 @@ private fun Bubble(
             .padding(horizontal = if (isLarge) 16.dp else 14.dp, vertical = if (isLarge) 10.dp else 9.dp),
     ) {
         if (text.length < SHORT && text.count { it == '\n' } < FOLD) {
-            Words(text, style, selection)
+            Words(text, style, selection, onWeb)
             return@Box
         }
         BoxWithConstraints {
@@ -148,9 +158,15 @@ private fun Bubble(
                 }
             Column {
                 if (isLong && isFolded) {
-                    Text(text.take(SEEN), Modifier.fadesOut(), ZerosColors.fg1, maxLines = FOLD, style = style)
+                    Text(
+                        linked(text.take(SEEN), onWeb),
+                        Modifier.fadesOut(),
+                        ZerosColors.fg1,
+                        maxLines = FOLD,
+                        style = style,
+                    )
                 } else {
-                    Words(text, style, selection)
+                    Words(text, style, selection, onWeb)
                 }
                 if (isLong) {
                     FoldButton(isFolded) {
@@ -168,12 +184,13 @@ private fun Words(
     text: String,
     style: TextStyle,
     selection: SelectionState?,
+    onWeb: (String) -> Unit,
 ) {
     val words = @Composable {
         // Far more than anybody types. The phone would need seconds for all of it, and Copy takes all.
         val shown = if (text.length > LONGEST) text.take(LONGEST) + "…" else text
         Text(
-            shown.withShortWords(),
+            if (selection == null) linked(shown, onWeb) else AnnotatedString(shown.withShortWords()),
             color = ZerosColors.fg1,
             overflow = TextOverflow.Ellipsis,
             maxLines = MOST_LINES,
@@ -184,6 +201,25 @@ private fun Words(
         words()
     } else {
         Selectable(selection, words)
+    }
+}
+
+private val WEB = Regex("""(?i)\bhttps?://[^\s<>"']+""")
+
+@Composable
+private fun linked(
+    text: String,
+    onWeb: (String) -> Unit,
+) = remember(text, onWeb) {
+    buildAnnotatedString {
+        var start = 0
+        for (match in WEB.findAll(text)) {
+            val url = match.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}')
+            append(text.substring(start, match.range.first).withShortWords())
+            withLink(link(Target.Web(url)) { onWeb(url) }) { append(url.withShortWords()) }
+            start = match.range.first + url.length
+        }
+        append(text.substring(start).withShortWords())
     }
 }
 
@@ -209,7 +245,19 @@ private fun Modifier.fadesOut(): Modifier =
 
 /** The first letter of a person's name, where there is no picture. It doesn't grow with the phone's text size. */
 @Composable
-private fun FirstLetter(author: Author) {
+private fun AuthorPicture(
+    author: Author,
+    pictures: Pictures,
+) {
+    val side = with(LocalDensity.current) { 20.dp.roundToPx() }
+    val image =
+        author.picture?.let { address ->
+            key(address) { (rememberDrawn(address, side, pictures).value as? Drawn.Ready)?.image }
+        }
+    if (image != null) {
+        Image(image, null, Modifier.size(20.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+        return
+    }
     val size = with(LocalDensity.current) { 10.dp.toSp() }
     Box(
         Modifier.size(20.dp).background(ZerosColors.bg4, CircleShape).clearAndSetSemantics {},

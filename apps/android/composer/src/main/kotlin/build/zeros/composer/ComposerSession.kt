@@ -1,6 +1,7 @@
 package build.zeros.composer
 
 import build.zeros.composer.over.CompactLook
+import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Pill
@@ -30,8 +31,16 @@ public interface ComposerSession {
     /** `/compact`, and the same button in "Context and limits". */
     public fun compact()
 
-    /** `/clear` begins a new chat, and so does another agent than the one of this chat. */
     public fun startChat(choice: AgentChoice?)
+
+    /** An edit hides the chat's own draft. Only the message in the field moves. */
+    public fun switchAgent(
+        choice: AgentChoice,
+        isEdit: Boolean,
+        read: () -> Draft,
+        queuedId: String?,
+        onResult: (ChatAddress?) -> Unit,
+    )
 
     /** Where a quote, a comment or a chat comes from. */
     public fun open(content: TileContent)

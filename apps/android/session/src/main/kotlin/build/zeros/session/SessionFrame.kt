@@ -34,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -139,12 +141,15 @@ public fun SessionFrame(
             Column(Modifier.readable().aroundField(typing::value, field != null)) {
                 // The field gets its room first, so it stays on the screen whatever the cards need.
                 Column(Modifier.weight(1f, fill = false), content = above)
-                field?.invoke()
+                if (field != null) CompositionLocalProvider(LocalFieldCovered provides isCovered, content = field)
             }
         }
         over()
     }
 }
+
+/** A menu or sheet can already be open when the first chat becomes writable. */
+internal val LocalFieldCovered = compositionLocalOf { false }
 
 @Composable
 private fun TitleBar(

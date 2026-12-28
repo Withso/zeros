@@ -33,6 +33,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.time.Clock
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -145,6 +146,20 @@ public class WorkspaceConnection internal constructor(
         timeout: Duration,
     ): JsonElement = needing { here { opened().ask(type, fields, timeout) } }
 
+    override suspend fun reply(
+        type: String,
+        fields: JsonObject,
+        currentConnection: Boolean,
+        sent: (String) -> Unit,
+    ): JsonElement =
+        needing {
+            here {
+                // Never carry a rule across a reconnect. The new turn owner must be checked on replay.
+                val link = if (currentConnection) socket ?: throw CloudFailure(Reason.Unreachable) else opened()
+                link.ask(type, fields, PATIENCE, sent)
+            }
+        }
+
     override suspend fun send(
         type: String,
         fields: JsonObject,
@@ -235,9 +250,10 @@ public class WorkspaceConnection internal constructor(
     private suspend fun connection(onOpen: () -> Unit): CloudFailure =
         try {
             val ticket = client.connect(workspaceId)
-            val request = ticket.request()
+            val explicit = AtomicBoolean()
+            val request = ticket.request { explicit.set(it == LinkProtocol.NO_WAKING) }
             mutableState.value = LinkState.Opening
-            follow(request, ticket.subprotocols, onOpen)
+            follow(request, ticket.subprotocols, onOpen, explicit::get)
         } catch (failure: CloudFailure) {
             failure
         } catch (refused: StreamRefused) {
@@ -262,10 +278,11 @@ public class WorkspaceConnection internal constructor(
         request: HttpRequest,
         subprotocols: String,
         onOpen: () -> Unit,
+        explicit: () -> Boolean,
     ): Nothing =
         coroutineScope {
             val outgoing = Channel<String>(Channel.UNLIMITED)
-            val current = LinkSocket(outgoing, clock)
+            val current = LinkSocket(outgoing, clock, explicit)
             val opening =
                 launch {
                     delay(LONGEST_OPENING)

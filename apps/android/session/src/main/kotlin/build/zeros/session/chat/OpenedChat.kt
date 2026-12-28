@@ -45,6 +45,9 @@ public interface ChatSources {
      */
     public suspend fun bytes(address: String): ByteArray?
 
+    /** A member photo, only from its exact HTTPS address. */
+    public suspend fun portrait(address: String): ByteArray? = null
+
     /** The words in the file at [path] of the workspace, and again whenever more is known of it. */
     public fun file(path: String): Flow<FileState>
 
@@ -72,6 +75,8 @@ public interface ChatRequests {
     public fun updateApp()
 
     public fun goHome()
+
+    public fun openReview(url: String): Boolean = false
 }
 
 /** A chat on the screen: what the person opened in it, and what everything in it can do. */
@@ -100,7 +105,7 @@ public class OpenedChat internal constructor(
         }
 
     internal val held = HeldMessage()
-    private val drawn = DrawnPictures()
+    private val drawn = DrawnPictures(scope)
 
     /** Other sources may have what these didn't. */
     internal val pictures by derivedStateOf { KeptPictures(this.sources, drawn) { page?.thumbnail(it) } }
@@ -162,6 +167,12 @@ public class OpenedChat internal constructor(
     override fun branch(said: Said): Unit = requests.branch(said)
 
     override fun updateApp(): Unit = requests.updateApp()
+
+    override fun openReview(url: String): Boolean = requests.openReview(url)
+
+    override fun openWeb(url: String) {
+        if (!openReview(url)) phone.open(url)
+    }
 
     override fun goHome(): Unit = requests.goHome()
 
@@ -249,7 +260,7 @@ public class OpenedChat internal constructor(
     /** Follows a link in the words of an agent. */
     internal fun follow(target: Target) {
         when (target) {
-            is Target.Web -> phone.open(target.address)
+            is Target.Web -> openWeb(target.address)
             is Target.File -> openFile(target.path, target.line ?: 0)
         }
     }

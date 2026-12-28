@@ -60,7 +60,12 @@ internal fun CheckLogSheet(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
             Arrangement.spacedBy(12.dp),
         ) {
-            shown.reason?.let { Text(it.withShortWords(), color = ZerosColors.fg2, style = ZerosType.small) }
+            val reason =
+                shown.reason ?: stringResource(R.string.workspace_pull_check_failed).takeIf { shown.isOptional }
+            reason?.let {
+                val words = if (shown.isOptional) stringResource(R.string.workspace_pull_check_optional, it) else it
+                Text(words.withShortWords(), color = ZerosColors.fg2, style = ZerosType.small)
+            }
             if (shown.hasLog) Log(log, onTryAgain = { tries++ })
             shown.url?.let { url ->
                 ZerosSmallButton(stringResource(R.string.workspace_open_on_github), { onOpen(url) })

@@ -80,10 +80,13 @@ internal class SampleComposer {
         }
         return buildJsonObject {
             val bytes = arrived[file]?.size ?: 0L
+            val pending = "abort" in asked || (size != null && bytes != size)
+            put("absolutePath", if (pending) "" else "/workspace/$FOLDER$file")
+            put("relativePath", if (pending) "" else "$FOLDER$file")
+            put("mimeType", asked.text("mimeType"))
             put("bytes", bytes)
-            put("pending", size != null && bytes != size)
-            put("relativePath", "$FOLDER$file")
-            put("absolutePath", "/workspace/$FOLDER$file")
+            if (pending) put("pending", true)
+            if ("resolve" in asked) put("skipped", true)
         }
     }
 

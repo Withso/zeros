@@ -33,6 +33,7 @@ public data class PullRequestCheck(
     val reason: String? = null,
     /** Names its log. Null where it has none. */
     internal val logId: Long? = null,
+    val isOptional: Boolean = false,
 ) {
     public val hasLog: Boolean get() = logId != null
 
@@ -149,6 +150,7 @@ internal fun GithubChecks.shown(pull: GithubPull): PullRequestChecks {
             PullRequestCheck(
                 name = check.name,
                 outcome = outcome,
+                isOptional = check.required == false,
                 isCancelled = check.conclusion?.known == GithubConclusion.Cancelled,
                 startedAt = check.startedAt?.let(Instant::ofEpochMilli),
                 endedAt = check.completedAt?.let(Instant::ofEpochMilli),

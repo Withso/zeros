@@ -17,20 +17,22 @@ import build.zeros.core.changes.FileChange
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.PullRequestCheck
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
 import build.zeros.core.rooms.DetailsProgress
 import build.zeros.core.rooms.DetailsRepository
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.WrittenMessages
-import build.zeros.core.rooms.written
 import build.zeros.core.transcripts.TranscriptUse
 import build.zeros.design.ZerosBack
 import build.zeros.session.WhileStarted
+import build.zeros.session.otherName
 import kotlinx.coroutines.delay
 import java.time.ZonedDateTime
 import build.zeros.core.pulls.PullRequestPage as CorePullRequestPage
@@ -102,6 +104,19 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 @Composable
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
+    val review by around.pullRequest.collectAsState()
+    if (workspace.pullRequestPlace()?.known?.state == "merged") {
+        // The first read in the chat may have failed before it learned the merged head.
+        review?.let { page ->
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+    }
     FollowChanges(around, isPage = true)
     ChangesScreen(
         opened = around,
@@ -133,9 +148,31 @@ private fun WorkspaceDesk.FollowChanges(
 
 @Composable
 private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
-    val current by around.pullRequest.collectAsState()
-    val page = current ?: return
-    val state by page.state.collectAsState()
+    val pages by around.pullRequests.collectAsState()
+    val repository = visit.repository
+    val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
+    val link = opened.reviewLink
+    val state = page?.state?.collectAsState()?.value
+    val pull = state?.pull
+    // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
+    if (link != null && (
+            state == null || (pull == null && state.failure != null) ||
+                (pull != null && !link.matchesReview(pull.repository, pull.number))
+        )
+    ) {
+        LaunchedEffect(link) {
+            if (opened.pages.lastOrNull() == DeskPage.PullRequest && opened.reviewLink == link) {
+                closePage()
+                browse(link)
+            }
+        }
+        return
+    }
+    if (page == null) {
+        LaunchedEffect(Unit) { closePage() }
+        return
+    }
+    if (state == null) return
     val changes by around.changes.state.collectAsState()
     val conflicts =
         remember(changes.files) {
@@ -145,23 +182,31 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.map { it.path }
                 ?.ifEmpty { null }
         }
-    WhileStarted(page) { page.stayCurrent() }
+    val revision = state.pull?.takeIf { it.hasConflicts }?.revision
+    var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
+    val comments = remember(page, this) { PullCommentActions(this) }
+    WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
         onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
     }
     if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
-        // Only the computer of the workspace knows the files.
+        if (revision != null) {
+            WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
+        }
         FollowChanges(around)
     }
     PullRequestPage(
         state = state,
+        comments = comments,
         actions = remember(this, page) { PageActions(this, page) },
-        conflictingFiles = conflicts,
+        conflictingFiles = preview?.paths ?: conflicts,
+        conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
     )
+    comments.Over(state)
 }
 
 private class PageActions(
@@ -284,13 +329,15 @@ private fun WorkspaceDesk.Sheets() {
     val around = around
     val workspace = workspace
     val sheet = opened.sheet
+    if (sheet == DeskSheet.Details || sheet == DeskSheet.Messages) {
+        LaunchedEffect(home, sheet) { home.refreshMembers() }
+    }
     val close = { opened.sheet = null }
 
     val details = remember(workspace) { workspace?.let { Details.of(it, home.viewerId) } }
     DetailsSheet(
         details = details.takeIf { sheet == DeskSheet.Details },
-        // Nobody tells the app the names of the others yet.
-        maker = null,
+        maker = if (sheet == DeskSheet.Details) home.otherName(details?.makerId) else null,
         isWorking = isAgentWorking,
         progress =
             around
@@ -351,24 +398,24 @@ private fun WorkspaceDesk.Messages(
     onClose: () -> Unit,
 ) {
     val chat = chat
-    var written by remember(chat) { mutableStateOf<WrittenMessages?>(null) }
-    if (isOpen && chat != null) LaunchedEffect(chat) { chat.written().collect { written = it } }
+    var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
+    if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
     YourMessagesSheet(
         written = written.takeIf { isOpen && chat != null },
         onMessage = { message ->
             onClose()
             if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
         },
-        onLoadOlder = { chat?.loadOlder() },
+        onLoadOlder = {
+            if (written.failure != null && chat != null) home.retrySenders(chat)
+            chat?.loadOlder()
+        },
         onClose = onClose,
     )
 }
 
-/** The page here is only about the main repository. The others open on GitHub. */
 private fun WorkspaceDesk.openPullRequest(repository: DetailsRepository) {
-    val url = repository.pullRequest?.url
-    val isMain = repository.repository.equals(workspace?.repository, ignoreCase = true)
-    if (isMain || url == null) openPullRequest() else browse(url)
+    openPullRequestFor(repository.repository)
 }
 
 @Composable

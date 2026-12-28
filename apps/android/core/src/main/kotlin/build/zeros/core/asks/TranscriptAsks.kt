@@ -4,6 +4,7 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.chat.Message
+import build.zeros.core.chat.Transcript
 import kotlinx.serialization.json.JsonObject
 import java.time.Instant
 
@@ -27,13 +28,20 @@ internal class TranscriptAsks(
     var changes: Map<String, List<FileChange>> = emptyMap()
         private set
 
-    fun read(messages: List<Message>) {
+    fun read(
+        messages: List<Message>,
+        opening: String? = null,
+    ) {
         val last = rows
         val newest = mutableListOf<Row>()
-        turn = null
+        turn = opening
         for (message in messages.asReversed()) {
             val row = last[message.id]?.takeIf { it.message == message } ?: Row(message)
             if (row.isFromPerson) {
+                if (row.joins != null) {
+                    if (turn == null) turn = row.joins
+                    continue
+                }
                 turn = message.id
                 break
             }
@@ -48,6 +56,7 @@ internal class TranscriptAsks(
     private inner class Row(
         val message: Message,
     ) {
+        val joins: String?
         val isFromPerson: Boolean
         val plan: Plan?
         val command: OnlyOnMac?
@@ -58,11 +67,19 @@ internal class TranscriptAsks(
         init {
             val payload = message.fields
             val isTool = message.kind == "tool"
+            joins = payload.words("steeredTurnId")
             isFromPerson = message.kind == "text" && payload.isFromPerson
-            plan = if (isTool) parked(payload) else codexPlan(message, payload)
+            val reason = message.result?.text("reason")
+            plan =
+                when {
+                    reason != null && reason != "parked" -> null
+                    message.permission?.text("state") in setOf("allowed", "denied") -> null
+                    isTool -> parked(payload)
+                    else -> codexPlan(message, payload)
+                }
             command = if (isTool) command(message, payload) else null
             toolCallId = payload.text("toolCallId").orEmpty()
-            ending = if (isTool) Ending.of(payload) else null
+            ending = Ending.fromResult(reason) ?: if (isTool) Ending.of(payload) else null
             changes = if (isTool) AskFrame.codexChanges(payload) else emptyList()
         }
     }
@@ -178,3 +195,78 @@ internal val JsonObject.isCodexPlan: Boolean
             flag("retracted") != true &&
             text("parentToolId") == null &&
             words("text") != null
+
+/** A history row has no route for sending an answer. */
+public sealed interface ViewerAsk {
+    public val id: String
+
+    public data class Questions(
+        override val id: String,
+        val items: List<Question.Item>,
+    ) : ViewerAsk
+
+    public data class Permission(
+        override val id: String,
+        val action: Approval.Action,
+    ) : ViewerAsk
+
+    public data class Review(
+        override val id: String,
+        val text: String,
+    ) : ViewerAsk
+}
+
+public fun Transcript.viewerAsk(hiddenPlans: Collection<String> = emptyList()): ViewerAsk? {
+    var waiting: ViewerAsk? = null
+    var needsRunningTurn = true
+    for (message in messages.asReversed()) {
+        if (message.kind != "text" && message.kind != "tool") continue
+        val row = message.fields
+        if (message.kind == "text" && row.isFromPerson && row.words("steeredTurnId") == null) {
+            return waiting.takeIf { !needsRunningTurn || row.isRunning }
+        }
+        if (waiting != null || row.words("parentToolId") != null) continue
+        val result = message.result?.text("reason")
+        if (result != null && result != "parked") continue
+        val permission = message.permission?.text("state")
+        if (permission != null && permission != "waiting") continue
+        if (message.kind == "text") {
+            if (row.isCodexPlan) {
+                if (Plan.MESSAGE + message.id in hiddenPlans) return null
+                waiting = ViewerAsk.Review(message.id, row.text("text").orEmpty())
+                needsRunningTurn = false
+            }
+            continue
+        }
+        if (Ending.of(row) != null) continue
+        val status = row.text("status")
+        val plan = row.planText
+        if (status == "pending" && plan != null && row.text("toolKind") == "switch_mode") {
+            val review = row.child("rawOutput")?.words(AskFrame.PLAN_REVIEW)
+            if (review != null && AskFrame.PERMISSION + review in hiddenPlans) return null
+            waiting = ViewerAsk.Review(message.id, plan)
+            needsRunningTurn = review == null
+        }
+        // Tool progress alone cannot distinguish a permission from work in progress.
+        if (waiting == null && permission == "waiting" && result == null) {
+            val kind = row["toolKind"] ?: continue
+            val call = JsonObject(row + ("kind" to kind))
+            val reader = PermissionReader(NOTHING, "", { emptyList() }, call)
+            waiting = ViewerAsk.Permission(message.id, reader.action())
+            continue
+        }
+        if (status != "in_progress" || row.text("toolKind") != "question") continue
+        val specs = row.child("rawInput")?.children("questions").orEmpty()
+        if (specs.isEmpty() || specs.any { it.text("presentation") == "one_click_approval" }) continue
+        val items = specs.map { questionItem(it) ?: return null }
+        waiting = ViewerAsk.Questions(message.id, items)
+    }
+    val first = opening ?: return null
+    return waiting.takeIf {
+        !needsRunningTurn ||
+            Message(0, first.id, first.kind, first.payload, first.createdAt).fields.isRunning
+    }
+}
+
+private val JsonObject.isRunning: Boolean
+    get() = child("turnSummary")?.let { it.text("status") == "running" && it.number("endedAt") == null } == true

@@ -46,7 +46,7 @@ public data class WrittenMessages(
 public fun Chat.written(work: CoroutineContext = Dispatchers.Default): Flow<WrittenMessages> =
     flow {
         val reader = WrittenReader()
-        state.collect { emit(reader.read(it)) }
+        visible.collect { emit(reader.read(it)) }
     }.distinctUntilChanged()
         .flowOn(work)
 

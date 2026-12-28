@@ -104,7 +104,7 @@ internal class Visit(
     fun message(id: String): Message? {
         val opening = transcript?.opening?.takeIf { it.id == id }
         return transcript?.messages?.find { it.id == id }
-            ?: opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt) }
+            ?: opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt, contextFull = it.contextFull) }
     }
 
     // Sources
@@ -134,7 +134,7 @@ internal class Visit(
         transcript = next
         turn = next?.let(TurnRecord::latest)
         options = next?.let(::options)
-        asks.read(next?.messages.orEmpty())
+        asks.read(next?.messages.orEmpty(), next?.opening?.id)
         onNews()
     }
 
@@ -229,6 +229,7 @@ internal class Visit(
                 availableAgents = logins,
                 stoppedHere = sending.stoppedTurns,
                 dismissed = dismissed(turn?.id),
+                canCompact = asks.state.value.canCompact,
             )
         if (next != facts) judged = next.judgement
         // Usually it says so a moment after the agent ended.
@@ -270,6 +271,8 @@ internal class Visit(
             val end = ends.find { it.messageId == turn.id }
             val isSaid =
                 when {
+                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> end != null
+
                     // A local tap can lose to someone else's Stop. Ask who reached it first.
                     turn.isStopped -> end?.isOver == true
 

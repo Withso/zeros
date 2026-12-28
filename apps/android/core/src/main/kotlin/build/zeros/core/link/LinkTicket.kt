@@ -16,7 +16,7 @@ internal class LinkTicket(
     val subprotocols: String get() = (protocols + LinkProtocol.NO_WAKING).joinToString(", ")
 
     /** Throws [CloudFailure] when it would travel in the open or can't be used. */
-    fun request(): HttpRequest {
+    fun request(onProtocol: ((String?) -> Unit)? = null): HttpRequest {
         val address =
             try {
                 URI(url)
@@ -28,8 +28,15 @@ internal class LinkTicket(
         if (!isSafe || LinkProtocol.NAME !in protocols || !protocols.all(TOKEN::matches)) {
             throw CloudFailure(CloudFailure.Reason.Refused, code = "invalid_ticket")
         }
-        val headers = mapOf("X-Zeros-Client-Features" to "setup-rerun-v1")
-        return HttpRequest("GET", url, headers)
+        return HttpRequest(
+            "GET",
+            url,
+            mapOf(
+                "X-Zeros-Client-Features" to
+                    "interaction-result-v1, context-compact-v1, merge-preview-v1, setup-rerun-v1",
+            ),
+            onProtocol = onProtocol,
+        )
     }
 
     override fun toString(): String = "ticket"

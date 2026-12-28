@@ -35,6 +35,8 @@ import build.zeros.core.changes.TurnChanges
 import build.zeros.core.changes.TurnChangesReader
 import build.zeros.core.changes.turnPullRequest
 import build.zeros.core.chat.Chat
+import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OpenWorkspace
@@ -43,9 +45,7 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
-import build.zeros.core.pulls.MergedPullRequest
 import build.zeros.core.pulls.PullRequestPageState
-import build.zeros.core.pulls.merged
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -59,6 +59,7 @@ import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
 import build.zeros.core.transcripts.TranscriptUse
+import build.zeros.core.turns.Merge
 import build.zeros.session.WhileStarted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -73,6 +74,7 @@ public class WorkspaceDeskRequests(
     public val goTo: ((chatId: String, messageId: String) -> Unit)? = null,
     public val openContext: (() -> Unit)? = null,
     public val openTools: (() -> Unit)? = null,
+    public val attach: ((chat: ChatAddress, comment: TileContent.Comment) -> Boolean)? = null,
 )
 
 /**
@@ -85,6 +87,7 @@ public class WorkspaceDesk internal constructor(
     private val workspaceId: String,
     seen: SeenOnDesk,
     internal val opened: OpenedOnDesk,
+    internal val visit: PullVisit,
     internal val notices: SessionNotices,
     private val scope: CoroutineScope,
     private val phone: DeskPhone,
@@ -254,21 +257,39 @@ public class WorkspaceDesk internal constructor(
             files = turn.files,
             pullRequest = if (isLast) workspace?.turnPullRequest(pull()) else null,
             onChanges = { openChanges(turn) },
-            onPullRequest = { open(DeskPage.PullRequest) },
+            onPullRequest = ::openPullRequest,
             modifier = modifier,
         )
     }
 
-    /** The pull request of the branch once it was merged, for its line between the messages. */
     @Composable
-    public fun merged(): MergedPullRequest? {
-        val merged = pull()?.pull?.merged
-        val page = around?.pullRequest?.collectAsState()?.value
-        // Wherever it was merged, the workspace knows that it was, but not when.
-        if (merged == null && page != null && workspace?.pullRequestPlace()?.known?.state == "merged") {
-            WhileStarted(page) { page.refresh() }
+    internal fun merges(): List<Merge> {
+        val opened = around ?: return emptyList()
+        val place = workspace?.pullRequestPlace() ?: return emptyList()
+        val page = opened.pullRequest.collectAsState().value
+        val records by opened.merges.collectAsState()
+        WhileStarted(opened, place.repository, place.known?.number, place.known?.state) {
+            opened.refreshMerges(place.repository)
         }
-        return merged
+        // Wherever it was merged, the workspace knows that it was, but not when.
+        if (page != null && place.known?.state == "merged") {
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+        return remember(records, place.repository) {
+            records
+                .filter {
+                    it.repository.equals(
+                        place.repository,
+                        ignoreCase = true,
+                    )
+                }.map { Merge(it.number, it.mergedAt) }
+        }
     }
 
     @Composable
@@ -287,7 +308,40 @@ public class WorkspaceDesk internal constructor(
         around?.let { WorkspaceAsleepPage(it.sleep) }
     }
 
-    public fun openPullRequest(): Unit = open(DeskPage.PullRequest)
+    internal fun openReview(url: String): Boolean {
+        val pages = around?.pullRequests?.value ?: return false
+        val repository = pages.keys.firstOrNull { url.matchesReview(it, null) } ?: return false
+        val place = workspace?.pullRequestPlace(repository) ?: return false
+        val pull = pages[repository]?.state?.value?.pull
+        val number = place.known?.number ?: pull?.number
+        if (number == null && rights?.mayWrite != true) return false
+        if (!url.matchesReview(place.repository, number)) return false
+        if (pull != null && !url.matchesReview(pull.repository, pull.number)) return false
+        openPullRequestFor(repository, url)
+        return true
+    }
+
+    public fun openPullRequest(): Unit = openPullRequestFor(null)
+
+    internal fun openPullRequestFor(
+        repository: String?,
+        link: String? = null,
+    ) {
+        visit.begin(sessions.current?.id)
+        visit.repository = repository
+        open(DeskPage.PullRequest, link)
+    }
+
+    internal fun openComment(tile: TileContent.Comment) {
+        val source = tile.source
+        if (source == null || around?.pullRequests?.value?.get(source.repository.lowercase()) == null) {
+            tile.url?.takeIf { it.startsWith("https://") }?.let(::browse)
+            return
+        }
+        openPullRequestFor(source.repository)
+        visit.target =
+            CommentLink(source.repository, source.number, tile.id, tile.url, attached = true, tile = tile)
+    }
 
     /** All changes of the branch, or first the ones of one [turn]. */
     public fun openChanges(turn: TurnChanges? = null) {
@@ -312,13 +366,18 @@ public class WorkspaceDesk internal constructor(
         opened.sheet = sheet
     }
 
-    internal fun open(page: DeskPage) {
+    internal fun open(
+        page: DeskPage,
+        reviewLink: String? = null,
+    ) {
+        if (page == DeskPage.PullRequest) opened.reviewLink = reviewLink
         phone.focus.clearFocus()
         opened.sheet = null
         opened.pages = opened.pages - page + page
     }
 
     internal fun closePage() {
+        if (opened.pages.lastOrNull() == DeskPage.PullRequest) visit.clear()
         opened.pages = opened.pages.dropLast(1)
     }
 
@@ -326,6 +385,7 @@ public class WorkspaceDesk internal constructor(
     internal fun closeAll() {
         opened.menu = null
         opened.sheet = null
+        visit.clear()
         opened.pages = emptyList()
     }
 
@@ -482,6 +542,16 @@ private const val IN_BETWEEN = "in-between-messages"
 
 internal enum class DeskMenu { Sessions, More, Share }
 
+internal fun String.matchesReview(
+    repository: String,
+    number: Int?,
+): Boolean {
+    val address = substringBefore('#').substringBefore('?').removeSuffix("/")
+    val requested = address.substringAfterLast('/').toIntOrNull()?.takeIf { it > 0 } ?: return false
+    return (number == null || number == requested) &&
+        address.equals("https://github.com/$repository/pull/$requested", ignoreCase = true)
+}
+
 internal enum class DeskPage { Sessions, Changes, PullRequest }
 
 internal enum class DeskSheet { Details, SetupOutput, Messages }
@@ -490,6 +560,7 @@ internal enum class DeskSheet { Details, SetupOutput, Messages }
 @Stable
 internal class OpenedOnDesk(
     pages: List<DeskPage> = emptyList(),
+    reviewLink: String? = null,
     sheet: DeskSheet? = null,
     repository: String? = null,
     renaming: String? = null,
@@ -498,6 +569,8 @@ internal class OpenedOnDesk(
 
     /** The ID of the session whose new name is being written. */
     var renaming: String? by mutableStateOf(renaming)
+
+    var reviewLink: String? by mutableStateOf(reviewLink)
 
     /** The last one is on top. */
     var pages: List<DeskPage> by mutableStateOf(pages)
@@ -510,11 +583,17 @@ internal class OpenedOnDesk(
                 save = { opened ->
                     val sheet = opened.sheet?.name
                     val name = opened.repository?.takeIf { opened.sheet == DeskSheet.SetupOutput }
-                    listOf(if (name == null) sheet else "$sheet:$name", opened.renaming) + opened.pages.map { it.name }
+                    listOf(if (name == null) sheet else "$sheet:$name", opened.renaming) +
+                        opened.pages.map {
+                            if (it == DeskPage.PullRequest) opened.reviewLink ?: it.name else it.name
+                        }
                 },
                 restore = { names ->
+                    val pages = names.drop(2).filterNotNull()
+                    val link = pages.firstOrNull { it.startsWith("https://", ignoreCase = true) }
                     OpenedOnDesk(
-                        pages = names.drop(2).filterNotNull().map(DeskPage::valueOf),
+                        pages = pages.map { if (it == link) DeskPage.PullRequest else DeskPage.valueOf(it) },
+                        reviewLink = link,
                         sheet = names[0]?.substringBefore(':')?.let(DeskSheet::valueOf),
                         repository = names[0]?.substringAfter(':', "")?.ifEmpty { null },
                         renaming = names[1],
@@ -541,6 +620,7 @@ public fun rememberWorkspaceDesk(
     val browser = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val opened = rememberSaveable(workspaceId, saver = OpenedOnDesk.Saver) { OpenedOnDesk() }
+    val visit = rememberSaveable(workspaceId, saver = PullVisit.Saver) { PullVisit() }
     val textSize = rememberSaveable(saver = FileTextSize.Saver) { FileTextSize() }
     val workspace = remember(home, workspaceId) { home.workspace(workspaceId) }.collectAsState(initial = null)
     val isKnown = workspace.value != null
@@ -570,6 +650,7 @@ public fun rememberWorkspaceDesk(
                 workspaceId = workspaceId,
                 seen = seen,
                 opened = opened,
+                visit = visit,
                 notices = SessionNotices(scope) { noticeTime(context, it) },
                 scope = scope,
                 phone = DeskPhone(context, focus, browser),

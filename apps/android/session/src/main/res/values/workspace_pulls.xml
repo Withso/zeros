@@ -13,6 +13,7 @@
     <string name="workspace_pull_closed" tools:ignore="DuplicateStrings">Closed</string>
 
     <string name="workspace_pull_conflicts">Conflicts with %1$s</string>
+    <string name="workspace_pull_conflict_truncated">%1$s and more files were changed on both sides.</string>
     <string name="workspace_pull_conflict_one">%1$s was changed on both sides.</string>
     <string name="workspace_pull_conflict_two">%1$s and %2$s were changed on both sides.</string>
     <plurals name="workspace_pull_conflict_more">
@@ -52,6 +53,12 @@
     <string name="workspace_pull_log_missed">Couldn’t load the log</string>
 
     <string name="workspace_pull_reviews">Reviews</string>
+    <string name="workspace_pull_comments">Comments</string>
+    <string name="workspace_pull_added">Added to chat</string>
+    <plurals name="workspace_pull_replies">
+        <item quantity="one">%1$s reply</item>
+        <item quantity="other">%1$s replies</item>
+    </plurals>
     <string name="workspace_pull_review_asked">Asked</string>
     <string name="workspace_pull_review_approved">Approved</string>
     <string name="workspace_pull_review_changes">Changes requested</string>
@@ -92,4 +99,13 @@
     <string name="workspace_pull_failure_no_connection">Not merged. Connect GitHub again in Zeros on your Mac.</string>
     <string name="workspace_pull_failure_not_merged">That didn’t work. Nothing was merged.</string>
     <string name="workspace_pull_failure_unknown">No answer came, so it may be merged. Refresh before you try again.</string>
+    <string name="workspace_pull_check_optional">Optional · %1$s</string>
+    <plurals name="workspace_failed_checks">
+        <item quantity="one">%d check failed</item>
+        <item quantity="other">%d checks failed</item>
+    </plurals>
+    <plurals name="workspace_cancelled_checks">
+        <item quantity="one">%d check cancelled</item>
+        <item quantity="other">%d checks cancelled</item>
+    </plurals>
 </resources>

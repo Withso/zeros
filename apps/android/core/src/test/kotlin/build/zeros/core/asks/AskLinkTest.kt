@@ -18,6 +18,24 @@ private const val QUESTION = "question:6f0c"
 
 /** The asks of a session over the real link, down to what goes through the socket. */
 class AskLinkTest {
+    @Test
+    fun `the winning reply identifies this phone even after a lost receipt`() {
+        for (ours in listOf(false, true)) {
+            test { link, phone ->
+                phone.answer(answer)
+                val sent = link.received().single()
+                val id = if (ours) sent.text("id") else "another"
+                link.say(
+                    """{"type":"AGENT_QUESTION_SETTLED","chatId":"$CHAT","questionId":"6f0c",
+                    "result":{"reason":"answered","replyId":"$id"}}""",
+                )
+                phone.pass(11.seconds)
+                assertEquals(emptyList(), phone.waiting)
+                assertEquals(if (ours) null else AskNotice.Kind.AnsweredElsewhere, phone.notice?.kind)
+            }
+        }
+    }
+
     private val question = Frames.question(RealRequests.claudeQuestions)
     private val answer = Answer.Picks(mapOf("q0" to Pick(setOf("o0")), "q1" to Pick(setOf("o1"))))
     private val other = Answer.Picks(mapOf("q0" to Pick(setOf("o1")), "q1" to Pick(setOf("o1"))))

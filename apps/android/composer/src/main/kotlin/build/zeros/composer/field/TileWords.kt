@@ -60,11 +60,25 @@ internal fun Resources.words(
     val (title, detail) = words(tile.content)
     val fault =
         when (tile.state) {
-            TileState.Failed -> R.string.composer_tile_failed
-            TileState.TooLarge -> R.string.composer_tile_too_large
-            TileState.NotAllowed -> R.string.composer_tile_not_allowed
-            TileState.NotFound -> R.string.composer_tile_not_found
-            else -> null
+            TileState.Failed -> {
+                R.string.composer_tile_failed
+            }
+
+            TileState.TooLarge -> {
+                R.string.composer_tile_too_large
+            }
+
+            TileState.NotAllowed -> {
+                R.string.composer_tile_not_allowed
+            }
+
+            TileState.NotFound -> {
+                if (tile.retryImport) R.string.composer_tile_failed else R.string.composer_tile_not_found
+            }
+
+            else -> {
+                null
+            }
         }
     val percent = tile.percent
     return when {
@@ -117,7 +131,8 @@ internal fun Resources.words(content: TileContent): Pair<String, String> =
         }
 
         is TileContent.Quote -> {
-            getString(R.string.composer_tile_quoted, content.text.oneLine) to getString(R.string.composer_tile_quote)
+            val label = if (content.chatId == null) R.string.composer_tile_quote else R.string.composer_tile_other_quote
+            getString(R.string.composer_tile_quoted, content.text.oneLine) to getString(label)
         }
 
         is TileContent.Comment -> {

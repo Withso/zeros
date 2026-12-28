@@ -41,16 +41,18 @@ internal fun TileRows(
             { state.openTile(tile, actions) },
             icon = R.drawable.ic_composer_expand,
         )
-        if (tile.state == TileState.Failed) {
-            ZerosMenuItem(
-                stringResource(R.string.composer_try_again),
-                {
-                    state.over = null
-                    actions.retry(tile.id)
-                },
-                icon = R.drawable.ic_composer_again,
-            )
-        }
+    }
+    if (tile.retryImport || tile.state == TileState.Failed) {
+        ZerosMenuItem(
+            stringResource(R.string.composer_try_again),
+            {
+                state.over = null
+                actions.retry(tile.id)
+            },
+            icon = R.drawable.ic_composer_again,
+        )
+    }
+    if (!tile.state.isFaulty) {
         if (tile.content.isFilm) {
             ZerosMenuItem(
                 stringResource(R.string.composer_use_as_pictures),

@@ -14,6 +14,8 @@ import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.LocalBranch
+import build.zeros.core.pulls.MergeHistory
+import build.zeros.core.pulls.MergeRecord
 import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPlace
 import build.zeros.core.pulls.RepositoryInstructions
@@ -68,6 +70,7 @@ public class OpenWorkspace internal constructor(
     /** What the person's settings of the repository add to the jobs for an agent. */
     public val instructions: RepositoryInstructions,
     private val page: PullPages,
+    private val history: MergeHistory,
     private val scope: CoroutineScope,
 ) {
     /**
@@ -75,6 +78,13 @@ public class OpenWorkspace internal constructor(
      * less. Null for a workspace that can't be opened.
      */
     public val pullRequest: StateFlow<PullRequestPage?> get() = page.state
+
+    public suspend fun refreshMerges(repository: String): Unit = history.read(repository)
+
+    public val merges: StateFlow<List<MergeRecord>> get() = history.state
+
+    /** All checkouts share the same page per repository. Only the visible page polls GitHub. */
+    public val pullRequests: StateFlow<Map<String, PullRequestPage>> get() = page.pages
 
     /** For [work] that goes on when the screen goes on which it was asked for. */
     public fun carryOut(work: suspend () -> Unit) {
@@ -89,45 +99,53 @@ internal class PullPages(
     private val page: (PullRequestPlace, isViewOnly: Boolean) -> PullRequestPage,
     scope: CoroutineScope,
 ) {
-    private var place: PullRequestPlace? = null
-    private var isViewOnly = true
-    private var last: PullRequestPage? = null
-
-    val state: StateFlow<PullRequestPage?> =
-        workspace
-            .map { page(it) }
-            .stateIn(scope, SharingStarted.Eagerly, page(workspace.value))
-
-    private fun page(workspace: Workspace): PullRequestPage? {
-        val before = place
-        val place = workspace.pullRequestPlace()
-        val access = workspace.access(viewerId) as? WorkspaceAccess.Available
-        val isViewOnly = access?.canExecute != true
-        if (place == null) {
-            last = null
-        } else if (last == null || isViewOnly != this.isViewOnly || !place.isStill(before)) {
-            last = page(place, isViewOnly)
+    private class Entry(
+        val place: PullRequestPlace,
+        val viewOnly: Boolean,
+        val page: PullRequestPage,
+    ) {
+        fun still(
+            next: PullRequestPlace,
+            readOnly: Boolean,
+        ): Boolean {
+            val number = next.known?.number
+            val found =
+                page.state.value.pull
+                    ?.number
+            return viewOnly == readOnly && next.isOneOfSeveral == place.isOneOfSeveral &&
+                (number == place.known?.number || number == found)
         }
-        this.place = place
-        this.isViewOnly = isViewOnly
-        return last
     }
 
-    /** The page finds the first pull request of a branch itself, a moment before the workspace names it. */
-    private fun PullRequestPlace.isStill(before: PullRequestPlace?): Boolean {
-        val number = known?.number
-        return before != null &&
-            repository == before.repository &&
-            isOneOfSeveral == before.isOneOfSeveral &&
-            (
-                number == before.known?.number || number ==
-                    last
-                        ?.state
-                        ?.value
-                        ?.pull
-                        ?.number
-            )
+    private var current = emptyMap<String, Entry>()
+
+    private fun pages(workspace: Workspace): Map<String, PullRequestPage> {
+        val readOnly = (workspace.access(viewerId) as? WorkspaceAccess.Available)?.canExecute != true
+        val names =
+            workspace.repositories
+                .orEmpty()
+                .map { it.repository }
+                .ifEmpty { listOf(workspace.repository) }
+        current =
+            buildMap {
+                for (name in names) {
+                    val place = workspace.pullRequestPlace(name) ?: continue
+                    val key = name.lowercase()
+                    val before = current[key]?.takeIf { it.still(place, readOnly) }
+                    put(key, Entry(place, readOnly, before?.page ?: page(place, readOnly)))
+                }
+            }
+        return current.mapValues { it.value.page }
     }
+
+    private val initial = pages(workspace.value)
+    private val main = MutableStateFlow(initial.values.firstOrNull())
+    val state: StateFlow<PullRequestPage?> = main
+    val pages: StateFlow<Map<String, PullRequestPage>> =
+        workspace
+            .map { next ->
+                pages(next).also { main.value = it.values.firstOrNull() }
+            }.stateIn(scope, SharingStarted.Eagerly, initial)
 }
 
 /** What is around the sessions of every workspace of one organization that was opened. */
@@ -221,7 +239,9 @@ public class OpenWorkspaces internal constructor(
                 }
             }
         }
+        val history = MergeHistory(address, client, account, saved, scope, clock, changes::merged)
         return OpenWorkspace(
+            history = history,
             sleep = sleep,
             changes = changes,
             search = RoomSearch(client, address, rooms(known.id).state, scope),
@@ -236,7 +256,7 @@ public class OpenWorkspaces internal constructor(
                     { place, isViewOnly ->
                         val local =
                             LocalBranch(known.id, link.computer { place.askedRepository }, sleep.state, link.news)
-                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local)
+                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local, history)
                     },
                     scope,
                 ),

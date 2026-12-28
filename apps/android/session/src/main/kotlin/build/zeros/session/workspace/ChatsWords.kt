@@ -106,6 +106,7 @@ private fun ChatDot(
 
 /** Closed chats use the closing date when available. All others use their last activity. */
 internal fun Room.age(now: ZonedDateTime): RowAge? {
+    if (!isClosed && state == RoomState.Working) return RowAge(AgeUnit.Now)
     val time = if (isClosed) closedAt ?: at else at
     return time?.let { RowAge.short(it, now.toInstant(), now.zone) }
 }

@@ -12,6 +12,8 @@ import build.zeros.core.chat.MessagePage
 import build.zeros.core.chat.SendersReply
 import build.zeros.core.composer.AgentOptions
 import build.zeros.core.link.LinkTicket
+import build.zeros.core.pulls.MERGED_PULLS
+import build.zeros.core.pulls.MergedPage
 import build.zeros.core.send.Posted
 import build.zeros.core.send.PromptList
 import build.zeros.core.send.PromptReply
@@ -279,7 +281,7 @@ public class CloudClient internal constructor(
                 "history",
                 WireJson.encodeToString(request),
                 HistoryReply.serializer(result),
-                feature = feature,
+                feature = feature ?: "interaction-result-v1, context-compact-v1",
             )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
@@ -326,6 +328,17 @@ public class CloudClient internal constructor(
         path: String,
         reply: DeserializationStrategy<T>,
     ): T = get("$organizations/${encoded(organizationId)}/$path", reply)
+
+    internal suspend fun merged(
+        workspace: WorkspaceAddress,
+        repository: String,
+        before: Int?,
+    ): MergedPage {
+        val path = "$workspaces/${encoded(workspace.workspaceId)}/github/merged-pulls"
+        val url = "$path?repository=${encoded(repository)}" + (before?.let { "&before=$it" } ?: "")
+        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, $MERGED_PULLS")
+        return ask(HttpRequest("GET", url, headers), MergedPage.serializer())
+    }
 
     internal fun encoded(value: String): String = URLEncoder.encode(value, "UTF-8")
 
@@ -375,7 +388,7 @@ public class CloudClient internal constructor(
 
         /** Without them, the server doesn't say why a message ended. */
         const val PROMPT_ENDS =
-            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
+            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, model-overload-v1"
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =

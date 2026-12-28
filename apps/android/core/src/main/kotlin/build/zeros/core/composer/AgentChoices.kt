@@ -5,6 +5,7 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,11 +22,11 @@ public class AgentChoices(
     clock: Clock,
 ) {
     private val saves = OrderedSaves(account, saved, scope, clock)
-    private val mutableChats = MutableStateFlow(emptyMap<String, AgentChoice>())
+    private val mutableChats = MutableStateFlow(emptyMap<ChatAddress, AgentChoice>())
     private val mutableLast = MutableStateFlow<AgentChoice?>(null)
 
     /** By chat, until its message is sent. From then on the chat itself says what it ran with. */
-    public val chats: StateFlow<Map<String, AgentChoice>> = mutableChats.asStateFlow()
+    public val chats: StateFlow<Map<ChatAddress, AgentChoice>> = mutableChats.asStateFlow()
 
     /** What a new chat starts with. */
     public val last: StateFlow<AgentChoice?> = mutableLast.asStateFlow()
@@ -40,14 +41,14 @@ public class AgentChoices(
 
     /** An inherited mode stays in its own chat even while its first turn waits offline. */
     public fun keep(
-        chat: String,
+        chat: ChatAddress,
         choice: AgentChoice,
     ) {
         mutableChats.update { it + (chat to choice) }
     }
 
     public fun choose(
-        chat: String,
+        chat: ChatAddress,
         choice: AgentChoice,
     ) {
         keep(chat, choice)
@@ -58,7 +59,7 @@ public class AgentChoices(
         saves.save(SavedReadOwner.Account, NAME, WireJson.encodeToString(lasting))
     }
 
-    public fun sent(chat: String): Unit = mutableChats.update { it - chat }
+    public fun sent(chat: ChatAddress): Unit = mutableChats.update { it - chat }
 
     private fun decoded(text: String): AgentChoice? =
         try {

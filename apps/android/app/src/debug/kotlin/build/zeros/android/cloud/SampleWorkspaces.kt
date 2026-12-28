@@ -88,6 +88,13 @@ internal class SampleWorkspace(
     /** By path, the words in each. */
     val files: Map<String, String> = emptyMap(),
 ) {
+    private var writer: Boolean? = null
+    var canWrite: Boolean
+        get() = writer ?: !isViewOnly
+        set(value) {
+            writer = value
+        }
+
     var feed = SampleFeed()
     var historyReplacement = true
 
@@ -152,7 +159,11 @@ internal class SampleWorkspace(
             put("teamSharing", 1)
             put("following", isViewOnly)
             put("pinned", false)
-            put("readOnly", isViewOnly)
+            put("readOnly", !canWrite)
+            writer?.let {
+                put("teamWriting", 1)
+                put("canExecute", it)
+            }
             put("canManage", !isViewOnly)
             putJsonObject("capabilities") {
                 listOf("design", "browser", "terminal", "files", "git").forEach { put(it, true) }
@@ -199,7 +210,7 @@ internal class SampleChat(
     val agentId: String = "claude",
     private val sideOf: String? = null,
 ) {
-    val senders = mutableMapOf<String, String>()
+    val senders = mutableMapOf<String, String?>()
     private val current = mutableListOf<SampleRow>()
     private var rows = listOf<SampleRow>()
     private var sequence = 0L

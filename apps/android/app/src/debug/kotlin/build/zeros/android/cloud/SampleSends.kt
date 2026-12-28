@@ -33,9 +33,11 @@ internal class SampleSends(
         if (isStuck) awaitCancellation()
         if (isFull) return false
         change.submitted?.let { store.replace(chat, it.rest) }
+        change.moved?.let { store.replace(chat.copy(chatId = it.chatId), it.text) }
         val head = change.head
         val messages = queues[chat]?.messages.orEmpty() - change.gone + change.messages
         if (head == null) queues -= chat else queues[chat] = SavedSendQueue(head, messages)
+        change.moved?.onStored?.invoke()
         return true
     }
 

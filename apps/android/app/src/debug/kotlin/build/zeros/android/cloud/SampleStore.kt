@@ -90,13 +90,13 @@ internal class SampleStore :
 
     override suspend fun drafts(account: AccountKey): Map<ChatAddress, String> = drafts.toMap()
 
-    override suspend fun save(
+    override suspend fun saveDrafts(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ) {
-        if (blockDraftClear && draft == null) kotlinx.coroutines.awaitCancellation()
-        replace(chat, draft)
+        changes: Map<ChatAddress, String?>,
+    ): Boolean {
+        if (blockDraftClear && changes.values.any { it == null }) kotlinx.coroutines.awaitCancellation()
+        for ((chat, draft) in changes) replace(chat, draft)
+        return true
     }
 
     fun replace(

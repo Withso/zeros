@@ -6,30 +6,32 @@ import build.zeros.core.trouble.TurnRecord
 
 internal class EncodedPrompt(
     val body: String,
-    val localRetry: Handoff? = null,
+    val localRetry: LocalRetry? = null,
     val missing: Boolean = false,
 )
 
 /** The transcript supplies the private prefix even when the cached message only has the words and files. */
 internal fun MessageContent.sideChatRetry(
-    history: Handoff,
+    history: Handoff?,
     localWords: String?,
-    continuation: String?,
+    label: String?,
+    continuing: Boolean,
 ): MessageContent {
     val original = bubble?.retryText ?: text
     val request = localWords ?: original
-    val shown = continuation ?: text
+    val shown = label ?: text
     return copy(
         text = shown,
         handoff = history,
-        isContinuation = continuation != null,
+        isContinuation = continuing,
         parts = if (request == original) parts else listOf(PromptPart.Text(request)) + parts.withoutWords(original),
-        draft = draft.takeIf { continuation == null },
+        // The original tiles tell the fitter where a review reply can be shortened on a model retry.
+        draft = draft.takeIf { label == null || parts.any { it is PromptPart.Resource } },
         bubble =
             (bubble ?: PromptBubble()).copy(
                 retryText = request,
                 displayText = shown,
-                segments = bubble?.segments?.takeIf { continuation == null },
+                segments = bubble?.segments?.takeIf { label == null },
             ),
     )
 }
@@ -39,25 +41,36 @@ internal fun PromptBody.encodedWithHandoff(
     content: MessageContent,
     limit: Int,
 ): EncodedPrompt {
-    val handoff = content.handoff ?: return EncodedPrompt(WireJson.encodeToString(this))
+    val handoff = content.handoff
     val words = bubble?.retryText ?: content.text
+    if (handoff == null) {
+        val body = encodedWithComments(content, limit)
+        if (bubble?.retryText == null || body.encodeToByteArray().size <= limit) return EncodedPrompt(body)
+        return EncodedPrompt(
+            copy(bubble = bubble.copy(retryText = null)).encodedWithComments(content, limit),
+            LocalRetry(userMessageId, null, words),
+        )
+    }
     val visible = bubble ?: PromptBubble()
     val preamble = if (content.isContinuation) TurnRecord.CONTINUATION else ""
     val rest = prompt.withoutWords(words)
 
+    fun request(
+        prefix: String,
+        retry: Boolean = true,
+    ) = copy(
+        prompt = listOf(PromptPart.Text(preamble + prefix + words)) + rest,
+        bubble =
+            visible.copy(
+                retryText = if (retry) preamble + prefix + words else null,
+                displayText = visible.displayText ?: content.text,
+            ),
+    )
+
     fun body(
         prefix: String,
         retry: Boolean = true,
-    ) = WireJson.encodeToString(
-        copy(
-            prompt = listOf(PromptPart.Text(preamble + prefix + words)) + rest,
-            bubble =
-                visible.copy(
-                    retryText = if (retry) preamble + prefix + words else null,
-                    displayText = visible.displayText ?: content.text,
-                ),
-        ),
-    )
+    ) = WireJson.encodeToString(request(prefix, retry))
 
     // Both copies are JSON strings. Measure after mentions, file references and inline resources are final.
     val room = limit - body("").encodeToByteArray().size
@@ -77,8 +90,31 @@ internal fun PromptBody.encodedWithHandoff(
 
     // A long question may fit twice (prompt and display), but not a third time in the optional retry field.
     val once = limit - body("", retry = false).encodeToByteArray().size
-    val prefix = handoff.fitting(once) ?: return EncodedPrompt(WireJson.encodeToString(this), missing = true)
-    return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
+
+    fun local(
+        body: String,
+        prefix: String,
+    ) = EncodedPrompt(
+        body,
+        LocalRetry(
+            userMessageId,
+            handoff.copy(prefix = prefix),
+            words.takeUnless {
+                it == content.text
+            },
+            content.isContinuation,
+        ),
+    )
+    val prefix = handoff.fitting(once)
+    if (prefix != null) return local(body(prefix, retry = false), prefix)
+
+    // Even the shortest history needs room, so fit review replies against the complete request.
+    val shortest = handoff.prefix.substringBefore('\n') + Handoff.OMITTED + "\n" + Handoff.END
+    for (history in listOf(handoff.prefix, shortest)) {
+        val fitted = request(history, retry = false).encodedWithComments(content, limit)
+        if (fitted.encodeToByteArray().size <= limit) return local(fitted, history)
+    }
+    return EncodedPrompt(WireJson.encodeToString(this), missing = true)
 }
 
 private fun List<PromptPart>.withoutWords(words: String): List<PromptPart> =

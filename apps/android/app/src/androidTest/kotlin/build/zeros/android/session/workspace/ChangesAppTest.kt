@@ -28,7 +28,9 @@ import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.pressBack
+import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.assertNoWordIsHuge
+import build.zeros.android.session.noAgents
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
@@ -419,6 +421,30 @@ class ChangesAppTest {
     }
 
     @Test
+    fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
+        allowPullRequest(running)
+        val answer = CompletableDeferred<Unit>()
+        val github = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        open()
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        app.cloud.sleep(running)
+        tap(LEAD)
+        waitFor("The workspace is asleep")
+        compose.pressBack()
+        waitFor(BRANCH)
+        answer.complete(Unit)
+        waitWithout("Create PR")
+        compose.waitForIdle()
+        text(BRANCH).assertIsDisplayed()
+        assertFalse(isStartAsked())
+        assertEquals(0, sent.size)
+    }
+
+    @Test
     fun noPullRequestIsOfferedWhileNothingCanBeSent() {
         app.canSend = false
         allowPullRequest(running)
@@ -426,6 +452,19 @@ class ChangesAppTest {
         openChanges()
         waitFor(BRANCH)
         text("Create PR").assertDoesNotExist()
+    }
+
+    @Test
+    fun creatingAPullRequestCannotStartAnUnconnectedAgent() {
+        allowPullRequest(running)
+        running.chats = emptyList()
+        app.cloud.routes[OPTIONS] = { noAgents(running.id) }
+        open(place = "zeros · New chat")
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { sent.isNotEmpty() || isThere("Couldn’t give it to the agent") }
+        assertEquals(0, sent.size)
     }
 
     @Test

@@ -10,6 +10,8 @@ public data class Draft(
     val words: Words = Words(),
     val tiles: List<Tile> = emptyList(),
     val handoff: Handoff? = null,
+    /** A saved message never borrows another chat's newer default. */
+    val choice: AgentChoice? = null,
     val revision: DraftRevision? = null,
     val expectedRevision: Long? = null,
 ) {
@@ -94,6 +96,8 @@ public data class Tile(
     val id: String,
     val content: TileContent,
     val state: TileState = TileState.Waiting,
+    /** A provider can be asked again only while this launch still holds its URI. */
+    @kotlinx.serialization.Transient val retryImport: Boolean = false,
 )
 
 @Serializable
@@ -130,12 +134,13 @@ public sealed interface TileContent {
         val title: String,
     ) : TileContent
 
-    /** Words chosen in an answer of this chat. */
+    /** Older drafts omit the chat when the answer is in the same session. */
     @Serializable
     @SerialName("quote")
     public data class Quote(
         val messageId: String,
         val text: String,
+        val chatId: String? = null,
     ) : TileContent
 
     /** A comment from the review of a pull request. */
@@ -148,8 +153,20 @@ public sealed interface TileContent {
         val path: String?,
         val line: Int?,
         val url: String?,
+        val source: CommentSource? = null,
     ) : TileContent
 }
+
+/** The draft keeps the attachment as it was picked, even if the review changes before Send. */
+@Serializable
+public data class CommentSource(
+    val repository: String,
+    val number: Int,
+    val document: String,
+    /** Boundaries in the original document, since a comment can itself contain Markdown that looks like a reply. */
+    val replyStarts: List<Int> = emptyList(),
+    val bodyStart: Int? = null,
+)
 
 /** How far a tile is. Only files and pasted text travel; everything else is ready at once. */
 @Serializable
@@ -196,3 +213,12 @@ public sealed interface TileState {
     public val isFaulty: Boolean
         get() = this == TooLarge || this == NotAllowed || this == NotFound
 }
+
+public fun Draft.fromChat(chatId: String): Draft =
+    copy(
+        tiles =
+            tiles.map { tile ->
+                val quote = tile.content as? TileContent.Quote
+                if (quote != null && quote.chatId == null) tile.copy(content = quote.copy(chatId = chatId)) else tile
+            },
+    )

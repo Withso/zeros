@@ -9,9 +9,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
@@ -32,6 +35,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
@@ -63,12 +67,24 @@ import org.junit.runner.RunWith
 import java.time.Instant
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class AnswerFlowTest : AboveFlow() {
     private val prefix =
         "<context_handoff from=\"Work\" kind=\"side_chat\">\nEarlier words\n</context_handoff>\n\nUser message:\n"
     private var bar: ActionMode? = null
+    private val otherApp =
+        OtherApp(
+            InstrumentationRegistry
+                .getInstrumentation()
+                .targetContext.cacheDir
+                .resolve("answer-files"),
+        )
+
+    init {
+        app.resolver = otherApp.resolver
+    }
 
     @Before
     fun watchSelection() {
@@ -642,17 +658,21 @@ class AnswerFlowTest : AboveFlow() {
         append: Boolean = false,
     ) {
         val write = app.cloud.operations.getValue("attachment.write")
-        app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
-        val otherApp = OtherApp(compose.activity.cacheDir)
+        val uploading = AtomicBoolean()
+        app.cloud.operations["attachment.write"] = { _, _ ->
+            uploading.set(true)
+            throw SampleRefusal(503, "BUSY")
+        }
         val file = otherApp.offer(ByteArray(4000), "sample.md", "text/markdown")
         val id = "cloud/${SampleAccount.ORGANIZATION}/${workspace.id}/${chat.id}"
         val receive =
-            Intent(
-                Intent.ACTION_SEND,
-            ).setType("text/markdown").putExtra(Intent.EXTRA_STREAM, file.uri).putExtra(Intent.EXTRA_SHORTCUT_ID, id)
+            Intent(Intent.ACTION_SEND)
+                .setType("text/markdown")
+                .putExtra(Intent.EXTRA_STREAM, file.uri)
+                .putExtra(Intent.EXTRA_SHORTCUT_ID, id)
         compose.runOnUiThread { app.share.take(receive) }
         waitFor(hasText("Cycle:", substring = true))
-        waitFor(hasText("sample.md"))
+        app.waitUntil { uploading.get() && compose.onNodeWithText("sample.md").isDisplayed() }
         write("Already approved")
         press("Send")
         app.closeKeyboard()
@@ -988,11 +1008,20 @@ class AnswerFlowTest : AboveFlow() {
         picture("composer-022-big")
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
-        compose.onNodeWithText("Full access").assertIsDisplayed()
+        compose.onNodeWithText("Full access").assertIsNotDisplayed()
+        press("Add photos or files")
+        val mode = hasText("Full access") and hasAnySibling(hasText("Changes files and runs commands"))
+        compose
+            .onNode(mode, useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Can this still be read?", prompts.single().shown)
+        assertEquals("Review words", Base64.getDecoder().decode(lastFile().text("blob")).decodeToString())
     }
 
     @Test

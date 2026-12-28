@@ -244,12 +244,14 @@ private fun PullRequestCheck.words(duration: Duration?): String? {
         }
 
         CheckOutcome.Failed -> {
-            when {
-                time == null && isCancelled -> stringResource(R.string.workspace_pull_check_cancelled)
-                time == null -> stringResource(R.string.workspace_pull_check_failed)
-                isCancelled -> stringResource(R.string.workspace_pull_check_cancelled_after, time)
-                else -> stringResource(R.string.workspace_pull_check_failed_after, time)
-            }
+            val reason =
+                when {
+                    time == null && isCancelled -> stringResource(R.string.workspace_pull_check_cancelled)
+                    time == null -> stringResource(R.string.workspace_pull_check_failed)
+                    isCancelled -> stringResource(R.string.workspace_pull_check_cancelled_after, time)
+                    else -> stringResource(R.string.workspace_pull_check_failed_after, time)
+                }
+            if (isOptional) stringResource(R.string.workspace_pull_check_optional, reason) else reason
         }
 
         CheckOutcome.Waiting -> {

@@ -18,6 +18,8 @@ import java.util.UUID
 internal class SampleMessage(
     val id: String,
     val kind: String,
+    val permission: JsonObject? = null,
+    val result: JsonObject? = null,
     val payload: (createdAt: Long) -> JsonObject,
 )
 
@@ -198,9 +200,16 @@ internal object SampleMessages {
                     putJsonObject("rawInput") { put("questions", JsonArray(questions)) }
                     putJsonObject("rawOutput") {
                         putJsonObject("zerosQuestion") {
-                            val isAnswered = outcome.text("outcome") == "answered"
-                            put("outcome", if (isAnswered) "answered" else "skipped")
-                            putAnswers(questions, (outcome["answers"] as? JsonArray).orEmpty().map { it.jsonObject })
+                            if (outcome.text("outcome") == "declined") {
+                                put("outcome", "declined")
+                            } else {
+                                val isAnswered = outcome.text("outcome") == "answered"
+                                put("outcome", if (isAnswered) "answered" else "skipped")
+                                putAnswers(
+                                    questions,
+                                    (outcome["answers"] as? JsonArray).orEmpty().map { it.jsonObject },
+                                )
+                            }
                         }
                     }
                 }
@@ -211,6 +220,7 @@ internal object SampleMessages {
                 val status = if (isApproved) "completed" else "failed"
                 tool("ask-${call.text("toolCallId")}", "switch_mode", "ExitPlanMode", status) {
                     put("rawInput", call.getValue("rawInput"))
+                    putJsonObject("rawOutput") { put("message", if (isApproved) "Approved" else "Denied") }
                 }
             }
 

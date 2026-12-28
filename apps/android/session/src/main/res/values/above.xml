@@ -48,6 +48,8 @@
     <string name="above_trouble_tool">%1$s needs you to sign in</string>
     <string name="above_trouble_tool_unknown">A tool needs you to sign in</string>
     <string name="above_trouble_tool_waits">The agent waits for it</string>
+    <string name="above_compact_failed">Couldn’t make room</string>
+    <string name="above_notice_attach_again">Attach the files again</string>
     <string name="above_trouble_too_long">This chat is too long</string>
     <string name="above_trouble_verify">%1$s needs a verification</string>
     <string name="above_trouble_verify_note">Complete it with the provider</string>
@@ -63,6 +65,7 @@
     <string name="above_notice_cloud_off">Cloud workspaces are off</string>
     <string name="above_notice_finished">Already finished</string>
     <string name="above_notice_newer_turn">A newer turn runs</string>
+    <string name="above_notice_quote_missing">Couldn’t find this message</string>
     <string name="above_notice_not_done">That didn’t work</string>
     <string name="above_notice_not_stopped">Couldn’t stop</string>
     <string name="above_notice_too_late">Too late, it has ended</string>
@@ -72,4 +75,5 @@
     <string name="above_stopped_by">Stopped by %1$s</string>
     <string name="above_stopped_here">Stopped by you</string>
     <string name="above_stopping">Stopping…</string>
+    <string name="above_notice_rule">Answered by a rule</string>
 </resources>

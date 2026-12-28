@@ -20,6 +20,7 @@ public data class TurnEnd(
     /** Null for a message sent while the workspace went to sleep, because that one wakes it later by itself. */
     val acceptedAt: Instant? = null,
     val stoppedByUserId: String? = null,
+    val modelOverloaded: Boolean = false,
 ) {
     @Serializable
     public enum class State {

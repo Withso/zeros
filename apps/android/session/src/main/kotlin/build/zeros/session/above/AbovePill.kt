@@ -109,6 +109,7 @@ private val AskNotice.Kind.notice: AboveNotice
     get() =
         when (this) {
             AskNotice.Kind.AnsweredElsewhere -> AboveNotice.AnsweredElsewhere
+            AskNotice.Kind.Rule -> AboveNotice.Rule
             AskNotice.Kind.TooLate -> AboveNotice.TooLate
         }
 

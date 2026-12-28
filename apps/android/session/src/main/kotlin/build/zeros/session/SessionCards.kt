@@ -54,6 +54,7 @@ import build.zeros.session.above.AboveState
 import build.zeros.session.above.AskPage
 import build.zeros.session.above.NoticeActions
 import build.zeros.session.above.QueueActions
+import build.zeros.session.above.QueueNames
 import build.zeros.session.above.TroubleNames
 import build.zeros.session.chat.AnswerActions
 import build.zeros.session.chat.AnswerText
@@ -140,6 +141,7 @@ internal class SessionCards(
         askId: String,
         answer: Answer,
     ) {
+        if (answer is Answer.Picks) above.drafts.submitted(askId)
         desk.answer(askId, answer)
         val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
         // They go with the answer.
@@ -157,6 +159,7 @@ internal class SessionCards(
 
     override fun saveAgain() {
         above.isNotSaved = false
+        if (composer.retryMove()) return
         // It was a message, also when a question stands there by now.
         val seen = above.seen
         above.seen = null
@@ -164,10 +167,12 @@ internal class SessionCards(
         above.seen = seen
     }
 
-    override fun write(words: String?) {
+    override fun write(words: String?): Boolean {
         val field = composer.state.words
-        if (words != null && field.words.isBlank) field.show(Words(words))
+        val moved = words != null && field.words.isBlank
+        if (moved) field.show(Words(words))
         composer.state.write()
+        return moved
     }
 
     override fun stopWriting(): Unit = focus.clearFocus()
@@ -285,7 +290,7 @@ internal class SessionCards(
                 is DeskEvent.NewChat -> session.implement(event)
                 is DeskEvent.OpenPage -> chat.phone.open(event.address)
                 is DeskEvent.NotDone -> above.say(AboveNotice.NotDone)
-                is DeskEvent.Returned -> Unit
+                is DeskEvent.Returned -> if (event.hadFiles) above.say(AboveNotice.AttachAgain)
             }
         }
         error("A desk never stops to talk")
@@ -345,6 +350,7 @@ internal fun SessionCards.Show(
     workspace: Workspace?,
     /** The model that isn't there. */
     model: String?,
+    creator: String?,
     /** The list of the message field takes their place. */
     isHidden: Boolean,
 ) {
@@ -357,7 +363,8 @@ internal fun SessionCards.Show(
         words = words,
         names =
             AboveNames(
-                trouble = TroubleNames(message = asked, model = model),
+                trouble = TroubleNames(message = asked, model = model, creator = creator),
+                queue = QueueNames(creator),
                 root = workspace?.sharedCheckoutPath,
             ),
         isHidden = isHidden,
@@ -391,7 +398,7 @@ internal fun SessionCards.Page(
 
             else -> {
                 AskPage(
-                    waiting = state.asks.waiting.find { it.ask.id == id },
+                    waiting = state.asks.waiting.find { it.mayAnswer && it.ask.id == id },
                     words = words,
                     root = workspace?.sharedCheckoutPath,
                     session = title,

@@ -108,6 +108,12 @@ class AnsweredQuestionsTest {
     }
 
     @Test
+    fun aToolFailureDoesNotProveARejection() {
+        val failure = """"status":"failed","rawOutput":{"error":"Disconnected"}"""
+        assertNull(plan(failure))
+    }
+
+    @Test
     fun `a decision about a plan`() {
         val approved =
             assertIs<Answered.PlanReview>(plan(""""status":"completed","rawOutput":{"message":"Approved"}"""))
@@ -129,15 +135,25 @@ class AnsweredQuestionsTest {
     }
 
     @Test
-    fun `the plan of Codex, by what the person wrote next`() {
+    fun `only the recorded decision for this reply decides the plan`() {
         val plan = message("m1", """{"role":"agent","text":"# Codex","codexPlanReady":true}""", "text")
 
-        fun read(reply: String?) =
-            AnsweredQuestions.read(plan, reply?.let { message("m2", """{"role":"user","text":"$it"}""", "text") })
+        fun read(
+            reply: String?,
+            result: PlanResult? = null,
+        ) = AnsweredQuestions.read(
+            plan,
+            reply?.let { message("m2", """{"role":"user","text":"$it"}""", "text") },
+            result,
+        )
         assertNull(read(null))
-        assertEquals(Answered.PlanReview(Outcome.No, "Codex", "# Codex"), read("Smaller"))
-        val yes = "Implement the approved plan.\\n\\nKeep the tests"
-        assertEquals(Outcome.Yes, assertIs<Answered.PlanReview>(read(yes)).outcome)
+        assertNull(read("Smaller"))
+        val yes = "Implement the approved plan.\n\nKeep the tests"
+        assertNull(read(yes))
+        assertNull(read(yes, PlanResult(true, "another")))
+        val no = Answered.PlanReview(Outcome.No, "Codex", "# Codex")
+        assertEquals(no, read("Smaller", PlanResult(false, "m2")))
+        assertEquals(Outcome.Yes, assertIs<Answered.PlanReview>(read(yes, PlanResult(true, "m2"))).outcome)
     }
 
     @Test

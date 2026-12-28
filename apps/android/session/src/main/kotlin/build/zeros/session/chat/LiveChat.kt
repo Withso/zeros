@@ -12,6 +12,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.core.WorkspaceRepository
+import build.zeros.core.asks.PlanResult
+import build.zeros.core.asks.ViewerAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Transcript
@@ -25,6 +27,7 @@ import build.zeros.core.turns.ChatReader
 import build.zeros.core.turns.LiveAgent
 import build.zeros.core.turns.LiveState
 import build.zeros.core.turns.Merge
+import build.zeros.core.turns.Turning
 import build.zeros.core.turns.Working
 import build.zeros.core.turns.WorkspaceFiles
 import kotlinx.coroutines.Dispatchers
@@ -70,6 +73,8 @@ public data class ChatFacts(
     val reconnectingSince: Long? = null,
     /** The messages that a card above the field shows instead. */
     val inCards: Set<String> = emptySet(),
+    val viewerPlan: ViewerAsk.Review? = null,
+    val planResults: Map<String, PlanResult> = emptyMap(),
     /** The id of the message that is in the field again. */
     val changing: String? = null,
     val canBranch: Boolean = false,
@@ -183,6 +188,8 @@ private class Pages {
                 isStopping = facts.isStopping,
                 reconnectingSince = facts.reconnectingSince,
                 inCards = facts.inCards,
+                viewerPlan = facts.viewerPlan,
+                planResults = facts.planResults,
                 isGone = now.isGone,
             )
         val page =
@@ -243,7 +250,8 @@ private class Pages {
 
 /** Without the message [id] and all after it. */
 private fun ChatPage.before(id: String?): ChatPage {
-    val place = items.indexOfFirst { it.id == id }
+    if (id == null) return this
+    val place = items.indexOfFirst { it.id == id || (it is Turning && it.promptId == id) }
     return if (place < 0) this else copy(items = items.take(place))
 }
 
