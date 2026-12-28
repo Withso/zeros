@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -13,7 +14,10 @@ public data class Draft(
     /** A saved message never borrows another chat's newer default. */
     val choice: AgentChoice? = null,
     val revision: DraftRevision? = null,
+    /** The mirror version, used only on the phone for older workers. */
     val expectedRevision: Long? = null,
+    /** The worker compares this pair atomically with the cut. */
+    val expectedHistory: CutHistory? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

@@ -832,7 +832,20 @@ internal class SampleCloud(
             ) {
                 throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
             }
-            val result = operation(workspace(request), frame.getValue("params").jsonObject)
+            val workspace = workspace(request)
+            val params = frame.getValue("params").jsonObject
+            if (name == "messages.truncateFrom" && "expectedHistory" in params && !workspace.supportsCutRevision) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            val response = operation(workspace, params)
+            val result =
+                if (name == "messages.window" && workspace.historyReplacement &&
+                    workspace.supportsCutRevision && request.hasFeature("cut-revision-v1")
+                ) {
+                    JsonObject(response.jsonObject + ("cutRevision" to JsonPrimitive(true)))
+                } else {
+                    response
+                }
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
                 put("result", result)

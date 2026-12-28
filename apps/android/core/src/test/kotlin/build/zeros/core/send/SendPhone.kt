@@ -107,7 +107,7 @@ internal class SendPhone(
                     ),
                 files = { address, content -> files.prepare(address, content) },
                 takeOut = { id, _, check ->
-                    val current = check()
+                    val current = check(false)
                     if (current) takeOut(id)
                     current
                 },

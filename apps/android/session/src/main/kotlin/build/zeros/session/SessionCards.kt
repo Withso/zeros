@@ -223,7 +223,7 @@ internal class SessionCards(
             if (message.problem ==
                 SendProblem.HistoryChanged
             ) {
-                draft.copy(expectedRevision = session.revision)
+                session.editing(draft)
             } else {
                 draft
             }
@@ -257,7 +257,7 @@ internal class SessionCards(
     }
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft.copy(expectedRevision = session.revision))
+    fun change(asked: Asked): Unit = sayAgain(asked.id, session.editing(asked.asDraft))
 
     private fun sayAgain(
         id: String,

@@ -76,7 +76,7 @@ internal class SamplePrompts(
         // The first message begins its session.
         val chat =
             workspace.chats.find { it.id == chatId }
-                ?: SampleChat(chatId, NEW, Instant.now(), emptyList(), checkNotNull(body.text("agentId"))).also {
+                ?: SampleChat(chatId, "", Instant.now(), emptyList(), checkNotNull(body.text("agentId"))).also {
                     workspace.chats +=
                         it
                 }
@@ -226,6 +226,8 @@ internal class SamplePrompts(
         val chat =
             workspace.chats.find { it.id == id }
                 ?: throw SampleRefusal(NOT_FOUND, "WORKSPACE_NOT_FOUND", "This conversation is unavailable.")
+        val expected = body["expectedHistory"] as? JsonObject
+        if (expected != null && !chat.checkCut(from, expected)) return buildJsonObject { put("removed", 0) }
         stop(chat)
         val removed = chat.takeOut(from, epoch = chat.epoch, feed = workspace.feed)
         if (removed > 0) cloud.replaced(chat)
@@ -304,9 +306,6 @@ internal class SamplePrompts(
     private companion object {
         const val NOT_FOUND = 404
         const val CONFLICT = 409
-
-        /** Until somebody names it. */
-        const val NEW = "New session"
     }
 }
 

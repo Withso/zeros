@@ -52,6 +52,9 @@ public class Chat internal constructor(
         keepVisible: Boolean = false,
     ): Flow<ChatState> = if (link == null && !keepVisible) state else live.showing(link)
 
+    /** The same snapshot that supplies the rows on screen, including the live tail if available. */
+    public val displayed: Transcript? get() = live.shown.value ?: state.value.transcript
+
     /** Read the transcript already on screen without starting another live connection. */
     internal val visible: Flow<ChatState> =
         combine(live.shown, state) { visible, saved ->

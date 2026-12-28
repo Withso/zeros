@@ -6,6 +6,7 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.Drafts
@@ -63,7 +64,11 @@ public class ChatSender internal constructor(
     private val signs: SendSigns,
     private val files: MessageFiles,
     /** Takes a message and all after it out of the session, and ends what runs there. Throws [CloudFailure]. */
-    private val takeOut: suspend (messageId: String, revision: Long, check: suspend () -> Boolean) -> Boolean,
+    private val takeOut: suspend (
+        messageId: String,
+        history: CutHistory?,
+        check: suspend (guarded: Boolean) -> Boolean,
+    ) -> Boolean,
     /** Without it nothing ever leaves the phone. */
     private val sends: Boolean,
     private val scope: CoroutineScope,
@@ -1048,25 +1053,32 @@ public class ChatSender internal constructor(
         if (message.isTooLarge || message.encoded().missing) return fail(message, SendProblem.TooLarge)
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
-        // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.
+        // A queued edit keeps the transcript the person saw, even after a restart.
         val expected = message.content.expectedRevision ?: return fail(message, SendProblem.HistoryChanged)
-        if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
+        val history = message.content.asDraft.expectedHistory
+        val before = client.messages(chat, 0 until 1).revision
+        if (history == null && before != expected) return fail(message, SendProblem.HistoryChanged)
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
         var started = false
         var isAnswered = false
         try {
-            // Saving the queue and opening the link can both take time. Older workers ignore expectedRevision.
+            // Only the legacy path compares mirror revisions, which change on every streamed fragment.
             val removed =
-                takeOut(checkNotNull(message.replaces), expected) {
-                    val current = client.messages(chat, 0 until 1).revision
+                takeOut(checkNotNull(message.replaces), history) { guarded ->
+                    // A second check means the worker refused the guarded cut without stopping anything.
+                    if (started) {
+                        started = false
+                        isStopKnown = false
+                    }
+                    val current = if (guarded) null else client.messages(chat, 0 until 1).revision
                     if (sessionDeleted || archived || stop == StopState.Stopping || isHeld ||
                         queue.next(isBusy) != message
                     ) {
                         return@takeOut false
                     }
-                    if (current != expected) {
+                    if (!guarded && (before != expected || current != expected)) {
                         fail(message, SendProblem.HistoryChanged)
                         return@takeOut false
                     }
@@ -1085,6 +1097,7 @@ public class ChatSender internal constructor(
                 isAnswered = failure.reason == CloudFailure.Reason.Refused
                 isStopKnown = !isAnswered
             }
+            if (failure.code == "CHAT_HISTORY_CHANGED") return fail(message, SendProblem.HistoryChanged)
             throw failure
         } finally {
             if (started) {

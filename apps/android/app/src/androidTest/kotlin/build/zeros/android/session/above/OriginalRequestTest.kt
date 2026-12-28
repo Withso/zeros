@@ -33,7 +33,11 @@ class OriginalRequestTest : AboveFlow() {
         start: SampleMessage = SampleMessages.person("Review the draft", "first", "failed", attachments = files),
     ) {
         // Only the indexed range arrived. The live window and the previous page are unavailable.
-        app.cloud.operations["messages.window"] = { _, _ -> throw SampleRefusal(403, "forbidden") }
+        val window = app.cloud.operations.getValue("messages.window")
+        app.cloud.operations["messages.window"] = { ws, body ->
+            if (body["limit"].toString() != "1") throw SampleRefusal(403, "forbidden")
+            window(ws, body)
+        }
         val route = "POST /v1/cloud-v2/workspaces/{id}/history"
         val reply = app.cloud.routes.getValue(route)
         app.cloud.routes[route] = {
@@ -78,13 +82,13 @@ class OriginalRequestTest : AboveFlow() {
         field.assertTextContains("Review the draft")
         assertEquals(0, prompts.size)
         Screenshots.save(compose.pictureWithDialogs(), "session-027-opening")
-        val expected = chat.revision
         field.performTextReplacement("Review both")
         press("Send")
         app.waitUntil { prompts.isNotEmpty() }
         val cut = app.cloud.frames.single { it.text("op") == "messages.truncateFrom" }
         assertEquals("first", cut.getValue("params").jsonObject.text("fromMsgId"))
-        assertEquals(expected.toString(), cut.getValue("params").jsonObject["expectedRevision"].toString())
+        assertEquals(false, "expectedRevision" in cut.getValue("params").jsonObject)
+        assertEquals(false, "expectedHistory" in cut.getValue("params").jsonObject)
         assertEquals("Review both", prompts.single().text)
         assertEquals(true, ".context/draft.txt" in prompts.single().attachments.toString())
     }
@@ -181,6 +185,121 @@ class OriginalRequestTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(2000)
         compose.onNodeWithText("Review both").assertExists()
         compose.onNodeWithText("Include the tests").assertDoesNotExist()
+    }
+
+    private val cuts get() =
+        app.cloud.frames
+            .filter { it.text("op") == "messages.truncateFrom" }
+            .map { it.getValue("params").jsonObject }
+
+    private fun guardedEdit() {
+        workspace.supportsCutRevision = true
+        app.cloud.say(chat, SampleMessages.person("Review the draft", "first"), SampleMessages.agent("Started", "end"))
+        open()
+        waitFor(hasText("Review the draft"))
+        compose.onNodeWithText("Review the draft").performTouchInput { longClick() }
+        press("Edit and send again")
+        waitFor(hasText("Editing your message"))
+        field.performTextReplacement("Review both")
+    }
+
+    @Test
+    fun anotherWriterInsideTheCutKeepsBothMessages() {
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            app.cloud.say(chat, SampleMessages.person("Written on Mac", "mac"))
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(1, cuts.size)
+        assertEquals(true, "Written on Mac" in chat.range(0, 500).toString())
+        assertEquals(0, prompts.size)
+        field.assertTextContains("Review both")
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+    }
+
+    @Test
+    fun aReplacementWithTheSameLastIdAfterEditingStillChangesHistory() {
+        app.cloud.say(chat, SampleMessages.person("Old draft", "older"))
+        chat.takeOut("older")
+        guardedEdit()
+        compose.runOnIdle {
+            chat.takeOut("end")
+            app.cloud.say(chat, SampleMessages.agent("Replaced", "end"))
+        }
+        waitFor(hasText("Replaced"))
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        val history = cuts.single().getValue("expectedHistory").jsonObject
+        assertEquals("1", history["revision"].toString())
+        assertEquals("end", history.text("lastMsgId"))
+        assertEquals(0, prompts.size)
+        field.assertTextContains("Review both")
+    }
+
+    @Test
+    fun growingTheLastRowKeepsTheGuardValid() {
+        guardedEdit()
+        compose.runOnIdle { app.cloud.say(chat, SampleMessages.agent("Finished", "end")) }
+        waitFor(hasText("Finished"))
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(1, cuts.size)
+        val history = cuts.single().getValue("expectedHistory").jsonObject
+        assertEquals("end", history.text("lastMsgId"))
+        assertEquals("0", history["revision"].toString())
+        assertEquals(false, "expectedRevision" in cuts.single())
+        assertEquals("Review both", prompts.single().text)
+    }
+
+    @Test
+    fun aRepeatedCutOfAnAbsentTargetKeepsLaterRows() {
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            chat.takeOut("first")
+            app.cloud.say(chat, SampleMessages.person("Other words", "later"))
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(true, "expectedHistory" in cuts.single())
+        assertEquals(true, "Other words" in chat.range(0, 500).toString())
+        assertEquals("Review both", prompts.single().text)
+    }
+
+    @Test
+    fun unsupportedGuardDoesNotCutOverAnInterveningMessage() {
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            if ("expectedHistory" in body) {
+                app.cloud.say(chat, SampleMessages.person("Written on Mac", "mac"))
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(listOf(true), cuts.map { "expectedHistory" in it })
+        assertEquals(0, prompts.size)
+        field.assertTextContains("Review both")
+    }
+
+    @Test
+    fun onlyAnUnsupportedGuardFallsBackAfterReadingAgain() {
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            if ("expectedHistory" in body) throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(listOf(true, false), cuts.map { "expectedHistory" in it })
+        assertEquals("Review both", prompts.single().text)
     }
 
     @Test
