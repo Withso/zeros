@@ -16,15 +16,22 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import build.zeros.android.cloud.SampleApp
+import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SamplePrompts
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.android.cloud.SampleWorkspace
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
+import java.io.IOException
 
 /** A session on screen, with the real core and a server in memory. */
 abstract class AboveFlow {
@@ -64,6 +71,40 @@ abstract class AboveFlow {
         compose.onNodeWithText(workspace.name).performClick()
         waitFor(hasText(workspace.repository.substringAfter('/') + " · ", substring = true))
         waitFor(hasSetTextAction())
+    }
+
+    protected fun missFirstRead(
+        visible: Boolean = true,
+        stopped: Boolean = false,
+    ): () -> Unit {
+        val path = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val list = app.cloud.routes.getValue(path)
+        app.cloud.routes[path] = { throw IOException() }
+        if (visible) {
+            val state = if (stopped) "cancelled" else "running"
+            app.cloud.say(chat, SampleMessages.person("Mac", "mac", state))
+            receipt("mac", "Mac", if (stopped) "cancelled" else "accepted")
+        }
+        return { app.cloud.routes[path] = list }
+    }
+
+    /** The outbox has the receipt, even when its transcript has not reached this phone. */
+    protected fun receipt(
+        id: String,
+        text: String,
+        state: String,
+    ) {
+        val body =
+            buildJsonObject {
+                put("userMessageId", id)
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", text)
+                    }
+                }
+            }
+        prompts += SamplePrompts.Prompt(chat, body, prompts.size + 1, 0, workspace.state).also { it.state = state }
     }
 
     protected fun selectFilteredChat(name: String) {

@@ -11,25 +11,18 @@ extension FixtureTransport {
     private static let opens = Mutex(0)
 
     /// Confirm the first thread's upload only if the visible Markdown and both replies reached the workspace.
-    nonisolated static func reviewUpload(_ params: [String: Any]) throws -> [String: Any] {
-        guard let name = params["filename"] as? String, let id = params["attachmentId"] as? String,
-              let encoded = params["base64"] as? String else { throw ShellError.missingFixture }
-        if encoded.isEmpty { return ["pending": true] }
-        if name == "pr12-ActivityLead.swift-L42.md" {
-            guard let data = Data(base64Encoded: encoded), let file = String(data: data, encoding: .utf8),
-                  !file.contains("<!-- note -->"), file.contains("use the shared timing from `Easing`"),
-                  file.contains("**Jonas**:\n> it is 40 ms slower there, is that fine?"),
-                  file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
-            if nested {
-                guard file.contains(">   <!-- list literal -->"), file.contains("> > <!-- quote literal -->"),
-                      file.contains("Keep this"), file.contains("Keep that"), file.contains("Keep the next line"),
-                      file.contains("<!-- literal until the fence"), !file.contains("hidden") else {
-                    throw ShellError.missingFixture
-                }
+    nonisolated static func checkReview(_ data: Data) throws {
+        guard let file = String(data: data, encoding: .utf8),
+              !file.contains("<!-- note -->"), file.contains("use the shared timing from `Easing`"),
+              file.contains("**Jonas**:\n> it is 40 ms slower there, is that fine?"),
+              file.hasSuffix("**Maya**:\n> yes, the Mac has the same\n") else { throw ShellError.missingFixture }
+        if nested {
+            guard file.contains(">   <!-- list literal -->"), file.contains("> > <!-- quote literal -->"),
+                  file.contains("Keep this"), file.contains("Keep that"), file.contains("Keep the next line"),
+                  file.contains("<!-- literal until the fence"), !file.contains("hidden") else {
+                throw ShellError.missingFixture
             }
         }
-        let path = AttachmentPolicy.path(id: id, name: name)
-        return ["relativePath": path, "absolutePath": "/workspace/" + path]
     }
 
     func reviewAnswer(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) throws -> CloudJSONValue? {

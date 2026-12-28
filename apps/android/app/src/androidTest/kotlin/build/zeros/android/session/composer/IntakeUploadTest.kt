@@ -46,10 +46,7 @@ class IntakeUploadTest {
     @Before
     fun allowNotifications() {
         assumeTrue(Build.FINGERPRINT != "robolectric")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            instrumentation.uiAutomation
-                .grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        }
+        grantUploadNotifications()
     }
 
     @After
@@ -98,6 +95,14 @@ class IntakeUploadTest {
         runUploadJob(context.packageName)
         // Android 12 waits ten seconds, in case the work is short.
         rule.waitUntil(timeoutMillis = 30_000) { notice != null }
+    }
+}
+
+internal fun grantUploadNotifications() {
+    if (Build.FINGERPRINT != "robolectric" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.uiAutomation
+            .grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 
