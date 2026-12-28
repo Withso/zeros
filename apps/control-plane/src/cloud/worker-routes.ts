@@ -2,6 +2,9 @@ import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
+import { setTimeout as sleep } from "node:timers/promises";
+import { stopKeepingWrites } from "./boat-disk.js";
+import type { CloudV2Compute } from "./boat.js";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
@@ -70,13 +73,14 @@ export type CloudV2WorkerRouteDeps = {
   outboundProof?(binding: LiveRecoveryProofBinding): Promise<void>;
   /** One Boat read about 75 s after each hello (cloud/provider-stop.ts). */
   providerStop?: Pick<ProviderStopCheck, "afterWake">;
+  compute?: Pick<CloudV2Compute, "inspect" | "stop">;
   recovery?: {
     pull(token: string, bootId: string, id: string): Promise<{ hold: boolean; hint?: CloudRecoveryHint }>;
     request(token: string, bootId: string, input: CloudRecoveryRequest): Promise<CloudRecoveryReply>;
     hello(token: string, bootId: string, runtime: string, capable: boolean, id: string): Promise<boolean>;
     setup(token: string, bootId: string, id: string, report: z.infer<typeof CloudV2SetupStatusSchema>): Promise<void>;
   };
-  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
+  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "refuseWorkerConfiguration" | "refusedBootCurrent" | "writeWorkerHistoryBatch" | "workerSessionIn" | "workerActivity">>;
   runtimeSha256: string;
   /** R2: new active boots that advertise message-authority-v1 take it (CLOUD_V2_MESSAGE_AUTHORITY_ENABLED). */
   messageAuthority?: boolean;
@@ -693,7 +697,25 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       return bound;
     });
     const configStarted = Date.now();
-    const config = await configuration(deps, workspace, token, input.bootId, workerFeatures(c), "admission", undefined, workspace);
+    let config: ConfigFrame;
+    try {
+      config = await configuration(deps, workspace, token, input.bootId, features, "admission", undefined, workspace);
+    } catch (error) {
+      if (workspace.state === "creating" || workspace.state === "starting") {
+        const failed = await deps.store.refuseWorkerConfiguration?.(workspace, token, input.bootId, error, previous && input.runtimeSha256 !== runtimeSha256);
+        const { compute, store } = deps;
+        if (failed && compute && workspace.boatSandboxId) {
+          // The failure is already visible. Check again after waiting for the disk, immediately before Stop.
+          void stopKeepingWrites({
+            inspect: id => compute.inspect(id),
+            stop: async id => {
+              if (await store.refusedBootCurrent?.(workspace.id, id, input.bootId)) await compute.stop(id);
+            },
+          }, workspace.boatSandboxId, { sleep }).catch(() => deps.logger?.warn("[cloud-v2] could not confirm stop after a refused boot"));
+        }
+      }
+      throw error;
+    }
     const configMs = Math.max(0, Date.now() - configStarted);
     const ready = await transaction(async tx => {
       const accepted = await deps.store.acceptWorkerHello(token, input.bootId, {
