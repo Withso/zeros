@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -402,12 +403,12 @@ class PeopleFlowTest : AboveFlow() {
     fun yourMessagesOpensWhenReceiptsAreUnavailable() {
         val history = "POST /v1/cloud-v2/workspaces/{id}/history"
         val original = app.cloud.routes.getValue(history)
-        var lookups = 0
+        val lookups = mutableListOf<Long>()
         var offline = true
         compose.runOnIdle {
             app.cloud.routes[history] = {
                 if (it.body.text("op") == "messages.senders") {
-                    lookups++
+                    lookups += compose.mainClock.currentTime
                     if (offline) throw SampleRefusal(503, "offline")
                 }
                 original(it)
@@ -416,17 +417,24 @@ class PeopleFlowTest : AboveFlow() {
         }
         open()
         waitFor(hasText("From Mac"))
+        // Cover the automatic retry that can already have happened on a slow phone.
+        compose.mainClock.advanceTimeBy(30_000)
         menu("Your messages")
         compose.onNodeWithText("Your messages").assertIsDisplayed()
         compose.onNodeWithText("From Mac").assertDoesNotExist()
         compose.onNodeWithText("Couldn’t load your messages").assertIsDisplayed()
-        compose.runOnIdle {
-            assertEquals(1, lookups)
-            offline = false
-        }
+        save("144-receipts")
+        val attempts =
+            compose.runOnIdle {
+                assertTrue(lookups.size >= 2)
+                // The tap must not start a second lookup alongside the reader's 30-second retry.
+                assertTrue(lookups.zipWithNext().all { (before, after) -> after - before >= 30_000 })
+                offline = false
+                lookups.size
+            }
         press("Try again")
         waitFor(hasText("From Mac"))
-        assertEquals(2, lookups)
+        assertEquals(attempts + 1, lookups.size)
         compose.pressBack()
         compose.onNodeWithText("Unknown sender").assertDoesNotExist()
         compose.onNodeWithText("From Mac").performTouchInput { longClick() }
