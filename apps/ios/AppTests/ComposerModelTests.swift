@@ -63,6 +63,31 @@ import ZerosCore
         #expect(second.items.allSatisfy { $0.quotedAnswer(in: "other") == nil })
     }
 
+    @Test func queuedEqualQuotesStillOpenTheirOwnAnswers() async throws {
+        let first = model()
+        await first.load()
+        for answer in ["early", "late"] { first.addQuote("same", answer: answer) }
+        await until("both quotes are ready") { first.items.count == 2 && first.items.allSatisfy { $0.file != nil } }
+        var items = first.items
+        for index in items.indices {
+            let path = AttachmentPolicy.path(id: items[index].id, name: items[index].name)
+            items[index].state = .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let sent = ComposerMessage(ComposerText("fix both"), items: items)
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "queued", agentId: .claude,
+                                         prompt: sent.prompt, startedAt: 0, bubble: sent.bubble)
+        let queued = QueuedSend(try CloudPendingSend(request), id: "queued", text: "fix both",
+                                attachments: items.map(\.name), createdAt: .now)
+        first.clear()
+        await first.settled()
+        try await files.sweep(key().workspace.account, keeping: Set(items.map(\.id)), before: .distantFuture)
+        let edited = model()
+        await edited.beginEditing(try JSONDecoder().decode(CloudPromptRequest.self, from: queued.plainBody))
+        #expect(edited.items.map(\.id) == items.map(\.id))
+        #expect(edited.items.map { $0.quotedAnswer(in: "chat") } == ["early", "late"])
+        #expect(edited.items.allSatisfy { $0.canOpen && $0.quotedAnswer(in: "other") == nil })
+    }
+
     @Test func wordsPillsAndTilesAreThereAgain() async throws {
         let first = model()
         await first.load()

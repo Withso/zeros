@@ -35,7 +35,9 @@ import ZerosCore
         var tile = ComposerItem(id: "tile", kind: .quote, name: "quote.txt", detail: "", mimeType: "text/plain", size: 3)
         tile.quote = ComposerItem.Quote(chatID: model.key.chatID, answerID: "earlier")
         model.composer.show(ComposerText(), [tile])
+        model.field.isFull = true
         model.openTile(tile.id)
+        #expect(!model.field.isFull)
         #expect(model.jumpTarget == "earlier" && model.field.viewing == nil)
         model.missedJump()
         #expect(model.jumpTarget == nil && model.field.viewing == tile.id)
