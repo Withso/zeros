@@ -524,6 +524,10 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Open a workspace in a moved macOS app
+        if: runner.os == 'macOS'
+        run: pnpm exec vitest run apps/desktop/electron/__tests__/open-apps-macos.test.ts
+
       - name: Check installed fixed-width fonts with AppKit
         run: pnpm exec vitest run apps/desktop/electron/ipc/commands/__tests__/code-fonts.test.ts
 
