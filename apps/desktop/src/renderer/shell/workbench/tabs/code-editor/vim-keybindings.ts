@@ -18,7 +18,9 @@ const vimChrome = Prec.highest(
     },
     ".cm-vim-panel": {
       padding: "2px 12px",
-      fontFamily: "var(--font-mono)",
+      fontFamily: "var(--code-stack)",
+      fontVariantLigatures: "none",
+      fontSynthesis: "var(--code-synthesis, initial)",
     },
     ".cm-vim-panel input": { color: "inherit", font: "inherit" },
   }),

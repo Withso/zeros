@@ -5,6 +5,7 @@
     <string name="session_chat">Chat</string>
     <string name="session_chats">Show the chats of this workspace</string>
     <string name="session_creating">Creating the workspace…</string>
+    <string name="session_unknown_writer">Unknown sender</string>
     <!-- Someone who wrote here and isn't in the organization any more. -->
     <string name="session_former_member">Former member</string>
     <string name="session_more">More</string>

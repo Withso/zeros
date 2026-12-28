@@ -28,6 +28,7 @@ import {
 } from "../../shared/theme/theme-presets";
 import { isDefaultPalette } from "../../shared/theme/theme-schema";
 import { useThemeVariant } from "../../shared/theme/use-theme-variant";
+import { CodeFontPicker } from "./code-font-picker";
 import { CodeThemePreview } from "./code-theme-preview";
 import { APP_ZOOM_PERCENT, useAppZoom } from "./app-zoom";
 import { SettingsGroup, SettingsList, SettingsRow, SettingsSection } from "./settings-ui";
@@ -301,6 +302,7 @@ export function AppearancePanel() {
             </SelectContent>
           </Select>
         </SettingsRow>
+        <CodeFontPicker />
         <div>
           <CodeThemePreview />
         </div>

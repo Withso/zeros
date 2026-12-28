@@ -142,7 +142,14 @@ public class OpenedChat internal constructor(
         scope.launch { sources.refresh() }
     }
 
-    override fun change(asked: Asked): Unit = requests.change(asked)
+    override fun change(asked: Asked) {
+        val current = state as? ChatContentState.Messages ?: return
+        if (current.canChange && asked.canChange && asked.author == null &&
+            current.chat.page.asked(asked.id) == asked
+        ) {
+            requests.change(asked)
+        }
+    }
 
     override fun branch(said: Said): Unit = requests.branch(said)
 
