@@ -29,12 +29,21 @@ class SendingTest {
     private val lost = Fault.Before(IOException())
 
     @Test
+    fun aNewerChatRecordWinsOverTheReceiptButNotOverAWaitingMessage() {
+        val sent = SendState(lastAcceptedSpeed = PromptSpeed.Fast, acceptedAt = 100)
+        assertEquals(PromptSpeed.Fast, sent.speedSoFar(PromptSpeed.Off, 99))
+        assertEquals(PromptSpeed.Off, sent.speedSoFar(PromptSpeed.Off, 101))
+        val waiting = sent.copy(waitingSpeed = PromptSpeed.Fast)
+        assertEquals(PromptSpeed.Fast, waiting.speedSoFar(PromptSpeed.Off, 101))
+    }
+
+    @Test
     fun `a speed refusal waits for a tap and the saved choice survives restart`() =
         phone { phone ->
             phone.server.faults += Fault.Answer(503, """{"error":{"code":"prompt_speed_unavailable"}}""")
             phone.tap { send(MessageContent("quick"), OPTIONS.copy(speed = PromptSpeed.Fast)) }
             phone.wait(10.minutes)
-            assertEquals(listOf("quick: Refused"), phone.card)
+            assertEquals(listOf("quick: FastUnavailable"), phone.card)
             phone.start()
             assertEquals(listOf("refused"), phone.server.asked)
             assertNull(phone.state.lastAcceptedSpeed)

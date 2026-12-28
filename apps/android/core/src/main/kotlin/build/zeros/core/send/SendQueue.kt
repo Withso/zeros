@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.send.QueuedMessage.State
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
+import java.time.Instant
 
 /** A Stop that left this phone, until its answer is here. */
 @Serializable
@@ -59,6 +60,7 @@ public data class SendQueue internal constructor(
     internal val finishedIds: Set<String> = emptySet(),
     internal val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
     internal val lastAcceptedSpeed: PromptSpeed? = null,
+    internal val acceptedAt: Long? = null,
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -153,7 +155,16 @@ public data class SendQueue internal constructor(
     internal fun notSent(
         message: QueuedMessage,
         posted: Posted.Refused,
-    ): SendQueue = changed(message.id) { message.failed(posted.problem).copy(agent = posted.agent) }
+    ): SendQueue =
+        changed(message.id) {
+            val problem =
+                if (posted.problem == SendProblem.FastUnavailable && message.options.speed != PromptSpeed.Fast) {
+                    SendProblem.Refused
+                } else {
+                    posted.problem
+                }
+            message.failed(problem).copy(agent = posted.agent)
+        }
 
     /** Sending, uncertain and delivered messages still belong to the server's receipt check. */
     internal fun afterDeletion(): SendQueue {
@@ -198,6 +209,12 @@ public data class SendQueue internal constructor(
             copy(
                 messages = before + delivered + after,
                 lastAcceptedSpeed = if (message.planReview == null) message.options.speed else lastAcceptedSpeed,
+                acceptedAt =
+                    if (message.planReview != null) {
+                        acceptedAt
+                    } else {
+                        receipt.acceptedAt?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: at
+                    },
             )
         return if (message.isStopped && !delivered.hasSlipped) queue.withStoppedTurns(listOf(id)) else queue
     }

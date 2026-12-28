@@ -6,6 +6,7 @@ import build.zeros.core.ServerValue
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.home.folded
 import build.zeros.core.live.LiveState
+import build.zeros.core.send.PromptSpeed
 import java.time.Instant
 
 private val SPACES = Regex("\\s+")
@@ -50,6 +51,8 @@ public data class Room(
     /** It exists only on this phone, because nothing was sent in it yet. */
     val isNew: Boolean = false,
     val closedAt: Instant? = null,
+    val recordedAt: Long? = null,
+    val recordedSpeed: PromptSpeed? = null,
 ) {
     /** Its agent has something to do still, so closing it ends that. */
     val isAtWork: Boolean get() = state == RoomState.Working || state == RoomState.NeedsYou

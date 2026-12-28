@@ -11,7 +11,6 @@ import build.zeros.core.composer.PlanLimits
 import build.zeros.core.composer.SuggestionMenu
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.WaitsFor
-import build.zeros.core.send.PromptSpeed
 
 /** Everything the message field shows but the words, which are in [ComposerState]. */
 public data class ComposerLook(
@@ -65,10 +64,7 @@ public data class AgentLook(
     val keeps: String? = null,
     /** Faster answers for more money. Null where the model has no such switch. */
     val isFast: Boolean? =
-        choice?.takeIf { offered.options?.model(it)?.supportsFast == true }?.let {
-            it.speed ==
-                PromptSpeed.Fast
-        },
+        choice?.takeIf { offered.options?.model(it)?.supportsFast == true }?.let { it.speed?.isOn == true },
     val unavailable: String? = null,
 )
 

@@ -117,7 +117,7 @@ internal class SentBefore(
                     null
                 },
                 run?.text("effort")?.ifBlank { null },
-                speed = run?.value<PromptSpeed>("speed")?.known,
+                speed = PromptSpeed.recorded(run?.text("speed")),
             )
         }
 

@@ -143,7 +143,23 @@ public data class SendState(
     val sentSpeeds: Map<String, PromptSpeed> = emptyMap(),
     /** A receipt can arrive before the workspace publishes the chat's new speed. */
     val lastAcceptedSpeed: PromptSpeed? = null,
-)
+    val acceptedAt: Long? = null,
+    val waitingSpeed: PromptSpeed? = null,
+) {
+    public fun speedSoFar(
+        recorded: PromptSpeed?,
+        recordedAt: Long?,
+    ): PromptSpeed? = waitingSpeed ?: confirmedSpeed(recorded, recordedAt)
+
+    /** Only a receipt or the workspace may retire a choice made in the composer. */
+    public fun confirmedSpeed(
+        recorded: PromptSpeed?,
+        recordedAt: Long?,
+    ): PromptSpeed? {
+        if (recorded != null && recordedAt != null && acceptedAt != null && recordedAt > acceptedAt) return recorded
+        return lastAcceptedSpeed ?: recorded
+    }
+}
 
 /** Something waits here that the server doesn't have. */
 internal val SendState.isUnsent: Boolean get() = unsent > 0 || pendingChoice != null

@@ -38,7 +38,7 @@ public data class AgentOptions(
         /** From low to high. Empty when the model knows no effort. */
         val effortLevels: List<String>,
         val defaultEffort: String?,
-        val supportsFast: Boolean = false,
+        val supportsFast: Boolean? = null,
     )
 
     @Serializable
@@ -77,7 +77,7 @@ public data class AgentOptions(
         return AgentChoice(
             agent = agent.id,
             model = model.id,
-            speed = asked?.speed?.takeIf { model.supportsFast && same != null },
+            speed = asked?.speed?.takeIf { model.supportsFast != false && same != null },
             effort = effort ?: model.defaultEffort?.takeIf { it in model.effortLevels },
             permissionMode =
                 permissionModes.firstOrNull { it.id == preferred?.permissionMode }?.id ?: defaultPermissionMode,

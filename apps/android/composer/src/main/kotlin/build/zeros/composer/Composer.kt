@@ -522,7 +522,7 @@ public class Composer internal constructor(
             }
 
             CommandAct.Clear -> {
-                session.startChat(choice())
+                session.startChat(choice()?.copy(speed = null))
             }
 
             CommandAct.Model -> {
@@ -556,10 +556,12 @@ public class Composer internal constructor(
         draft.retryMove = null
         val keeps = session.news.value.agent
         if (keeps == null || keeps == choice.agent) {
-            desk.choices.choose(chat, choice)
             if (draft.changing.value != null) {
                 draft.choose(choice)
-            } else if (!draft.now.isEmpty || draft.now.handoff != null) {
+                return
+            }
+            desk.choices.choose(chat, choice)
+            if (!draft.now.isEmpty || draft.now.handoff != null) {
                 draft.change { it.copy(choice = choice) }
             }
             return
@@ -570,7 +572,7 @@ public class Composer internal constructor(
         val queued = changing?.asked?.takeUnless { it.isInSession }
         draft.moving.value = choice
         // Only StateFlow snapshots are read by the store.
-        val read = { draft.now.copy(choice = draft.moving.value ?: choice) }
+        val read = { draft.now.copy(choice = (draft.moving.value ?: choice).copy(speed = null)) }
         session.switchAgent(choice, changing != null, read, queued?.id) { next ->
             val selected = checkNotNull(draft.moving.value)
             if (next != null) {
@@ -606,7 +608,7 @@ public class Composer internal constructor(
         val speed =
             when {
                 isOn -> PromptSpeed.Fast
-                session.usesFast -> PromptSpeed.Off
+                session.speedSoFar?.isOn == true -> PromptSpeed.Off
                 else -> null
             }
         choose(current.copy(speed = speed))
@@ -644,18 +646,28 @@ public class Composer internal constructor(
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
         val choice = selected() ?: return null
-        // Once Off was accepted, later messages need no speed feature. An edit keeps its own selection.
-        if (choice.speed == PromptSpeed.Off && draft.changing.value == null && !session.usesFast) {
-            return choice.copy(speed = null)
-        }
-        return choice
+        val supported =
+            desk.agents.state.value.options
+                ?.model(choice)
+                ?.supportsFast
+        val runningFast = session.speedSoFar?.isOn == true
+        val speed =
+            when {
+                supported == false -> PromptSpeed.Off.takeIf { runningFast }
+                choice.speed?.isOn == true -> choice.speed
+                runningFast -> PromptSpeed.Off
+                else -> null
+            }
+        return if (speed == choice.speed) choice else choice.copy(speed = speed)
     }
 
     private fun selected(): AgentChoice? {
         val news = session.news.value
         val edit = draft.changing.value
-        val pinned = draft.now.choice.takeIf { news.agent == null && edit == null }
-        val bound = edit?.choice ?: pinned ?: desk.choices.chats.value[chat] ?: news.last ?: draft.now.handoff?.choice
+        val pinned = draft.now.choice.takeIf { edit == null }
+        val bound =
+            edit?.choice ?: pinned ?: desk.choices.chats.value[chat] ?: news.last?.copy(speed = session.speedSoFar)
+                ?: draft.now.handoff?.choice
         val chosen = bound ?: desk.choices.last.value
         val options =
             desk.agents.state.value.options

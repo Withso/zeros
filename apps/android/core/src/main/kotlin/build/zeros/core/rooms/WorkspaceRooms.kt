@@ -985,8 +985,13 @@ public class WorkspaceRooms internal constructor(
             closedAt = if (isClosed) edits.closedAt(chat.id, chat.closedAt)?.let(Instant::ofEpochMilli) else null,
             agent = chat.agentId?.let { WireJson.decodeFromJsonElement(AGENT, JsonPrimitive(it)) },
             last = chat.last,
+            recordedAt = chat.updatedAt,
+            recordedSpeed = chat.recordedSpeed,
         )
     }
+
+    private val ChatSummary.recordedSpeed: PromptSpeed?
+        get() = PromptSpeed.recorded(speed) ?: fast?.let { if (it) PromptSpeed.Fast else PromptSpeed.Off }
 
     /** What the session ran with last, in the words of [AgentOptions]: a workspace has another name for full access. */
     private val ChatSummary.last: AgentChoice?
@@ -995,13 +1000,7 @@ public class WorkspaceRooms internal constructor(
                 agent = agentId ?: return null,
                 model = model?.takeIf { it.isNotEmpty() } ?: return null,
                 effort = effort?.takeIf { it.isNotEmpty() },
-                speed =
-                    when (speed) {
-                        "fast" -> PromptSpeed.Fast
-                        "off" -> PromptSpeed.Off
-                        null -> if (fast == true) PromptSpeed.Fast else null
-                        else -> null
-                    },
+                speed = recordedSpeed,
                 permissionMode = if (permissionMode == AgentChoice.PLAN) AgentChoice.PLAN else AgentChoice.FULL,
             )
 

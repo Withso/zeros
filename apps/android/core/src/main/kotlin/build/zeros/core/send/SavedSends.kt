@@ -102,6 +102,7 @@ private class Head(
     val finishedIds: Set<String> = emptySet(),
     val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
     val lastAcceptedSpeed: PromptSpeed? = null,
+    val acceptedAt: Long? = null,
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -134,6 +135,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         finishedIds = head.finishedIds,
         finishedSpeeds = head.finishedSpeeds,
         lastAcceptedSpeed = head.lastAcceptedSpeed,
+        acceptedAt = head.acceptedAt,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -181,6 +183,7 @@ internal fun SendQueue.changeFrom(
             finishedIds,
             finishedSpeeds,
             lastAcceptedSpeed,
+            acceptedAt,
         )
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },

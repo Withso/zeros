@@ -9,6 +9,7 @@ import build.zeros.core.send.CancelCause
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
 import build.zeros.core.send.PromptPart
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.PromptState
 import build.zeros.core.send.SendOptions
 import build.zeros.core.trouble.LostWork
@@ -223,6 +224,27 @@ class HelpTest {
         }
 
     @Test
+    fun retryingAnUnrecognizedSpeedDoesNotSubstituteTheCurrentChoice() =
+        desk { phone ->
+            val screen =
+                phone.shown({ SendOptions(AgentId.Claude, "other", speed = PromptSpeed.Fast) }) {
+                    row(
+                        "u1",
+                        "text",
+                        """{"role":"user","text":"Fix the tests",
+                            "turnSummary":{"status":"failed","agentId":"claude","run":{"model":"old","speed":"ultrafast"}}}""",
+                    )
+                    failure("u1")
+                }
+            phone.taps(screen, Action.TryAgain)
+            assertNull(
+                phone.chat.prompts.items
+                    .single()
+                    .request["speed"],
+            )
+        }
+
+    @Test
     fun aReplacementModelDoesNotInheritTheUnavailableModelsSpeed() =
         desk { phone ->
             var choice: SendOptions? = null
@@ -239,10 +261,12 @@ class HelpTest {
             phone.taps(screen, Action.ChooseModel)
             choice = SendOptions(AgentId.Claude, "claude-sonnet-5")
             phone.taps(screen, Action.TryAgain)
-            assertNull(
+            assertEquals(
+                "off",
                 phone.chat.prompts.items
                     .single()
-                    .request["speed"],
+                    .request
+                    .text("speed"),
             )
         }
 

@@ -19,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 class FastFlowTest : AboveFlow() {
@@ -143,7 +144,7 @@ class FastFlowTest : AboveFlow() {
         toggle()
         compose.pressBack()
         send("Keep these words")
-        waitFor(hasText("Couldn’t be sent"))
+        waitFor(hasText("Fast isn’t available right now"))
         press("More for this message")
         press("Edit")
         waitFor(hasText("Editing queued message"))
@@ -197,6 +198,28 @@ class FastFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aNewerRecordFromAnotherDeviceEndsFast() {
+        models()
+        toggle()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        compose.runOnIdle {
+            app.cloud.status(chat, LiveState.Idle)
+            chat.speed = "off"
+            chat.title = "Another device"
+            val accepted = Instant.parse(prompts.single().acceptedAt)
+            app.cloud.say(chat, at = accepted.plusSeconds(1))
+            app.cloud.replaced(chat)
+        }
+        waitFor(hasText("Another device", substring = true))
+        compose.onNodeWithContentDescription("Fast").assertDoesNotExist()
+        send("Second")
+        app.waitUntil { prompts.size == 2 }
+        assertTrue("speed" !in prompts.last().body)
+    }
+
+    @Test
     fun aFastReceiptCountsBeforeHistoryCatchesUp() {
         models()
         toggle()
@@ -221,7 +244,7 @@ class FastFlowTest : AboveFlow() {
         toggle()
         compose.pressBack()
         send("Keep the draft")
-        waitFor(hasText("Couldn’t be sent"))
+        waitFor(hasText("Fast isn’t available right now"))
         press("More for this message")
         press("Edit")
         waitFor(hasText("Editing queued message"))
@@ -242,7 +265,7 @@ class FastFlowTest : AboveFlow() {
         toggle()
         compose.pressBack()
         send("Keep these words")
-        waitFor(hasText("Couldn’t be sent"))
+        waitFor(hasText("Fast isn’t available right now"))
         compose.mainClock.advanceTimeBy(31000)
         assertTrue(prompts.isEmpty())
         val first = attempts.single()
@@ -256,5 +279,140 @@ class FastFlowTest : AboveFlow() {
         assertEquals(first.body, prompts.single().body)
         assertEquals("fast", prompts.single().body.text("speed"))
         assertEquals("Keep these words", prompts.single().text)
+    }
+
+    @Test
+    fun queuedFastNeedsOffEvenBeforeItsReceipt() {
+        models()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Second")
+        waitFor(hasContentDescription("More for this message"))
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Third")
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 2 }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 3 }
+        assertEquals(listOf(null, "fast", "off"), prompts.map { it.body.text("speed") })
+    }
+
+    @Test
+    fun aDraftRemembersOffInAnEstablishedChat() {
+        chat.speed = "fast"
+        models()
+        toggle()
+        compose.pressBack()
+        write("Standard after restart")
+        compose.mainClock.advanceTimeBy(1500)
+        app.resetPhone()
+        app.waitUntil {
+            compose.onAllNodes(hasText(workspace.name)).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+        open()
+        waitFor(hasText("Standard after restart"))
+        press("Send")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("off", prompts.single().body.text("speed"))
+    }
+
+    @Test
+    fun cancellingAnEditRestoresTheFieldsOwnSpeed() {
+        models()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Waiting")
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        press("Stop changing")
+        compose.onNodeWithContentDescription("Fast").assertDoesNotExist()
+    }
+
+    @Test
+    fun aModelWithoutFastClearsThePreviousSpeed() {
+        chat.speed = "fast"
+        models()
+        press("Sonnet 5.6")
+        send("Standard")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("off", prompts.single().body.text("speed"))
+    }
+
+    @Test
+    fun clearStartsWithoutFast() {
+        models()
+        toggle()
+        compose.pressBack()
+        send("/clear")
+        waitFor(hasText("No messages yet"))
+        send("Fresh")
+        app.waitUntil { prompts.size == 1 }
+        assertTrue("speed" !in prompts.single().body)
+    }
+
+    @Test
+    fun anUnknownSpeedIsVisibleAndUntouchedUntilTurnedOff() {
+        chat.speed = "ultrafast"
+        models()
+        compose.pressBack()
+        compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
+        send("Keep it")
+        app.waitUntil { chat.state == LiveState.Working }
+        assertTrue("speed" !in prompts.single().body)
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Stop it")
+        app.waitUntil { prompts.size == 2 }
+        assertEquals("off", prompts.last().body.text("speed"))
+    }
+
+    @Test
+    fun aFailedCatalogStillShowsTheSpeedThatWillGo() {
+        chat.speed = "fast"
+        app.cloud.routes["GET /v1/cloud-v2/workspaces/{id}/agent-options"] = { throw SampleRefusal(503, "BUSY") }
+        open()
+        field.performClick()
+        waitFor(hasContentDescription("Fast"))
+        send("Keep it")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("fast", prompts.single().body.text("speed"))
+    }
+
+    @Test
+    fun editingOnlyWordsKeepsFastWithoutACapabilityAnswer() {
+        refuseSpeeds()
+        models()
+        toggle()
+        compose.pressBack()
+        send("First")
+        waitFor(hasText("Fast isn’t available right now"))
+        app.cloud.composer.offersSpeed = false
+        app.resetPhone()
+        app.waitUntil {
+            compose.onAllNodes(hasText(workspace.name)).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        }
+        open()
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
+        write(" more")
+        press("Save")
+        app.waitUntil { attempts.size == 2 }
+        assertEquals(listOf("fast", "fast"), attempts.map { it.body.text("speed") })
+        assertTrue(prompts.isEmpty())
     }
 }

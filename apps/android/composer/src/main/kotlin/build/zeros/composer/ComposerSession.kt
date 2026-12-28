@@ -7,14 +7,14 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SlashCommand
 import build.zeros.core.composer.TileContent
+import build.zeros.core.send.PromptSpeed
 import kotlinx.coroutines.flow.StateFlow
 
 /** The rest of the session, as the message field sees it. Everything here is called on the main thread. */
 public interface ComposerSession {
     public val news: StateFlow<SessionNews>
 
-    /** A pending choice alone doesn't establish that the chat uses Fast. */
-    public val usesFast: Boolean get() = false
+    public val speedSoFar: PromptSpeed? get() = news.value.speedSoFar
 
     /** What the agent asks on the screen now, so what the person says next answers it. */
     public val asked: String?
@@ -67,6 +67,7 @@ public data class SessionNews(
     val agent: String? = null,
     /** What it ran with last. */
     val last: AgentChoice? = null,
+    val speedSoFar: PromptSpeed? = last?.speed,
     /** What the running agent said it knows. */
     val commands: List<SlashCommand> = emptyList(),
     /** Null where nobody can ask for room, as in a workspace that is shared. */

@@ -110,7 +110,7 @@ internal sealed interface Posted {
 
         private fun unavailable(answer: HttpException): Posted =
             when {
-                answer.code == "prompt_speed_unavailable" -> Refused(SendProblem.Refused)
+                answer.code == "prompt_speed_unavailable" -> Refused(SendProblem.FastUnavailable)
                 isServerUpdate(answer.code) -> NotNow(Hold.Update, answer.retryAfter)
                 answer.code == "agent_credentials_unavailable" -> NotNow(Hold.Busy, answer.retryAfter)
                 else -> Lost

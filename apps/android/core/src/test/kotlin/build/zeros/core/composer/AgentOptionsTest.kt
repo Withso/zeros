@@ -42,7 +42,7 @@ class AgentOptionsTest {
                     },
             )
         assertEquals(fast, capable.choice(fast.options?.choice))
-        assertEquals(claude, options.choice(fast))
+        assertEquals(fast, options.choice(fast))
         assertNull(capable.choice(fast.copy(model = "claude-sonnet-5-5"))?.speed)
         assertEquals(PromptSpeed.Fast, capable.withPlan(fast, true).speed)
     }

@@ -548,7 +548,12 @@ private class Requests(
                 ?: room.agentId?.let { AgentChoice(it, "", permissionMode = AgentChoice.FULL) }
         scope.launch {
             val handoff =
-                messages.chat.page.sideChat(said.id, room.title ?: "New chat", choice, messages.hasOlder)
+                messages.chat.page.sideChat(
+                    said.id,
+                    room.title ?: "New chat",
+                    choice?.copy(speed = null),
+                    messages.hasOlder,
+                )
                     ?: return@launch
             val now = rooms.state.value
             if (now.current?.id != source.chatId || !now.rights.canStart || this@Requests.field == null) return@launch

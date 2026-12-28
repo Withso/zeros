@@ -27,6 +27,7 @@ import build.zeros.core.link.WorkspaceConnection
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendPlace
 import build.zeros.core.send.SendResult
@@ -503,7 +504,24 @@ public class ChatDesk internal constructor(
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
         val speed = message?.options?.speed ?: sender.state.value.sentSpeeds[messageId]
-        val target = if (continuing || choseModel || speed == null) selected else selected?.copy(speed = speed)
+        val target =
+            when {
+                continuing || speed == null -> {
+                    selected
+                }
+
+                speed == PromptSpeed.Inherited && !choseModel -> {
+                    selected?.copy(speed = speed)
+                }
+
+                choseModel || (message?.options?.model != null && message.options?.model != selected?.model) -> {
+                    if (speed.isOn && selected?.speed == null) selected?.copy(speed = PromptSpeed.Off) else selected
+                }
+
+                else -> {
+                    selected?.copy(speed = speed)
+                }
+            }
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }

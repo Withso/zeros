@@ -185,7 +185,13 @@ internal class OpenSession(
             },
         stop = stop,
         agent = room?.agentId,
-        last = room?.last ?: desk.sender.state.value.pendingChoice,
+        last =
+            room?.last?.copy(
+                speed =
+                    desk.sender.state.value
+                        .confirmedSpeed(room.recordedSpeed, room.recordedAt),
+            ) ?: desk.sender.state.value.pendingChoice,
+        speedSoFar = speedSoFar,
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
@@ -218,13 +224,12 @@ internal class OpenSession(
         }
     }
 
-    override val usesFast: Boolean
-        get() =
-            rooms.state.value
-                .room(chat.chatId)
-                ?.last
-                ?.speed == PromptSpeed.Fast ||
-                desk.sender.state.value.lastAcceptedSpeed == PromptSpeed.Fast
+    override val speedSoFar: PromptSpeed?
+        get() {
+            val room = rooms.state.value.room(chat.chatId)
+            return desk.sender.state.value
+                .speedSoFar(room?.recordedSpeed, room?.recordedAt)
+        }
 
     override val asked: String? get() = above.seen
 
@@ -404,7 +409,7 @@ internal class OpenSession(
             val isSent =
                 unlessLeft(false) {
                     val start = options(newChat = true) ?: return@unlessLeft false
-                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess)
+                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess, speed = null)
                     val sender = home.desk(workspaceId, id).sender
                     sender.send(message.message(checkoutPath()), options) is SendResult.Saved
                 }
@@ -509,7 +514,7 @@ internal class OpenSession(
         next: ChatAddress,
         choice: AgentChoice?,
     ) {
-        if (choice != null) composers.begin(next, choice)
+        if (choice != null) composers.begin(next, choice.copy(speed = null))
         if (home.currentWorkspace(workspaceId)?.state?.known != WorkspaceState.Creating) composers.pick(next)
         rooms.start(next.chatId)
     }
