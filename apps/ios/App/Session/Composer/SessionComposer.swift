@@ -264,6 +264,7 @@ struct SessionComposer: View {
     private func addMenu(_ side: CGFloat) -> some View {
         ComposerAddMenu(side: side, photos: {
             #if DEBUG
+            if FixtureTransport.pickedPhoto { return composer.pickLocalPhoto() }
             if FixtureTransport.fullPhoto { return composer.add(camera: Data([1, 2, 3, 4])) }
             if FixtureTransport.missingPhoto { return composer.pickMissingPhoto() }
             #endif

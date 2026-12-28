@@ -65,6 +65,11 @@ nonisolated enum ComposerIntake {
         case .tooLarge: return item(.file, .tooLarge, size: bytes)
         }
         do {
+            #if DEBUG
+            if FixtureTransport.photoWriteFails.withLock({ full in defer { full = false }; return full }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
             if type?.conforms(to: .image) == true, let picture = picture(at: url, name: name) {
                 if let data = picture.data {
                     try await files.write(data, as: id, in: chat)
@@ -241,6 +246,18 @@ extension ComposerModel {
     }
 
     #if DEBUG
+    func pickLocalPhoto() {
+        let id = ComposerIntake.newID()
+        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
+        Task {
+            let url = URL.temporaryDirectory.appending(path: "Picked-" + id).appending(path: "Photo.jpg")
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let photo = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).jpegData(withCompressionQuality: 1) { _ in }
+            try? photo.write(to: url)
+            await read(url, id: id, name: "Photo.jpg")
+        }
+    }
+
     /// The picker completes without a local copy only after Send is tapped.
     func pickMissingPhoto() {
         let id = ComposerIntake.newID()
