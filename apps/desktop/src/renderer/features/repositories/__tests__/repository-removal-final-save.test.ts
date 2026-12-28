@@ -35,7 +35,7 @@ async function fixture(options: { sibling?: boolean; offline?: boolean; cloudOnl
       return { workspaces: all };
     }, async () => 0, value => { if (!value.checking) resolve(value); });
   });
-  const effects=Object.fromEntries(["setBusy","dispatch","onOpenChange","removeProject","clearRepoPerformanceSnapshots",
+  const effects=Object.fromEntries(["setBusy","dispatch","onOpenChange","removeProject","removeProjectFromEngine","clearRepoPerformanceSnapshots",
     "clearChangesFilters","forgetChangesSnapshots","forgetReviewCachesForFolders","forgetFileSearches","forgetPrCachesForWorkspace","forgetViewedWorkspaces","forgetLastRunActions","forgetPinnedWorkspaces","forgetSectionWorkspaces",
     "clearTerminalFolders","clearChatPaneFolders","clearDashboardRepoFilter","forgetRepositoryVisibility",
     "forgetRepositoryCollapsed","commitWorkspaceDeleted","forgetAdoptedWorktree","forgetWorkspaceVisibility","clearRepoSettings","notifyProjectsChanged","notifyWorkspacesChanged",
@@ -43,6 +43,7 @@ async function fixture(options: { sibling?: boolean; offline?: boolean; cloudOnl
   const toast={success:vi.fn(),warning:vi.fn(),error:vi.fn()};
   const workspaceDelete=vi.fn().mockResolvedValue(undefined);
   effects.dbDeleteChat.mockResolvedValue(undefined);
+  effects.removeProjectFromEngine.mockResolvedValue(undefined);
   const chats = options.sibling ? [{id:"owned",folder:workspace.path+"/src"},{id:"keep",folder:sibling.path+"/src"}] : [];
   const recheck=vi.fn(async () => preview);
   const scope={...effects,repoSlug:project.repoSlug,plainFolder:false,recheck,setPreview:vi.fn(),liveWorkspaceIdForFolder,removing:{current:false},project,chats,activeChatId:"keep",newAgentFolder:null,
@@ -64,7 +65,7 @@ describe("repository removal final-save continuation",()=>{
     expect(f.workspaceDelete).not.toHaveBeenCalled();
     expect(f.effects.clearTerminalFolders).not.toHaveBeenCalled();
     // Without the second argument the engine deletes no chat either.
-    expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture");
+    expect(f.effects.removeProjectFromEngine).toHaveBeenCalledExactlyOnceWith(f.scope.project);
     expect(f.removed()).toEqual([]);
   });
 
@@ -119,7 +120,7 @@ describe("repository removal final-save continuation",()=>{
     f.recheck.mockResolvedValue({...f.preview, retainedRoots:["/repo/old"], retainedChatIds:["kept"]});
     await f.run();
     expect(f.removed()).toEqual(["owned"]);
-    expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture", { keep: ["archived", "kept"] });
+    expect(f.effects.removeProjectFromEngine).toHaveBeenCalledExactlyOnceWith(f.scope.project, ["archived", "kept"]);
     expect(f.effects.clearTerminalFolders).toHaveBeenCalledWith(expect.anything(), f.scope.project.id, ["/repo/old"]);
   });
 
@@ -168,12 +169,30 @@ describe("repository removal final-save continuation",()=>{
       expect(f.removed()).toEqual([]);
       // The window still shows it there, so the engine has to leave it too.
       expect(f.workspaceDelete.mock.lastCall?.[0]).toMatchObject({ keepChats: ["owned"] });
-      expect(f.effects.removeProject.mock.lastCall?.[1]).toEqual({ keep: ["owned"] });
+      expect(f.effects.removeProjectFromEngine.mock.lastCall?.[1]).toEqual(["owned"]);
       expect(useTerminalStore.getState().sessions.map(s => s.id)).toContain(terminal.id);
     } finally {
       indexWorkspaceRoots("fixture", [], []);
       useTerminalStore.setState(useTerminalStore.getInitialState(), true);
     }
+  });
+
+  it.each([false, true])("keeps the repository and its chats in the list when the engine cannot remove it, only its entry %s", async entryOnly => {
+    const f=await fixture({sibling:true, cloudOnly:true});
+    f.scope.chats.push({ id:"main", folder:"/repo/src" });
+    if (entryOnly) f.recheck.mockResolvedValue({ ...f.preview, workspaces:[], entryOnly:true });
+    f.effects.removeProjectFromEngine.mockRejectedValueOnce(new Error("database is locked"));
+    await f.run();
+    expect(f.effects.removeProject).not.toHaveBeenCalled();
+    expect(f.removed()).toEqual([]);
+    expect(f.effects.clearTerminalFolders).not.toHaveBeenCalled();
+    expect(f.effects.onOpenChange).not.toHaveBeenCalled();
+    expect(f.toast.success).not.toHaveBeenCalled();
+    expect(f.toast.error).toHaveBeenCalledExactlyOnceWith("Couldn't remove Fixture");
+    // The same button works once the engine can write again.
+    await f.run();
+    expect(f.effects.removeProject).toHaveBeenCalledOnce();
+    expect(f.removed()).toEqual(entryOnly ? [] : ["owned", "main"]);
   });
 
   it("does not issue a Cloud delete from a Local repository", async () => {
@@ -194,7 +213,8 @@ describe("repository removal final-save continuation",()=>{
     expect(f.effects.clearDashboardRepoFilter).toHaveBeenCalledOnce();
     expect(f.effects.forgetRepositoryVisibility).toHaveBeenCalledOnce();
     expect(f.effects.forgetFileSearches).toHaveBeenCalledOnce();
-    expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture", { keep: [] });
+    expect(f.effects.removeProjectFromEngine).toHaveBeenCalledExactlyOnceWith(f.scope.project, []);
+    expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture", true);
     expect(f.toast.success).toHaveBeenCalledOnce();
     expect(f.toast.error).not.toHaveBeenCalled();
   });

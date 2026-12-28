@@ -474,6 +474,7 @@ function ChatsPersistence() {
             chats: reconciled.chats,
             confirmedCloudWorkspaces: snapshot.confirmedCloudWorkspaces ?? [],
             confirmedLocalChats: snapshot.confirmedLocalChats,
+            deletedChatIds: reconciled.removedIds,
             activeChatId: activeStillExists || isRemoteDestinationValue(before.lastWorkspaceFolder)
               ? before.activeChatId
               : resolveBootActiveChatId(reconciled.chats, before.activeChatId, {

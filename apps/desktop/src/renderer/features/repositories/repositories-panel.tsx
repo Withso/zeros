@@ -43,7 +43,7 @@ import { forgetAdoptedWorktree } from "../../state/adopted-worktrees";
 import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { getActiveTeamId, subscribeActiveTeam } from "../team/active-team";
-import { removeProject, loadProjects, type Project } from "../../state/projects-store";
+import { removeProject, removeProjectFromEngine, loadProjects, type Project } from "../../state/projects-store";
 import {
   clearRepoSettings,
   DEFAULT_BASE_BRANCH,
@@ -1837,7 +1837,8 @@ function OpenRemovalDialog({ project, onOpenChange }: {
       setPreview(fresh);
       if (fresh.failed) throw new Error("Workspace list unavailable");
       if (fresh.entryOnly) {
-        removeProject(project.id);
+        await removeProjectFromEngine(project);
+        removeProject(project.id, true);
         onOpenChange(false);
         notifyProjectsChanged();
         notifyWorkspacesChanged(repoSlug);
@@ -1956,6 +1957,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         if (!cloud && !retainedRoots.includes(ws.path)) forgetAdoptedWorktree(ws.path);
       }
       if (!current()) return onOpenChange(false);
+      if (!cloud) await removeProjectFromEngine(project, chatsToKeep(removedFolderRoots));
       forgetViewedWorkspaces([project.repoRoot]);
       if (!sharedSlug) {
         const main = [localMainWorkspaceId(project.repoSlug)];
@@ -1999,8 +2001,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         workspaceFolders: removedFolderRoots,
         retainedRoots,
       });
-      if (cloud) removeProject(project.id);
-      else removeProject(project.id, { keep: chatsToKeep(removedFolderRoots) });
+      removeProject(project.id, !cloud);
       clearRepoSettings(project.id);
       notifyProjectsChanged();
       notifyWorkspacesChanged(project.repoSlug);

@@ -1517,7 +1517,9 @@ export function AgentSessionsProvider({
     if (!localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return;
     const queue = sendQueueRef.current;
     const messages = getStore().sessions[chatId]?.messages ?? [];
-    const entries = (queue.get(chatId) ?? [])
+    // A turn that ends late must not save the queue of a deleted chat again.
+    const deleted = useWorkspaceStore.getState().retiredDraftChatIds?.includes(chatId);
+    const entries = (deleted ? [] : queue.get(chatId) ?? [])
       .filter(entry => !entry.cloud && !entry.steerRequest)
       .map(entry => localQueuedPrompt(entry, messages));
     // The uncertain steer is never saved, so a restored queue holds nothing unconfirmed.

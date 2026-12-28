@@ -23,7 +23,7 @@ import {
 } from "./chat-boot-cache";
 import { cloudFolderForChatId, resolveBootActiveChatId } from "./boot-active-chat";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
-import { isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
+import { isRemoteChatRow, isRemoteDestinationValue, remoteFolderForChatId } from "./remote-destination";
 import { onNewRemoteChatsChange } from "./remote-new-chats";
 import { rememberRemotePlaces, restoredRemoteChats } from "./remote-workspace-catalog";
 import type { Workspace as GitWorkspace, WorkspaceRepository } from "../platform/git";
@@ -61,7 +61,9 @@ import { MAX_PARKED_TURNS, newParkedTurnId } from "./parked-turns";
 import { subscribeToLiveChatDrafts, liveChatDraftEntries } from "../features/agent/composer-live-drafts";
 import { liveEditDraftEntries, subscribeToLiveEditDrafts, pruneLiveEditDrafts } from "../features/agent/edit-live-drafts";
 import { onNativeBeforeQuit } from "../platform/runtime";
-import { onAttachmentSourceConfirmed, startAttachmentSourceMaintenance } from "../features/agent/attachment-sources";
+import { discardAttachmentSources, onAttachmentSourceConfirmed, startAttachmentSourceMaintenance } from "../features/agent/attachment-sources";
+import { localQueueJournal } from "../features/agent/local-queue-journal";
+import { collectAttachmentSourceIds } from "@zeros/protocol/attachment-policy";
 import "./create-composer-drafts";
 import { forgetFreshLocalChat, markFreshLocalChat } from "../features/agent/fresh-local-chats";
 import { forgetFreshCloudChat, markFreshCloudChat } from "../features/agent/fresh-cloud-chats";
@@ -223,7 +225,9 @@ export type Action =
     }
   | { type: "DISCONNECT_PROJECT" }
   | { type: "SET_AI_SETTINGS"; settings: AiSettings }
-  | { type: "HYDRATE_CHATS"; chats: ChatThread[]; activeChatId: string | null; confirmedCloudWorkspaces?: readonly string[]; confirmedLocalChats?: boolean }
+  | { type: "HYDRATE_CHATS"; chats: ChatThread[]; activeChatId: string | null; confirmedCloudWorkspaces?: readonly string[]; confirmedLocalChats?: boolean;
+      /** Chats in the list that their engine has deleted. */
+      deletedChatIds?: readonly string[] }
   | { type: "MERGE_CHATS"; chats: ChatThread[] }
   | { type: "REVALIDATE_CLOUD_CHATS" }
   | { type: "PRUNE_CLOUD_WORKSPACES"; folders: readonly string[] }
@@ -546,6 +550,24 @@ function initialPendingChatHydration(): string | null {
 function retireDraftChats(state: WorkspaceState, chatIds: readonly string[]): readonly string[] | undefined {
   if (!chatIds.length) return state.retiredDraftChatIds;
   return [...new Set([...(state.retiredDraftChatIds ?? []), ...chatIds])].slice(-500);
+}
+
+function deletedLocalChats(state: WorkspaceState, action: Extract<Action, { type: "HYDRATE_CHATS" }>): string[] {
+  const deleted = new Set(action.deletedChatIds);
+  return deleted.size === 0 ? [] : state.chats.filter(chat => deleted.has(chat.id) && !isCloudWorkspace(chat.folder)).map(chat => chat.id);
+}
+
+/** What was typed in these chats and not sent yet belongs to them. */
+function withoutChatDrafts(state: WorkspaceState, chatIds: readonly string[]): Partial<WorkspaceState> {
+  if (chatIds.length === 0) return {};
+  const deleted = (chatId: string) => chatIds.includes(chatId);
+  return {
+    retiredDraftChatIds: retireDraftChats(state, chatIds),
+    chatComposerDrafts: removeRecordKeysMatching(state.chatComposerDrafts, deleted),
+    editComposerDrafts: removeRecordKeysMatching(state.editComposerDrafts, key => deleted(editDraftChatId(key))),
+    pendingAutoSend: removeRecordKeysMatching(state.pendingAutoSend, deleted),
+    parkedTurns: removeRecordKeysMatching(state.parkedTurns, deleted),
+  };
 }
 
 const initialState: WorkspaceState = {
@@ -1518,6 +1540,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           state.workbenchByScope,
           conversationIds,
         ),
+        ...withoutChatDrafts(state, deletedLocalChats(state, action)),
       };
       return linkedChat ? activateHostingTab(hydrated, linkedChat.id) : hydrated;
     }
@@ -2502,11 +2525,24 @@ export interface WorkspaceStore extends WorkspaceState {
   dispatch: (action: Action) => void;
 }
 
+/** The waiting messages of deleted chats are kept outside this store, and so are the files that Zeros saved for their
+ *  drafts. A file that something else still uses stays. */
+function forgetUnsentMessages(state: WorkspaceState, chatIds: readonly string[]): void {
+  const local = state.chats.filter(chat => chatIds.includes(chat.id) && !isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat)).map(chat => chat.id);
+  for (const chatId of local) void localQueueJournal().write(chatId, []).catch(() => {});
+  const files = collectAttachmentSourceIds(local.map(chatId => [state.chatComposerDrafts[chatId], state.parkedTurns[chatId],
+    Object.entries(state.editComposerDrafts).filter(([key]) => editDraftChatId(key) === chatId)]));
+  // After the reducer, so that these drafts no longer count as a use.
+  if (files?.length) queueMicrotask(() => void discardAttachmentSources(files).catch(() => {}));
+}
+
 /** Transcript side effects of renderer-originated chat lifecycle actions.
  * ADD_CHAT is only ever a chat this renderer just created (engine rows arrive
  * through HYDRATE/MERGE), so its transcript is known to be empty; DELETE_CHAT
  * must not leave a cached copy behind. */
 function noteChatTranscriptLifecycle(state: WorkspaceState, action: Action): void {
+  const deleted = action.type === "DELETE_CHAT" ? [action.id] : action.type === "HYDRATE_CHATS" ? deletedLocalChats(state, action) : [];
+  if (deleted.length) forgetUnsentMessages(state, deleted);
   if (action.type === "ADD_CHAT") {
     const chat = action.chat;
     if (chat.kind !== "terminal" && !state.chats.some((known) => known.id === chat.id)) {

@@ -376,7 +376,9 @@ export async function bridgeProjectRemove(
   /** Also delete the chats in this folder for good, except the ones to keep. */
   chats?: { folder: string; keep: string[] },
 ): Promise<void> {
-  await workspaceOp(bridge, "project.remove", { repoRoot, ...(chats ? { deleteChats: true, chatFolder: chats.folder, keepChats: chats.keep } : {}) });
+  await workspaceOp(bridge, "project.remove", { repoRoot, ...(chats ? { deleteChats: true, chatFolder: chats.folder, keepChats: chats.keep } : {}) },
+    // Their agents are stopped first, as for a workspace.
+    chats ? 60_000 : undefined);
 }
 
 export async function bridgeProjectRename(

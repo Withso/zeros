@@ -232,11 +232,11 @@ function pushUpsert(p: Project): void {
   }).catch(() => {});
 }
 
-function pushRemove(repoRoot: string, chats?: { folder: string; keep: string[] }): void {
+function pushRemove(repoRoot: string): void {
   if (isRemoteDestinationValue(repoRoot)) return;
   const bridge = getActiveBridge();
   if (!bridge) return;
-  void (chats ? bridgeProjectRemove(bridge, repoRoot, chats) : bridgeProjectRemove(bridge, repoRoot)).catch(() => {});
+  void bridgeProjectRemove(bridge, repoRoot).catch(() => {});
 }
 
 function captureProjectOrigins(projects: Project[]) {
@@ -519,8 +519,17 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
   return true;
 }
 
-/** With `chats`, the engine also deletes the chats in the folder for good. */
-export function removeProject(projectId: string, chats?: { keep: string[] }): void {
+/** Has the engine remove a repository, before the window forgets it: a refusal has to leave it in the list. With
+ *  `keepChats`, the engine also deletes the other chats in the folder for good. */
+export async function removeProjectFromEngine(project: Project, keepChats?: string[]): Promise<void> {
+  const bridge = getActiveBridge();
+  if (!bridge) throw new Error("The engine is not connected.");
+  const root = project.registeredRoot ?? project.repoRoot;
+  await (keepChats ? bridgeProjectRemove(bridge, root, { folder: project.repoRoot, keep: keepChats }) : bridgeProjectRemove(bridge, root));
+}
+
+/** `engineDone`: removeProjectFromEngine has succeeded. */
+export function removeProject(projectId: string, engineDone = false): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
   if (!target) return;
@@ -539,7 +548,7 @@ export function removeProject(projectId: string, chats?: { keep: string[] }): vo
   forgetSidebarRepositoryFilter(projectId);
   createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  pushRemove(target.registeredRoot ?? target.repoRoot, chats && { folder: target.repoRoot, keep: chats.keep });
+  if (!engineDone) pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────
