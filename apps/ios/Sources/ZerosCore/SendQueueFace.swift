@@ -145,6 +145,7 @@ public struct SendQueueFace: Sendable, Equatable {
         case "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
              "payload_too_large", "http_413", CloudSendOutcome.creatorLoginRequired, "workspace_creator_required":
             nil
+        case ChatSendQueue.missingModel, ChatSendQueue.missingAgent: .chooseAgent(failed.id)
         case "agent_credentials_unavailable": canChooseAgent ? .chooseAgent(failed.id) : .retry(failed.id)
         default: .retry(failed.id)
         }

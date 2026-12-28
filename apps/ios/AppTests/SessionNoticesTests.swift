@@ -39,6 +39,29 @@ import ZerosCore
         }
     }
 
+    @Test func quoteFallsBackToItsOwnFileWhenAnEarlierAnswerCannotBeFound() async throws {
+        let model = try await open("chats-idle")
+        let timeline = Task { await model.chat.follow(model) }
+        defer { timeline.cancel() }
+        for _ in 0..<500 where model.chat.page == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(SessionTimelineState.current(model) == .chat)
+        var tile = ComposerItem(id: "tile", kind: .quote, name: "quote.txt", detail: "", mimeType: "text/plain", size: 3)
+        tile.quote = ComposerItem.Quote(chatID: model.key.chatID, answerID: "earlier")
+        model.composer.show(ComposerText(), [tile])
+        model.field.isFull = true
+        model.openTile(tile.id)
+        #expect(!model.field.isFull)
+        #expect(model.jumpTarget == "earlier" && model.field.viewing == nil)
+        model.missedJump()
+        #expect(model.jumpTarget == nil && model.field.viewing == tile.id)
+
+        model.field.viewing = nil
+        model.openTile(tile.id)
+        model.jump(to: "another")
+        model.missedJump()
+        #expect(model.field.viewing == nil)
+    }
+
     // MARK: Notices
 
     @Test(arguments: ["hold", "cloud-off", "chat-closed", "teammate"])

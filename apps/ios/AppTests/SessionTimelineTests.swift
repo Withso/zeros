@@ -41,6 +41,35 @@ struct SessionTimelineTests {
         #expect(state { $0.outgoing = 1 } == .loading)
     }
 
+    /// Moving a message to another agent can finish the send and list the chat before navigation gets there.
+    @MainActor @Test func aNewlyListedChatKeepsItsFirstMessageUntilHistoryTakesOver() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let workspace = scope.key.workspace(FixtureTransport.writableID)
+        await scope.workspaces.openWorkspace(workspace)
+        let key = try #require(scope.workspaces.startSession(in: workspace, fresh: true))
+        let store = try #require(scope.chats.store(for: key))
+        try await store.sender.send("Check the examples", options: SendOptions(agent: .codex, model: "gpt-5.5"))
+        await store.sender.posting?.value
+        await store.summaryLookup?.value
+
+        let model = SessionModel(store: store, scope: scope)
+        let id = try #require(store.sender.queue.delivered?.id)
+        #expect(model.isListed && store.transcript.value == nil)
+        #expect(SessionOutgoing.messages(model).map(\.id) == [id])
+        #expect(SessionTimelineState.current(model) == .chat)
+
+        await WorkspaceReads().open(.chat(key), in: scope, live: false)
+        let following = Task { await model.chat.follow(model) }
+        defer { following.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(SessionTimelineState.current(model) == .chat)
+        #expect(model.chat.page?.items.map(\.id) == [id])
+        #expect(SessionOutgoing.messages(model).isEmpty)
+    }
+
     @Test func aDeletedChatIsGoneWithItsCopy() {
         let gone = state { $0.isListed = false; $0.isDeleted = true; $0.items = 4; $0.isRead = true }
         #expect(gone == .gone && gone.isQuiet)

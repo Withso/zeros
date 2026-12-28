@@ -143,6 +143,22 @@ struct LiveTransportTests {
         #expect(!session.organizations.isEmpty)
     }
 
+    @Test func historyIdentifiesTheOneChatThatIsGone() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, _, _, stores) = try await login()
+        let key = stores.key.workspace(ws), chat = ChatCacheKey(workspace: key, chatID: "chat-1")
+        CloudProtocol.expect(list, try fixture("FixtureWorkspaces"))
+        await stores.workspaces.load()
+        expectHistory("chats.list", try fixture("FixtureSessions"))
+        await stores.workspaces.loadSessions(in: key)
+        let store = try #require(stores.chats.store(for: chat))
+        try #require(stores.authorizes(.chat(chat)))
+        let body = #"{"error":{"code":"chat_not_found","message":"Conversation not found"}}"#
+        CloudProtocol.expect(list + "/" + ws + "/history", Data(body.utf8), status: 404)
+        await store.open()
+        #expect(!stores.authorizes(.chat(chat)))
+    }
+
     @Test func coldAndWarmOpensHaveBoundedRequests() async throws {
         defer { CloudProtocol.finish() }
         let clock = OSAllocatedUnfairLock(initialState: Date())

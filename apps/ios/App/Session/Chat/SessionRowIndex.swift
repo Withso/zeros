@@ -5,6 +5,8 @@ import ZerosCore
 nonisolated struct SessionRowIndex {
     /// The chat's own rows, without those that say nothing.
     private(set) var top: [SessionRow] = []
+    /// A quiet fallback still explains why a turn used a different model.
+    private(set) var fallbackTurns: Set<String> = []
     /// A helper's rows by the id of its call.
     private(set) var children: [String: [SessionRow]] = [:]
     /// The workspace's record of a background task, by the task's id.
@@ -14,7 +16,12 @@ nonisolated struct SessionRowIndex {
 
     init(_ rows: [SessionRow]) {
         var seen: Set<String> = [], calls: Set<String> = []
+        var opening: String?
         for row in rows where seen.insert(row.id).inserted {
+            if row.parent == nil {
+                if row.startsTurn { opening = row.id }
+                if let opening, row.fields["modelFallback"]?.objectValue != nil { fallbackTurns.insert(opening) }
+            }
             if row.kind == "tool" {
                 calls.insert(row.callID)
                 if row.toolKind == "background_task" {

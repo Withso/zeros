@@ -101,9 +101,8 @@ struct AgentSheet: View {
         }
         // One short sheet, as on the board; it still opens fully for a long list or large text.
         .presentationDetents([.fraction(0.7), .large])
-        // A refresh while the sheet is open can retire the model shown; show what the next message will use.
         .onChange(of: options) { _, latest in
-            if let next = latest.choice(preferring: choice, keepingAgent: savedAgent), next != choice { choice = next }
+            if let next = latest.requested(choice, keeping: savedAgent), next != choice { choice = next }
         }
     }
 

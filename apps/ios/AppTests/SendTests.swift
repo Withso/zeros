@@ -367,6 +367,52 @@ struct SendTests {
         await transport.release()
     }
 
+    @Test func theOpeningChangesWhileTheStopIsBeingSaved() async throws {
+        let base = GRDBChatCache.inMemory(), journal = GatedJournal(base)
+        let transport = SendScript(journal: base, key: Self.key)
+        let phone = sender(transport, journal: journal)
+        await phone.load()
+        phone.live = .working
+        phone.stopOpening = { ("first", nil) }
+        await journal.hold()
+        let stopping = Task { await phone.stopTurn() }
+        try await waitUntil { await journal.heldSaves == 1 }
+        phone.stopOpening = { ("next", nil) }
+        await journal.release()
+        await stopping.value
+        #expect(await transport.stopAttempts == 0)
+        #expect(phone.queue.pendingStop == nil && phone.queue.stops == nil)
+        #expect(!phone.isStopping && phone.canStop)
+    }
+
+    @Test(arguments: [true, false]) func aRestoredStopEndsWithANewOpeningOrConfirmedIdle(newTurn: Bool) async throws {
+        let journal = GRDBChatCache.inMemory()
+        let transport = SendScript(journal: journal, key: Self.key)
+        let first = sender(transport, journal: journal)
+        first.live = .working
+        first.stopOpening = { ("first", nil) }
+        try await first.send("after the Mac's turn", options: SendOptions())
+        await first.stopTurn()
+        #expect(first.isStopping && first.queue.pausedAfterStop)
+        first.invalidate()
+
+        let workspace = Self.key.workspace
+        let owner = OrganizationKey(account: workspace.account, organizationID: workspace.organizationID)
+        let registry = ChatRegistry(owner: owner, cache: journal, transport: transport, metadata: { _ in nil })
+        await registry.resumeSaved()
+        let restored = try #require(registry.existing(Self.key)?.sender)
+        #expect(restored.isStopping)
+        registry.provesLive = { _ in true }
+        registry.setLive([workspace.workspaceID: newTurn ? ["chat": .working] : [:]], workspaceID: { $0 })
+        if newTurn {
+            restored.stopOpening = { ("next", nil) }
+            await restored.chatRead()
+        }
+        #expect(!restored.isStopping && restored.canStop == newTurn)
+        #expect(restored.queue.pausedAfterStop && restored.queue.entries.first?.text == "after the Mac's turn")
+        #expect(await transport.stopAttempts == 1)
+    }
+
     @Test func aStopAfterTheTurnEndedStopsNothingAndSaysSo() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -852,8 +898,9 @@ private actor SendScript: ShellTransport {
         }
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
-            ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)), "state": "queued",
-             "payload": NSNull(), "cancelRequested": false] as [String: Any]
+            let stopped = receipt.epoch != epoch
+            return ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
+                    "state": stopped ? "cancelled" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
         }
         let page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
         return try JSONDecoder().decode(CloudPromptListResponse.self, from: JSONSerialization.data(withJSONObject: page))

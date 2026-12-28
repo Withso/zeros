@@ -157,10 +157,15 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.sessions, in: workspace(id), value: nil)], of: owner.account, at: date)
     }
 
+    /// An empty list cannot open a chat, but its deletions still apply to saved sends.
+    @concurrent func savedList(_ id: String) async throws -> CloudChatListResult? {
+        guard let read = try await journal.savedRead(Self.sessions, in: workspace(id), of: owner.account) else { return nil }
+        return try JSONDecoder().decode(CloudChatListResult.self, from: read.value)
+    }
+
     @concurrent func sessions(_ id: String) async -> CloudChatListResult? {
         // Only a fresh empty list can start a chat. A contradictory saved list cannot establish which chats survived.
-        guard let read = try? await journal.savedRead(Self.sessions, in: workspace(id), of: owner.account),
-              let list = try? JSONDecoder().decode(CloudChatListResult.self, from: read.value),
+        guard let list = try? await savedList(id),
               !list.chats.isEmpty, Set(list.chatDeletions).isDisjoint(with: list.chats.map(\.id)) else { return nil }
         return list
     }

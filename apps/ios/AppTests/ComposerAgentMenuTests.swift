@@ -48,11 +48,11 @@ struct ComposerAgentMenuTests {
         #expect(codex.efforts.map(\.name) == ["Max", "Ultra", "Persistent"])
     }
 
-    @Test func aChoiceStartsFromWhatIsShownNotFromWhatIsGone() throws {
+    @Test func anEffortChangeDoesNotReplaceARetiredModel() throws {
         let menu = try menu(AgentChoice(agent: "claude", model: "retired", effort: "max", permissionMode: "plan"))
-        #expect(menu.name == "Opus 5.6" && menu.isPlan)
+        #expect(menu.now.model == "retired" && menu.isPlan)
         let low = try self.menu(menu.pick(.effort("low")))
-        #expect(low.now == AgentChoice(agent: "claude", model: "opus", effort: "low", permissionMode: "plan"))
+        #expect(low.now == AgentChoice(agent: "claude", model: "retired", effort: "low", permissionMode: "plan"))
         #expect(low.pick(ComposerAgentMenu.planOff).permissionMode == "bypass")
         #expect(low.pick(.retry) == low.now)
     }
@@ -70,7 +70,7 @@ struct ComposerAgentMenuTests {
 
     @Test func aChatWhoseAgentIsGoneShowsItAndTheOthers() throws {
         let menu = try menu(AgentChoice(agent: "cursor", model: "grok-4.7", permissionMode: ""), saved: "cursor")
-        #expect(menu.agentName == "Cursor" && menu.models == [.init(id: "grok-4.7", name: "grok-4.7")])
+        #expect(menu.agentName == "Cursor" && menu.now.model == "grok-4.7" && menu.models.isEmpty)
         #expect(menu.efforts.isEmpty && menu.otherAgents.map(\.id) == ["claude", "codex"])
     }
 

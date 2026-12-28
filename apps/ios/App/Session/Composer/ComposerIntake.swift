@@ -276,25 +276,58 @@ extension ComposerModel {
     }
 
     /// Words of an answer that you marked.
-    func addQuote(_ words: String, at date: Date = .now) {
+    func addQuote(_ words: String, answer: String? = nil, at date: Date = .now) {
         let line = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let stamp = date.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
             .time(includingFractionalSeconds: false)).replacing(":", with: "-").replacing("T", with: "_")
         addText(words, kind: .quote, name: "chat-selection-\(stamp).txt", label: "“\(line.prefix(120))”",
-                detail: String(localized: "Quote from this chat"))
+                detail: String(localized: "Quote from this chat"),
+                quote: answer.map { ComposerItem.Quote(chatID: key.chatID, answerID: $0) })
     }
 
     func addText(_ words: String, kind: ComposerItem.Kind, name: String, label: String? = nil, detail: String,
-                 mimeType: String = "text/plain") {
+                 mimeType: String = "text/plain", quote: ComposerItem.Quote? = nil) {
         let id = ComposerIntake.newID()
-        guard hold(ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail, mimeType: mimeType, size: 0)) else {
+        var tile = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail, mimeType: mimeType, size: 0)
+        tile.quote = quote
+        guard hold(tile) else {
             note = .leftOut(1)
             return
         }
         Task {
-            place(await ComposerIntake.read(Data(words.utf8), id: id, kind: kind, name: name, label: label, detail: detail,
-                                            mimeType: mimeType, into: files, of: key))
+            var item = await ComposerIntake.read(Data(words.utf8), id: id, kind: kind, name: name, label: label, detail: detail,
+                                                 mimeType: mimeType, into: files, of: key)
+            item.quote = quote
+            place(item)
         }
+    }
+
+    /// Add again to stage a newer copy of the same conversation.
+    func addReview(_ comment: ReviewComment, reference: ReviewComment.Reference, label: String, detail: String) {
+        let previous = items.first {
+            $0.review?.id == reference.id && $0.review?.number == reference.number && $0.review?.repository == reference.repository
+        }
+        var tile = ComposerItem(id: ComposerIntake.newID(), kind: .comment, name: comment.fileName(number: reference.number),
+                                label: label, detail: detail, mimeType: "text/markdown", size: 0)
+        tile.review = reference
+        guard previous.map({ replaceReview($0.id, with: tile) }) ?? hold(tile) else {
+            note = .leftOut(1)
+            return
+        }
+        Task { place(await Self.reviewFile(comment, reference, tile, files, key)) }
+    }
+
+    @concurrent private nonisolated static func reviewFile(_ comment: ReviewComment, _ reference: ReviewComment.Reference,
+                                                           _ tile: ComposerItem, _ files: AttachmentFiles, _ key: ChatCacheKey) async -> ComposerItem {
+        let words = comment.document(repository: reference.repository, number: reference.number, reading: ReviewRow.visibleBody)
+        var item = await ComposerIntake.read(Data(words.utf8), id: tile.id, kind: .comment, name: tile.name, label: tile.label,
+                                             detail: tile.detail, mimeType: tile.mimeType, into: files, of: key)
+        item.review = reference
+        if item.file != nil {
+            do { try await files.saveReview(comment, item: item, in: key) }
+            catch { item.state = .notFound }
+        }
+        return item
     }
 
     /// Another chat: what was said in it, read from the server. `page` asks for one part of it.

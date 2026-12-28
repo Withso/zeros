@@ -229,6 +229,7 @@ nonisolated struct SessionPageInputs: Equatable, Sendable {
     var waitsForYou = false
     /// The Codex plan that already stands in the dock.
     var waitingPlan: String?
+    var stopping = false
 }
 
 /// A command or helper that goes on while you talk with the agent, as the workspace lists it.

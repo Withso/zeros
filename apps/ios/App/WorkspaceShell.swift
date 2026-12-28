@@ -98,6 +98,12 @@ struct WorkspaceShell: View {
                 Task { await scope.shared?.send() }
             }
         }
+        #if DEBUG
+        .task(id: scope.generation) {
+            guard let server = scope.recovery as? SessionSampleTransport else { return }
+            for await effect in server.stopEvents.stream { scope.apply(effect, visibleChat: reads.visible) }
+        }
+        #endif
         .task(id: scope.generation) {
             await scope.chats.restoreDrafts()
             await scope.chats.resumeSaved()

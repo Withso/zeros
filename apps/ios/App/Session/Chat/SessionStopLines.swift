@@ -23,26 +23,31 @@ nonisolated enum SessionStopLines {
         let rows = (snapshot?.rows.values.map { ($0.msgId, $0.payload, $0.createdAt) } ?? [])
             + (snapshot?.turnOpenings.values.map { ($0.msgId, $0.payload, $0.createdAt) } ?? [])
         let messages = Set(items.compactMap { if case .message(let message) = $0 { message.id } else { nil } })
-        var ends: [String: Int?] = [:]
-        // Most turns weren't stopped: only what looks like one is read.
-        for (id, payload, _) in rows where messages.contains(id) && payload.contains("\"cancelled\"") {
-            if let end = cancelled(payload) { ends[id] = end }
+        var summaries: [String: SessionRow.Fields] = [:], joined: [String: String] = [:]
+        for (id, payload, _) in rows where messages.contains(id) && (payload.contains("turnSummary") || payload.contains("steeredTurnId")) {
+            let fields = SessionRow(id: id, kind: "text", payload: payload, createdAt: nil).fields
+            summaries[id] = fields["turnSummary"]?.objectValue
+            joined[id] = fields["steeredTurnId"]?.text
         }
-        guard !stops.isEmpty || !ends.isEmpty else { return [:] }
+        guard !stops.isEmpty || !summaries.isEmpty else { return [:] }
         let times = Dictionary(rows.map { ($0.0, $0.2) }, uniquingKeysWith: { first, _ in first })
-        return SessionStopMarks.marks(turns: turns(items, times, ends), stops: stops, elsewhere: elsewhere).mapValues(\.text)
+        let grouped = turns(items, times, summaries, joined)
+        return SessionStopMarks.marks(turns: grouped, stops: stops, elsewhere: elsewhere).mapValues(\.text)
     }
 
-    private static func turns(_ items: [SessionItem], _ times: [String: Int], _ ends: [String: Int?]) -> [SessionStopMarks.Turn] {
+    private static func turns(_ items: [SessionItem], _ times: [String: Int], _ summaries: [String: SessionRow.Fields],
+                              _ joined: [String: String]) -> [SessionStopMarks.Turn] {
         var turns: [SessionStopMarks.Turn] = [], entries: [SessionStopMarks.Turn.Entry] = [], message: String?
         func close() {
             guard !entries.isEmpty else { return }
-            let end = message.flatMap { ends[$0] }
-            turns.append(SessionStopMarks.Turn(entries: entries, cancelled: end != nil, endedAt: end ?? nil))
+            let summary = message.flatMap { summaries[$0] }
+            let status = summary?["status"]?.text
+            turns.append(SessionStopMarks.Turn(entries: entries, cancelled: status == "cancelled",
+                                               endedAt: summary?["endedAt"]?.integer, completed: status == "completed"))
             entries = []
         }
         for item in items {
-            if case .message(let sent) = item {
+            if case .message(let sent) = item, joined[sent.id] == nil || joined[sent.id] != message {
                 close()
                 message = sent.id
             }
@@ -61,10 +66,26 @@ nonisolated enum SessionStopLines {
         }
     }
 
-    /// When a stopped turn ended. Nil for one that wasn't stopped.
-    private static func cancelled(_ payload: String) -> Int?? {
-        let fields = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8))
-        guard case .object(let summary) = fields?["turnSummary"], summary["status"]?.text == "cancelled" else { return nil }
-        return .some(summary["endedAt"]?.integer)
+    /// For a turn started elsewhere there may be no local receipt. A follow-up names the message that began it.
+    static func latest(_ snapshot: TranscriptSnapshot?) -> (id: String, result: CloudPromptState?)? {
+        guard let snapshot else { return nil }
+        var expected: String?
+        func opening(_ id: String, _ kind: String, _ payload: String) -> (String, CloudPromptState?)? {
+            guard kind == "text", payload.contains("user") else { return nil }
+            let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: nil)
+            guard row.parent == nil, row.isYours else { return nil }
+            if let steer = row.fields["steeredTurnId"]?.text {
+                expected = expected ?? steer
+                return nil
+            }
+            guard expected == nil || expected == id else { return nil }
+            let result = row.fields["turnSummary"]?.objectValue?["status"]?.text.flatMap(CloudPromptState.init(rawValue:))
+            return (id, result?.isTerminal == true ? result : nil)
+        }
+        for index in snapshot.rows.keys.sorted(by: >) {
+            if let row = snapshot.rows[index], let found = opening(row.msgId, row.kind, row.payload) { return found }
+            if let row = snapshot.turnOpenings[index], let found = opening(row.msgId, row.kind, row.payload) { return found }
+        }
+        return expected.map { ($0, nil) }
     }
 }

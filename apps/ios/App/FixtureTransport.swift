@@ -4,6 +4,11 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
+    /// The upload test releases the write by typing in the still occupied field. Finishing also
+    /// releases a write that starts after the typing, on a busy simulator.
+    static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
+    static let uploadGate = AsyncStream<Void>.makeStream()
+
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
@@ -25,6 +30,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     /// `-fixture-view-only`: you have no Pro seat, as on the Home board's View only.
+    static let quoteBack = ProcessInfo.processInfo.arguments.contains("-fixture-quote-back")
     static let viewOnly = ProcessInfo.processInfo.arguments.contains("-fixture-view-only")
     /// `-fixture-unreachable`: Home's list never comes, as on the board's Couldn't load.
     static let unreachable = ProcessInfo.processInfo.arguments.contains("-fixture-unreachable")
@@ -95,6 +101,7 @@ actor FixtureTransport: ShellTransport {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true
         }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-review-retry") { revisited["github"] = nil }
         // Awake, as the chat boards draw it; `-fixture-asleep` shows the Send board's sleeping workspace.
         revisited["state"] = Self.asleep && !started ? "stopped" : "running"
         revisited["name"] = "Recently revisited"
@@ -318,6 +325,7 @@ actor FixtureTransport: ShellTransport {
            let fixture = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
            let result = fixture["result"] as? [String: Any] {
             chats = result["chats"] as? [[String: Any]] ?? []
+            if let choice = Self.missingChoice, !chats.isEmpty { chats[0].merge(choice) { _, new in new } }
         }
         if workspace.workspaceID == Self.writableID, ProcessInfo.processInfo.arguments.contains("-fixture-retry") {
             chats = ["retry", "model"].map { id in
@@ -472,6 +480,23 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": index == 0 ? "opening" : marked ? plan : "step-\(index)", "kind": "text",
                         "payload": String(decoding: payload, as: UTF8.self), "createdAt": 1_700_000_000_000 + index]
             }
+            if key.chatID == "chat-1", ProcessInfo.processInfo.arguments.contains("-fixture-model-change") {
+                let words = ["Plan the change", "Ready.", "Build it", "Built.", "Check it", "Checked."]
+                let start = 1_700_000_000_000 + index * 1000
+                var fields: [String: Any] = ["role": index.isMultiple(of: 2) ? "user" : "agent", "text": words[index]]
+                if index.isMultiple(of: 2) {
+                    fields["turnSummary"] = ["agentId": "claude", "status": "completed", "startedAt": start,
+                        "endedAt": start + 1000, "run": ["model": index == 0 ? "claude-opus-5-5" : "claude-sonnet-5-6"]]
+                }
+                let payload = try JSONSerialization.data(withJSONObject: fields)
+                return ["index": index, "msgId": "turn-\(index)", "kind": "text", "createdAt": start,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if Self.quoteBack, key.chatID == "chat-5", index == 8 {
+                let text = "Beginning of the answer.\n\n" + String(repeating: "Another paragraph in the answer.\n\n", count: 32) + "End of the answer."
+                let payload = try JSONEncoder().encode(["role": "agent", "text": text])
+                return ["index": index, "msgId": "run-9", "kind": "text", "createdAt": index, "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if key.chatID == "chat-4" {
                 let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
                     "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
@@ -479,9 +504,13 @@ actor FixtureTransport: ShellTransport {
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+                if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
+                if FixtureBridge.liveRows, key.chatID == "chat-7" {
+                    return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
+                }
                 let item = sample[offset]
                 if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
                     return ["index": index, "msgId": item.msgId, "kind": item.kind, "createdAt": item.createdAt,
@@ -533,7 +562,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
+        if Self.openingNews || Self.openingDeleted, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         if Self.slow.contains("-fixture-chat-retry"), key.chatID == "chat-1", revision == 1 {
             guard missedNews else {
@@ -595,6 +624,7 @@ actor FixtureTransport: ShellTransport {
         // Fixture turns finish as soon as they are read.
         let after = Int(query.after) ?? 0
         let items = try mine.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
+            if let status = try stopStatus(receipt, epoch: epoch) { return status }
             let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt))
             return ["receipt": encoded, "state": "completed", "payload": NSNull(), "cancelRequested": false] as [String: Any]
         }
@@ -602,6 +632,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
@@ -644,12 +675,27 @@ actor FixtureTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        if Self.stopScenario == .disconnected { throw URLError(.cannotConnectToHost) }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
+        if Self.stopScenario == .lost { throw URLError(.timedOut) }
         return .epochAdvanced
     }
 }
 /// A scripted bridge: ready at once, the asks after the load, and each answer taken and settled.
 nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
+    static let liveRows = ProcessInfo.processInfo.arguments.contains("-fixture-live-rows")
+
+    /// History still has the running task when the workspace gives its last answer and disconnects.
+    static func checks(finished: Bool) -> [[String: Any]] {
+        let status = finished ? "completed" : "in_progress", answer = finished ? "Both checks passed." : "Both checks"
+        return [
+            ["msgId": "ask-1", "kind": "text", "createdAt": 1, "payload": #"{"role":"user","text":"Run both checks."}"#],
+            ["msgId": "ask-2", "kind": "tool", "createdAt": 2,
+             "payload": #"{"toolCallId":"t","toolKind":"background_task","title":"Background Task","status":"\#(status)","rawInput":{"taskId":"t","taskType":"local_bash","name":"Run checks"}}"#],
+            ["msgId": "ask-3", "kind": "text", "createdAt": 3, "payload": #"{"role":"agent","text":"\#(answer)"}"#],
+        ]
+    }
+
     nonisolated final class Answered: @unchecked Sendable {
         private let lock = NSLock()
         private var ids: Set<String> = []
@@ -688,7 +734,25 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let chat = frame["chatId"] as? String ?? ""
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         switch type {
+        case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
+            guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
+            let answer = try FixtureTransport.reviewUpload(params)
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": answer])
+        case "WORKSPACE_REQUEST" where FixtureTransport.quoteBack && frame["op"] as? String == "attachment.write":
+            guard let params = frame["params"] as? [String: Any], let name = params["filename"] as? String,
+                  let id = params["attachmentId"] as? String else { throw ShellError.missingFixture }
+            let path = AttachmentPolicy.path(id: id, name: name)
+            let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
+                : ["relativePath": path, "absolutePath": "/workspace/" + path]
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
+        case "WORKSPACE_REQUEST" where Self.liveRows && frame["op"] as? String == "messages.window":
+            guard (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-7", !answered.contains("checks") else { return }
+            answered.insert("checks")
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
+                  "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
+            feed.finish()
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
+            guard !Self.liveRows else { return }
             if repeatApproval {
                 var approval = Self.approval
                 if answered.contains("p:delete-runner") { approval["permissionId"] = "next-run" }
@@ -721,6 +785,18 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 for await _ in FixtureTransport.countSaved.stream {}
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
+        case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
+            && FixtureTransport.uploadAfterNext:
+            guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
+                  let name = params["filename"] as? String, let encoded = params["base64"] as? String,
+                  let data = Data(base64Encoded: encoded) else { return }
+            // A small transcript in one piece, after the empty first write.
+            let path = ".context/attachments/\(id)/\(name)"
+            let result: [String: Any] = data.isEmpty
+                ? ["pending": true, "bytes": 0, "absolutePath": "", "relativePath": "", "mimeType": "text/plain"]
+                : ["relativePath": path, "absolutePath": "/workspace/" + path, "bytes": data.count, "mimeType": "text/plain"]
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write",
+                  "result": result])
         default: break
         }
     }

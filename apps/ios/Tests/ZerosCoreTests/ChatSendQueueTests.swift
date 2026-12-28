@@ -149,6 +149,45 @@ struct ChatSendQueueTests {
         #expect(queue.next(busy: false)?.id == "a")
     }
 
+    @Test(arguments: [true, false])
+    func stopCoversAnUploadOnEitherSideOfTheStopReply(finishesFirst: Bool) throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("earlier"))
+        let upload = WaitingUpload(target: .message, text: ComposerText("photo"), items: [], agent: .claude,
+                                   model: nil, effort: nil, permissionMode: nil, preamble: nil)
+        queue.upload = upload
+        queue.requestStop(through: "3", at: now)
+        #expect(queue.stopFence?.contains(upload.id) == true)
+        if !finishesFirst { queue.stopped(through: "3") }
+        var next = try JSONDecoder().decode(ChatSendQueue.self, from: JSONEncoder().encode(queue))
+        next.restored()
+        next.enqueue(try send(upload.id, "photo"))
+        #expect(next.upload == nil)
+        if finishesFirst { next.settleStop(epoch: "4") }
+        #expect(next.pausedAfterStop && next.next(busy: false) == nil)
+        #expect(next.entries.map(\.text) == ["hello", "photo"])
+        next.resume()
+        #expect(next.next(busy: false)?.id == "earlier")
+    }
+
+    @Test func resumeOrANewTapCanStillRestartTheQueue() throws {
+        let upload = WaitingUpload(target: .message, text: ComposerText("photo"), items: [], agent: .claude,
+                                   model: nil, effort: nil, permissionMode: nil, preamble: nil)
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("earlier"))
+        queue.upload = upload
+        queue.stopSeen()
+        queue.resume()
+        queue.enqueue(try send(upload.id))
+        #expect(!queue.pausedAfterStop)
+        var later = ChatSendQueue()
+        later.enqueue(try send("earlier"))
+        later.stopped(through: "3")
+        later.upload = upload
+        later.enqueue(try send(upload.id))
+        #expect(!later.pausedAfterStop)
+    }
+
     @Test func stopKeepsTheQueueUntilResumeOrANewSend() throws {
         var queue = ChatSendQueue()
         queue.enqueue(try send("a"))

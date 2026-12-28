@@ -295,8 +295,8 @@ final class WorkspaceDraft: AttachmentComposer {
         }
         store.picked = pending?.agent
         await scope.workspaces.loadAgentOptions(workspace)
-        // An unread list would send with the fallback agent, not the one picked here.
-        let options = scope.workspaces.agentOptions(workspace)?.value.flatMap { store.sendOptions($0) }
+        let read = scope.workspaces.agentOptions(workspace)?.value
+        let options = read == nil && store.picked == nil ? nil : store.sendOptions(read)
         var left: [PendingMessage] = []
         // Photos rarely fit inside a message: then they go up first, from the session's composer, and it goes by itself.
         var goes = options != nil
@@ -507,7 +507,7 @@ struct WorkspaceCreator: View {
     /// What the new workspace is likely to offer, from one you made here; its own list decides once it exists.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
         guard let source = store.agentSource, case .options(let options) = store.agentOptions(source)?.value,
-              let choice = options.choice(preferring: draft.picked) else { return nil }
+              let choice = options.requested(draft.picked, keeping: nil) else { return nil }
         return (options, choice)
     }
 

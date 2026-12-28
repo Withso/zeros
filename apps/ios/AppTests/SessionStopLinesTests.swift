@@ -29,6 +29,13 @@ struct SessionStopLinesTests {
     private let cancelled = #"{"role":"user","text":"q","turnSummary":{"status":"cancelled","endedAt":1798103530000}}"#
     private let plain = #"{"role":"user","text":"q"}"#
 
+    @Test func aLateStopDoesNotMarkACompletedTurn() throws {
+        let done = #"{"role":"user","text":"q","turnSummary":{"status":"completed","endedAt":1798103530000}}"#
+        let chat = try snapshot([("q1", done, 0), ("a1", plain, 5)])
+        let stop = Date(timeIntervalSince1970: Double(Self.start) / 1000 + 11)
+        #expect(SessionStopLines.all([message("q1"), words("a1")], chat, stops: [stop], elsewhere: []).isEmpty)
+    }
+
     @Test func yourStopStandsUnderWhatCameBeforeIt() throws {
         let chat = try snapshot([("q1", plain, 0), ("a1", plain, 5), ("q2", plain, 20), ("a2", plain, 25)])
         let items = [message("q1"), words("a1"), message("q2"), words("a2")]

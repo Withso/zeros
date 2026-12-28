@@ -150,6 +150,7 @@ struct SessionTimelineScroll: View {
             .onChange(of: editing) { _, id in if let id { go(to: id) } }
             .onChange(of: model.jumpTarget, initial: true) { seek() }
             .onChange(of: page.items.first?.id) { seek() }
+            .onChange(of: page.startsHere) { seek() }
             .task(id: store.transcript.loading && !store.requestedOlder) { await waitForNews() }
     }
 
@@ -522,7 +523,7 @@ struct SessionTimelineScroll: View {
             model.jumpTarget = nil
             go(to: target)
         } else if page.startsHere || track.earlierFailed || !store.sender.pathOnline {
-            model.jumpTarget = nil
+            model.missedJump()
         } else {
             loadEarlier()
         }

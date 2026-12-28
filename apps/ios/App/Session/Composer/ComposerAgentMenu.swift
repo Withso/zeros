@@ -40,7 +40,9 @@ nonisolated struct ComposerAgentMenu: Equatable, Sendable {
     var isTryingAgain = false
 
     /// What stands beside +: "Opus 5.6", or the agent's name while nobody has said which model.
-    var name: String { models.first { $0.id == now.model }?.name ?? agentName }
+    var name: String {
+        models.first { $0.id == now.model }?.name ?? (now.model.isEmpty ? agentName : AgentNames.model(id: now.model))
+    }
 
     var isPlan: Bool { now.permissionMode == CloudPromptPermissionMode.plan.rawValue }
 
@@ -66,15 +68,15 @@ extension ComposerAgentMenu {
     /// `wanted` is your pick, or else what the chat last ran with. `savedAgent` is the agent the chat began with, nil
     /// before its first message. Without `options` the chat goes on with what it has, and only that is shown; nil when
     /// nothing says what that is.
-    init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, couldntLoad: Bool = false,
-          isTryingAgain: Bool = false) {
-        guard let now = options?.choice(preferring: wanted, keepingAgent: savedAgent) ?? wanted else { return nil }
+    /// An edit has its own choice. The original agent still tells us which choices start a new chat.
+    init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, edit: AgentChoice? = nil,
+          couldntLoad: Bool = false, isTryingAgain: Bool = false) {
+        guard let now = edit ?? options?.requested(wanted, keeping: savedAgent) ?? wanted else { return nil }
         let agent = options?.agent(now.agent), model = options?.model(now), short = agent?.name ?? now.agent
         self.now = now
         agentName = AgentNames.product(agentID: now.agent, name: short)
         models = agent?.models.map { Item(id: $0.id, name: AgentNames.model($0.label, agentName: short)) } ?? []
-        // One the workspace doesn't list, or hasn't listed yet.
-        if model == nil, !now.model.isEmpty {
+        if options == nil, !now.model.isEmpty {
             models.insert(Item(id: now.model, name: AgentNames.model(id: now.model)), at: 0)
         }
         efforts = model?.effortLevels.map { Item(id: $0, name: Self.effort($0, agent: now.agent)) } ?? []
@@ -83,8 +85,9 @@ extension ComposerAgentMenu {
             .map { Item(id: $0.id, name: $0.label) } ?? []
         let offered = options?.offeredAgents ?? [], unoffered = options?.unofferedAgents ?? []
         otherAgents = (offered + unoffered).filter { $0.id != now.agent }.map { agent in
-            OtherAgent(id: agent.id, name: AgentNames.product(agentID: agent.id, name: agent.name),
-                       standing: !offered.contains(agent) ? .notSetUp : savedAgent == nil ? .ready : .startsNewChat)
+            let here = savedAgent == nil || savedAgent == agent.id
+            return OtherAgent(id: agent.id, name: AgentNames.product(agentID: agent.id, name: agent.name),
+                              standing: !offered.contains(agent) ? .notSetUp : here ? .ready : .startsNewChat)
         }
         self.couldntLoad = couldntLoad && options == nil
         self.isTryingAgain = isTryingAgain

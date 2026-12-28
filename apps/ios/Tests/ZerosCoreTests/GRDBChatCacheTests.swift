@@ -61,6 +61,33 @@ struct GRDBChatCacheTests {
         #expect(try directories().isEmpty)
     }
 
+    @Test func deletingOneHistorySurvivesReopeningAndLeavesTheOtherChatsAlone() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ChatCacheKey(environment: "alpha", accountID: "person", organizationID: "org", workspaceID: "workspace",
+                                chatID: "chat")
+        let sibling = ChatCacheKey(workspace: chat.workspace, chatID: "sibling")
+        let other = ChatCacheKey(workspace: .init(account: chat.workspace.account, organizationID: "org", workspaceID: "other"),
+                                 chatID: chat.chatID)
+        let row = CloudIndexedMessage(index: 0, msgId: "m", kind: "text", payload: "hello", createdAt: 1)
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: 1, rows: [0: row], historyState: nil)
+        let old: ChatCacheRead
+        do {
+            let cache = GRDBChatCache(directory: root)
+            for key in [chat, sibling, other] {
+                let base = try await cache.read(key)
+                try #require(try await cache.commit(snapshot, replacing: base) == .committed)
+            }
+            old = try await cache.read(chat)
+            try await cache.eraseTranscripts([chat.chatID], in: chat.workspace)
+        }
+        let reopened = GRDBChatCache(directory: root)
+        #expect(try await reopened.read(chat).snapshot == nil)
+        #expect(try await reopened.commit(snapshot, replacing: old) == .invalidated)
+        #expect(try await reopened.read(sibling).snapshot == snapshot)
+        #expect(try await reopened.read(other).snapshot == snapshot)
+    }
+
     @Test func queuedMessagesSurviveARelaunchAndLeaveWithTheAccount() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }

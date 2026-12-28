@@ -83,6 +83,17 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["turn-change"].firstMatch.exists)
     }
 
+    @MainActor func testAnotherModelAppearsOnceBetweenAnsweredTurns() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-model-change")
+        let timeline = element(app, "session-timeline")
+        let lines = timeline.descendants(matching: .any).matching(identifier: "chat-line")
+        let line = lines.firstMatch
+        XCTAssertTrue(eventually(10) { lines.count == 1 && line.label == "Now with Sonnet 5.6" })
+        XCTAssertLessThan(words(app, "Ready.").frame.maxY, line.frame.midY)
+        XCTAssertLessThan(line.frame.midY, message(app, "Build it").frame.minY)
+        shoot(app, "session-44-model", settled: line)
+    }
+
     // MARK: Sending
 
     @MainActor func testTryAgainShowsTheRequestOnce() throws {
@@ -115,9 +126,68 @@ final class SessionFlowTests: SessionAsksCase {
         shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
     }
 
+    @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
+        // Another chat looks up the selected workspace in Home's list.
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"]
+        app.launch()
+        let workspace = app.buttons["workspace-" + Self.own]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
+        press(workspace)
+        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
+        choose("Planning session", app)
+        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check this", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Another chat"])
+        press(app.buttons["chat-chat-6"].firstMatch)
+        press(app.buttons["chats-done"])
+        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
+        press(send)
+        XCTAssertTrue(send.label.hasPrefix("Waiting for your files"))
+        type(" next", into: field)
+        let first = message(app, "Check this")
+        XCTAssertTrue(first.waitForExistence(timeout: 20))
+        XCTAssertFalse(first.label.contains("next"))
+        XCTAssertTrue(eventually { (field.value as? String)?.contains("next") == true })
+        press(send)
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
+        press(app.buttons["queue-card"])
+        XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testMissingModelKeepsTheMessageUntilAPick() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-retired-model")
+        say("Format the notebook", app)
+        let choose = app.buttons["choose-agent"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Format the notebook").exists)
+        press(choose)
+        XCTAssertTrue(app.buttons["Sonnet 5.5"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Codex"].exists)
+        press(app.buttons["Sonnet 5.5"])
+        goes(app, "queue-card")
+        XCTAssertTrue(message(app, "Format the notebook").waitForExistence(timeout: 10))
+    }
+
+    @MainActor func testMissingAgentTakesTheMessageToANewChat() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-missing-agent")
+        say("Check the examples", app)
+        press(app.buttons["choose-agent"])
+        press(app.buttons["Codex"])
+        press(app.buttons["GPT-5.5"])
+        XCTAssertTrue(message(app, "Check the examples").waitForExistence(timeout: 10))
+        XCTAssertFalse((title(app).value as? String ?? "").contains("Planning session"))
+        choose("Planning session", app)
+        XCTAssertTrue(app.buttons["copy-answer"].waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Check the examples").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
     /// One message is on its way, the next one waits behind it, Stop holds what waits, and Resume lets it go.
     @MainActor func testMessagesGoOneAfterTheOther() throws {
-        let app = try open("Planning session")
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-cancelled")
         XCTAssertFalse(app.buttons["stop"].exists)
         say("Run the parity tests", app)
         XCTAssertTrue(message(app, "Run the parity tests").waitForExistence(timeout: 5), "It doesn’t stand in the chat")
@@ -158,6 +228,57 @@ final class SessionFlowTests: SessionAsksCase {
         press(title(app))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Planning session'")).firstMatch
             .waitForExistence(timeout: 5), "The other chats are gone")
+    }
+
+    @MainActor private func stopRun(_ scenario: String) throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+        say("Check the notebook", app)
+        XCTAssertTrue(message(app, "Check the notebook").waitForExistence(timeout: 10))
+        press(app.buttons["stop"])
+        return app
+    }
+
+    @MainActor func testStopWaitsForTheWorker() throws {
+        let app = try stopRun("pending")
+        XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].exists)
+        let line = app.descendants(matching: .any)["session-live"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        XCTAssertTrue(line.label.contains("Stopping…"), line.label)
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "Stopping in the activity line"
+        picture.lifetime = .keepAlways
+        add(picture)
+        XCTAssertFalse(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testFinishedBeforeStop() throws {
+        let app = try stopRun("completed")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+        XCTAssertFalse(app.buttons["stop"].exists)
+    }
+
+    @MainActor func testStopCouldNotLeave() throws {
+        let app = try stopRun("offline")
+        XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["check-stop"].exists)
+    }
+
+    @MainActor func testStopCannotConnectAfterTheQueueRead() throws {
+        let app = try stopRun("disconnected")
+        XCTAssertTrue(words(app, "Stop wasn't sent").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["stop"].isEnabled)
+        XCTAssertFalse(app.buttons["check-stop"].exists)
+    }
+
+    @MainActor func testCheckAfterLostStop() throws {
+        let app = try stopRun("lost")
+        press(app.buttons["check-stop"])
+        XCTAssertTrue(app.buttons["check-stop"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(words(app, "Stopping…").waitForExistence(timeout: 5))
     }
 
     // MARK: Answering
@@ -422,6 +543,13 @@ final class SessionFlowTests: SessionAsksCase {
             XCTAssertFalse(element(app, "composer").exists)
             app.terminate()
         }
+    }
+
+    @MainActor func testTheLastWordsStayWhenTheConnectionBreaks() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-live-rows")
+        let answer = words(app, "Both checks passed.")
+        XCTAssertTrue(answer.waitForExistence(timeout: 10), "The live answer never arrived")
+        XCTAssertFalse(answer.waitForNonExistence(timeout: 22), "The old history took back the end of the answer")
     }
 
     /// A link to the workspace you are in, and its row in Home, lead back to the chat you looked at last.

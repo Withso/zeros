@@ -125,6 +125,30 @@ function rowsSeen(schema: Record<string, unknown>, body: unknown, at = "", seen 
   return seen;
 }
 
+function reviewAnswer(path: string, branch: string) {
+  const repo = { id: 42, name: "project", owner: { login: "example" } }, url = "https://github.com/example/project/pull/7";
+  const at = "2026-01-01T00:00:00Z", head = "a".repeat(40), base = "b".repeat(40);
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  switch (path) {
+    case "/repositories/42/pulls/7":
+      return { number: 7, node_id: "PR7", html_url: url, state: "open", title: "Example", body: null, user: null,
+        base: { repo, ref: "main", sha: base }, head: { repo, ref: branch, sha: head }, created_at: at, updated_at: at };
+    case "/repositories/42/pulls/7/reviews":
+      return [{ id: 2, user: null, body: "All good.", html_url: url + "#pullrequestreview-2", state: "APPROVED", submitted_at: at }];
+    case "/repositories/42/issues/7/comments":
+      return [{ id: 3, user: null, body: "Thanks.", html_url: url + "#issuecomment-3", created_at: at }];
+    case `/repositories/42/commits/${head}/check-runs`:
+      return { total_count: 0, check_runs: [] };
+    case "/graphql":
+      return { data: { node: { id: "PR7", headRefOid: head, baseRefOid: base, reviewThreads: { pageInfo, nodes: [{
+        id: "T1", path: "Sources/Example.swift", diffSide: "RIGHT", startLine: 1, line: 2, originalStartLine: 1, originalLine: 2,
+        isResolved: false, isOutdated: false, viewerCanResolve: true, viewerCanUnresolve: false, comments: { pageInfo, nodes: [{
+          id: "C1", databaseId: 1, author: null, originalCommit: null, body: "Keep this.", url: url + "#discussion_r1", createdAt: at, updatedAt: at,
+        }] },
+      }] } } } };
+  }
+}
+
 for (const { name, contract } of clientContracts("ios")) {
   database(`${name} still works against this control plane`, () => {
     let pool: pg.Pool, f: ExecutionFixture;
@@ -136,6 +160,8 @@ for (const { name, contract } of clientContracts("ios")) {
       const github = f.fetcher.getMockImplementation()!;
       f.fetcher.mockImplementation(async (value, init) => {
         const { pathname } = new URL(String(value)), head = { name: "main", commit: { sha: "a".repeat(40) } };
+        const review = reviewAnswer(pathname, f.workspace.branch);
+        if (review) return Response.json(review);
         if (pathname.endsWith("/branches")) return Response.json([head]);
         return pathname.endsWith("/branches/main") ? Response.json(head) : github(value, init);
       });

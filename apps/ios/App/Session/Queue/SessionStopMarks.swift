@@ -30,6 +30,7 @@ nonisolated enum SessionStopMarks {
         let cancelled: Bool
         /// The message's `turnSummary.endedAt`, in milliseconds.
         let endedAt: Int?
+        var completed = false
     }
 
     /// The line after each entry that has one. `stops`: when Stops from this phone took. `elsewhere`: the messages whose
@@ -41,7 +42,7 @@ nonisolated enum SessionStopMarks {
         }
         var marks: [String: Words] = [:]
         for (index, turn) in turns.enumerated() {
-            if let stop = own[index] {
+            if let stop = own[index], !turn.completed {
                 if let id = end(of: turn, stop: stop) { marks[id] = .byYou }
             } else if turn.cancelled, let id = end(of: turn, stop: nil) {
                 marks[id] = turn.entries.contains { elsewhere.contains($0.id) } ? .elsewhere : .stopped
@@ -73,10 +74,11 @@ nonisolated enum SessionStopMarks {
 
 /// The words of the small pill after a Stop that ended nothing.
 nonisolated enum SessionStopNotice: Equatable {
-    case alreadyFinished, newerTurn
+    case alreadyFinished, newerTurn, notSent
 
     init(_ note: ChatSender.StopNote) {
         switch note {
+        case .notSent: self = .notSent
         case .alreadyFinished: self = .alreadyFinished
         case .newerTurn: self = .newerTurn
         }
@@ -84,6 +86,7 @@ nonisolated enum SessionStopNotice: Equatable {
 
     var text: String {
         switch self {
+        case .notSent: String(localized: "Stop wasn't sent")
         case .alreadyFinished: String(localized: "Already finished")
         case .newerTurn: String(localized: "A newer turn runs")
         }
