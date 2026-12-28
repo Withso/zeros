@@ -27,16 +27,26 @@ internal class WebPictures(
             }.cookieJar(CookieJar.NO_COOKIES)
             .authenticator(Authenticator.NONE)
             .cache(null)
-            .followRedirects(true)
+            .followRedirects(false)
             // Not even when a server sends it there.
             .followSslRedirects(false)
             .callTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
 
+    private val redirects =
+        this.client
+            .newBuilder()
+            .followRedirects(true)
+            .build()
+
     /** Null for everything that is no file of a sensible size. */
-    suspend fun load(url: HttpUrl): ByteArray? {
+    suspend fun load(
+        url: HttpUrl,
+        followRedirects: Boolean = false,
+    ): ByteArray? {
         if (!url.isHttps) return null
-        val call = client.newCall(Request.Builder().url(url).build())
+        val source = if (followRedirects) redirects else client
+        val call = source.newCall(Request.Builder().url(url).build())
         return suspendCancellableCoroutine { waiting ->
             waiting.invokeOnCancellation { call.cancel() }
             call.enqueue(

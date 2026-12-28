@@ -20,8 +20,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class InteractionFlowTest : AboveFlow() {
-    init {
+    private fun openShared() {
         workspace.canWrite = true
+        app.cloud.change(workspace)
+        open()
     }
 
     private fun frame(json: String) {
@@ -57,11 +59,26 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun anUnknownOwnerCannotGrantAChatRule() {
+        // A legacy workspace still offers its ordinary manual project permission.
         open()
         ask("unknown")
         press("More choices")
         compose.onNodeWithText("Allow for this project").assertIsDisplayed()
         compose.onNodeWithText("Allow for this chat").assertDoesNotExist()
+    }
+
+    @Test
+    fun aSharedPermissionWaitsForTheActorBeforeOfferingAnyAction() {
+        openShared()
+        ask("unknown")
+        waitFor(hasText("pnpm test", substring = true))
+        compose.onNodeWithText("Allow once").assertDoesNotExist()
+        compose.onNodeWithText("Deny").assertDoesNotExist()
+        assertTrue(app.cloud.frames.none { it.text("permissionId") == "unknown" })
+        owner(SampleAccount.ID)
+        press("More choices")
+        compose.onNodeWithText("Allow for this project").assertIsDisplayed()
+        compose.onNodeWithText("Allow for this chat").assertIsDisplayed()
     }
 
     @Test
@@ -78,7 +95,7 @@ class InteractionFlowTest : AboveFlow() {
             }
         chat.senders["theirs"] = "other"
         app.cloud.say(chat, SampleMessages.person("Plan this", "theirs", "completed"), plan)
-        open()
+        openShared()
         waitFor(hasText("Plan ready for review"))
         compose.mainClock.advanceTimeBy(650)
         compose.onNodeWithText("Approve").assertDoesNotExist()
@@ -100,7 +117,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aRememberedAnswerWaitsForTheOwnerAndNeverAnswersAnotherWriter() {
-        open()
+        openShared()
         allowForChat()
         ask("replay")
         compose.waitForIdle()
@@ -113,7 +130,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aWinningSettlementSufficesWhenTheReceiptIsLost() {
-        open()
+        openShared()
         owner(SampleAccount.ID)
         app.cloud.loseNextApprovalReceipt = true
         allowForChat()
@@ -124,7 +141,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aRedactedCommandCannotBeRemembered() {
-        open()
+        openShared()
         owner(SampleAccount.ID)
         ask("masked", "echo [redacted]")
         press("More choices")
@@ -150,7 +167,7 @@ class InteractionFlowTest : AboveFlow() {
                     ).jsonObject
             }
         app.cloud.say(chat, SampleMessages.person("Plan this"), plan, SampleMessages.person("Go ahead", "reply"))
-        open()
+        openShared()
         waitFor(hasText("Go ahead"))
         compose.onNodeWithText("Plan approved").assertIsDisplayed()
         compose.onNodeWithText("Plan ready for review").assertDoesNotExist()
@@ -171,7 +188,7 @@ class InteractionFlowTest : AboveFlow() {
                     ).jsonObject
             }
         app.cloud.say(chat, SampleMessages.person("Plan this"), plan)
-        open()
+        openShared()
         waitFor(hasText("Plan ready for review"))
         owner("other")
         compose.waitForIdle()
@@ -187,7 +204,8 @@ class InteractionFlowTest : AboveFlow() {
     fun aDeclineWhileEditingDoesNotReturnTheAnswerTwice() = declineElsewhere(edit = true)
 
     private fun declineElsewhere(edit: Boolean) {
-        open()
+        openShared()
+        owner(SampleAccount.ID)
         frame(
             """
             {"type":"AGENT_QUESTION_REQUEST","questionId":"parts","request":{
@@ -218,7 +236,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aRequestNamesItsWriterEvenWithoutAnEarlierTurnFrame() {
-        open()
+        openShared()
         frame(
             """
             {"type":"AGENT_PERMISSION_REQUEST","agentId":"claude","actingUserId":"other","permissionId":"other",
@@ -260,7 +278,7 @@ class InteractionFlowTest : AboveFlow() {
                     ).jsonObject
             }
         app.cloud.say(chat, SampleMessages.person("Plan it"), plan)
-        open()
+        openShared()
         waitFor(hasText("Plan it"))
         compose.onNodeWithText("Plan approved").assertIsDisplayed()
     }
@@ -279,7 +297,7 @@ class InteractionFlowTest : AboveFlow() {
                     ).jsonObject
             }
         app.cloud.say(chat, SampleMessages.person("Plan it"), plan)
-        open()
+        openShared()
         waitFor(hasText("Plan approved"))
         compose.onNodeWithText("Plan approved").assertIsDisplayed()
         Screenshots.save(compose.pictureWithDialogs(), "session-061-approved")
@@ -287,7 +305,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun onlyTheCommandAllowedForThisChatGoesAgain() {
-        open()
+        openShared()
         ask("first", actor = SampleAccount.ID)
         press("More choices")
         compose.onNodeWithText("Allow for this chat").assertIsDisplayed()
@@ -306,7 +324,7 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun anotherWritersTurnShowsNoAnswerButtons() {
-        open()
+        openShared()
         frame(
             """
             {"type":"AGENT_SESSION_UPDATE","executionId":"session","notification":{
@@ -347,7 +365,7 @@ class InteractionFlowTest : AboveFlow() {
                     ).jsonObject
             }
         app.cloud.say(chat, SampleMessages.person("Plan the change"), plan)
-        open()
+        openShared()
         press("Reject")
         waitUntilGone(hasText("Plan ready for review"))
         compose.onNodeWithText("Plan rejected").assertIsDisplayed()

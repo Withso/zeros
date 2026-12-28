@@ -100,31 +100,21 @@ public class AskSession(
     private var frontSince: Instant = Instant.EPOCH
 
     private var privateChat = false
-    private var ownMessages: Set<String>? = null
-
-    internal fun ownership(
-        privateChat: Boolean,
-        mine: Set<String>,
-    ) {
-        this.privateChat = privateChat
-        ownMessages = mine
-        entries.values.toList().forEach(::answerRemembered)
-        publish()
-    }
-
     private var turnExecution: String? = null
     private var turnActor: String? = null
 
     // Parked plans have no execution of their own. They still belong to this chat.
     private val Entry.owner: String?
-        get() = turnActor?.takeIf { ask.executionId == null || turnExecution == ask.executionId }
+        get() =
+            turnActor?.takeIf {
+                turnExecution == null || ask.executionId == null || turnExecution == ask.executionId
+            }
 
     private val Entry.mayAnswer: Boolean
         get() {
             if ((actor != null && actor != viewerId) || (owner != null && owner != viewerId)) return false
-            if (ask !is Plan || isLive || privateChat) return true
-            val mine = ownMessages ?: return true
-            return transcript.turn in mine
+            if (!isLive) return allowed(null, transcript.turn)
+            return allowed((actor ?: owner)?.takeIf { ask.id in heard }, null)
         }
 
     private val Entry.isMine: Boolean
@@ -144,6 +134,20 @@ public class AskSession(
     /** The files of a patch come with its step, and the question for it only names them. */
     private val changes = LinkedHashMap<String, List<FileChange>>()
     private val transcript = TranscriptAsks(chatId)
+    private var active: AskFrame.Turn? = null
+    internal val parkedTurn = MutableStateFlow<String?>(null)
+    private var allowed: (actor: String?, parked: String?) -> Boolean = { _, _ -> true }
+
+    internal fun restrict(
+        privateChat: Boolean = false,
+        check: (actor: String?, parked: String?) -> Boolean,
+    ) {
+        this.privateChat = privateChat
+        allowed = check
+        entries.values.toList().forEach(::answerRemembered)
+        publish()
+    }
+
     private var takesPlanReviews = true
     private var expiry: Job? = null
     private var notices = 0L
@@ -288,14 +292,6 @@ public class AskSession(
     // What the link brings
 
     private fun hear(frame: LinkFrame) {
-        val turn = frame.update
-        if (frame.fields.text("chatId") == chatId && turn?.text("sessionUpdate") == "turn_state") {
-            turnExecution = frame.fields.words("executionId")
-            turnActor = turn.words("actingUserId")?.takeIf { turn.text("state") == "running" }
-            entries.values.toList().forEach(::answerRemembered)
-            publish()
-            return
-        }
         val said = AskFrame.of(frame, chatId, clock.instant()) { changes[it].orEmpty() } ?: return
         when (said) {
             is AskFrame.Asked -> {
@@ -320,6 +316,18 @@ public class AskSession(
                 }
             }
 
+            is AskFrame.Turn -> {
+                if (said.running || said.id == active?.id) {
+                    val next = said.takeIf { it.running }
+                    // An old request can still be here while its settlement is on the way.
+                    if (active != null && active?.id != next?.id) heard.clear()
+                    active = next
+                    turnExecution = frame.fields.words("executionId")
+                    turnActor = next?.actor
+                    entries.values.toList().forEach(::answerRemembered)
+                }
+            }
+
             is AskFrame.Step -> {
                 remember(said.toolCallId, said.changes)
                 val entry = entries.values.find { it.isLive && it.toolCallId == said.toolCallId } ?: return
@@ -332,6 +340,7 @@ public class AskSession(
                 turnActor = null
                 entries.values.forEach { it.actor = null }
                 mutableState.update { it.copy(canCompact = null) }
+                active = null
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -340,6 +349,8 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
+                active = null
+                heard.clear()
                 turnExecution = frame.fields.words("executionId")
                 turnActor = frame.fields.words("actingUserId")
                 entries.values.toList().forEach(::answerRemembered)
@@ -697,12 +708,25 @@ public class AskSession(
     private val Entry.isLive: Boolean get() = route != null || ask is Unknown
 
     private fun publish() {
+        val unconfirmed =
+            buildMap {
+                for ((id, entry) in this@AskSession.entries) {
+                    val answer =
+                        when (val delivery = entry.delivery) {
+                            is Delivery.Answering -> delivery.answer
+                            is Delivery.NotDelivered -> delivery.answer
+                            Delivery.Waiting -> continue
+                        }
+                    entry.ask.wordsIn(answer)?.let { put(id, it) }
+                }
+            }
         val (live, listed) =
             entries.values
                 .filterNot {
                     it.isSettled || (it.automatic && it.isBusy)
                 }.partition { it.isLive }
-        val shown = live + listed
+        parkedTurn.value = transcript.turn.takeIf { listed.isNotEmpty() }
+        val shown = (live + listed).sortedByDescending { it.mayAnswer }
         val first = shown.firstOrNull()
         if (first !== front) {
             front = first
@@ -720,7 +744,7 @@ public class AskSession(
                     it.mayAnswer,
                 )
             }
-        mutableState.update { it.copy(waiting = waiting) }
+        mutableState.update { it.copy(waiting = waiting, unconfirmed = unconfirmed) }
     }
 
     private companion object {

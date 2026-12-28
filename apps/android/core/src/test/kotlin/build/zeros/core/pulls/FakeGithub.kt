@@ -40,6 +40,7 @@ internal class FakeGithub {
     var pull: JsonObject? = pull()
     var checks = checks()
     var reviews = "[]"
+    var inline = """{"headSha":"$HEAD","baseSha":"$BASE","threads":[],"threadsTruncated":false}"""
     var log = """{"log":null,"truncated":false}"""
 
     /** Raised by whatever changes the connection or the checkout. */
@@ -107,6 +108,7 @@ internal class FakeGithub {
             "gh.prSync" -> pull ?: JsonNull
             "gh.prGet" -> pull ?: refuse(Refusal(409, "github_pr_identity_changed"))
             "gh.prChecks" -> WireJson.parseToJsonElement(checks)
+            "gh.prInlineReview" -> WireJson.parseToJsonElement(inline)
             "gh.prReviews" -> WireJson.parseToJsonElement(reviews)
             "gh.prCheckLog" -> WireJson.parseToJsonElement(log)
             "gh.prMerge" -> merge(body)

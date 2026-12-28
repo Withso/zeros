@@ -111,8 +111,13 @@ public fun PullRequestPage(
     isFixHidden: Boolean = false,
     conflictsTruncated: Boolean = false,
     now: () -> Instant = Instant::now,
+    comments: PullCommentActions? = null,
 ) {
-    val pull = state.pull
+    val reading = comments?.reading ?: remember { CommentReading() }
+    val active = reading.active.takeUnless { state.isViewOnly }
+    val shown = active?.page ?: state
+    val pull = shown.pull
+    val commentRows = commentRows(state, reading, comments, actions)
     val ways = pull?.merge as? MergeOffer.Ways
     val anchor = remember { ZerosMenuAnchor() }
     var isMenuOpen by remember { mutableStateOf(false) }
@@ -142,7 +147,15 @@ public fun PullRequestPage(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .then(if (isMenuShown || opened != null) Modifier.clearAndSetSemantics { } else Modifier),
+                    .then(
+                        if (isMenuShown || opened != null ||
+                            active != null
+                        ) {
+                            Modifier.clearAndSetSemantics { }
+                        } else {
+                            Modifier
+                        },
+                    ),
             note =
                 pull?.let {
                     val repository = it.repository.substringAfterLast('/')
@@ -157,7 +170,15 @@ public fun PullRequestPage(
             },
         ) {
             val conflicts = conflictingFiles?.let { ConflictFiles(it, conflictsTruncated) }
-            PullBody(state, conflicts, now, actions, onFailed = { opened = it }, Modifier.weight(1f))
+            PullBody(
+                shown,
+                conflicts,
+                now,
+                actions,
+                commentRows,
+                onFailed = { opened = it },
+                modifier = Modifier.weight(1f),
+            )
             if (pull != null) {
                 PullBottom(
                     pull = pull,
@@ -189,6 +210,7 @@ public fun PullRequestPage(
             }
         }
         CheckLogSheet(opened, actions::log, actions::open, onClose = { opened = null })
+        CommentOver(active, reading, commentRows, actions::open)
     }
     question?.let { asks ->
         MergeDialog(
@@ -222,6 +244,7 @@ private fun PullBody(
     conflictingFiles: ConflictFiles?,
     now: () -> Instant,
     actions: PullRequestActions,
+    commentRows: CommentRows,
     onFailed: (PullRequestCheck) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -264,6 +287,7 @@ private fun PullBody(
             details.changedFiles?.let { item { ChangedFiles(it, details, actions::openChanges) } }
             details.checks?.let { checks(it, time, onOpen = actions::open, onFailed) }
             details.reviews?.let(::reviews)
+            details.comments?.let { comments(it, commentRows) }
         }
     }
     if (state.isViewOnly) {
@@ -335,7 +359,8 @@ private fun PullList(
     }
 }
 
-private val PullRequestDetails.isIncomplete: Boolean get() = !isKnown || checks == null || reviews == null
+private val PullRequestDetails.isIncomplete: Boolean
+    get() = !isKnown || checks == null || reviews == null || comments?.inlineKnown == false
 
 /** The workspace itself knows only the title and the state. */
 private val PullRequestDetails.isKnown: Boolean get() = changedFiles != null || merge != null || checks != null

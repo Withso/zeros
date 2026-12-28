@@ -112,16 +112,6 @@ internal class Visit(
     /** Until [chat] was read again, all stays as it was. */
     suspend fun follow(chat: Chat): Unit =
         coroutineScope {
-            launch {
-                combine(signs.workspace, chat.mine, ::Pair).collect { (workspace, mine) ->
-                    asks.ownership(
-                        privateChat =
-                            workspace?.creatorUserId == viewerId && workspace.following == null &&
-                                workspace.canExecute == null,
-                        mine,
-                    )
-                }
-            }
             var isCurrent = false
             launch {
                 val readAt = chat.state.value.readAt

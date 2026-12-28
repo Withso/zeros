@@ -45,6 +45,9 @@ public interface ChatSources {
      */
     public suspend fun bytes(address: String): ByteArray?
 
+    /** A member photo, only from its exact HTTPS address. */
+    public suspend fun portrait(address: String): ByteArray? = null
+
     /** The words in the file at [path] of the workspace, and again whenever more is known of it. */
     public fun file(path: String): Flow<FileState>
 
@@ -102,7 +105,7 @@ public class OpenedChat internal constructor(
         }
 
     internal val held = HeldMessage()
-    private val drawn = DrawnPictures()
+    private val drawn = DrawnPictures(scope)
 
     /** Other sources may have what these didn't. */
     internal val pictures by derivedStateOf { KeptPictures(this.sources, drawn) { page?.thumbnail(it) } }

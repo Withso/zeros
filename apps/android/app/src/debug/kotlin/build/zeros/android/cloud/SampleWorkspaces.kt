@@ -202,7 +202,7 @@ internal class SampleChat(
     val agentId: String = "claude",
     private val sideOf: String? = null,
 ) {
-    val senders = mutableMapOf<String, String>()
+    val senders = mutableMapOf<String, String?>()
     private val current = mutableListOf<SampleRow>()
     private var rows = listOf<SampleRow>()
     private var sequence = 0L

@@ -22,16 +22,16 @@ internal class LinkMemory {
             }
 
             LinkProtocol.LOADED, LinkFrame.NOT_LOADED -> {
-                frame.fields.text("chatId")?.let { sessions[it] = frame }
+                frame.fields.text("chatId")?.let {
+                    sessions[it] = frame
+                    turns -= it
+                }
             }
 
             LinkProtocol.UPDATE -> {
-                val update = frame.update
-                if (update?.text("sessionUpdate") == "turn_state") {
-                    val id = frame.fields.text("chatId") ?: return
-                    if (update.text("state") == "running") turns[id] = frame else turns.remove(id)
-                }
-                if (frame.isCommands) frame.fields.text("chatId")?.let { commands[it] = frame }
+                val chat = frame.fields.text("chatId") ?: return
+                if (frame.isCommands) commands[chat] = frame
+                if (frame.update?.text("sessionUpdate") == "turn_state") noteTurn(chat, frame)
             }
 
             in LinkProtocol.asks -> {
@@ -44,8 +44,25 @@ internal class LinkMemory {
         }
     }
 
+    /** The end of an older turn can arrive after a new one has begun. */
+    private fun noteTurn(
+        chat: String,
+        frame: LinkFrame,
+    ) {
+        val update = frame.update ?: return
+        val id = update.text("turnId") ?: return
+        val previous = turns[chat]?.update?.text("turnId")
+        val running = update.text("state") == "running"
+        if (!running && previous != id) return
+        if (previous != null && (!running || previous != id)) {
+            asks.values.removeAll { it.fields.text("chatId") == chat }
+        }
+        if (running) turns[chat] = frame else turns -= chat
+    }
+
     fun forget(chatId: String) {
         sessions -= chatId
+        turns -= chatId
     }
 
     fun clear() {

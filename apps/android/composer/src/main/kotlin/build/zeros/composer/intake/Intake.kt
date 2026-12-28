@@ -73,7 +73,7 @@ public class Intake(
     /** In the order they were chosen. One that can't go into a message says it at once and is never copied. */
     public suspend fun look(sources: List<Source>): List<Found> =
         withContext(io) {
-            sources.map(::look).also { found ->
+            sources.map { look(it) }.also { found ->
                 val waiting = found.map { it.tile }.filter { it.state == TileState.Waiting }.map { it.id }
                 mutableComing.update { it + waiting }
             }
@@ -131,6 +131,11 @@ public class Intake(
 
     /** The tile is gone for good, also while it is still being copied. */
     public suspend fun forget(tileId: String) {
+        interrupted.remove(tileId)?.second?.close()
+        cancelCopy(tileId)
+    }
+
+    internal suspend fun cancelCopy(tileId: String) {
         mutableComing.update { it - tileId }
         withContext(io) {
             // Wakes a copy that waits for the other app.
@@ -208,8 +213,33 @@ public class Intake(
         return Tile(id, content.copy(preview = preview(id, small(copy))))
     }
 
-    private fun look(source: Source): Found {
+    private val interrupted = ConcurrentHashMap<String, Pair<Source, Closeable>>()
+
+    internal fun reserve(source: Source): Found {
         val id = newId()
+        mutableComing.update { it + id }
+        val name = context.getString(R.string.composer_intake_file)
+        return Found(Tile(id, TileContent.File(name, UNKNOWN, 0, File(File(folder, id), name).path)), source)
+    }
+
+    internal suspend fun inspect(pending: Found): Found = withContext(copying) { look(pending.source, pending.tile.id) }
+
+    internal fun interrupt(pending: Found) {
+        interrupted[pending.tile.id] = pending.source to hold(listOf(pending.source))
+        mutableComing.update { it - pending.tile.id }
+    }
+
+    internal fun retry(id: String): Source? = interrupted[id]?.first
+
+    internal fun releaseImports() {
+        interrupted.values.forEach { it.second.close() }
+        interrupted.clear()
+    }
+
+    private fun look(
+        source: Source,
+        id: String = newId(),
+    ): Found {
         val facts = facts(source)
         val name = facts?.name ?: context.getString(R.string.composer_intake_file)
         val kind = facts?.mimeType ?: UNKNOWN

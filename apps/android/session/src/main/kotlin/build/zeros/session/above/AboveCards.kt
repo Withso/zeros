@@ -89,11 +89,11 @@ public fun AboveCards(
     clock: () -> Instant = Instant::now,
 ) {
     // Until the workspace has told all that waits, one that isn't there can still come back.
-    LaunchedEffect(state.asks.waiting, state.asks.isComplete) {
-        if (state.asks.isComplete) above.drafts.keep(state.asks.waiting)
+    LaunchedEffect(state.asks.cards, state.asks.isComplete) {
+        if (state.asks.isComplete) above.drafts.keep(state.asks.cards)
     }
     val front =
-        state.asks.waiting
+        state.asks.cards
             .firstOrNull()
             ?.takeIf { it.mayAnswer }
     LaunchedEffect(front?.ask?.id to front?.shownAt) {
@@ -107,7 +107,7 @@ public fun AboveCards(
     val share by animateFloatAsState(if (isShared) BESIDE_LIST else HALF, tween(IN))
     val listShare by animateFloatAsState(if (isShared) LIST else HALF, tween(IN))
     Column(modifier) {
-        val waiting = state.asks.waiting
+        val waiting = state.asks.cards
         CompositionLocalProvider(LocalCardShare provides share) {
             AbovePlace(waiting.firstOrNull()?.takeIf { AboveCard.Asks in cards }) { front ->
                 key(front.ask.id) {

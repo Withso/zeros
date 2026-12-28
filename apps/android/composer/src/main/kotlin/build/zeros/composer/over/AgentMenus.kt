@@ -161,7 +161,7 @@ private fun AgentsPage(
         if (look.offered.hasFailed) NotLoaded(actions)
         return
     }
-    for (agent in options.offered) {
+    for (agent in options.offered.sortedBy { it.id != "claude" }) {
         val isCurrent = agent.id == current
         ZerosMenuItem(
             AgentNames.agent(agent.id, agent.name),
@@ -171,7 +171,7 @@ private fun AgentsPage(
             note = if (look.keeps == null || isCurrent) null else stringResource(R.string.composer_agent_new_chat),
         )
     }
-    for (agent in options.notSetUp) {
+    for (agent in options.notSetUp.sortedBy { it.id != "claude" }) {
         ZerosMenuItem(
             AgentNames.agent(agent.id, agent.name),
             {},

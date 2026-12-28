@@ -28,6 +28,11 @@ internal class OpenDraft(
         val choice: AgentChoice? = asked.choice,
     )
 
+    var retryMove: AgentChoice? = null
+    val moving = MutableStateFlow<AgentChoice?>(null)
+
+    fun revised() = drafts.revised()
+
     private val mutableChanging = MutableStateFlow<Changing?>(null)
     val changing: StateFlow<Changing?> = mutableChanging.asStateFlow()
 
@@ -48,6 +53,7 @@ internal class OpenDraft(
 
     suspend fun savedRevision(): DraftRevision? {
         restored()
+        if (changing.value != null || moving.value != null) return null
         return drafts[chat].revision
     }
 
@@ -72,6 +78,7 @@ internal class OpenDraft(
     }
 
     fun begin(message: MessageToChange?) {
+        retryMove = null
         val previous = changing.value?.asked
         mutableChanging.value = message?.let(::Changing)
         if (message?.restorable == true || previous?.restorable == true) saveRevision()
@@ -94,6 +101,7 @@ internal class OpenDraft(
             drafts.change(chat, change)
         } else {
             mutableChanging.value = changing.copy(draft = change(changing.draft))
+            drafts.revised()
             if (changing.asked.restorable) saveRevision()
         }
     }
@@ -106,9 +114,17 @@ internal class OpenDraft(
         id: String,
         others: List<Tile>,
     ) {
-        if (drafts[chat].find(id) != null) drafts.change(chat) { it.replace(id, others) }
+        // A copy started by a previous field can finish after rotation and a move.
+        val owner =
+            drafts.all.value.entries
+                .firstOrNull {
+                    it.key.workspace == chat.workspace && it.value.find(id) != null
+                }?.key
+        if (owner != null) drafts.change(owner) { it.replace(id, others) }
         if (changing.value != null) change { it.replace(id, others) }
     }
+
+    fun at(address: ChatAddress): OpenDraft = OpenDraft(address, drafts)
 
     fun find(id: String): Placed? = now.find(id) ?: drafts[chat].find(id)
 }

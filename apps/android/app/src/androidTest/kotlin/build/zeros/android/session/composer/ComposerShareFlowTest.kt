@@ -230,6 +230,23 @@ class ComposerShareFlowTest {
     }
 
     @Test
+    fun aCommentSharesTheLimitWithFilesAndAnUpdateKeepsItsPlace() {
+        val files = Array(99) { desk.other.offer("$it".encodeToByteArray(), "$it.txt", "text/plain") }
+        onMain { desk.composers.share(received(*files), desk.chat) }
+        waitFor { draft.tiles.size == 99 }
+        chat = desk.chat
+        val comment = ComposerSamples.comment.content as TileContent.Comment
+        onMain { assertTrue(desk.composers.attach(desk.chat, comment)) }
+        val id = draft.tiles.last().id
+        onMain { assertTrue(desk.composers.attach(desk.chat, comment.copy(text = "edited"))) }
+        assertEquals(id, draft.tiles.last().id)
+        assertEquals("edited", (draft.tiles.last().content as TileContent.Comment).text)
+        onMain { assertFalse(desk.composers.attach(desk.chat, comment.copy(id = "another"))) }
+        waitFor { field.look.value.problem == ComposerProblem.LeftOut(1) }
+        assertEquals(100, draft.tiles.size)
+    }
+
+    @Test
     fun whatWasSharedWaitsForAChat() {
         val sharing = Sharing(rule.activity, desk.scope, desk.other.resolver)
         val zip = desk.other.offer(byteArrayOf(1), "app.zip", "application/zip")

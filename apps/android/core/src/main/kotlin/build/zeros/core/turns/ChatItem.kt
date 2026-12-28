@@ -90,6 +90,8 @@ public data class Helpers(
 public data class Turning(
     override val id: String,
     val what: Change,
+    /** An inferred change belongs to the prompt that introduced this answer. */
+    val promptId: String? = null,
 ) : ChatItem {
     public sealed interface Change {
         /** The chat got a summary, so that the agent can go on. */

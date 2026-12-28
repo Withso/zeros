@@ -83,7 +83,7 @@ class DecisionsTest {
                 asks("add the archived ones")
                 reads("b.kt")
                 decides("Rows and archive")
-                switches("bypassPermissions")
+                agentSwitches("bypassPermissions")
                 edits("a.kt")
                 answers("Which loader?", "Run stream")
                 runs("test")
@@ -209,7 +209,7 @@ class DecisionsTest {
             asks("first", id = "one", summary = Story.summary("cancelled", 0))
             says("I'll look.")
             runs("test")
-            switches("plan")
+            agentSwitches("plan")
             asks("second", id = "two", summary = Story.summary("cancelled", 0))
             says("Half of it")
         }

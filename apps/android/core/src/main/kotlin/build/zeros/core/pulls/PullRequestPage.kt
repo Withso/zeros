@@ -76,7 +76,8 @@ public class PullRequestPage internal constructor(
     private class Round(
         val pull: Answer<GithubReply<GithubPull>>,
         val checks: Answer<GithubChecks>,
-        val reviews: Answer<List<GithubReview>>,
+        val reviews: Answer<GithubReply<List<GithubReview>>>,
+        val inline: Answer<GithubReply<GithubInlineReview>>? = null,
     )
 
     private val mutableState =
@@ -92,6 +93,8 @@ public class PullRequestPage internal constructor(
     private var pull: GithubReply<GithubPull>? = null
     private var checks: GithubChecks? = null
     private var reviews: List<GithubReview>? = null
+    private var inline: GithubInlineReview? = null
+    private var comments: PullComments? = null
 
     /** What was last sure about these commits. It stays while GitHub works it out again, which it does all the time. */
     private var certain: Pair<PullRequestRevision, PullRequestStanding>? = null
@@ -110,9 +113,11 @@ public class PullRequestPage internal constructor(
     private var merges = 0
 
     /** Keeps the page up to date until it is cancelled. The app calls it while the page is on screen. */
-    public suspend fun stayCurrent() {
+    public suspend fun stayCurrent(onFirstRead: () -> Unit = {}) {
         withContext(scope.coroutineContext.minusKey(Job)) {
             launch { local?.follow { publish(state.value.failure, state.value.isMissed) } }
+            refresh()
+            onFirstRead()
             follow()
         }
     }
@@ -170,7 +175,6 @@ public class PullRequestPage internal constructor(
     }
 
     private suspend fun follow(): Nothing {
-        refresh()
         var sinceAll = Duration.ZERO
         while (true) {
             if (state.value.isViewOnly) awaitCancellation()
@@ -230,7 +234,7 @@ public class PullRequestPage internal constructor(
             val round = answer.value
             val refusal = answer.refusal
             when {
-                refusal?.code == VIEW_ONLY -> onlyShow()
+                refusal != null && lostAccess(refusal) -> Unit
                 refusal?.code == GONE -> forget()
                 round != null -> take(round)
                 refusal != null -> publish(refusal.shown, isMissed = pull != null)
@@ -250,6 +254,7 @@ public class PullRequestPage internal constructor(
             // On refresh the head can have changed, and the checks reply doesn't identify its commit.
             val initialChecks = if (pull == null) async { ask { github.checks(number) } } else null
             val reviews = async { ask { github.reviews(number) } }
+            val inline = async { ask { github.inlineReview(number) } }
             val local = async { readLocal() }
             val pull = ask { github.pull(number) }
             val checks = initialChecks ?: async { ask { github.checks(number) } }
@@ -259,7 +264,10 @@ public class PullRequestPage internal constructor(
                 publish(failure = null, isMissed = false)
             }
             local.await()
-            Round(pull, checks.await(), reviews.await())
+            val round = Round(pull, checks.await(), reviews.await())
+            // GitHub can take several pages to answer about lines. Everything else is ready to use.
+            if (!inline.isCompleted && pull.value != null && merges == before) take(round)
+            Round(pull, round.checks, round.reviews, inline.await())
         }
     }
 
@@ -268,7 +276,28 @@ public class PullRequestPage internal constructor(
         if (pull?.result?.isOver != true) local?.read()
     }
 
+    /** An access refusal on any of the parallel reads takes priority over the others' cached results. */
+    private fun lostAccess(failure: CloudFailure): Boolean {
+        when {
+            failure.code == VIEW_ONLY -> {
+                onlyShow()
+            }
+
+            failure.needsConnection || failure.hasNoAccess -> {
+                clearComments()
+                publish(failure.shown, isMissed = pull != null)
+            }
+
+            else -> {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun take(round: Round) {
+        val failures = listOfNotNull(round.reviews.failure, round.inline?.failure, round.checks.failure)
+        if (failures.any { lostAccess(it) }) return
         val isPullMissed = round.pull.failure != null && pull != null
         round.pull.value?.let(::accept)
         val areChecksMissed = round.checks.failure != null && checks != null
@@ -276,9 +305,32 @@ public class PullRequestPage internal constructor(
         // The branch can have another pull request that couldn't be read. Then the page still shows the last one.
         if (pull == null || pull?.result?.number == number) {
             round.checks.value?.let { checks = it }
-            round.reviews.value?.let { reviews = it }
+            val current = pull
+            if (current != null) {
+                val timeline =
+                    round.reviews.value
+                        ?.takeIf { it.authority == current.authority }
+                        ?.result
+                val lines =
+                    round.inline
+                        ?.value
+                        ?.takeIf { it.authority == current.authority }
+                        ?.result
+                val matching =
+                    lines?.takeIf {
+                        it.headSha == current.result.headSha &&
+                            it.baseSha == current.result.baseSha
+                    }
+                if ((timeline != null && timeline != reviews) || (matching != null && matching != inline)) {
+                    reviews = timeline ?: reviews
+                    inline = matching ?: inline
+                    comments =
+                        comments(place.repository, current.result.number, reviews, inline, current.repositoryName)
+                }
+            }
         }
-        publish(round.pull.failure?.shown, isPullMissed || areChecksMissed || areReviewsMissed)
+        val areLinesMissed = round.inline?.failure != null && inline != null
+        publish(round.pull.failure?.shown, isPullMissed || areChecksMissed || areReviewsMissed || areLinesMissed)
     }
 
     /** Why the pull request itself wasn't read. */
@@ -292,6 +344,7 @@ public class PullRequestPage internal constructor(
         val answer = ask { github.checks(number) }
         if (before != merges to rounds.value) return
         count(answer.failure)
+        if (answer.failure?.let(::lostAccess) == true) return
         answer.value?.let { checks = it }
         publish(state.value.failure, isMissed = answer.failure != null)
     }
@@ -306,7 +359,12 @@ public class PullRequestPage internal constructor(
         val new = next.result
         if (new.isMerged) history?.observed(place.repository, new)
         if (last?.headSha != new.headSha) checks = null
-        if (last?.number != new.number) reviews = null
+        if (last?.number != new.number || pull?.authority != next.authority) {
+            clearComments()
+        } else if (last.headSha != new.headSha || last.baseSha != new.baseSha) {
+            inline = null
+            comments = comments(place.repository, new.number, reviews, null, next.repositoryName)
+        }
         // GitHub can be a moment behind its own merge, and nothing takes a merge back.
         val isBehind = last?.isMerged == true && last.number == new.number && !new.isMerged
         pull =
@@ -317,18 +375,32 @@ public class PullRequestPage internal constructor(
     private fun onlyShow() {
         pull = null
         checks = null
-        reviews = null
+        clearComments()
         mutableState.update {
-            val pull = it.pull?.copy(checks = null, reviews = null, merge = null, gap = null, fix = null)
-            it.copy(pull = pull, isViewOnly = true, isMissed = false)
+            val pull =
+                it.pull?.copy(
+                    checks = null,
+                    reviews = null,
+                    comments = null,
+                    merge = null,
+                    gap = null,
+                    fix = null,
+                )
+            it.copy(pull = pull, isViewOnly = true, isMissed = false, failure = null)
         }
+    }
+
+    private fun clearComments() {
+        reviews = null
+        inline = null
+        comments = null
     }
 
     private fun forget() {
         number = null
         pull = null
         checks = null
-        reviews = null
+        clearComments()
         mutableState.update { it.copy(pull = null, failure = PullRequestFailure.NotFound, isMissed = false) }
     }
 
@@ -340,7 +412,7 @@ public class PullRequestPage internal constructor(
             pull?.let { reply ->
                 standing(reply.result, checks)?.let { certain = reply.revision to it }
                 val standing = certain?.takeIf { it.first == reply.revision }?.second ?: PullRequestStanding.Open
-                place.details(reply, checks, reviews, standing, choice.method, local?.gap)
+                place.details(reply, checks, reviews, standing, choice.method, local?.gap).copy(comments = comments)
             }
         mutableState.update {
             it.copy(
@@ -436,6 +508,12 @@ public class PullRequestPage internal constructor(
         val AFTERWARDS: List<Duration> = listOf(Duration.ZERO, 3.seconds, 10.seconds, 20.seconds)
     }
 }
+
+private val GithubReply<GithubPull>.repositoryName: String?
+    get() =
+        runCatching { java.net.URI(result.url).path }.getOrNull()?.let {
+            Regex("^/([^/]+/[^/]+)/pull/[0-9]+(?:/|$)").find(it)?.groupValues?.get(1)
+        } ?: (authority["repository"] as? kotlinx.serialization.json.JsonPrimitive)?.content
 
 private const val VIEW_ONLY = "workspace_read_only"
 

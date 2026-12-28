@@ -8,7 +8,7 @@ internal class Turn(
     val rows = mutableListOf<Row>()
 
     private val opening: Entry.Person? get() = opener?.entry as? Entry.Person
-    private val summary: Entry.Summary? get() = opening?.summary
+    val summary: Entry.Summary? get() = opening?.summary
 
     val begunAt: Long? get() = summary?.startedAt ?: opening?.at
 

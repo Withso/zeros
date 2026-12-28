@@ -2,12 +2,12 @@ package build.zeros.core.send
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
-import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.Drafts
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
@@ -308,6 +308,22 @@ public class ChatSender internal constructor(
         here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
 
+    /** The new field takes ownership of the files, so this removal has no undo or cleanup. */
+    public suspend fun moveEdit(
+        id: String,
+        move: DraftMove,
+    ): Boolean =
+        here {
+            val moved = NewDraft(move.destination.chatId, { move.onStored(move) }) { move.text }
+            change(isLast = false, moved = moved, submitted = SubmittedDraft(move.restText)) { now ->
+                if (now.editing != id || now[id]?.isHere != true) return@change now
+                val rest = now.without(id)
+                // A sibling still waiting in this queue gets the history instead of the moved prompt.
+                move.keepHistoryOnSource = rest.messages.isNotEmpty() || rest.unreadable.isNotEmpty()
+                if (move.keepHistoryOnSource) rest else rest.copy(handoff = null)
+            }
+        } ?: false
+
     /** False if it can't be deleted any more, or that couldn't be saved. */
     public suspend fun delete(id: String): Boolean =
         here {
@@ -588,16 +604,19 @@ public class ChatSender internal constructor(
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
         submitted: SubmittedDraft? = null,
+        moved: NewDraft? = null,
         discard: Boolean? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
-            val next = change(queue).without(cleared)
-            if (hasEnded) return@withLock false
+            val changed = change(queue)
+            if (hasEnded || (moved != null && (changed == queue || discarded))) return@withLock false
+            val next = changed.without(cleared)
             val deleting = discard ?: discarded
             val durable = if (deleting) next.cleared() else next
             val isSaved =
-                (durable == kept && submitted == null) || saved.save(account, chat, durable.changeFrom(kept, submitted))
+                (durable == kept && submitted == null && moved == null) ||
+                    saved.save(account, chat, durable.changeFrom(kept, moved, submitted))
             if (isSaved) {
                 kept = durable
                 discarded = deleting
@@ -764,8 +783,8 @@ public class ChatSender internal constructor(
         body?.let { return EncodedPrompt(it) }
         val selected = content.copy(handoff = content.handoff ?: queue.handoff)
         if (selected.handoff == null) {
-            if (!isRetry) return EncodedPrompt(WireJson.encodeToString(request()))
-            return request().encodedWithHandoff(selected, MOST_BYTES)
+            if (isRetry) return request().encodedWithHandoff(selected, MOST_BYTES)
+            return EncodedPrompt(request().encodedWithComments(selected, MOST_BYTES))
         }
         return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
     }
@@ -1340,7 +1359,7 @@ public class ChatSender internal constructor(
                 } else {
                     request.copy(bubble = request.bubble?.copy(retryText = null))
                 }
-            return WireJson.encodeToString(required).encodeToByteArray().size > MOST_BYTES
+            return required.encodedWithComments(content, MOST_BYTES).encodeToByteArray().size > MOST_BYTES
         }
 
     private fun QueuedMessage.request(): PromptBody {

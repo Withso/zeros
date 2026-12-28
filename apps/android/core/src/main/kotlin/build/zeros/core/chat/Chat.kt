@@ -41,8 +41,6 @@ public class Chat internal constructor(
     private val scope: CoroutineScope,
     private val clock: Clock,
 ) {
-    /** Confirmed by messages.senders. A missing sender doesn't establish ownership. */
-    internal val mine = MutableStateFlow<Set<String>>(emptySet())
     private val mutableState = MutableStateFlow(ChatState())
     public val state: StateFlow<ChatState> = mutableState.asStateFlow()
 
@@ -54,9 +52,10 @@ public class Chat internal constructor(
         keepVisible: Boolean = false,
     ): Flow<ChatState> = if (link == null && !keepVisible) state else live.showing(link)
 
-    internal val forWriters: Flow<Transcript?> =
+    /** Read the transcript already on screen without starting another live connection. */
+    internal val visible: Flow<ChatState> =
         combine(live.shown, state) { visible, saved ->
-            visible ?: saved.transcript
+            if (visible == null) saved else saved.copy(transcript = visible)
         }
 
     internal fun removed(id: String) {

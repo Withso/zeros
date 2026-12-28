@@ -15,9 +15,9 @@ import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
-import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.Writers
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
@@ -88,6 +88,7 @@ internal class DeskSigns(
 public class ChatDesk internal constructor(
     public val chat: ChatAddress,
     private val viewerId: String,
+    private val writers: Writers,
     /** For all that a person does with messages. */
     public val sender: ChatSender,
     private val openChat: () -> Chat,
@@ -231,7 +232,8 @@ public class ChatDesk internal constructor(
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
         val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, viewerId, commands, newId)
-        asks.ownership(privateChat = false, emptySet())
+        asks.restrict { _, _ -> false }
+        visitScope.launch { followRights(asks) }
         asks.takeOver(undelivered)
         undelivered = emptyList()
         val visit =
@@ -297,13 +299,10 @@ public class ChatDesk internal constructor(
             val queued =
                 sender.state.value.decisions
                     .mapTo(HashSet()) { it.decision.askId }
-            return state.value.asks.waiting.filterNot { it.ask.id in queued }.mapNotNull {
-                when (val delivery = it.delivery) {
-                    is Delivery.Answering -> it.ask.wordsIn(delivery.answer)
-                    is Delivery.NotDelivered -> it.ask.wordsIn(delivery.answer)
-                    Delivery.Waiting -> null
-                }?.let(AttachmentPolicy::withNames)
-            }
+            return state.value.asks.unconfirmed
+                .filterKeys { it !in queued }
+                .values
+                .map(AttachmentPolicy::withNames)
         }
 
     /** Null when nobody knows. */
@@ -323,13 +322,38 @@ public class ChatDesk internal constructor(
         if (isQueueRead) sender.shows(messageIds)
     }
 
+    /** The worker can replay an approval before it says whose turn is running. */
+    private suspend fun followRights(asks: AskSession) {
+        combine(signs.workspace, asks.parkedTurn, ::Pair).collectLatest { (workspace, turn) ->
+            var mine: String? = null
+
+            fun mayAnswer(
+                actor: String?,
+                parked: String?,
+            ): Boolean {
+                if (workspace == null || !signs.workspace.value.mayAnswer()) return false
+                if (actor != null) return actor == viewerId
+                return signs.workspace.value?.canExecute == null || (parked != null && parked == mine)
+            }
+            val privateChat =
+                workspace?.creatorUserId == viewerId && workspace.following == null && workspace.canExecute == null
+            asks.restrict(privateChat, ::mayAnswer)
+            if (workspace?.canExecute == true && turn != null && writers.isMine(chat, turn)) {
+                mine = turn
+                asks.restrict(privateChat, ::mayAnswer)
+            }
+        }
+    }
+
+    /** A failed wake still needs its plan card so its owner can try again. */
+    private fun Workspace?.mayAnswer(): Boolean {
+        val access = this?.takeIf { it.archivedAt == null }?.access(viewerId)
+        return (access as? WorkspaceAccess.Available)?.canExecute == true
+    }
+
     /** The server lets nobody in who only reads. */
     private suspend fun keepLink() {
-        val isAllowed =
-            signs.workspace.map { workspace ->
-                val access = workspace?.takeIf { it.archivedAt == null }?.access(viewerId)
-                (access as? WorkspaceAccess.Available)?.canExecute == true
-            }
+        val isAllowed = signs.workspace.map { it.mayAnswer() }
         combine(isAllowed, agent, ::Pair).distinctUntilChanged().collectLatest { (isAllowed, agent) ->
             if (!isAllowed) return@collectLatest
             if (agent == null) link.stayOpen() else link.stayOpen(chat.chatId, agent)
@@ -367,7 +391,13 @@ public class ChatDesk internal constructor(
             val stuck =
                 sender.state.value.decisions
                     .find { it.decision.askId == askId && it.isStuck }
-            if (isKnown || stuck == null) asks.retry(askId) else followUps.retry(stuck)
+            if (isKnown || stuck == null) {
+                asks.retry(askId)
+            } else if (asks.state.value.waiting
+                    .any { it.ask.id == askId }
+            ) {
+                followUps.retry(stuck)
+            }
         }
     }
 
@@ -649,7 +679,7 @@ public class ChatDesk internal constructor(
         agent.value = visit?.turn?.agent?.wireName ?: owner
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
         val asks = shownAsks()
-        val asked = asks.waiting.mapTo(HashSet()) { it.ask.id }
+        val asked = asks.cards.mapTo(HashSet()) { it.ask.id }
         val isCloudOff = signs.isCloudOff.value
         mutableState.value =
             DeskState(
@@ -675,8 +705,10 @@ public class ChatDesk internal constructor(
         val queued =
             sender.state.value.decisions
                 .associateBy { it.decision.askId }
+        val (mine, others) = asks.waiting.partition { it.mayAnswer }
         return asks.copy(
-            waiting = asks.waiting.map { it.copy(delivery = queued[it.ask.id]?.delivery ?: it.delivery) },
+            readOnly = others,
+            waiting = mine.map { it.copy(delivery = queued[it.ask.id]?.delivery ?: it.delivery) },
         )
     }
 

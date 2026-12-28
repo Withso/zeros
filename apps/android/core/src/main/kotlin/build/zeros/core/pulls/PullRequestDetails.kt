@@ -58,6 +58,7 @@ public data class PullRequestDetails(
     val fix: PullRequestFix? = null,
     val mergedAt: Instant? = null,
     val revision: PullRequestRevision? = null,
+    val comments: PullComments? = null,
 )
 
 public data class MergedPullRequest(

@@ -12,11 +12,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleApp
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
+import build.zeros.core.live.LiveState
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -140,17 +142,26 @@ class ViewerQuestionTest {
     @Test
     fun theSampleServerLetsAPromotedViewerConnect() {
         val workspace = app.cloud.viewOnly
+        val chat = workspace.chats.first()
+        val execution = "execution-${chat.id}"
         val question = """
             {"type":"AGENT_QUESTION_REQUEST","questionId":"loader","request":{
-            "sessionId":"s","questionId":"loader","toolCallId":"loader","source":"native_dialog","blocking":true,
+            "sessionId":"$execution","executionId":"$execution",
+            "questionId":"loader","toolCallId":"loader","source":"native_dialog","blocking":true,
             "questions":[{"id":"q","prompt":"Which loader should a working row show?","multiSelect":false,
             "options":[{"id":"one","label":"Run stream"},{"id":"two","label":"Agent puzzle"}],"allowOther":true}]}}
         """
-        app.cloud.ask(workspace.chats.first(), WireJson.parseToJsonElement(question).jsonObject)
+        app.cloud.ask(chat, WireJson.parseToJsonElement(question).jsonObject)
         showWaitingQuestion()
         compose.runOnIdle {
             workspace.canWrite = true
             app.cloud.change(workspace)
+        }
+        app.waitUntil { app.cloud.isConnected(workspace) && compose.onNodeWithText("Run stream").isDisplayed() }
+        compose.onNodeWithText("Send answer").assertDoesNotExist()
+        compose.runOnIdle {
+            app.cloud.actingUserId = SampleAccount.ID
+            app.cloud.status(chat, LiveState.Waiting)
         }
         app.waitUntil { compose.onNodeWithText("Send answer").isDisplayed() }
         compose.runOnIdle {

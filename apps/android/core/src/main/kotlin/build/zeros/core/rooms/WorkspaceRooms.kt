@@ -21,6 +21,8 @@ import build.zeros.core.composer.AgentOptions
 import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
+import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.SendOptions
 import build.zeros.core.transcripts.isHandoffPreview
 import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.coroutines.CancellationException
@@ -232,14 +234,13 @@ public class WorkspaceRooms internal constructor(
     private fun isMissing(id: String): Boolean = chats?.containsKey(id) == false && id !in sent && id !in drafts
 
     /** Puts a new, empty session on screen. The server hears of it with its first message. */
-    public fun start(): String {
-        val id = newId()
+    public fun start(id: String = newId()): String {
         scope.launch { if (canStart || !isRestored) begin(id) }
         return id
     }
 
     private fun begin(id: String) {
-        drafts[id] = RoomDraft(clock.millis())
+        drafts[id] = RoomDraft(clock.millis(), hasWords = id in unsent.orEmpty())
         present(id)
     }
 
@@ -472,6 +473,7 @@ public class WorkspaceRooms internal constructor(
         chatId: String,
         messageId: String,
         words: String,
+        options: SendOptions? = null,
     ) {
         scope.launch {
             // Else the copy brings the draft back.
@@ -483,7 +485,25 @@ public class WorkspaceRooms internal constructor(
             val isFirst = draft != null || (chatId !in sent && known?.isUntouched != false)
             if (known == null && chatId !in sent) {
                 val now = clock.millis()
-                sent[chatId] = ChatSummary(chatId, title = "", size = null, createdAt = now, updatedAt = now)
+                sent[chatId] =
+                    ChatSummary(
+                        chatId,
+                        title = "",
+                        size = null,
+                        createdAt = now,
+                        updatedAt = now,
+                        agentId = options?.agent?.wireName,
+                        model = options?.model,
+                        effort = options?.effort,
+                        permissionMode =
+                            if (options?.permissionMode ==
+                                PermissionMode.Plan
+                            ) {
+                                AgentChoice.PLAN
+                            } else {
+                                AgentChoice.FULL
+                            },
+                    )
             }
             lines.said(chatId, words, clock.instant())
             if (wasDropped) closeThere(chatId)

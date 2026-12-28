@@ -6,8 +6,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,7 +25,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -87,6 +88,7 @@ internal fun WordsField(
     val currentOnLines by rememberUpdatedState(onLines)
     BoxWithConstraints(modifier) {
         val width = constraints.maxWidth.toFloat()
+        val hintWidth = (maxWidth - 4.dp).coerceAtLeast(0.dp)
         SideEffect {
             pills.lineWidth = width
             pills.held = held
@@ -135,15 +137,16 @@ internal fun WordsField(
                 cursorBrush = SolidColor(ZerosColors.accent),
                 outputTransformation = pills,
                 decorator = { field ->
-                    Box(
+                    // The hint precedes the real cursor but never becomes part of the editable text.
+                    Row(
                         Modifier.drawBehind {
                             clipRect { translate(top = -scroll.value.toFloat()) { pills.draw(this) } }
                         },
-                        Alignment.TopStart,
                     ) {
                         if (words.field.text.isEmpty()) {
                             Text(
                                 hint,
+                                modifier = Modifier.widthIn(max = hintWidth),
                                 color = ZerosColors.fg3,
                                 overflow = TextOverflow.Ellipsis,
                                 maxLines = 1,

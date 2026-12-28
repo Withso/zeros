@@ -24,6 +24,8 @@ public enum class AboveNotice(
     AnsweredElsewhere(R.string.above_notice_answered),
     TooLate(R.string.above_notice_too_late),
     Rule(R.string.above_notice_rule),
+    ChatGone(R.string.chat_gone),
+    QuoteMissing(R.string.above_notice_quote_missing),
 
     /** The Stop never reached the server. */
     NotStopped(R.string.above_notice_not_stopped),

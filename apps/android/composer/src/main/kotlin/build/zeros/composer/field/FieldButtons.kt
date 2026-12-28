@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.AgentLook
+import build.zeros.composer.AgentPage
 import build.zeros.composer.ComposerState
 import build.zeros.composer.Over
 import build.zeros.composer.R
@@ -54,11 +55,13 @@ internal fun AgentButton(
     agent: AgentLook,
     state: ComposerState,
 ) {
-    val name = AgentNames.button(agent.choice, agent.offered.options) ?: stringResource(R.string.composer_no_agent)
+    val name =
+        agent.unavailable?.let { AgentNames.agent(it) }
+            ?: AgentNames.button(agent.choice, agent.offered.options) ?: stringResource(R.string.composer_no_agent)
     ChoiceButton(
         text = name,
         label = stringResource(R.string.composer_agent_label),
-        onClick = { state.over = Over.Agent() },
+        onClick = { state.over = if (agent.unavailable != null) Over.Agent(AgentPage.Agents) else Over.Agent() },
         modifier = Modifier.zerosMenuButton(state.agentMenu),
         end = {
             if (agent.isFast == true) {

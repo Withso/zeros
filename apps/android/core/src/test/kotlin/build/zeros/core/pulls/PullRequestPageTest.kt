@@ -29,7 +29,7 @@ import kotlin.time.Duration.Companion.seconds
 class PullRequestPageTest {
     private val github = FakeGithub()
 
-    private val everything = mapOf("gh.prGet" to 1, "gh.prChecks" to 1, "gh.prReviews" to 1)
+    private val everything = mapOf("gh.prGet" to 1, "gh.prChecks" to 1, "gh.prReviews" to 1, "gh.prInlineReview" to 1)
     private val onlyChecks = mapOf("gh.prChecks" to 1)
     private val nothing = emptyMap<String, Int>()
 
@@ -53,6 +53,7 @@ class PullRequestPageTest {
                 setOf(
                     """{"op":"gh.prGet","params":{"prNumber":412}}""",
                     """{"op":"gh.prChecks","params":{"prNumber":412}}""",
+                    """{"op":"gh.prInlineReview","params":{"prNumber":412}}""",
                     """{"op":"gh.prReviews","params":{"prNumber":412}}""",
                 ),
                 github.bodies.map { it.toString() }.toSet(),
@@ -162,7 +163,8 @@ class PullRequestPageTest {
             open(page)
             val plain = "workspace-title-code-points"
             val features = github.features.filterKeys { it in everything }
-            val asks = mapOf<String, String?>("gh.prGet" to plain, "gh.prReviews" to plain)
+            val asks =
+                mapOf<String, String?>("gh.prGet" to plain, "gh.prReviews" to plain, "gh.prInlineReview" to plain)
             assertEquals(asks + ("gh.prChecks" to "$plain, partial-checks-v1"), features)
             assertNotNull(page.pull.checks?.missing)
             github.news()

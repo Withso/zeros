@@ -3,7 +3,9 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.WireJson
 import build.zeros.core.chat.FakeHistory
+import build.zeros.core.composer.CommentSource
 import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
@@ -14,6 +16,7 @@ import build.zeros.core.transcripts.Handoff
 import build.zeros.core.transcripts.INTRODUCTION
 import build.zeros.core.transcripts.withoutHandoff
 import build.zeros.core.trouble.TurnRecord
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -35,6 +38,50 @@ class SideChatPromptTest {
         PromptBody("chat", "message", agent, "model", null, null, null, null, parts, 12, bubble)
 
     @Test
+    fun `a side chat and a long review share the final request budget`() =
+        runTest {
+            val document = "Root" + "earlier ".repeat(500) + "Newest"
+            val source = CommentSource("repo", 1, document, listOf(4, document.length - 6), bodyStart = 0)
+            val comment = TileContent.Comment("id", "Writer", "Root", null, null, null, source)
+            val tile = Tile("review", comment, TileState.Ready())
+            val content = Draft(Words("Fix"), listOf(tile), handoff = handoff).message(null)
+            val result = content.body().encodedWithHandoff(content, 4096)
+            assertFalse(result.missing)
+            assertTrue(result.body.encodeToByteArray().size <= 4096)
+            val request = WireJson.decodeFromString<PromptBody>(result.body)
+            assertEquals(PromptPart.Text(handoff.prefix + "Fix"), request.prompt.first())
+            assertEquals(2, request.prompt.size)
+            assertEquals(
+                document,
+                (
+                    content.asDraft.tiles
+                        .single()
+                        .content as TileContent.Comment
+                ).source?.document,
+            )
+        }
+
+    @Test
+    fun `a model retry can shorten a review without losing its private question or changing the bubble`() =
+        runTest {
+            val document = "Root" + "earlier ".repeat(500) + "Newest"
+            val source = CommentSource("repo", 1, document, listOf(4, document.length - 6), bodyStart = 0)
+            val comment = TileContent.Comment("id", "Writer", "Root", null, null, null, source)
+            val tile = Tile("review", comment, TileState.Ready())
+            val original = Draft(Words("Fix"), listOf(tile), handoff = handoff).message(null)
+            val content = original.sideChatRetry(handoff, null, "Continue", continuing = false)
+            val result = content.body().encodedWithHandoff(content, 4096)
+            assertFalse(result.missing)
+            assertTrue(result.body.encodeToByteArray().size <= 4096)
+            val request = WireJson.decodeFromString<PromptBody>(result.body)
+            assertEquals(PromptPart.Text(handoff.prefix + "Fix"), request.prompt.first())
+            assertEquals("Continue", request.bubble?.displayText)
+            assertNull(request.bubble?.retryText)
+            assertEquals(LocalRetry("message", handoff, "Fix"), result.localRetry)
+            assertEquals(tile, original.asDraft.tiles.single())
+        }
+
+    @Test
     fun `the queue keeps one private copy across an edit and a restart`() =
         runTest {
             val phone = SendPhone(this)
@@ -54,6 +101,54 @@ class SideChatPromptTest {
             assertEquals("changed", changed.text)
             assertEquals(draft.handoff, changed.asDraft.handoff)
             assertEquals(draft.handoff, changed.asDraft.followedBy(Draft(Words("more"))).handoff)
+        }
+
+    @Test
+    fun `moving an edit leaves the history with just one of the next two sends after restart`() =
+        runTest {
+            for (sibling in listOf(false, true)) {
+                val source = SendPhone(this)
+                source.isOnline.value = false
+                val first = Draft(Words("first"), handoff = handoff).message(null)
+                val saved = source.tap { send(first, OPTIONS) } as SendResult.Saved
+                if (sibling) source.type("second")
+                val edit = assertNotNull(source.tap { edit(saved.id) }).content.asDraft
+                val original = FakeHistory.CHAT
+                val destination = original.copy(chatId = "next")
+                val changed = edit.copy(words = Words("changed"), choice = OPTIONS.choice, expectedRevision = 9)
+                val base = Draft(Words("independent"))
+                val move = DraftMove(original, destination, { changed }, base) {}
+                assertEquals(true, source.tap { moveEdit(saved.id, move) })
+                source.start()
+                val fields = source.saved.drafts.mapValues { WireJson.decodeFromString<Draft>(it.value) }
+                assertEquals(base, fields[original])
+                val restored = fields.getValue(destination)
+                assertNull(restored.expectedRevision)
+                assertNull(restored.revision)
+                source.isOnline.value = true
+                if (sibling) source.start() else source.type(base.words.text)
+                val other = SendPhone(this)
+                val content = restored.message(null)
+                other.tap { send(content, OPTIONS) }
+                // Handoff encoding runs on Dispatchers.Default, outside the virtual clock.
+                for (phone in listOf(source, other)) {
+                    phone.sender.state.first { state -> state.outgoing.any { it.hasArrived } }
+                }
+                assertEquals(
+                    if (sibling) handoff.prefix + "second" else "independent",
+                    source.server.items
+                        .single()
+                        .text,
+                )
+                assertEquals(
+                    if (sibling) "changed" else handoff.prefix + "changed",
+                    other.server.items
+                        .single()
+                        .text,
+                )
+                source.close()
+                other.close()
+            }
         }
 
     @Test

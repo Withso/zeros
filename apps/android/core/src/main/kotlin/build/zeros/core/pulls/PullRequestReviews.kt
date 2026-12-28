@@ -37,7 +37,7 @@ internal fun reviews(
 ): List<PullRequestReview> {
     val latest =
         all
-            .filter { it.kind == "review" && it.author != pull.authorLogin }
+            .filter { it.kind.known == GithubReviewKind.Review && it.author != pull.authorLogin }
             .sortedByDescending { it.createdAt }
             .groupBy { it.author }
             .mapValues { (_, own) -> own.firstOrNull { it.decides } ?: own.first() }

@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,7 +25,6 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.composer.Composer
-import build.zeros.composer.Composers
 import build.zeros.composer.intake.DropArea
 import build.zeros.composer.over.dropVeil
 import build.zeros.core.ServerValue
@@ -146,7 +146,7 @@ public fun SessionScreen(
         val scope = rememberCoroutineScope()
         val requests =
             remember(app, onBack, rooms, fields, chat) {
-                Requests(app, onBack, chat.address, rooms, fields.composers, scope)
+                Requests(app, onBack, chat.address, rooms, scope)
             }
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
@@ -156,7 +156,7 @@ public fun SessionScreen(
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
-        val otherPlan = known.asks.waiting.any { !it.mayAnswer && it.ask is Plan }
+        val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
         val viewerAsk =
             if (reading || otherPlan) {
                 val asks =
@@ -253,7 +253,7 @@ public fun SessionScreen(
                     notice = field?.notice ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
+                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
                         if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
@@ -284,7 +284,9 @@ public fun SessionScreen(
 private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
     return remember(writers, former) {
-        writers.mapValues { (_, writer) -> if (writer.isViewer) null else Author(writer.name ?: former) }
+        writers.mapValues { (_, writer) ->
+            if (writer.isViewer) null else Author(writer.name ?: former, writer.picture)
+        }
     }
 }
 
@@ -303,7 +305,13 @@ private class SessionInFront {
         workspaceId: String,
     ): WorkspaceDeskRequests {
         val composer = composer
-        return remember(home, fields, workspaceId, composer) {
+        // A saved field may already be full when the page opens after a restart.
+        val drafts = fields.composers.drafts
+        val restored by produceState(drafts.isRestored, drafts) {
+            drafts.restored()
+            value = true
+        }
+        return remember(home, fields, workspaceId, composer, restored) {
             WorkspaceDeskRequests(
                 send =
                     if (home.sends) {
@@ -311,6 +319,7 @@ private class SessionInFront {
                     } else {
                         null
                     },
+                attach = if (restored) fields.composers::attach else null,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
                 openTools = composer?.let { it::showTools },
@@ -398,7 +407,7 @@ private fun ShowOpened(
                 is Shown.Tile -> {
                     when (val content = shown.content) {
                         is TileContent.Chat -> around.rooms.show(content.chatId)
-                        is TileContent.Comment -> content.url?.let(chat.phone::open)
+                        is TileContent.Comment -> around.openComment(content)
                         is TileContent.Quote -> chat.goTo(content.messageId)
                         is TileContent.File, is TileContent.PastedText -> Unit
                     }
@@ -435,7 +444,6 @@ private class Requests(
     private val onBack: () -> Unit,
     private val source: ChatAddress,
     private val rooms: WorkspaceRooms,
-    private val composers: Composers,
     private val scope: CoroutineScope,
 ) : ChatRequests {
     var field: SessionField? = null
@@ -474,8 +482,7 @@ private class Requests(
                     ?: return@launch
             val now = rooms.state.value
             if (now.current?.id != source.chatId || !now.rights.canStart || this@Requests.field == null) return@launch
-            val id = rooms.start()
-            composers.drafts.change(source.copy(chatId = id)) { it.copy(handoff = handoff) }
+            field.session.startSideChat(handoff)
         }
     }
 

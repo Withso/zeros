@@ -9,6 +9,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -530,6 +531,7 @@ class ChatsAppTest {
         compose.onNode(hasText("New chat") and isRow).performClick()
         waitForChat("New chat")
         waitFor("2 queued messages")
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
 
         app.cloud.isOnline = true
         app.waitUntil {

@@ -68,6 +68,8 @@ internal class SampleCloud(
     val viewOnly = content.viewOnly
     val workspaces = mutableListOf(running, asleep, viewOnly)
 
+    var actingUserId: String? = null
+
     // The app writes these from its own threads while a test reads them.
 
     /** Every request that reached the server, also those for a stream or a socket. */
@@ -263,6 +265,7 @@ internal class SampleCloud(
         // The workspace itself also tells it, to every phone that is connected.
         update(chat, "turn_state") {
             put("turnId", "turn-${chat.id}")
+            if (state != LiveState.Idle) actingUserId?.let { put("actingUserId", it) }
             put("state", if (state == LiveState.Idle) "completed" else "running")
         }
         if (state == LiveState.Idle) {
@@ -676,11 +679,10 @@ internal class SampleCloud(
     ): JsonObject =
         buildJsonObject {
             putJsonObject("senders") {
-                for (id in ids) {
-                    val message = id.jsonPrimitive.content
-                    putJsonObject(message) {
-                        put("userId", chat.senders[message] ?: creator)
-                    }
+                for (value in ids) {
+                    val id = value.jsonPrimitive.content
+                    val sender = chat.senders.getOrDefault(id, creator)
+                    if (sender == null) put(id, JsonNull) else putJsonObject(id) { put("userId", sender) }
                 }
             }
         }

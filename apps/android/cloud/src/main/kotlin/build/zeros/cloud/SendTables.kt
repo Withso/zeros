@@ -171,6 +171,7 @@ internal interface SendDao {
             clearDraft(name.organization, name.placement, name.workspace, name.chat)
             it.rest?.let { text -> addDraft(name.draftRows(text.sendable)) }
         }
+        change.moved?.let { move -> move.text?.let { addDraft(name.copy(chat = move.chatId).draftRows(it.sendable)) } }
         val found = find(name)?.id
         val head = change.head?.sendable
         if (head == null) {

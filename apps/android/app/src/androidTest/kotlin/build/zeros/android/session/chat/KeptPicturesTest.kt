@@ -17,8 +17,11 @@ import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.useAppWindow
 import build.zeros.core.markdown.Block
+import build.zeros.core.turns.Author
 import build.zeros.design.ZerosTheme
 import build.zeros.session.chat.ChatSources
+import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +46,24 @@ class KeptPicturesTest {
         chat.state = ChatSamples.messages(ChatSamples.said("pictures", *blocks))
         compose.useAppWindow()
         compose.setContent { ZerosTheme { chat.Screens(sources) } }
+    }
+
+    @Test
+    fun fourMessagesShareOnePendingPhoto() {
+        var loads = 0
+        val slow =
+            object : ChatSources by EmptyWorkspace {
+                override suspend fun portrait(address: String): ByteArray? {
+                    loads++
+                    awaitCancellation()
+                }
+            }
+        val author = Author("Maya", "https://pictures.example.com/member.png")
+        chat.state = ChatSamples.messages(*Array(4) { ChatSamples.asked("Message $it", author = author) })
+        compose.useAppWindow()
+        compose.setContent { ZerosTheme { chat.Screens(slow) } }
+        compose.waitForIdle()
+        assertEquals(1, loads)
     }
 
     @Test

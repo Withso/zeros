@@ -38,6 +38,10 @@ internal class TranscriptAsks(
         for (message in messages.asReversed()) {
             val row = last[message.id]?.takeIf { it.message == message } ?: Row(message)
             if (row.isFromPerson) {
+                if (row.joins != null) {
+                    if (turn == null) turn = row.joins
+                    continue
+                }
                 turn = message.id
                 break
             }
@@ -52,6 +56,7 @@ internal class TranscriptAsks(
     private inner class Row(
         val message: Message,
     ) {
+        val joins: String?
         val isFromPerson: Boolean
         val plan: Plan?
         val command: OnlyOnMac?
@@ -62,7 +67,8 @@ internal class TranscriptAsks(
         init {
             val payload = message.fields
             val isTool = message.kind == "tool"
-            isFromPerson = message.kind == "text" && payload.isFromPerson && payload.words("steeredTurnId") == null
+            joins = payload.words("steeredTurnId")
+            isFromPerson = message.kind == "text" && payload.isFromPerson
             val reason = message.result?.text("reason")
             plan =
                 when {

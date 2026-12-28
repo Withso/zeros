@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -69,6 +70,7 @@ internal fun AnswerWords(
     color: Color,
     onOpen: (Target) -> Unit,
     modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
 ) {
     val open by rememberUpdatedState(onOpen)
     val measurer = rememberTextMeasurer()
@@ -76,14 +78,14 @@ internal fun AnswerWords(
     // Only a sign has to know how long a line can be.
     if (spans.none { it.target is Target.File }) {
         val words = remember(spans, density, measurer) { words(spans, 0.dp, density, measurer) { open(it) } }
-        Words(words, style, color, modifier)
+        Words(words, style, color, modifier, maxLines)
     } else {
         BoxWithConstraints(modifier) {
             val words =
                 remember(spans, density, measurer, maxWidth) {
                     words(spans, maxWidth, density, measurer) { open(it) }
                 }
-            Words(words, style, color, Modifier)
+            Words(words, style, color, Modifier, maxLines)
         }
     }
 }
@@ -94,6 +96,7 @@ private fun Words(
     style: TextStyle,
     color: Color,
     modifier: Modifier,
+    maxLines: Int,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val ground = if (words.code.isEmpty()) Modifier else Modifier.drawBehind { layout?.let { drawGrounds(it, words) } }
@@ -102,6 +105,8 @@ private fun Words(
         modifier.then(ground),
         color,
         inlineContent = words.places,
+        maxLines = maxLines,
+        overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
         onTextLayout = { layout = it },
         style = style,
     )

@@ -12,7 +12,13 @@ public data class AsksState(
     /** Nothing else waits. Until the workspace has told all of it, what isn't in [waiting] can still wait. */
     val isComplete: Boolean = false,
     val canCompact: Boolean? = null,
-)
+    internal val readOnly: List<WaitingAsk> = emptyList(),
+    /** Words to recover even if the person can no longer answer the request. */
+    internal val unconfirmed: Map<String, String> = emptyMap(),
+) {
+    /** A different writer can read the question without getting an answer action. */
+    public val cards: List<WaitingAsk> get() = waiting.ifEmpty { readOnly }
+}
 
 public data class WaitingAsk(
     val ask: Ask,

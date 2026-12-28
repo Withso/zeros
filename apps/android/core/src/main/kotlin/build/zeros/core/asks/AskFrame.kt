@@ -26,6 +26,12 @@ internal sealed interface AskFrame {
         val ending: Ending?,
     ) : AskFrame
 
+    class Turn(
+        val id: String,
+        val actor: String?,
+        val running: Boolean,
+    ) : AskFrame
+
     /** A step of the agent changed. */
     class Step(
         val toolCallId: String,
@@ -79,7 +85,17 @@ internal sealed interface AskFrame {
                 }
 
                 "AGENT_SESSION_UPDATE" -> {
-                    if (chat != null && chat != chatId) null else step(fields.child("notification")?.child("update"))
+                    if (chat != null && chat != chatId) return null
+                    val update = frame.update ?: return null
+                    if (chat == chatId && update.text("sessionUpdate") == "turn_state") {
+                        Turn(
+                            update.words("turnId") ?: return null,
+                            update.words("actingUserId"),
+                            update.text("state") == "running",
+                        )
+                    } else {
+                        step(update)
+                    }
                 }
 
                 "AGENT_SESSION_LOADED" -> {

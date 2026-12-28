@@ -53,6 +53,7 @@ import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
 import build.zeros.session.above.AskPage
 import build.zeros.session.above.NoticeActions
+import build.zeros.session.above.QueueNames
 import build.zeros.session.above.TroubleNames
 import build.zeros.session.chat.AnswerActions
 import build.zeros.session.chat.AnswerText
@@ -113,6 +114,7 @@ internal class SessionCards(
 
     override fun saveAgain() {
         above.isNotSaved = false
+        if (composer.retryMove()) return
         // It was a message, also when a question stands there by now.
         val seen = above.seen
         above.seen = null
@@ -332,6 +334,7 @@ internal fun SessionCards.Show(
     workspace: Workspace?,
     /** The model that isn't there. */
     model: String?,
+    creator: String?,
     /** The list of the message field takes their place. */
     isHidden: Boolean,
 ) {
@@ -344,7 +347,8 @@ internal fun SessionCards.Show(
         words = words,
         names =
             AboveNames(
-                trouble = TroubleNames(message = asked, model = model),
+                trouble = TroubleNames(message = asked, model = model, creator = creator),
+                queue = QueueNames(creator),
                 root = workspace?.sharedCheckoutPath,
             ),
         isHidden = isHidden,
