@@ -107,6 +107,19 @@ public class Uploads(
         keep(message, tiles, tiles.mapTo(mutableSetOf()) { it.id })
     }
 
+    /** A changed copy must never complete a Send that is already waiting for the original. */
+    private val submissions = mutableMapOf<Job, Set<String>>()
+
+    public fun protect(
+        tiles: List<Tile>,
+        owner: Job,
+    ) {
+        submissions[owner] = tiles.mapTo(mutableSetOf()) { it.id }
+        owner.invokeOnCompletion { scope.launch { submissions.remove(owner) } }
+    }
+
+    private fun submitting(upload: Upload) = submissions.any { (job, ids) -> job.isActive && upload.tile.id in ids }
+
     /** A person tries a failed one again. It goes on where it stopped. */
     public fun retry(tileId: String) {
         val upload = uploads[tileId] ?: return
@@ -141,7 +154,7 @@ public class Uploads(
     }
 
     private fun start(upload: Upload) {
-        show(upload, TileState.Uploading(upload.sent))
+        show(upload, TileState.Uploading(upload.sent, checking = upload.mayBeComplete && upload.sent == 0L))
         val running =
             scope.launch(start = CoroutineStart.LAZY) {
                 val end = finish(upload)
@@ -191,8 +204,19 @@ public class Uploads(
     private suspend fun finish(upload: Upload): TileState {
         while (true) {
             try {
-                return bring(upload)
-            } catch (_: CloudFailure) {
+                val result = bring(upload)
+                if (result is TileState.Ready && submitting(upload) && upload.digest != null &&
+                    fingerprint(upload) != upload.digest
+                ) {
+                    return missing(upload)
+                }
+                return result
+            } catch (failure: CloudFailure) {
+                if (failure.code == INVALID && upload.hash != null) {
+                    // A rejected receipt or an existing path cannot be trusted or overwritten.
+                    startOver(upload)
+                    upload.attachment = newId()
+                }
             } catch (_: IOException) {
             }
             // When the connection broke, this is paused before the wait is over, and it doesn't count as a try.
@@ -205,18 +229,25 @@ public class Uploads(
     private suspend fun bring(upload: Upload): TileState {
         if (upload.size > chunkBytes) {
             val hash = fingerprint(upload) ?: return missing(upload)
-            if (upload.hash != hash && upload.hasPart) startOver(upload)
+            if (upload.digest != null && upload.digest != hash) {
+                startOver(upload)
+                if (submitting(upload)) return TileState.Failed
+            }
+            upload.digest = hash
             val checked = probe(upload, hash)
             if (checked != null) {
                 if (!checked.pending) return checked.ready
-                // The worker can forget the final receipt while the whole file is still in the workspace.
-                if (checked.bytes == 0L && upload.mayBeComplete) find(upload)?.let { return it }
+                if (checked.bytes == 0L && upload.mayBeComplete) {
+                    find(upload, hash)?.let { return it }
+                    if (upload.hash == null) return bring(upload)
+                }
                 upload.acknowledge(checked.bytes)
                 show(upload, TileState.Uploading(upload.sent))
             } else {
                 // An older worker cannot verify a partial file. Never splice a new suffix onto it.
                 if (upload.hasPart) startOver(upload)
-                find(upload)?.let { return it }
+                find(upload, hash)?.let { return it }
+                show(upload, TileState.Uploading(0))
             }
         } else if (upload.mayBeComplete) {
             find(upload)?.let { return it }
@@ -253,7 +284,8 @@ public class Uploads(
 
     private suspend fun missing(upload: Upload): TileState {
         startOver(upload)
-        return find(upload) ?: TileState.NotFound
+        if (submitting(upload) || upload.digest != null || upload.size > chunkBytes) return TileState.Failed
+        return find(upload) ?: TileState.Failed
     }
 
     /** Read the phone's copy again after an interruption, even if its length and name haven't changed. */
@@ -282,7 +314,7 @@ public class Uploads(
             MessageDigest
                 .getInstance("SHA-256")
                 .digest(
-                    "$workspaceId:${upload.tile.id}:$hash".encodeToByteArray(),
+                    "$workspaceId:${upload.attachment}:$hash".encodeToByteArray(),
                 ).toHexString()
         val reply =
             try {
@@ -295,11 +327,13 @@ public class Uploads(
                     }
                 }
             } catch (failure: CloudFailure) {
-                // Workers before negotiation reject the missing legacy base64 field.
-                if (failure.code == "CLOUD_V2_UNSUPPORTED" ||
-                    (failure.code == INVALID && upload.hash == null)
-                ) {
-                    return null
+                if (failure.code == "CLOUD_V2_UNSUPPORTED") return null
+                if (failure.code == INVALID) {
+                    // A worker before negotiation rejects every probe. Retry a fresh identity first.
+                    if (upload.attachment != upload.tile.id && upload.hash == null) return null
+                    startOver(upload)
+                    upload.attachment = newId()
+                    return probe(upload, hash)
                 }
                 throw failure
             }
@@ -312,15 +346,25 @@ public class Uploads(
     private fun invalid(): Nothing = throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID)
 
     /** The whole file, if the workspace has it already. */
-    private suspend fun find(upload: Upload): TileState? =
+    private suspend fun find(
+        upload: Upload,
+        hash: String? = null,
+    ): TileState? =
         try {
             val answer =
                 write(upload) {
                     put("base64", "")
                     put("resolve", true)
                 }
-            if (answer.bytes != upload.size) throw CloudFailure(CloudFailure.Reason.Refused, code = INVALID)
-            answer.ready
+            if (hash != null && answer.sha256 != hash) {
+                // Old resolve replies only attest to name and size. Publish under a fresh folder instead.
+                startOver(upload)
+                upload.attachment = newId()
+                null
+            } else {
+                if (answer.bytes != upload.size) invalid()
+                answer.ready
+            }
         } catch (refused: CloudFailure) {
             if (refused.code != UNAVAILABLE) throw refused
             null
@@ -359,7 +403,7 @@ public class Uploads(
         val params =
             buildJsonObject {
                 put("workspaceId", workspaceId)
-                put("attachmentId", upload.tile.id)
+                put("attachmentId", upload.attachment)
                 put("filename", upload.name)
                 put("mimeType", upload.mimeType)
                 more()
@@ -430,6 +474,8 @@ private class Upload(
 
     /** Sent after that without an answer, so the workspace may have it, too. */
     var unanswered = false
+    var attachment = tile.id
+    var digest: String? = null
     var hash: String? = null
 
     fun acknowledge(offset: Long) {
@@ -455,6 +501,7 @@ private data class Written(
     val absolutePath: String = "",
     val bytes: Long = -1,
     val pending: Boolean = false,
+    val sha256: String? = null,
 ) {
     /** An answer that doesn't say where the file is can't be sent to an agent. */
     val ready: TileState

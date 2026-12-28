@@ -37,6 +37,7 @@ internal class BigUploads(
         val id: String,
         val file: TileContent.File,
         val sent: Long,
+        val checking: Boolean,
     )
 
     private val byWorkspace = MutableStateFlow<Map<WorkspaceAddress, List<Big>>>(emptyMap())
@@ -71,6 +72,8 @@ internal class BigUploads(
     private fun Big.upload(all: List<Big>) =
         BigUpload(
             name = file.name,
+            count = all.size,
+            checking = all.any { it.checking },
             chat = names[chat]?.value?.title.orEmpty(),
             sent = all.sumOf { it.sent },
             total = all.sumOf { it.file.size },
@@ -85,6 +88,7 @@ internal class BigUploads(
     ): Unit =
         coroutineScope {
             val found = MutableStateFlow(emptyList<Big>())
+            val active = MutableStateFlow(false)
             launch {
                 val sent = mutableMapOf<String, Long>()
                 combine(drafts.all, uploads.states, uploads.waitsFor, ::Triple).collect { (all, states, waitsFor) ->
@@ -95,8 +99,10 @@ internal class BigUploads(
                             .flatMap { (chat, draft) -> draft.tiles.mapNotNull { it.big(chat, states[it.id], sent) } }
                     // Once begun it also outlasts a break of the network. Android wouldn't let the app begin again
                     // behind another one. In a workspace that sleeps nothing goes on by itself.
-                    val hasBegun = found.value.isNotEmpty() || states.values.any { it is TileState.Uploading }
-                    found.value = if (hasBegun && waitsFor != WaitsFor.Workspace) big else emptyList()
+                    val transferring = states.values.any { it is TileState.Uploading }
+                    active.value = waitsFor != WaitsFor.Workspace &&
+                        (transferring || (active.value && TileState.Waiting in states.values))
+                    found.value = if (active.value) big else emptyList()
                 }
             }
             launch {
@@ -106,7 +112,7 @@ internal class BigUploads(
                     byWorkspace.update { it - workspace }
                 }
             }
-            found.map { it.isNotEmpty() }.distinctUntilChanged().collectLatest { if (it) link.stayOpen() }
+            active.collectLatest { if (it) link.stayOpen() }
         }
 
     private fun Tile.big(
@@ -116,7 +122,17 @@ internal class BigUploads(
     ): Big? {
         val file = (content as? TileContent.File)?.takeIf { it.size >= BIG } ?: return null
         val isOnItsWay = state is TileState.Uploading || state == TileState.Waiting
-        return if (isOnItsWay) Big(chat, id, file, sent[id] ?: 0) else null
+        return if (isOnItsWay) {
+            Big(
+                chat,
+                id,
+                file,
+                sent[id] ?: 0,
+                (state as? TileState.Uploading)?.checking == true,
+            )
+        } else {
+            null
+        }
     }
 
     private companion object {

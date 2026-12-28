@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -75,14 +76,14 @@ class UploadsTest {
     private fun phone(test: suspend TestScope.(Phone) -> Unit) = runTest { test(Phone(this)) }
 
     @Test
-    fun `a restored file whose final receipt expired is resolved without uploading twice`() =
+    fun aConfirmedChecksumRecoversAnExpiredReceiptWithoutUploadingTwice() =
         phone { phone ->
             val film = phone.files.tile("film", size = 10)
             phone.keep(film)
             phone.assertArrived(film)
             phone.keep()
             advanceTimeBy(6.minutes)
-            phone.workspace.asked.clear()
+            phone.workspace.confirmsChecksum = true
             phone.uploads.resume("queued", listOf(film))
             runCurrent()
             phone.assertArrived(film)
@@ -90,10 +91,53 @@ class UploadsTest {
         }
 
     @Test
-    fun `a new process resumes from the workers confirmed offset even after a long break`() =
+    fun aLostReceiptNeedsMatchingBytesEvenWithTheSameNameAndSize() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 10)
+            phone.keep(film)
+            phone.assertArrived(film)
+            phone.keep()
+            advanceTimeBy(6.minutes)
+            phone.files.places
+                .getValue("/files/film")
+                .fill(8)
+            phone.uploads.resume("queued", listOf(film))
+            runCurrent()
+            val ready = phone.state("film") as TileState.Ready
+            assertContentEquals(phone.files.places["/files/film"], phone.workspace.files[ready.path])
+            assertEquals(2, phone.workspace.files.size)
+        }
+
+    @Test
+    fun aRejectedChecksumGetsANewUploadAndLeavesTheOtherFileAlone() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 10)
+            phone.keep(film)
+            phone.assertArrived(film)
+            val old =
+                phone.workspace.files.values
+                    .single()
+            phone.keep()
+            advanceTimeBy(1.minutes)
+            old.fill(99)
+            phone.uploads.resume("queued", listOf(film))
+            advanceTimeBy(3.seconds)
+            val ready = phone.state("film") as TileState.Ready
+            assertContentEquals(phone.files.places["/files/film"], phone.workspace.files[ready.path])
+            assertEquals(2, phone.workspace.files.size)
+            assertEquals(
+                2,
+                phone.workspace.uploadIds
+                    .toSet()
+                    .size,
+            )
+        }
+
+    @Test
+    fun `a new process starts over after five minutes on an older worker`() =
         phone { phone ->
             val film = phone.files.tile("film", size = 12)
-            phone.workspace.retention = 10.minutes
+            phone.workspace.retention = 5.minutes
             phone.hold()
             phone.keep(film)
             repeat(2) { phone.answer() }
@@ -101,6 +145,38 @@ class UploadsTest {
             phone.workspace.answers.complete(Unit)
             phone.workspace.asked.clear()
             advanceTimeBy(6.minutes)
+            val fresh =
+                Uploads(
+                    FakeWorkspace.WORKSPACE,
+                    phone.workspace,
+                    phone.files,
+                    backgroundScope,
+                    StandardTestDispatcher(testScheduler),
+                    chunkBytes = 4,
+                )
+            fresh.resume("queued", listOf(film))
+            runCurrent()
+            phone.assertAsked("film?", "film?", "film 0+4", "film 4+4", "film 8+4")
+            assertEquals(TileState.Ready::class, fresh.states.value[film.id]?.let { it::class })
+            assertContentEquals(
+                phone.files.places["/files/film"],
+                phone.workspace.files.values
+                    .single(),
+            )
+        }
+
+    @Test
+    fun `a new process resumes from the workers confirmed offset even after a long break`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 12)
+            phone.workspace.retention = 24.hours
+            phone.hold()
+            phone.keep(film)
+            repeat(2) { phone.answer() }
+            phone.uploads.stop(film.id)
+            phone.workspace.answers.complete(Unit)
+            phone.workspace.asked.clear()
+            advanceTimeBy(23.hours + 59.minutes)
             val fresh =
                 Uploads(
                     FakeWorkspace.WORKSPACE,
@@ -420,14 +496,14 @@ class UploadsTest {
             phone.files.places.clear()
             phone.workspace.answers.complete(Unit)
             runCurrent()
-            assertEquals(TileState.NotFound, phone.state("film"))
+            assertEquals(TileState.Failed, phone.state("film"))
             assertEquals(0, phone.workspace.partCount)
 
             // Its copy is shorter than it was.
             val cut = phone.files.tile("cut", size = 3)
             phone.files.places["/files/cut"] = ByteArray(2)
             phone.keep(cut)
-            assertEquals(TileState.NotFound, phone.state("cut"))
+            assertEquals(TileState.Failed, phone.state("cut"))
 
             // The app was closed before it knew that this one had arrived.
             val page = phone.files.tile("page", size = 3)

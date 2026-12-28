@@ -95,13 +95,17 @@ class IntakeUploadTest {
     }
 
     private fun waitForNotice() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            // The network of an emulator isn't always good enough for the job.
-            val run = "cmd jobscheduler run -f ${context.packageName} 40"
-            val answer = instrumentation.uiAutomation.executeShellCommand(run)
-            ParcelFileDescriptor.AutoCloseInputStream(answer).bufferedReader().forEachLine {}
-        }
+        runUploadJob(context.packageName)
         // Android 12 waits ten seconds, in case the work is short.
         rule.waitUntil(timeoutMillis = 30_000) { notice != null }
+    }
+}
+
+internal fun runUploadJob(packageName: String) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        // The network of an emulator isn't always good enough for the job.
+        val run = "cmd jobscheduler run -f $packageName 40"
+        val answer = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(run)
+        ParcelFileDescriptor.AutoCloseInputStream(answer).bufferedReader().forEachLine {}
     }
 }

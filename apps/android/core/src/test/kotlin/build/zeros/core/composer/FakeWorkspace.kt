@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.Base64
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -43,6 +44,8 @@ internal class FakeWorkspace(
 
     var retention = 5.minutes
     var checked = true
+    var confirmsChecksum = false
+    val uploadIds = mutableListOf<String>()
     val offsets = mutableListOf<Long>()
     private val completed = mutableSetOf<String>()
     private val parts = mutableMapOf<String, Part>()
@@ -110,7 +113,12 @@ internal class FakeWorkspace(
             if (!checked) refuse("CLOUD_V2_UNSUPPORTED")
             check("base64" !in params)
             if (resume.flag("probe")) {
-                if (upload in completed) files[path]?.let { return done(path, it) }
+                if (upload in completed) {
+                    files[path]?.let {
+                        if (it.checksum() != hash) refuse(INVALID)
+                        return done(path, it)
+                    }
+                }
                 return buildJsonObject {
                     put("pending", true)
                     put("bytes", parts[upload]?.bytes?.size ?: 0)
@@ -123,6 +131,7 @@ internal class FakeWorkspace(
         }
         val offset = params.getValue("offset").jsonPrimitive.long
         val total = params.getValue("totalBytes").jsonPrimitive.long
+        uploadIds += upload
         offsets += offset
         val bytes = Base64.getDecoder().decode(resume?.text("chunk") ?: params.text("base64"))
         val known = parts[upload]
@@ -150,14 +159,7 @@ internal class FakeWorkspace(
             }
         }
         forget(upload)
-        if (hash != null &&
-            java.security.MessageDigest
-                .getInstance("SHA-256")
-                .digest(part.bytes)
-                .toHexString() != hash
-        ) {
-            refuse(INVALID)
-        }
+        if (hash != null && part.bytes.checksum() != hash) refuse(INVALID)
         if (path in files) refuse(INVALID)
         files[path] = part.bytes
         if (hash != null) {
@@ -170,6 +172,8 @@ internal class FakeWorkspace(
         return done(path, part.bytes)
     }
 
+    private fun ByteArray.checksum() = MessageDigest.getInstance("SHA-256").digest(this).toHexString()
+
     private fun done(
         path: String,
         bytes: ByteArray,
@@ -178,6 +182,7 @@ internal class FakeWorkspace(
         put("relativePath", if (saysWhere) path else "")
         put("mimeType", "ignored")
         put("bytes", bytes.size)
+        if (confirmsChecksum) put("sha256", bytes.checksum())
     }
 
     private fun forget(upload: String) {
