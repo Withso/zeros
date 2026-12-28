@@ -310,7 +310,7 @@ private fun WordsPlace(
         if (state.over is Over.OnPill) {
             Box(
                 Modifier
-                    .absoluteOffset { IntOffset(held.left.toInt(), held.top.toInt()) }
+                    .absoluteOffset { IntOffset(held.left.toInt() - 16.dp.roundToPx(), held.top.toInt()) }
                     .size(with(density) { held.width.toDp() }, with(density) { held.height.toDp() })
                     .zerosMenuButton(state.pillMenu),
             )

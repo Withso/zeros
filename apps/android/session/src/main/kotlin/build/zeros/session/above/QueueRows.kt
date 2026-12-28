@@ -56,6 +56,7 @@ import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,8 +65,10 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.zIndex
 import build.zeros.core.send.QueueRow
 import build.zeros.core.send.WaitReason
@@ -101,9 +104,9 @@ internal fun QueueList(
 
     LazyColumn(
         // The card grows upwards. As fast as its rows move, so that those below a new one stand still.
-        Modifier.animateContentSize(tween(FOLD)),
+        Modifier.roomForLift().animateContentSize(tween(FOLD)),
         list,
-        PaddingValues(vertical = 4.dp),
+        PaddingValues(horizontal = EXTRA, vertical = 4.dp),
         userScrollEnabled = !order.isHeld,
     ) {
         itemsIndexed(shown, { _, row -> row.message.id }) { index, row ->
@@ -255,10 +258,21 @@ private fun MessageRow(
 private fun Modifier.lifted(lift: Float): Modifier {
     if (lift == 0f) return this
     val shadow = Shadow(28.dp, Color.Black, offset = DpOffset(0.dp, 10.dp), alpha = .5f * lift)
+    val extra = EXTRA * lift
     return padding(start = 6.dp * lift)
+        .roomForLift(extra)
         .dropShadow(LiftedShape, shadow)
         .background(ZerosColors.bg4.copy(alpha = lift), LiftedShape)
+        .padding(horizontal = extra)
 }
+
+/** The list and the raised background reach past the row without changing what the parent measures. */
+private fun Modifier.roomForLift(extra: Dp = EXTRA): Modifier =
+    layout { child, room ->
+        val side = extra.roundToPx()
+        val place = child.measure(room.offset(horizontal = 2 * side))
+        layout(place.width - 2 * side, place.height) { place.placeRelative(-side, 0) }
+    }
 
 /** A row that a finger holds isn't dropped by the list, even where it isn't in sight for a moment. */
 @Composable
@@ -531,6 +545,7 @@ private fun List<QueueRow>.with(
     place: Int,
 ): List<QueueRow> = take(place) + row + drop(place)
 
+private val EXTRA = 2.dp
 private val LiftedShape = RoundedCornerShape(12.dp)
 
 /** The menu begins in the middle of the button, so that it covers little of the rows above. */

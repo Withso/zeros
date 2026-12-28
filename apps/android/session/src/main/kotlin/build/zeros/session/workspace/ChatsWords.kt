@@ -104,9 +104,8 @@ private fun ChatDot(
     Box(Modifier.size(size).background(color, CircleShape))
 }
 
-/** How long ago it was last active, which is now for an agent at work. Null when nobody knows. */
-internal fun Room.age(now: ZonedDateTime): RowAge? =
-    if (state == RoomState.Working) RowAge(AgeUnit.Now) else at?.let { RowAge.short(it, now.toInstant(), now.zone) }
+/** How long ago it was last active. Null when nobody knows. */
+internal fun Room.age(now: ZonedDateTime): RowAge? = at?.let { RowAge.short(it, now.toInstant(), now.zone) }
 
 /** "4m". */
 @Composable

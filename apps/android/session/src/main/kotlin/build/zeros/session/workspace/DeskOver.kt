@@ -250,6 +250,8 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
         onTools = requests.openTools,
         onRename = { opened.renaming = room?.id },
         onMarkUnread = { room?.let { rooms.markUnread(it.id) } },
+        showsInBetween = showsInBetween,
+        onToggleInBetween = ::toggleInBetween,
         onDetails = {
             // What went wrong the last time was said then.
             around?.details?.forget()
