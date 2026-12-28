@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { linuxWorkload } from "./linux-workload";
 import { spawnPty } from "./host-pty";
 import type {
   RemoteAgentSignIn, RemoteAgentSignInOutcome, RemoteAgentSignInState, RemoteAgentsList,
@@ -177,9 +178,9 @@ export async function prepareHostSignIn(provider: HostSignInProvider, target: Ho
   const shell: IsolatedShell = (cwd, size) => {
     verify(runtime);
     if (runtime.interpreter) verify(runtime.interpreter);
-    const pty = runtime.interpreter
-      ? spawn(runtime.interpreter.executable, [runtime.executable, ...args], { cwd, env, ...size })
-      : spawn(runtime.executable, args, { cwd, env, ...size });
+    const command = runtime.interpreter?.executable ?? runtime.executable;
+    const argv = runtime.interpreter ? [runtime.executable, ...args] : args;
+    const pty = spawn(...linuxWorkload(command, argv, options.platform), { cwd, env, ...size });
     observed.started = true;
     let tail = "";
     return {

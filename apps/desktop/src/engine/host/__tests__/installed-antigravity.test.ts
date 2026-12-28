@@ -17,7 +17,8 @@ import { fileURLToPath } from "node:url";
 const report = join(dirname(fileURLToPath(import.meta.url)), "report.jsonl");
 const note = value => appendFileSync(report, JSON.stringify(value) + "\\n");
 const gemini = process.argv[process.argv.indexOf("--gemini-dir") + 1];
-note({ kind: "start", argv: process.argv.slice(2), cwd: process.cwd(), env: process.env,
+note({ kind: "start", score: process.platform === "linux" ? Number(readFileSync("/proc/self/oom_score_adj", "utf8")) : null,
+  argv: process.argv.slice(2), cwd: process.cwd(), env: process.env,
   hooks: readFileSync(join(gemini, "config", "hooks.json"), "utf8"), head: readFileSync(join(process.cwd(), ".git", "HEAD"), "utf8") });
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
 const update = value => send({ method: "session/update", params: { sessionId: "s1", update: value } });
@@ -81,6 +82,7 @@ describe.skipIf(process.platform === "win32")("a host turn through a fake ACP ag
     expect(await turn(antigravityText(agent.executable, { apiKey: KEY }), "hello")).toEqual({ output: ["hello"] });
     const [start, ...requests] = agent.report();
     const root = dirname(start.cwd);
+    if (process.platform === "linux") expect(start.score).toBe(Math.max(800, Number(readFileSync("/proc/self/oom_score_adj", "utf8"))));
     expect(start.cwd).toBe(join(root, "work"));
     expect(start.argv).toEqual(["acp", "--gemini-dir", join(root, "gemini"), "--disable-telemetry"]);
     // macOS CoreFoundation adds this to the environment of a process that starts without it.
