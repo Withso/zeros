@@ -230,7 +230,8 @@ export class Reconciler {
         continue;
       }
       // Removing a file fetched on demand only evicts that workspace's copy.
-      if (place.workspace && !(await this.output(place, copy))) {
+      // If we cannot verify the old bytes, leave the shared file alone too.
+      if (place.workspace && !(await this.output(place, copy).catch(() => undefined))) {
         this.store.forgetCopy(key, copy.file_id);
         missing.delete(name);
         continue;

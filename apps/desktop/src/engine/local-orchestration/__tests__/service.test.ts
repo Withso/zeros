@@ -2791,4 +2791,42 @@ describe("project Drive through Local chat admission", () => {
     expect(refused[0].reason).toMatch(/key.*Remove/);
     expect(JSON.stringify(result)).toContain(refused[0].reason);
   });
+  it("keeps a missing blob isolated while taking in deletions and delivering other files", async () => {
+    const { store, drive } = await sharedFile("a.md", "one\n");
+    const { head } = await sharedFile("b.md", "two\n");
+    await sharedFile("c.md", "three\n");
+    await sharedFile("stays.md", "s\n");
+    for (const file of ["a.md", "b.md", "c.md", "stays.md"]) ok(await run("get", file));
+    const { driveFolders } = await import("../../drive/folders");
+    // Drain deliveries started by get before removing the content.
+    await stop();
+    fs.rmSync(path.join(root, "data/.appdata/drive/blobs", head.sha256.slice(0, 2), head.sha256));
+    for (const file of ["a.md", "b.md", "c.md"]) fs.rmSync(path.join(folder, file));
+    await sharedFile("from-others.md", "new\n");
+    await finish!();
+    finish = undefined;
+    for (let n = 0; n < 3; n++) {
+      if (n) await driveFolders()!.open(null, workspace, { end: true });
+      expect(store.list(drive).map((row) => row.path)).toEqual(["b.md", "from-others.md", "stays.md"]);
+      expect(fs.readFileSync(path.join(folder, "from-others.md"), "utf8")).toBe("new\n");
+      expect(fs.existsSync(path.join(folder, "b.md"))).toBe(false);
+    }
+  });
+  it("lets the same chat update its own unfetched picture until someone else saves it", async () => {
+    const source = path.join(workspace, "shot.png");
+    const save = () => run("save", "shot.png", "--as", "reports/shot.png");
+    fs.writeFileSync(source, Buffer.alloc(300));
+    expect(ok(await save())).toMatchObject({ version: 1 });
+    fs.writeFileSync(source, Buffer.alloc(400));
+    expect(ok(await save())).toMatchObject({ version: 2, replaced: { chat: "p", version: 1 } });
+    expect(fs.existsSync(path.join(folder, "reports/shot.png"))).toBe(false);
+    const { openDriveStore } = await import("../../drive/store");
+    const store = openDriveStore()!;
+    const drive = fs.readFileSync(path.join(folder, ".zeros-drive"), "utf8");
+    const head = store.byPath(drive, "reports/shot.png")!;
+    await store.save(drive, head.path, Buffer.alloc(500), head.id,
+      { who: "agent", author: "claude", chatId: "other" }, crypto.randomUUID());
+    expect((await save()).ok).toBe(false);
+    expect(store.byPath(drive, head.path)).toMatchObject({ bytes: 500, number: 3 });
+  });
 });

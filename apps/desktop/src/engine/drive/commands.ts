@@ -206,7 +206,9 @@ export async function runDriveCommand(call: Call, command: DriveCommand, args: R
     if (!stat) throw new DriveError("The workspace file is missing.");
     const bytes = await readSource(root, source);
     const existing = store.byPath(drive, path);
-    const base = existing ? store.copy(place.key, existing.file_id)?.version_id : null;
+    const base = existing
+      ? (store.copy(place.key, existing.file_id)?.version_id ?? (existing.chat_id === writer.chatId ? existing.id : null))
+      : null;
     active();
     // Saving the existing workspace copy must pin its version in the same
     // transaction. A delete before the next poll would otherwise revive it.
