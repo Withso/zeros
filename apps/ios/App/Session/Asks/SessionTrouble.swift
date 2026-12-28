@@ -213,7 +213,6 @@ nonisolated struct SessionTroubleTurn {
     }
 
     var markedFull: Bool {
-        guard summary["status"]?.text != "completed" else { return false }
         return opening?.full == true || rows.contains { row in
             guard row.full, row.kind == "error_notice" else { return false }
             let turn = row.fields["turnFailure"]?.objectValue?["turnId"]?.text
@@ -337,7 +336,7 @@ nonisolated struct SessionTroubleTurn {
             if let turn, let opening, turn != opening.id { continue }
             if code == "claude-background-recovered" { return .recovered }
             guard notice["severity"]?.text == "error", notice["recoverable"] != .bool(true) else { continue }
-            if completed, code != "claude-background-failed", code != "claude-background-transport-closed" { return .none }
+            if completed, !row.full, code != "claude-background-failed", code != "claude-background-transport-closed" { return .none }
             return rows[(index + 1)...].contains(where: Self.isWork) ? .recovered : .failed(notice)
         }
         return .none

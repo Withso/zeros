@@ -168,6 +168,8 @@ actor LiveTransport: ShellTransport {
                   reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }
             return .accepted(reply.receipt)
         } catch let error as AuthHTTPError {
+            // The queue knows whether this ID is shared with another device or belongs to a local edit.
+            if error.status == 409, error.code == "prompt_conflict" { return .refused("prompt_conflict") }
             return CloudSendOutcome(status: error.status, code: error.code, waitsForCreator: error.waitsForCreator)
         } catch let error as URLError {
             return CloudSendOutcome(error.code)

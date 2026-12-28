@@ -524,7 +524,8 @@ final class SessionDesk {
             return SessionTrouble(id: "edit-choice", kind: .modelUnavailable(modelName(blockedEdit.model)))
         }
         if let unsaved, unsaved.sends == nil || unsaved.sends == sender.sends { return SessionTrouble(id: "not-saved", kind: .notSaved) }
-        let busy = sender.atWork || sender.submitting || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
+        let busy = sender.atWork || sender.submitting || store.composer.isLeaving || sender.queue.uploadingMessage != nil
+            || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
             || SendQueueFace.waitingForWorkspace(sender.queue, surroundings) != nil
         // What waited behind the turn is no way on; whatever you sent since is, also while it can't leave.
         let queue = sender.queue
@@ -590,13 +591,15 @@ final class SessionDesk {
     }
 
     func readInterruption() async {
-        interruption = nil
-        guard let id = interruptedTurn else { return }
+        guard let id = interruptedTurn else { interruption = nil; return }
+        await store.queue.waitForLoad()
+        guard !Task.isCancelled, id == interruptedTurn else { return }
         var cursor: String?
         repeat {
             await store.loadQueue(next: cursor != nil)
             guard !Task.isCancelled, !store.queue.failed, id == interruptedTurn, let page = store.queue.value else { return }
             guard let next = page.nextAfter else {
+                interruption = nil
                 guard let receipt = page.everyoneInChat.last, receipt.receipt.userMessageId == id else { return }
                 guard receipt.state == .known(.cancelled), !receipt.startFailed else { return }
                 let kind: SessionTrouble.Kind
@@ -761,19 +764,19 @@ final class SessionDesk {
     private func compact(_ card: SessionTrouble) async throws {
         let confirmed = asks.session?.canCompact == true
         let previous = read().turn?.manualCompact?.id
-        let sent = sender.sends, stopped = sender.stopGeneration
+        let sent = sender.sends, stopped = sender.stopGeneration, taps = sender.sendTaps
         guard await asks.compact() else { return hooks.say(String(localized: "Couldn’t compact this chat")) }
         // A worker before context-compact-v1 keeps its old behavior, without an automatic send.
         guard confirmed else { return close(card) }
         for attempt in 0..<30 {
             if attempt > 0 { try await Task.sleep(for: .seconds(2)) }
-            guard canAct, sender.sends == sent, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
+            guard canAct, sender.sends == sent, sender.sendTaps == taps, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
             await store.open(fresh: true)
-            guard canAct, sender.sends == sent, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
+            guard canAct, sender.sends == sent, sender.sendTaps == taps, sender.stopGeneration == stopped, trouble?.id == card.id else { return }
             guard !store.transcript.failed, let turn = read().turn, let step = turn.manualCompact, step.id != previous else { continue }
             if step.status == "failed" { return }
             if step.status == "completed" {
-                try await goOn(from: card)
+                try await goOn(from: card, afterCompact: true)
                 return
             }
         }
@@ -782,15 +785,17 @@ final class SessionDesk {
 
     /// Sends the turn's message once more, or tells the agent to go on with it when it had begun.
     private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil,
-                      newChat: SendOptions? = nil) async throws {
+                      newChat: SendOptions? = nil, afterCompact: Bool = false) async throws {
+        let taps = sender.sendTaps
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
         let end = sender.queue.lastEnd, stopped = sender.stopGeneration
         let retry = try await trouble.again(in: store, chat: chat, always: always)
         // Loading the opening can change the card's id from the last row to the opening itself.
         guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
-              sender.queue.lastEnd == end, sender.stopGeneration == stopped else { return }
-        try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments, turn: retry.id,
+              sender.queue.lastEnd == end, sender.stopGeneration == stopped, sender.sendTaps == taps else { return }
+        let automaticTurn = afterCompact || time != nil ? retry.id : nil
+        try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments, turn: automaticTurn,
                                   options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
                                   newChat: newChat == nil ? nil : hooks.retryInNewChat)
         if newChat != nil { close(current) }

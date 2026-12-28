@@ -658,7 +658,7 @@ actor FixtureTransport: ShellTransport {
         if FixtureTrouble.chosen == .refused || FixtureTrouble.chosen == .mineRefused {
             guard let refusedForLogin else {
                 self.refusedForLogin = body
-                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)
+                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: FixtureTrouble.chosen == .refused)
             }
             guard body == refusedForLogin else { return .refused("prompt_conflict") }
         }

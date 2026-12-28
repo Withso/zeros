@@ -1195,6 +1195,7 @@ import ZerosCore
         }
         await server.append(.tool("shorter", #""toolKind":"compaction","rawInput":{"trigger":"manual"},"status":"completed""#))
         try await sessionWait(9) { !screen.desk.acting }
+        await screen.sender.posting?.value
         #expect(await server.accepted.map(\.userMessageId) == (change == "success" ? [id] : []))
         #expect(screen.sender.queue.entries.isEmpty && screen.said.isEmpty)
         if change == "other phone" { #expect(screen.desk.trouble == nil) }
@@ -1404,7 +1405,7 @@ import ZerosCore
         default: await server.requireCreator()
         }
         await watch.value
-        #expect(screen.sender.loginWatch == watch)
+        #expect(screen.sender.loginWatch == nil || screen.sender.loginWatch == watch)
         #expect(await server.log.filter { $0.hasPrefix("post ") }.count == (change == "refused" ? 2 : 1))
         #expect(await server.accepted.isEmpty)
     }

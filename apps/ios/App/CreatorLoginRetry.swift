@@ -32,6 +32,7 @@ import ZerosCore
 
     func watch(_ sender: ChatSender, transport: any ShellTransport) -> Task<Void, Never> {
         Task { [weak sender] in
+            defer { if !Task.isCancelled { sender?.loginWatchEnded() } }
             guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: message.body) else { return }
             var delay = 2
             while !Task.isCancelled {

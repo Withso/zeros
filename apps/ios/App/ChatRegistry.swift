@@ -85,7 +85,7 @@ final class ChatStore {
             let shown = isVisible ? shownRows() : nil
             return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
         }
-        sender.confirmScheduled = { [weak self] turn in
+        sender.confirmScheduled = { [weak self] turn, timed in
             guard let self else { return false }
             if self.metadata == nil { await self.findSummary(self.key) }
             let before = transcript.ended
@@ -93,7 +93,8 @@ final class ChatStore {
             guard transcript.ended > before, !transcript.failed, !requestedOlder,
                   let snapshot = transcript.value?.read.snapshot, snapshot.revision >= wantedRevision else { return nil }
             guard let latest = SessionTroubleTurn(snapshot), latest.id == turn, !latest.wentOn else { return false }
-            return latest.isLimited && self.metadata?.isClosed != true && sender.stopOpening()?.id == turn
+            let ready = timed ? latest.isLimited : latest.manualCompact?.status == "completed"
+            return ready && self.metadata?.isClosed != true && sender.stopOpening()?.id == turn
         }
         sender.refreshStopOpening = { [weak self] tapped in
             guard let self else { return .unavailable }
@@ -346,8 +347,12 @@ final class ChatRegistry {
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
-        // One whose message still waits for its files sends it first.
-        if recent.count > capacity, let oldest = recent.firstIndex(where: { !$0.composer.isLeaving }) { recent.remove(at: oldest) }
+        // A send waiting for its files, a reset or a login still needs its store.
+        while recent.count > capacity, let oldest = recent.firstIndex(where: {
+            $0 !== store && !$0.composer.isLeaving && !$0.sender.keepsStore
+        }) {
+            recent.remove(at: oldest)
+        }
         entries[key] = WeakStore(store: store)
         return store
     }

@@ -21,6 +21,16 @@ struct SessionScreen: View {
         let compactingTurn: String?
     }
 
+    private struct ReceiptRead: Equatable {
+        let turn: String
+        let changes: Int
+    }
+
+    private var receiptRead: ReceiptRead? {
+        guard scenePhase != .background, let turn = model.desk.interruptedTurn else { return nil }
+        return ReceiptRead(turn: turn, changes: store.sender.receiptChanges)
+    }
+
     private var listening: Listening? {
         guard scenePhase != .background, let agent = model.listensTo else { return nil }
         return Listening(agent: agent, compactingTurn: model.desk.compactingTurn)
@@ -65,7 +75,10 @@ struct SessionScreen: View {
             }
             .sessionFollowsTasks(model)
             .task(id: model.desk.creatorToName) { await model.desk.nameCreator() }
-            .task(id: model.desk.interruptedTurn) { await model.desk.readInterruption() }
+            .task(id: receiptRead) {
+                guard scenePhase != .background else { return }
+                await model.desk.readInterruption()
+            }
             .task(id: model.desk.planUsage) {
                 let desk = model.desk
                 while let seconds = desk.hints.update(desk.planUsage) {
