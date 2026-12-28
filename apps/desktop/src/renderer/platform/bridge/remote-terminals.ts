@@ -108,10 +108,10 @@ export class RemoteTerminals implements RemoteTerminalPort {
     const created = { type: "PTY_CREATED", sessionId: session.id, pid: 0, cwd: remoteWorkspaceKey(session.target), ...size };
     if (session.terminalId) {
       const replay = await this.replay(session);
-      if (replay !== null) {
-        session.waiting.push({ size });
-        return { ...created, reattached: true, replay };
-      }
+      if (replay !== null) session.waiting.push({ size });
+      // A missing shell can still have a final page. Let the reader report its
+      // exit after attachment. Only an explicit restart may create a new shell.
+      return { ...created, reattached: true, replay: replay ?? "" };
     }
     session.terminalId = undefined;
     session.waiting = [];
@@ -350,9 +350,18 @@ export class RemoteTerminals implements RemoteTerminalPort {
       } else this.look(session);
     } catch {
       session.delay = IDLE_MS;
-      if (await this.gone(session, terminalId) && session.terminalId === terminalId && !session.closed && !session.opening) {
-        this.exited(session);
+      if (!await this.gone(session, terminalId)) return;
+      let idle = false;
+      if (!session.signsIn) {
+        // A list that arrived after a failed read says nothing about the
+        // ending. Retry that page until the host answers or denies access.
+        try {
+          idle = (await this.page(session, terminalId, session.next)).output === IDLE_TERMINAL_LINE;
+        } catch (error) {
+          if (!(error instanceof RemoteRefusedError && (error.reason === "failed" || ACCESS_ENDED.has(error.reason)))) return;
+        }
       }
+      if (session.terminalId === terminalId && !session.closed && !session.opening) this.exited(session, idle);
     } finally {
       session.reading = false;
       this.schedule(session, session.delay);

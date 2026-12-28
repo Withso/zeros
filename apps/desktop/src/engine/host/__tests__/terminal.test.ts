@@ -428,6 +428,48 @@ it("reclaims the oldest quiet shell in this workspace once and waits for confirm
   expect(pool.list(user, {})).toMatchObject({ terminals: [ids[0], ids[1], ids[3], expect.anything()] });
 });
 
+it("lets another person reclaim a shell while the first person waits for exit", async () => {
+  const { pool, shells, user, open, later } = idleShells();
+  const other = { ...user, accountId: "second", controllerId: randomUUID() };
+  for (const who of [user, other]) await Promise.all(Array.from({ length: 4 }, () => open(who)));
+  await later(10 * MINUTE);
+  shells[0]!.kill.mockImplementationOnce(() => {});
+  const first = open();
+  await later(0);
+  try {
+    expect(shells[0]!.kill).toHaveBeenCalledOnce();
+    await expect(open(other)).resolves.toHaveProperty("terminalId");
+    expect(pool.list(other, {})).toMatchObject({ terminals: Array(4).fill(expect.anything()) });
+  } finally {
+    shells[0]!.exit();
+    await first;
+  }
+});
+
+it("keeps each freed host slot for its own simultaneous opener at 32", async () => {
+  const { user, open, later, shells } = idleShells();
+  const other = { ...user, accountId: "second", controllerId: randomUUID() };
+  for (let i = 0; i < 32; i++) await open({ ...(i % 2 ? user : other), workspaceId: randomUUID() });
+  await later(10 * MINUTE);
+  await Promise.all([open(), open(other)]);
+  expect(shells.filter(s => s.kill.mock.calls.length)).toHaveLength(2);
+});
+
+it("retains the last 32 idle closures separately for each person across devices", async () => {
+  const { pool, user, open, later } = idleShells();
+  const other = { ...user, accountId: "second", controllerId: randomUUID() };
+  const first = await open();
+  const theirs = await open(other);
+  await later(240 * MINUTE);
+  for (let i = 0; i < 31; i++) await open({ ...user, controllerId: randomUUID() });
+  await later(240 * MINUTE);
+  expect(pool.list(user, first)).toHaveProperty("output");
+  await open();
+  await later(240 * MINUTE);
+  expect(() => pool.list(user, first)).toThrow();
+  expect(pool.list(other, theirs)).toHaveProperty("output");
+});
+
 it("at 32 only makes room from the same person's terminals, across workspaces and devices", async () => {
   const { pool, user, open, later } = idleShells();
   const other = { ...user, accountId: "second", controllerId: randomUUID() };
