@@ -28,6 +28,14 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
+/** A sender receipt takes precedence. While it is missing, only this phone's own sends identify the viewer. */
+internal fun <T> Map<String, T>.senderOf(
+    message: String,
+    sentIds: Set<String>,
+    viewer: T,
+    unknown: T,
+): T = getOrDefault(message, if (message in sentIds) viewer else unknown)
+
 /** A confirmed message writer. */
 public data class Writer(
     /** Null for the viewer or a person who isn't in the organization any more. */
@@ -64,20 +72,34 @@ internal class Writers(
 
     private val readingMembers = Mutex()
 
-    internal data class Mine(
-        val ids: Set<String>,
+    internal class Mine(
+        private val viewerId: String,
+        private val senders: Map<String, String?>,
+        private val sentIds: Set<String>,
+        val isComplete: Boolean,
         val failure: CloudFailure?,
-    )
+    ) {
+        operator fun contains(id: String): Boolean = senders.senderOf(id, sentIds, viewerId, null) == viewerId
+    }
 
     private data class Receipts(
         val writers: Map<String, String?>,
         val failure: CloudFailure? = null,
+        val pending: Boolean = false,
     )
 
-    /** A missing receipt never means that the viewer wrote the message. */
-    fun mine(chat: Chat): Flow<Mine> =
-        byPerson(chat).map { result ->
-            Mine(result.writers.filterValues { it == viewerId }.keys, result.failure)
+    fun mine(
+        chat: Chat,
+        sentIds: Flow<Set<String>?>,
+    ): Flow<Mine> =
+        byPerson(chat, includePending = true).combine(sentIds) { result, local ->
+            Mine(
+                viewerId,
+                result.writers.filterValues { it != null },
+                local.orEmpty(),
+                !result.pending && result.failure == null,
+                result.failure,
+            )
         }
 
     /** A parked plan no longer has a live turn to tell us who asked. */
@@ -137,13 +159,20 @@ internal class Writers(
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun byPerson(chat: Chat): Flow<Receipts> =
+    private fun byPerson(
+        chat: Chat,
+        includePending: Boolean = false,
+    ): Flow<Receipts> =
         chat.forWriters
             .filterNotNull()
             .map { known.getOrPut(chat.address, ::Known).asked(it) }
             .distinctUntilChanged()
             .transformLatest { ids ->
                 val known = known.getValue(chat.address)
+                // The sheet can already show local sends while the live chat waits for the same receipts.
+                if (includePending && ids.any { it !in known.writers }) {
+                    emit(Receipts(known.writers.toMap(), pending = true))
+                }
                 while (true) {
                     try {
                         known.reading.withLock { read(chat.address, known, ids) }

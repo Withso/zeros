@@ -288,7 +288,7 @@ public class OrganizationHome internal constructor(
             .distinctUntilChanged()
             .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
 
-    /** Only messages with a receipt for this account can be its own in a shared chat. */
+    /** A shared chat lists only messages this phone or the server can identify as ours. */
     @OptIn(ExperimentalCoroutinesApi::class)
     public fun yourMessages(chat: Chat): Flow<WrittenMessages> =
         workspace(chat.address.workspace.workspaceId)
@@ -305,10 +305,11 @@ public class OrganizationHome internal constructor(
                     }
 
                     true -> {
-                        combine(chat.written(), writers.mine(chat)) { written, mine ->
+                        val sender = senders.open(chat.address.workspace.workspaceId, chat.address.chatId)
+                        combine(chat.written(), writers.mine(chat, sender.sentIds)) { written, mine ->
                             written.copy(
-                                messages = written.messages?.filter { it.id in mine.ids },
-                                isComplete = written.isComplete && mine.failure == null,
+                                messages = written.messages?.filter { it.id in mine },
+                                isComplete = written.isComplete && mine.isComplete,
                                 failure = mine.failure ?: written.failure,
                             )
                         }
