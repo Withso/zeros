@@ -653,6 +653,50 @@ import ZerosCore
         #expect(composer.text.copied == "one" && composer.items.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func movingAnEditToAnotherAgentKeepsOnlyTheFilesAtSave(replace: Bool) async throws {
+        let first = try await writing()
+        var opened: ChatCacheKey?
+        let session = SessionModel(store: first.store, scope: first.scope, select: { opened = $0 })
+        let field = session.composer, sender = session.store.sender
+        await field.load()
+        session.scope.chats.connectivity(online: false)
+        try await field.files.write(Data("old!".utf8), as: "one", in: session.key)
+        field.show(ComposerText("original"), [item("one")])
+        session.send()
+        await until("saved") { !field.isLeaving && !sender.queue.entries.isEmpty }
+        let id = try #require(sender.queue.entries.first?.id)
+        session.edit(queued: id, try #require(sender.edit(id)))
+        try #require(field.items.first?.id == "one")
+        field.remove("one")
+        field.text = ComposerText("changed")
+        if replace {
+            try await field.files.write(Data("new!".utf8), as: "two", in: session.key)
+            try #require(field.hold(item("two", .uploaded(path: "a/two.png", absolutePath: "/w/a/two.png"))))
+        }
+        session.choose(.agent("codex"))
+        try #require(session.sendOptions?.agent == .codex)
+        session.send()
+        await until("opened the new chat") { opened != nil && !field.isLeaving }
+        let next = try #require(opened.flatMap { session.scope.chats.store(for: $0) })
+        let moved = try #require(next.sender.queue.entries.first)
+        #expect(sender.queue.entries.isEmpty)
+        #expect(moved.id == id && moved.text == "changed")
+        #expect(moved.attachments == (replace ? ["two.png"] : []))
+        #expect((moved.upload?.items.map(\.id) ?? []) == (replace ? ["two"] : []))
+        let other = SessionModel(store: next, scope: session.scope)
+        other.edit(queued: id, try #require(next.sender.edit(id)))
+        await until("editing in the new chat") { other.composer.text.copied == "changed" }
+        #expect(other.composer.items.map(\.id) == (replace ? ["two"] : []))
+        #expect((try? await next.composer.files.open("one", in: next.key)) == nil)
+        if replace {
+            try await field.files.delete("two", in: session.key)
+            let copy = try await next.composer.files.open("two", in: next.key)
+            #expect(try copy.read(at: 0, count: 4) == Data("new!".utf8))
+            #expect(moved.upload?.agent == .codex)
+        }
+    }
+
     @Test func anEditKeepsItsPlaceAndLeavesLaterWordsWithTheDraft() async throws {
         let session = try await writing(), sender = session.store.sender, composer = session.composer
         try await sender.send("before", options: SendOptions())

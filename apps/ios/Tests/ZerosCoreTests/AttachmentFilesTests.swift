@@ -28,6 +28,18 @@ struct AttachmentFilesTests {
         ComposerItem(id: id, kind: .file, name: "a.txt", detail: "", mimeType: "text/plain", size: 1, file: id)
     }
 
+    @Test func retryKeepsThePickedFileEvenWhenItsTemporaryNameIsReused() async throws {
+        defer { clean() }
+        let files = files(), chat = chat(), original = Data("picked".utf8)
+        let url = try pick("notes.txt", original)
+        let source = try AttachmentFile(url)
+        try FileManager.default.removeItem(at: url)
+        _ = try pick("notes.txt", Data("something else".utf8))
+        try await files.copy(source, as: "id-1", in: chat)
+        let copy = try await files.open("id-1", in: chat)
+        #expect(try copy.read(at: 0, count: copy.size) == original)
+    }
+
     @Test func aCopyIsReadAPieceAtATimeAndOutlivesItsOriginal() async throws {
         defer { clean() }
         let files = files(), chat = chat()

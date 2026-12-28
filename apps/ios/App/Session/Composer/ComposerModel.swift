@@ -41,8 +41,7 @@ final class ComposerModel {
     @ObservationIgnored private var recording: Task<Void, Never>?
     @ObservationIgnored weak var sender: ChatSender?
     @ObservationIgnored var diskFull: () -> Void = {}
-    /// The camera and a paste have no other copy. Keep their tile in place until a write succeeds.
-    @ObservationIgnored private var unwritten: [String: (ComposerItem, Data)] = [:]
+    @ObservationIgnored private var unwritten: [String: @MainActor (ComposerModel) async throws -> Void] = [:]
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -296,25 +295,34 @@ final class ComposerModel {
         return true
     }
 
-    func keepBytes(_ ready: ComposerItem, _ bytes: Data) {
-        guard !ended, let tile = (items + (aside?.items ?? [])).first(where: { $0.id == ready.id }) else { return }
-        var item = ready
-        item.quote = tile.quote
-        unwritten[item.id] = (item, bytes)
+    func keepForRetry(_ id: String, _ retry: @escaping @MainActor (ComposerModel) async throws -> Void) {
+        guard !ended, (items + (aside?.items ?? [])).contains(where: { $0.id == id }) else { return }
+        unwritten[id] = retry
         stopWaiting()
         diskFull()
     }
 
+    func keepBytes(_ ready: ComposerItem, _ bytes: Data) {
+        keepSource(ready, .data(bytes))
+    }
+
+    func keepSource(_ ready: ComposerItem, _ source: ComposerIntake.Source) {
+        keepForRetry(ready.id) { model in
+            try await source.save(ready.id, into: model.files, of: model.key)
+            var item = ready
+            item.quote = (model.items + (model.aside?.items ?? [])).first { $0.id == ready.id }?.quote
+            model.place(item)
+        }
+    }
+
     private func retryWrite(_ id: String) {
-        guard let (item, bytes) = unwritten.removeValue(forKey: id) else { return }
+        guard let retry = unwritten.removeValue(forKey: id) else { return }
         Task {
-            do {
-                try await files.write(bytes, as: id, in: key)
-                place(item)
-            } catch {
-                if GRDBChatCache.storageFailure(error) { return keepBytes(item, bytes) }
+            do { try await retry(self) }
+            catch {
+                if GRDBChatCache.storageFailure(error) { return keepForRetry(id, retry) }
                 guard !ended, items.contains(where: { $0.id == id }) else { return }
-                unwritten[id] = (item, bytes)
+                unwritten[id] = retry
                 stopWaiting()
                 note = .words(String(localized: "Couldn’t save this message. Try again."))
             }

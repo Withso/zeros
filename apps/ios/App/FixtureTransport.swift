@@ -12,7 +12,8 @@ actor FixtureTransport: ShellTransport {
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
-    static let fullPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
+    static let pickedPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-picked")
+    static let fullPhoto = pickedPhoto || ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
     static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
@@ -670,6 +671,7 @@ actor FixtureTransport: ShellTransport {
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        if Self.slow.contains("-fixture-move-edit"), prompt.agentId == .codex { return .neverLeft }
         if Self.fullPhoto, prompt.bubble?.attachments?.map(\.name) != ["Photo.jpg"] { return .refused("attachment_missing") }
         if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],

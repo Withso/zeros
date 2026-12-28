@@ -267,14 +267,15 @@ extension ChatStore {
                                        permissionMode: upload.permissionMode)
             var options = selected
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })
+            var ready = upload
+            ready.items = upload.items.map { tapped in composer.items.first { $0.id == tapped.id } ?? tapped }
             if let savedAgent, savedAgent != upload.agent.rawValue {
                 guard let edit = upload.edit, edit.picked, let screen else { throw SendError.notSaved }
                 let moving: String? = if case .queued(let id) = edit.message { id } else { nil }
-                guard await screen.sendInNewChat(content, options: options, moving: moving) else { throw SendError.inProgress }
+                guard await screen.sendInNewChat(content, options: options, moving: moving, edited: ready,
+                                                  waitedForFiles: waits) else { throw SendError.inProgress }
                 await sender.stopEditing()
             } else {
-                var ready = upload
-                ready.items = upload.items.map { tapped in composer.items.first { $0.id == tapped.id } ?? tapped }
                 let files = ready.items.isEmpty ? nil : ready
                 switch upload.target {
                 case .answer(let id):

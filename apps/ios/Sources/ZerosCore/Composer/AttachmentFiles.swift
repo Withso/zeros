@@ -22,7 +22,7 @@ public final class AttachmentFile: Sendable {
         self.size = size
     }
 
-    convenience init(_ url: URL) throws {
+    public convenience init(_ url: URL) throws {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             throw [ENOENT, ELOOP, ENOTDIR].contains(errno) ? AttachmentFilesError.notFound : .failed
@@ -96,7 +96,13 @@ public actor AttachmentFiles {
     @discardableResult
     public func copy(_ source: URL, as id: String, in chat: ChatCacheKey,
                      limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
-        let source = try AttachmentFile(source)
+        try copy(AttachmentFile(source), as: id, in: chat, limit: limit)
+    }
+
+    /// Photos can remove its temporary URL before the phone has room to make the chat's copy.
+    @discardableResult
+    public func copy(_ source: AttachmentFile, as id: String, in chat: ChatCacheKey,
+                     limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
         guard source.size <= limit else { throw AttachmentFilesError.tooLarge }
         try place(id, in: chat) { copy in
             #if canImport(Darwin)
