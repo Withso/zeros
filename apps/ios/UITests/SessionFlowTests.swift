@@ -55,7 +55,7 @@ final class SessionFlowTests: SessionAsksCase {
     @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
         // Another chat looks up the selected workspace in Home's list.
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-slow-upload"]
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"]
         app.launch()
         let workspace = app.buttons["workspace-" + Self.own]
         XCTAssertTrue(workspace.waitForExistence(timeout: 20))

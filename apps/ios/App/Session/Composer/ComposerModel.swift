@@ -58,6 +58,12 @@ final class ComposerModel {
         chat: key, files: files,
         request: { [bridge] op, params, timeout in
             guard let bridge else { throw AttachmentRequestError.offline }
+            #if DEBUG
+            // Hold the fixture before the bridge starts the request timeout.
+            if FixtureTransport.uploadAfterNext, op == "attachment.write" {
+                for await _ in FixtureTransport.uploadGate.stream {}
+            }
+            #endif
             do { return try await bridge.request(op, params, timeout: timeout) } catch let failure as WorkspaceRequestFailure {
                 throw AttachmentRequestError(failure)
             }
@@ -162,6 +168,11 @@ final class ComposerModel {
     }
 
     private func changed() {
+        #if DEBUG
+        if FixtureTransport.uploadAfterNext, isLeaving, text.string.hasSuffix(" next") {
+            FixtureTransport.uploadGate.continuation.finish()
+        }
+        #endif
         if aside == nil { mirrored(text.copied, !items.isEmpty) }
         guard isLoaded, !ended else { return }
         unsaved = true
