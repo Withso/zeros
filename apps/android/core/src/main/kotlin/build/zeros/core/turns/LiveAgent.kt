@@ -58,24 +58,35 @@ public class LiveAgent(
         channelFlow {
             val heard = MutableStateFlow(AgentHeard())
             launch { listen(heard) }
-            combine(heard, link.state) { said, state ->
-                when {
-                    // Sleep cannot confirm that a background command ended.
-                    state == LinkState.Asleep -> {
-                        val ended = AgentHeard.ended.now
-                        ended.copy(background = said.now.background ?: ended.background)
-                    }
-
-                    state == LinkState.Open && said.isCurrent -> {
-                        said.now
-                    }
-
-                    else -> {
-                        AgentNow()
-                    }
-                }
-            }.collect(::send)
+            val tasks = TaskSnapshot()
+            combine(heard, link.state, tasks::now).collect(::send)
         }.stateIn(scope, SharingStarted.WhileSubscribed(GRACE, replayExpirationMillis = 0), AgentNow())
+
+    private class TaskSnapshot {
+        private var sleepingTasks: LiveBackground? = null
+
+        fun now(
+            said: AgentHeard,
+            state: LinkState,
+        ): AgentNow =
+            when {
+                // Sleep cannot confirm that a background command ended.
+                state == LinkState.Asleep -> {
+                    val ended = AgentHeard.ended.now
+                    sleepingTasks = said.now.background ?: sleepingTasks
+                    ended.copy(background = sleepingTasks)
+                }
+
+                state == LinkState.Open && said.isCurrent -> {
+                    sleepingTasks = null
+                    said.now
+                }
+
+                else -> {
+                    AgentNow(background = sleepingTasks)
+                }
+            }
+    }
 
     /**
      * What a task printed, again and again while it runs, and once more when it is over. Null if the workspace doesn't

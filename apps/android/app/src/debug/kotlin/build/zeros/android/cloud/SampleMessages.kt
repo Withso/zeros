@@ -282,6 +282,15 @@ internal object SampleMessages {
         }
     }
 
+    fun runningTask() =
+        tool("preview", "background_task", "Local server", "in_progress") {
+            putJsonObject("rawInput") {
+                put("taskId", "preview")
+                put("taskType", "local_bash")
+                put("command", "pnpm dev")
+            }
+        }
+
     private fun tool(
         id: String,
         toolKind: String,

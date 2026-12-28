@@ -165,12 +165,18 @@ private fun TaskPage(
 ) {
     val task = page?.task(id) ?: return
     val sleep = sleepingWorkspace()
-    if (sleep != null) {
+    val output by rememberCollected<TaskOutput>(
+        TaskOutput.Loading,
+        chat,
+        id,
+        { it is TaskOutput.Printed },
+        sleep == null,
+    ) {
+        chat.sources.output(id)
+    }
+    if (sleep != null && output !is TaskOutput.Printed) {
         WorkspacePage(task.name, close) { WorkspaceAsleepPage(sleep) }
         return
-    }
-    val output by rememberCollected<TaskOutput>(TaskOutput.Loading, chat, id, { it is TaskOutput.Printed }) {
-        chat.sources.output(id)
     }
     TaskScreen(
         task = task,
@@ -178,6 +184,7 @@ private fun TaskPage(
         onBack = close,
         onStop = { chat.stop(id) },
         isStopping = id in chat.stopping,
+        sleep = sleep,
         now = chat.clock,
     )
 }
@@ -261,11 +268,13 @@ private fun <T> rememberCollected(
     id: String,
     /** Stays on the screen when it can't be read once more. */
     isContent: (T) -> Boolean,
+    active: Boolean = true,
     flow: () -> Flow<T>,
 ): MutableState<T> {
     val state = remember(chat, id) { mutableStateOf(first) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(chat, chat.sources, id, lifecycle) {
+    LaunchedEffect(chat, chat.sources, id, lifecycle, active) {
+        if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // It was read before the person left the app.
             var isKept = isContent(state.value)

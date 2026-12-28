@@ -192,7 +192,7 @@ class LiveAgentTest {
             chat.phone.machine.refusal = 409 to "cloud_workspace_not_running"
             chat.phone.show("chat")
             assertEquals(LinkState.Asleep, chat.phone.state)
-            assertEquals(gone, chat.now)
+            assertEquals(gone.copy(background = null), chat.now, "sleep gives no evidence against the saved tasks")
         }
 
     @Test

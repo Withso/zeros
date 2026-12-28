@@ -85,6 +85,25 @@ class ChatFlowTest {
     }
 
     @Test
+    fun joinedSleepingTaskSurvivesAColdStart() {
+        open(SampleMessages.runningTask())
+        app.cloud.background(chat, listOf(SampleTask("preview", "pnpm dev", "ready")))
+        waitFor("pnpm dev")
+        app.cloud.sleep(workspace)
+        waitFor("The workspace is asleep")
+        app.resetPhone()
+        waitFor(workspace.name)
+        compose.onNodeWithText(workspace.name).performClick()
+        waitFor(LAST)
+        compose.mainClock.advanceTimeBy(5_000)
+        text("The workspace is asleep").assertIsDisplayed()
+        compose.onNodeWithText("Start").performClick()
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
+        assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
+        assertEquals(0, app.cloud.prompts.sent.size)
+    }
+
+    @Test
     fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
         open()
         text("Edited 2 files").performClick()
@@ -129,11 +148,17 @@ class ChatFlowTest {
         app.cloud.sleep(workspace)
         waitFor("The workspace is asleep")
         text("Stop this task").assertDoesNotExist()
+        text("ready in 612 ms").assertIsDisplayed()
         save("151-output")
+        compose.mainClock.advanceTimeBy(5_000)
+        app.cloud.background(chat, emptyList())
         compose.onNodeWithText("Start").performClick()
         app.waitUntil { app.cloud.requests.any { it.path.endsWith("/start") } }
         assertEquals(1, app.cloud.requests.count { it.path.endsWith("/start") })
         assertEquals(0, app.cloud.prompts.sent.size)
+        app.cloud.wake(workspace)
+        compose.mainClock.advanceTimeBy(5_000)
+        text("ready in 612 ms").assertIsDisplayed()
     }
 
     @Test
