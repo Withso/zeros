@@ -17,7 +17,7 @@ struct ComposerListCard: View {
                     line(String(localized: "The workspace is asleep"))
                     if model.canWrite {
                         button("Start") { Task { _ = await model.wake() } }
-                            .disabled(model.work.starting)
+                            .disabled(model.work.starting || model.row?.state == .known(.starting))
                     }
                 }
                 .padding(.leading, 16).padding(.trailing, 7).frame(minHeight: 48)
@@ -31,7 +31,6 @@ struct ComposerListCard: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: picking.rows.count)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer-list")
-        .onChange(of: picking.asleep) { picking.retry() }
         .onChange(of: spoken, initial: true) { _, now in
             if let now { AccessibilityNotification.Announcement(now).post() }
         }

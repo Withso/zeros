@@ -16,7 +16,7 @@ struct SessionTaskSheet: View {
                                                         executionID: model.chat.executionID, calls: model.bridge))
     }
 
-    private var asleep: Bool { model.isAsleep || model.work.starting }
+    private var asleep: Bool { model.listsAsleep }
 
     /// Whether the workspace still says that it runs. Nil while that isn't known.
     private var gone: SessionTaskOutput.Ending? {

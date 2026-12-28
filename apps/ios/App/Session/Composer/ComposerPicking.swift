@@ -53,6 +53,7 @@ final class ComposerPicking {
     @ObservationIgnored private var mention: ComposerText.Mention?
     @ObservationIgnored private var known: Known?
     @ObservationIgnored private var hasFailed = false
+    @ObservationIgnored private var resetting: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
     /// The words as they were last, and where in them the sign of a list stands that you closed.
     @ObservationIgnored private var words = ""
@@ -110,7 +111,18 @@ final class ComposerPicking {
         end()
     }
 
-    func retry() {
+    func retry(workspaceChanged: Bool = false) {
+        if sleeps() {
+            // Finish opening any old stream before forgetting it. A quick wake waits for both.
+            let pending = list == .pullRequests ? nil : reading
+            pending?.cancel()
+            resetting = Task { [resetting, loader] in
+                await resetting?.value
+                await pending?.value
+                await loader.forgetWorkspace()
+            }
+        }
+        if workspaceChanged && list == .pullRequests { return }
         guard let mention else { return }
         (known, hasFailed) = (nil, false)
         update()
@@ -119,7 +131,7 @@ final class ComposerPicking {
 
     /// Nil when the list has closed meanwhile.
     func choose(_ row: Row, in text: ComposerText) -> Choice? {
-        guard let mention else { return nil }
+        guard let mention, rows.contains(row) else { return nil }
         let pill: ComposerPill
         switch row {
         case .path(let path): pill = path.pill
@@ -171,9 +183,10 @@ final class ComposerPicking {
             isOpen = true
             return
         }
-        reading = Task { [weak self, loader, repository, agent = agent()] in
+        reading = Task { [weak self, loader, resetting, repository, agent = agent()] in
             // Opening a list ends the one that was open, so that one has to be gone first.
             await before?.value
+            await resetting?.value
             guard !Task.isCancelled else { return }
             switch mention.list {
             case .files:
