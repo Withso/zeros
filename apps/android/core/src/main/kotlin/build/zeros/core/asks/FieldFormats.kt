@@ -27,7 +27,10 @@ internal fun Form.Input.Text.accepts(words: String): Boolean {
 
         "uri" -> {
             try {
-                URI(words).isAbsolute
+                val uri = URI(words)
+                val authority = uri.rawAuthority?.substringAfterLast('@')?.substringAfterLast(']')
+                val port = authority?.substringAfter(':', "").orEmpty()
+                uri.isAbsolute && (port.isEmpty() || (port.all { it in '0'..'9' } && port.toIntOrNull() in 0..65535))
             } catch (_: java.net.URISyntaxException) {
                 false
             }

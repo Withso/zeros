@@ -128,7 +128,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
+    val above: AboveState = AboveState(desk::written) { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->

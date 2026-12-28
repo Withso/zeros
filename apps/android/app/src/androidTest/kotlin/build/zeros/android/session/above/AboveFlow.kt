@@ -36,9 +36,11 @@ abstract class AboveFlow {
     private val scope = MainScope()
     private val scenes = SampleScenes(app.cloud, scope)
 
+    protected open val restoration: androidx.compose.ui.test.junit4.StateRestorationTester? = null
+
     @Before
     fun openHome() {
-        app.start()
+        app.start(restoration)
         waitFor(hasText(workspace.name))
     }
 

@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -31,6 +32,7 @@ import build.zeros.design.ZerosColors
 import build.zeros.design.withShortWords
 import build.zeros.session.R
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetTime
 import java.time.format.DateTimeParseException
 import java.util.Locale
@@ -42,8 +44,9 @@ internal fun FormPicker(
     name: String,
     wrong: String?,
     required: Boolean,
+    onPicked: () -> Unit,
 ) {
-    var open by remember(text) { mutableStateOf(false) }
+    var open by rememberSaveable(text) { mutableStateOf(false) }
     val value = text.text.toString()
     val placeholder = if (date) R.string.above_form_date else R.string.above_form_choose
     val shown = value.ifEmpty { stringResource(placeholder) }
@@ -68,6 +71,7 @@ internal fun FormPicker(
     val close = { open = false }
     val choose = { picked: String ->
         text.setTextAndPlaceCursorAtEnd(picked)
+        onPicked()
         close()
     }
     val dismiss: @Composable () -> Unit = {
@@ -122,9 +126,9 @@ private fun Clock(
     val initial =
         remember(value) {
             try {
-                OffsetTime.parse(value)
+                LocalTime.parse(value.take(5))
             } catch (_: DateTimeParseException) {
-                OffsetTime.now()
+                LocalTime.now()
             }
         }
     val picker = rememberTimePickerState(initial.hour, initial.minute)
@@ -134,9 +138,20 @@ private fun Clock(
         text = { TimePicker(picker) },
         confirmButton = {
             TextButton(onClick = {
-                val time = String.format(Locale.ROOT, "%02d:%02d:00", picker.hour, picker.minute)
-                choose(time + initial.offset.id)
+                choose(clockValue(value, picker.hour, picker.minute, OffsetTime.now().offset.id))
             }) { Text(stringResource(android.R.string.ok)) }
         },
     )
+}
+
+/** The clock edits only hours and minutes. Keep even a fractional second or a written +00:00. */
+internal fun clockValue(
+    value: String,
+    hour: Int,
+    minute: Int,
+    offset: String,
+): String {
+    val time = String.format(Locale.ROOT, "%02d:%02d", hour, minute)
+    val rest = value.drop(5).takeIf { it.startsWith(":") } ?: ":00$offset"
+    return time + rest
 }

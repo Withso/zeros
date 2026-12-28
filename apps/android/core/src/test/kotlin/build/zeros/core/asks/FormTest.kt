@@ -56,6 +56,8 @@ class FormTest {
             Triple("date-time", "2028-02-29T12:30:00Z", "2025-02-29T12:30:00Z"),
             Triple("email", "a@example.org", "a@"),
             Triple("uri", "https://example.org", "file.txt"),
+            Triple("uri", "https://example.org:443", "https://example.org:bad"),
+            Triple("uri", "http://[::1]:8080", "http://[::1]:65536"),
         )) {
             assertEquals(true, accepts(format, good))
             assertEquals(false, accepts(format, bad))

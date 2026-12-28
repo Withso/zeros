@@ -45,6 +45,7 @@ public data class Form(
         val description: String?,
         val isRequired: Boolean,
         val input: Input,
+        val isSecret: Boolean = false,
     ) {
         internal val first: FieldValue?
             get() =
@@ -218,7 +219,7 @@ public sealed interface FieldValue {
     public data class Words(
         val words: String,
     ) : FieldValue {
-        /** A form never says that a field is a secret. */
+        /** Field values stay out of logs. */
         override fun toString(): String = "Words(hidden)"
     }
 

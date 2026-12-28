@@ -11,6 +11,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.WorkspaceListResponse
+import build.zeros.core.asks.Form
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.LostWork
 import build.zeros.core.trouble.Trouble
@@ -39,6 +40,29 @@ class PutAwayTest {
             OrderedSaves(account, saved, backgroundScope, Clock.systemUTC()),
             backgroundScope,
         )
+
+    @Test
+    fun onlyOrdinaryFieldsOfAWaitingFormAreSaved() {
+        val title = Form.Field("title", "Title", null, true, Form.Input.Text(null, false, true))
+        val code = title.copy(id = "code", isSecret = true)
+        val form = Form("issue", "a", null, "run", "server", null, null, listOf(title, code), null)
+        val away = PutAway().withForm(form, mapOf("title" to "Bug", "code" to "Private", "other" to "Unknown"))
+        val json = WireJson.encodeToString(away)
+        assertEquals(false, "Private" in json || "Unknown" in json)
+        val restored = WireJson.decodeFromString<PutAway>(json)
+        assertEquals(
+            mapOf("title" to "Bug"),
+            restored
+                .of("a")
+                .forms
+                .getValue("issue")
+                .words,
+        )
+        assertEquals(emptyMap(), restored.of("b").forms)
+        assertEquals(restored, restored.keepForms("a", listOf(form)))
+        assertEquals(emptyMap(), restored.keepForms("a", listOf(form.copy(executionId = "next"))).of("a").forms)
+        assertEquals(emptyMap(), restored.keepForms("a", emptyList()).of("a").forms)
+    }
 
     @Test
     fun laterChatsDoNotBringBackDismissedSignInHints() {

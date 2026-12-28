@@ -142,6 +142,19 @@ internal class SessionCards(
             composer.look.value.agent.choice
                 ?.options
 
+    @Composable
+    fun KeepForm(state: DeskState) {
+        val form =
+            state.asks.waiting
+                .firstOrNull()
+                ?.takeIf { it.mayAnswer }
+                ?.ask as? Form ?: return
+        val draft = above.drafts.of(form)
+        LaunchedEffect(form, draft) {
+            snapshotFlow { draft.written }.collect { desk.write(form, it) }
+        }
+    }
+
     override fun answer(
         askId: String,
         answer: Answer,
@@ -378,6 +391,7 @@ internal fun SessionCards.Show(
     /** The list of the message field takes their place. */
     isHidden: Boolean,
 ) {
+    KeepForm(state)
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     AboveCards(
         state = state,

@@ -88,7 +88,14 @@ internal class QuestionReader(
         val input = input(spec, about)
         if (isRequired && input == Form.Input.Unknown) return null
         val id = spec.text("id").orEmpty()
-        return Form.Field(id, about.words("label") ?: id, about.words("description"), isRequired, input)
+        return Form.Field(
+            id,
+            about.words("label") ?: id,
+            about.words("description"),
+            isRequired,
+            input,
+            spec.flag("secret") == true,
+        )
     }
 
     private fun input(
