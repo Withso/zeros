@@ -26,12 +26,8 @@ extension SessionModel {
         return .changes(count).offering(allows)
     }
 
-    /// How many files the workspace changed. While it sleeps only the chat can tell: what its last turn changed.
-    var changedFiles: Int? {
-        if let list = work.changes.list.value { return list.files.count }
-        guard !isViewOnly else { return nil }
-        return page.map(\.changes.count)
-    }
+    /// The full workspace comparison. A turn's edits belong only to that turn.
+    var changedFiles: Int? { isViewOnly ? nil : work.changes.counts?.total }
 
     func allows(_ step: SessionPullRequestFace.Step) -> Bool {
         guard let row, row.archivedAt == nil, scope.chats.online else { return false }
@@ -68,8 +64,8 @@ extension SessionModel {
 
     /// Whether files of this pull request's repository changed, as far as is known.
     func hasChanges(_ pull: PullRequestWork) -> Bool {
-        guard work.pulls.count > 1, let list = work.changes.list.value else { return (changedFiles ?? 0) > 0 }
-        return list.files.contains { $0.repository == pull.repository }
+        guard let repository = pull.repository else { return (changedFiles ?? 0) > 0 }
+        return !isViewOnly && (work.changes.counts?.files[repository] ?? 0) > 0
     }
 
     /// Merging and archiving ask first. The others give the agent a task.
@@ -99,24 +95,30 @@ extension SessionModel {
         guard let row else { return nil }
         let own = repository(of: pull, row), name = pull.repository ?? row.repository
         let current = step == .create && pull.newWork ? pull.recorded.branch : nil
-        let branch = current?.name ?? own?.branch ?? row.branch
+        let counted = step == .create && current == nil ? work.changes.counts?.comparison.checkout(of: pull.repository) : nil
         let folder = own?.checkoutPath.split(separator: "/").last.map(String.init)
-        let base = current?.base ?? base(of: pull, row), number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
+        let number = pull.number, failed = pull.checks?.checks.filter { $0.outcome == .failed } ?? []
         async let read = workspaces.prompts(for: name)
         var checkout = current == nil && step != .fix && row.state == .known(.running) ? await work.changes.checkout(pull.repository) : AgentTask.Checkout()
         let prompts = await read
         switch step {
         case .create:
+            let branch: String, base: String
             if let current {
                 guard let fresh = await pull.confirmNewWork(), pull.recorded.branch == current else { return nil }
                 checkout = fresh
-            } else if pull.stage != nil { return nil }
+                (branch, base) = (current.name, current.base)
+            } else {
+                guard pull.stage == nil, let counted, let head = counted.branch,
+                      counted == work.changes.counts?.comparison.checkout(of: pull.repository) else { return nil }
+                (branch, base) = (head, counted.baseBranch)
+            }
             return .createPullRequest(branch: branch, base: base, repository: name, checkout: checkout, folder: folder,
                                       instructions: prompts.createPullRequest)
-        case .resolve: return .resolveConflicts(base: base, checkout: checkout, folder: folder, instructions: prompts.resolveConflicts)
+        case .resolve: return .resolveConflicts(base: base(of: pull, row), checkout: checkout, folder: folder, instructions: prompts.resolveConflicts)
         case .fix:
             guard let number else { return nil }
-            return .fixChecks(failed, pull: number, branch: branch, folder: folder, instructions: prompts.fixErrors)
+            return .fixChecks(failed, pull: number, branch: own?.branch ?? row.branch, folder: folder, instructions: prompts.fixErrors)
         case .merge, .archive: return nil
         }
     }
@@ -141,8 +143,17 @@ private struct SessionFollowsWork: ViewModifier {
     }
 
     private var on: Bool { scenePhase != .background && model.scope.chats.online && model.row != nil }
-    /// Only the workspace's computer knows its files. It is never started for them.
-    private var readsFiles: Bool { on && model.canWrite && !model.isWorking && model.row?.state == .known(.running) }
+    private struct Files: Equatable {
+        let comparison: SavedChangeCounts.Comparison
+        let asleep: Bool
+    }
+
+    private var files: Files? {
+        guard let comparison = model.work.changes.comparison, !model.isViewOnly, scenePhase != .background else { return nil }
+        if model.isAsleep { return Files(comparison: comparison, asleep: true) }
+        guard on, model.canWrite, !model.isWorking, model.row?.state == .known(.running) else { return nil }
+        return Files(comparison: comparison, asleep: false)
+    }
 
     func body(content: Content) -> some View {
         content
@@ -153,8 +164,8 @@ private struct SessionFollowsWork: ViewModifier {
                     for pull in model.work.pulls { group.addTask { await pull.follow() } }
                 }
             }
-            .task(id: readsFiles) {
-                guard readsFiles else { return }
+            .task(id: files) {
+                guard files != nil else { return }
                 await model.work.changes.load(again: true)
             }
     }

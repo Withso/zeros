@@ -4,7 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
-    static let account = ChatCacheKey.Account(environment: openingCache ?? "fixture", accountID: "11111111-1111-4111-8111-111111111111")
+    static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
     /// An organization with cloud workspaces turned off.
@@ -100,6 +100,7 @@ actor FixtureTransport: ShellTransport {
         revisited["name"] = "Recently revisited"
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
+        if Self.changeCount { revisited["github"] = nil }
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -480,6 +481,7 @@ actor FixtureTransport: ShellTransport {
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
+                if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 let item = sample[offset]
                 if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
                     return ["index": index, "msgId": item.msgId, "kind": item.kind, "createdAt": item.createdAt,
@@ -713,6 +715,12 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
                           : ["type": "AGENT_PERMISSION_SETTLED", "chatId": chat, "permissionId": id, "outcome": "selected"])
             if repeatApproval, id == "next-run" { push(Self.question) }
+        case "WORKSPACE_REQUEST" where FixtureTransport.changeCount:
+            if frame["op"] as? String == "file.read" {
+                FixtureTransport.allowCountSave.continuation.finish()
+                for await _ in FixtureTransport.countSaved.stream {}
+            }
+            if let answer = Self.changeAnswer(frame) { push(answer) }
         default: break
         }
     }

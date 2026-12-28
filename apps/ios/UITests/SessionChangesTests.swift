@@ -174,7 +174,9 @@ final class SessionChangesTests: SessionCase {
     /// 151: files need the workspace's computer. Nothing starts it but the button.
     @MainActor func testFilesOfASleepingWorkspace() {
         let app = launch("asleep-files")
-        line(app, "4 changed files").tap()
+        XCTAssertFalse(app.buttons["session-pull-request"].firstMatch.exists)
+        app.buttons["More"].firstMatch.tap()
+        app.buttons["Changes"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 10))
         let start = app.buttons["Start"]
         shoot(app, "session-151-asleep-list", settled: start)

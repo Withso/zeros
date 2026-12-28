@@ -113,7 +113,7 @@ struct AppDependencies {
             ? OfflineLaunchTransport(saving: fixture, into: cache)
             : sample.map { SessionSampleTransport($0, base: fixture) } ?? fixture
         return Self(transport: transport, credentials: { FixtureTransport.account },
-                    cache: cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
+                    cache: FixtureTransport.changeCount ? GRDBChatCache() : cache, now: { Date(timeIntervalSince1970: 0) }, uuid: {
                         counter += 1
                         return UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                                            UInt8(truncatingIfNeeded: counter >> 24), UInt8(truncatingIfNeeded: counter >> 16),

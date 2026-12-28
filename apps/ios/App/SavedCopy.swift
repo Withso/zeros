@@ -32,7 +32,7 @@ nonisolated struct SavedCopy: Sendable {
         let ids: [String]
     }
 
-    /// A list row, saved with the list that read it.
+    /// The latest workspace document, shared by Home and the workspace itself.
     private static let row = "row"
     /// What the workspace's own read answered.
     private static let detail = "detail"
@@ -68,10 +68,14 @@ nonisolated struct SavedCopy: Sendable {
         return (WorkspacePage(ids: rows.map(\.id), confirmedAt: read.savedAt), rows)
     }
 
-    @concurrent func save(_ rows: [CloudWorkspaceDocument], at date: Date, filter: ListFilter) async {
+    /// A hint updates just the shared row. Only a list read replaces the list's membership and date.
+    @concurrent func save(_ rows: [CloudWorkspaceDocument], at date: Date, filter: ListFilter? = nil) async {
         let encoder = JSONEncoder()
-        guard let list = try? encoder.encode(List(ids: rows.map(\.id))) else { return }
-        var changes = [SavedReadChange(Self.list(filter), in: organization, value: list)]
+        var changes: [SavedReadChange] = []
+        if let filter {
+            guard let list = try? encoder.encode(List(ids: rows.map(\.id))) else { return }
+            changes.append(SavedReadChange(Self.list(filter), in: organization, value: list))
+        }
         for row in rows where mine(row) {
             guard let value = try? encoder.encode(row) else { continue }
             changes.append(SavedReadChange(Self.row, in: workspace(row.id), value: value))
@@ -82,13 +86,26 @@ nonisolated struct SavedCopy: Sendable {
     @concurrent func detail(_ id: String) async -> WorkspaceDetail? {
         guard let read = try? await journal.savedRead(Self.detail, in: workspace(id), of: owner.account),
               let detail = try? JSONDecoder().decode(WorkspaceDetail.self, from: read.value) else { return nil }
-        if case .available(let row) = detail, row.id.lowercased() != id.lowercased() || !mine(row) { return nil }
-        return detail
+        // Only a workspace opened before can reopen offline. Keep any explicit refusal.
+        guard case .available(let opened) = detail else { return detail }
+        guard opened.id.lowercased() == id.lowercased(), mine(opened) else { return nil }
+        // Older versions wrote the detail without also updating the shared row.
+        guard let latest = try? await journal.savedRead(Self.row, in: workspace(id), of: owner.account),
+              latest.savedAt >= read.savedAt else { return detail }
+        guard let row = try? JSONDecoder().decode(CloudWorkspaceDocument.self, from: latest.value),
+              row.id.lowercased() == id.lowercased(), mine(row) else { return nil }
+        return .available(row)
     }
 
     @concurrent func save(_ detail: WorkspaceDetail, of id: String, at date: Date) async {
-        guard let value = try? JSONEncoder().encode(detail) else { return }
-        try? await journal.save([SavedReadChange(Self.detail, in: workspace(id), value: value)], of: owner.account, at: date)
+        let encoder = JSONEncoder()
+        guard let value = try? encoder.encode(detail) else { return }
+        var changes = [SavedReadChange(Self.detail, in: workspace(id), value: value)]
+        if case .available(let row) = detail {
+            guard row.id.lowercased() == id.lowercased(), mine(row), let document = try? encoder.encode(row) else { return }
+            changes.append(SavedReadChange(Self.row, in: workspace(id), value: document))
+        }
+        try? await journal.save(changes, of: owner.account, at: date)
     }
 
     /// Erases a list's saved copy: the server answered it with a refusal, so no later launch opens on it.
