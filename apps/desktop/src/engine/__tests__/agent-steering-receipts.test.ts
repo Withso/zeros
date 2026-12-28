@@ -25,7 +25,7 @@ afterEach(() => {
   for (const root of roots.splice(0))
     fs.rmSync(root, { recursive: true, force: true });
 });
-function setup() {
+function setup(agentId = "cursor") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-steering-"));
   roots.push(root);
   const state = new ZerosEngine({ root, port: 0 }) as unknown as Internals;
@@ -36,7 +36,7 @@ function setup() {
     .spyOn(state, "persistSteeredUserPrompt")
     .mockImplementation(() => {});
   const native = vi.spyOn(state.agents, "steer");
-  state.sessionAgent.set("execution", "cursor");
+  state.sessionAgent.set("execution", agentId);
   state.activeTurnSnapshots.set("execution", { turnId: "A" });
   const responses: EngineMessage[] = [];
   const client: TransportClient = {
@@ -45,17 +45,18 @@ function setup() {
     send: (m) => responses.push(m),
     close: vi.fn(),
   };
-  const send = (id: string, attemptId: string | undefined = "attempt") =>
+  const send = (id: string, attemptId: string | undefined = "attempt", receiptOnly = false) =>
     state.handleMessage(
       {
         type: "AGENT_STEER",
         id,
         source: "browser",
         timestamp: 1,
-        agentId: "cursor",
+        agentId,
         sessionId: "execution",
         userMessageId: "C",
         attemptId,
+        receiptOnly,
         prompt: [{ type: "text", text: "C" }],
       },
       client,
@@ -63,6 +64,22 @@ function setup() {
   return { state, native, persist, responses, send };
 }
 describe("engine steering receipts", () => {
+  it.each([true, false])("returns a pending Codex send to the queue when the saved receipt is absent (live %s)", async live => {
+    const h = setup("codex");
+    if (!live) h.state.clearAgentExecutionRoute("execution");
+    await h.send("reload", "missing", true);
+    expect(h.responses[0]).toMatchObject({ type: "AGENT_STEERED", outcome: "queued" });
+    expect(h.native).not.toHaveBeenCalled();
+    expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  it("never injects an unknown saved attempt when a window reloads", async () => {
+    const h = setup();
+    await h.send("reload", "missing", true);
+    expect(h.native).not.toHaveBeenCalled();
+    expect(h.responses[0]).toMatchObject({ type: "AGENT_STEERED", outcome: "interrupted" });
+  });
+
   it("never makes a lost delivery resendable after execution retirement", async () => {
     const h = setup();
     h.native.mockResolvedValue("delivered");
