@@ -739,7 +739,8 @@ public class ChatDesk internal constructor(
                             problem.copy(failed = true)
                         }
 
-                        problem is Trouble.UsageLimit && problem.until != null && problem.until > clock.instant() -> {
+                        problem is Trouble.UsageLimit && problem.until != null &&
+                            (problem.until > clock.instant() || sending.planned?.continueTurn == problem.turnId) -> {
                             problem.copy(
                                 canPlan = sending.canPlan,
                                 planned =

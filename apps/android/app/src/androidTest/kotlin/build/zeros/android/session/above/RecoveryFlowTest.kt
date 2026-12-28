@@ -76,6 +76,25 @@ class RecoveryFlowTest : AboveFlow() {
     }
 
     @Test
+    fun anOverdueOfflinePlanCanStillBeCancelled() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.runOnIdle { app.cloud.isOnline = false }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Usage limit reached"))
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        press("Continue then")
+        waitFor(hasText("Continue"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
     fun aLongSideChatSurvivesTwoModelChangesAndARestart() = retrySideChat(140_000)
 
     @Test
