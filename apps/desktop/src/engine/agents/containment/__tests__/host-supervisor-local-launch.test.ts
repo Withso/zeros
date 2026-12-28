@@ -29,6 +29,7 @@ describe("Local Host launch envelope", () => {
     const launch = boundary.wrapSpawn({ command: process.execPath, args: ["-e", "process.exit(0)"], cwd: process.cwd(), env });
     try {
       expect(launch.args).not.toContain("--cloud-workload");
+      expect(launch.args).not.toContain("--oom-score-adj");
       for (const name of ["PATH", "HOME", "NODE_OPTIONS", "LD_PRELOAD", "ZEROS_TEST"] as const)
         expect(launch.env[name]).toBe(env[name]);
       // Only reserved-prefix names travel in the envelope, restored verbatim.
@@ -37,6 +38,19 @@ describe("Local Host launch envelope", () => {
       boundary.cancelUnstartedLaunch!(launch);
     }
   });
+});
+
+it.runIf(process.platform === "linux")("sets the remote agent's memory priority on the supervisor before the target starts", async () => {
+  const boundary = await new HostExecutionBoundary({ linuxOomScoreAdj: 800 }).prepare({
+    executionId: randomUUID(), actor: "agent-code", cwd: process.cwd(), workspaceRoot: process.cwd(),
+  });
+  prepared.push(boundary);
+  const launch = boundary.wrapSpawn({ command: process.execPath, args: [], cwd: process.cwd(), env: {} });
+  try {
+    expect(launch.args.slice(-4)).toEqual(["--oom-score-adj", "800", "--", process.execPath]);
+  } finally {
+    boundary.cancelUnstartedLaunch!(launch);
+  }
 });
 
 /** Run the ORIGINAL supervisor bytes in a disposable lifecycle generation. */

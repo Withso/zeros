@@ -6,7 +6,7 @@ final class ScreenTourTests: XCTestCase {
     @MainActor private func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + arguments
-        app.launch()
+        app.launchForTest()
         return app
     }
 
@@ -337,7 +337,7 @@ final class ScreenTourTests: XCTestCase {
     @MainActor func testAccessScreens() {
         let start = XCUIApplication()
         start.launchArguments = ["-scripted-sign-in", "-start-animation"]
-        start.launch()
+        start.launchForTest()
         _ = start.buttons["continue"].waitForExistence(timeout: 10)
         shoot(start, "access-01-welcome")
         start.buttons["continue"].tap()
@@ -351,7 +351,7 @@ final class ScreenTourTests: XCTestCase {
                                   (["-scripted-sign-in", "-scripted-deletion"], "access-11-waits-for-deletion")] {
             let app = XCUIApplication()
             app.launchArguments = arguments
-            app.launch()
+            app.launchForTest()
             if app.buttons["continue"].waitForExistence(timeout: 5) { app.buttons["continue"].tap() }
             shoot(app, name)
             app.terminate()
@@ -360,7 +360,7 @@ final class ScreenTourTests: XCTestCase {
         for (argument, name) in [("-scripted-slow-sign-in", "access-04-signing-in"), ("-scripted-offline", "access-12-offline")] {
             let app = XCUIApplication()
             app.launchArguments = ["-scripted-sign-in", argument]
-            app.launch()
+            app.launchForTest()
             XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: 10))
             if name == "access-04-signing-in" { app.buttons["continue"].tap() }
             shoot(app, name)
@@ -369,7 +369,7 @@ final class ScreenTourTests: XCTestCase {
 
         let ended = XCUIApplication()
         ended.launchArguments = ["-scripted-sign-in", "-scripted-ended-elsewhere"]
-        ended.launch()
+        ended.launchForTest()
         ended.buttons["continue"].tap()
         if ended.buttons["Sign out other sessions"].waitForExistence(timeout: 10) { ended.buttons["Sign out other sessions"].tap() }
         _ = ended.staticTexts["Signed out from another device"].waitForExistence(timeout: 10)

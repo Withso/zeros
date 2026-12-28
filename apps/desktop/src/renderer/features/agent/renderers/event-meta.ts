@@ -159,7 +159,11 @@ const computerName = (hostId: string | null) => placeName(hostId, remoteMachines
  * opening line is settled. */
 export function metaForEvent(message: AgentMessage, options: { streaming?: boolean } = {}): EventMeta {
   if (message.kind === "tool") {
-    return metaForTool(message as AgentToolMessage);
+    const meta = metaForTool(message);
+    if (message.status === "completed" && objectRecord(message.rawOutput)._zerosToolCompletion === "stopped") {
+      return { ...meta, ...(message.toolKind === "execute" && pickString(objectRecord(message.rawInput).description)?.trim() ? { target: undefined } : {}), trailing: "Stopped" };
+    }
+    return meta;
   }
   if (message.kind === "text" && (message as any).role === "thought") {
     const text = (message as any).text as string;

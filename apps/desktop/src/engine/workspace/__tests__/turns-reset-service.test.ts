@@ -65,11 +65,13 @@ describe("turns.reset / turns.undoReset (service orchestration)", () => {
     const pre = await snapshotWorkingTree(
       repo,
       snapshotRef(chatId, turnId, "pre"),
+      { largeFiles: [] },
     );
     await writeFile(path.join(repo, "a.txt"), "l1 agent\nl2\nl3\n");
     const post = await snapshotWorkingTree(
       repo,
       snapshotRef(chatId, turnId, "post"),
+      { largeFiles: [] },
     );
     upsertChatMessagesBulk(chatId, [
       {

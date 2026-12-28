@@ -1,3 +1,4 @@
+import { linuxWorkload } from "./linux-workload";
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -21,7 +22,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
   const mark = terminalMark();
   Object.assign(env, mark);
   const through = github?.terminal(shell, env);
-  const pty = spawnPty(shell, [...buildLoginArgs(), ...through?.args ?? []], { ...size, cwd, env: through?.env ?? env, name: env.TERM });
+  const pty = spawnPty(...linuxWorkload(shell, [...buildLoginArgs(), ...through?.args ?? []]), { ...size, cwd, env: through?.env ?? env, name: env.TERM });
   let force: NodeJS.Timeout | undefined;
   pty.onExit(() => clearTimeout(force));
   return {

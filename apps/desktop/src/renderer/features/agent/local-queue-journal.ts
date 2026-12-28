@@ -7,10 +7,17 @@ import type {
 import type { ContentBlock } from "../../platform/bridge/agent-events";
 import { isQueuePauseReason, type QueuePauseReason } from "./send-queue";
 
-/** One Local follow-up still waiting in a chat's send queue. Only the payload
- * the send pipeline needs is kept; callbacks and in-flight sends never are, so
- * a restored entry is always a message the agent has not received. */
+export interface SteeringAttempt {
+  agentId: string;
+  sessionId: string;
+  attemptId: string;
+  turnId?: string;
+}
+
+/** Pending Codex attempts are reconciled with their original execution before
+ * the restored message can be edited or sent again. */
 export interface LocalQueuedPrompt {
+  steerRequest?: SteeringAttempt;
   bubbleId: string;
   createdAt: number;
   text: string;
@@ -34,13 +41,14 @@ type QueuedArgs = readonly [
 
 /** The durable part of a queued send: the payload `sendPrompt` receives. */
 export function localQueuedPrompt(
-  entry: { bubbleId: string; args: QueuedArgs },
+  entry: { bubbleId: string; args: QueuedArgs; steerRequest?: SteeringAttempt },
   messages: readonly AgentMessage[],
 ): LocalQueuedPrompt {
   const [, text, displayText, attachments, bubbleAttachments, segments, autoAction] = entry.args;
   const bubble = messages.find((message) => message.id === entry.bubbleId);
   return {
     bubbleId: entry.bubbleId,
+    ...(entry.steerRequest?.agentId === "codex" ? { steerRequest: entry.steerRequest } : {}),
     createdAt: bubble?.createdAt ?? Date.now(),
     text,
     ...(displayText !== undefined ? { displayText } : {}),
@@ -58,13 +66,14 @@ export function restoredLocalQueue(
   saved: readonly LocalQueuedPrompt[],
   known: ReadonlySet<string>,
 ): {
-  entries: Array<{ bubbleId: string; args: [string, string, string?, ContentBlock[]?, AgentTextMessageAttachment[]?, MessageContentSegment[]?, string?] }>;
+  entries: Array<{ bubbleId: string; steerRequest?: SteeringAttempt; receiptOnly?: boolean; args: [string, string, string?, ContentBlock[]?, AgentTextMessageAttachment[]?, MessageContentSegment[]?, string?] }>;
   bubbles: AgentTextMessage[];
 } {
   const fresh = saved.filter((entry) => !known.has(entry.bubbleId));
   return {
     entries: fresh.map((entry) => ({
       bubbleId: entry.bubbleId,
+      ...(entry.steerRequest ? { steerRequest: entry.steerRequest, receiptOnly: true } : {}),
       args: [chatId, entry.text, entry.displayText, entry.attachments, entry.bubbleAttachments, entry.segments, entry.autoAction],
     })),
     bubbles: fresh.map((entry) => ({
@@ -74,6 +83,7 @@ export function restoredLocalQueue(
       text: entry.displayText ?? entry.text,
       createdAt: entry.createdAt,
       queued: true,
+      ...(entry.steerRequest ? { queuedDelivery: "unconfirmed" as const, steeredTurnId: entry.steerRequest.turnId } : {}),
       queuedEditable:
         !entry.autoAction &&
         !/^\s*<(?:from_previous_chat|context_handoff)/.test(entry.text),
@@ -137,7 +147,10 @@ function validEntry(value: unknown): value is LocalQueuedPrompt {
     typeof entry.bubbleId === "string" &&
     entry.bubbleId.length > 0 &&
     typeof entry.text === "string" &&
-    typeof entry.createdAt === "number"
+    typeof entry.createdAt === "number" &&
+    (entry.steerRequest === undefined || (entry.steerRequest?.agentId === "codex" &&
+      typeof entry.steerRequest.sessionId === "string" && typeof entry.steerRequest.attemptId === "string" &&
+      (entry.steerRequest.turnId === undefined || typeof entry.steerRequest.turnId === "string")))
   );
 }
 

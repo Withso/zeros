@@ -281,6 +281,26 @@ actor FixtureTransport: ShellTransport {
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
     }
 
+    static let toolsExample = ProcessInfo.processInfo.environment["TOOLS_EXAMPLE"]
+    private var failedTools = false
+
+    func chatTools(_ chat: ChatCacheKey) async throws -> CloudChatTools? {
+        guard let example = Self.toolsExample, chat.workspace.workspaceID == Self.writableID,
+              chat.chatID.hasPrefix("chat-") else { return nil }
+        if example == "failed", !failedTools {
+            failedTools = true
+            throw CloudReadFailure.unavailable
+        }
+        func row(_ id: String, _ name: String, _ state: String) -> [String: Any] {
+            ["id": id, "name": name, "enabled": state != "off", "state": state, "observedAt": NSNull(),
+             "canToggle": false, "canRetry": false]
+        }
+        let tools = [row("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Calendar", "unknown"),
+                     row("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "Figma", "off"),
+                     row("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "Linear", "needs-auth")]
+        return try decode(["tools": example == "empty" ? [] : tools])
+    }
+
     private var started = false
 
     func startWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
@@ -706,6 +726,18 @@ actor FixtureTransport: ShellTransport {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
         if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
+        if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
+            var sample = SessionSample(answers: ["AGENT_LOAD_SESSION": ["agentId": "claude", "executionId": "run",
+                "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]]])
+            if Self.toolsExample != "failed" {
+                let entries: CloudJSONValue = Self.toolsExample == "live-empty" ? [] : [
+                    ["id": "Calendar_aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa", "name": "Calendar", "status": "connected"]
+                ]
+                sample.answers["tools.session.repositoryInventory"] = ["state": "ready", "entries": entries,
+                    "groups": [["kind": "mcp", "state": "ready", "entries": entries]]]
+            }
+            return SessionSampleBridge(sample)
+        }
         if Self.asleep && started {
             return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
         }
@@ -979,6 +1011,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where FixtureTransport.toolsExample != nil:
+            push(["type": "AGENT_ERROR", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "code": "session-expired", "message": "No live execution for this conversation."])
         case "AGENT_LOAD_SESSION" where chat == "chat-1" && FixtureTrouble.chosen != nil:
             if let trouble = FixtureTrouble.chosen { push(trouble.loaded(request: frame["id"] as? String ?? "")) }
         case "AGENT_COMPACT" where FixtureTrouble.chosen?.canCompact == true:

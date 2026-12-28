@@ -17,6 +17,7 @@ import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import {
   classifyTimedOutBranchWorkspaceCreate,
   classifyTimedOutWorkspaceCreate,
+  commitReconnectedRepository,
   commitWorkspaceArchived,
   commitWorkspaceDeleted,
   commitWorkspaceMode,
@@ -59,6 +60,22 @@ function workspace(
 }
 
 describe("confirmed workspace cache transitions", () => {
+  it("moves all siblings between slugs without taking another copy or a cloud row", () => {
+    const old = { ...workspace("ws_old", "old"), present: false };
+    const sibling = { ...workspace("ws_second", "old"), present: false };
+    const other = { ...workspace("ws_other", "old"), repoRoot: "/other" };
+    const cloud = { ...workspace("ws_cloud", "new"), placement: "cloud" as const };
+    const repaired = [old, sibling].map(ws => ({ ...ws, repoRoot: "/new", repoSlug: "new", present: true }));
+    setWorkspaceRowsForTesting("old", [old, other, sibling]);
+    setWorkspaceRowsForTesting("new", [cloud]);
+    commitReconnectedRepository(old, {
+      status: "repaired", count: 2, workspaces: repaired,
+      project: { id: "new", repoRoot: "/new", repoSlug: "new", addedAt: 1, name: "New", originUrl: null },
+    });
+    expect(peekWorkspacesFor("old")).toEqual([other]);
+    expect(peekWorkspacesFor("new")).toEqual([cloud, ...repaired]);
+  });
+
   it("drops Viewed marks only for confirmed Local deletions", () => {
     const local = workspace("ws_viewed_a", "cache-viewed");
     const retained = workspace("ws_viewed_b", "cache-viewed");

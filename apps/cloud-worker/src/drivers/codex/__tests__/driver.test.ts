@@ -12,12 +12,14 @@ const openInput = {
   sessionId: "execution-1", cwd: process.cwd(), model: "fixture-model",
   proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" },
 };
-function setup({ modelListUnavailable, ...options }: {
+function setup({ modelListUnavailable, steerReceipts, ...options }: {
+  steerReceipts?: boolean;
   requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv; modelListUnavailable?: boolean;
 } = {}) {
   const driver = new CodexDriver({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : [])],
+    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : []),
+      ...(steerReceipts ? ["--steer-receipts"] : [])],
     environment: {},
     ...options,
   });
@@ -376,6 +378,28 @@ describe("Codex driver with an offline app-server process", () => {
     await driver.interrupt();
     expect(await pending).toMatchObject({ stopReason: "cancelled" });
   });
+
+  it.each(["read", "before ack", "stop", "read at stop", "end"])(
+    "confirms only the identified steer in the active turn (%s)", async action => {
+      const { driver, events } = setup({ steerReceipts: true });
+      await driver.open(openInput);
+      const turn = driver.prompt(content("wait"));
+      await expect.poll(() => prose(events)).toBe("working");
+      const outcomes: string[] = [];
+      const send = (value: string) => driver.steer(content(value)).then(result => outcomes.push(result));
+      const first = send(action);
+      const second = send("hold");
+      const read = action === "read" || action === "before ack";
+      if (action !== "end") {
+        await expect.poll(() => prose(events)).toBe(read ? "working accepted accepted" : "working accepted");
+        expect(outcomes).toEqual(read ? ["delivered"] : []);
+        await driver.interrupt();
+      }
+      await Promise.all([turn, first, second]);
+      expect(outcomes).toEqual([read || action === "read at stop" ? "delivered" : "queued", "queued"]);
+      expect(prose(events)).toBe(read ? "working accepted accepted" : "working accepted");
+    },
+  );
 
   it("steers an active turn and does not claim delivery when idle or stopping", async () => {
     const { driver, events } = setup();

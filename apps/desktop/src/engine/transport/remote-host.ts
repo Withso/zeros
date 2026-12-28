@@ -57,7 +57,7 @@ import {
   REMOTE_RELAY_RECOVERY_PASS_READ,
   REMOTE_SESSION_CAPABILITIES_READ,
   RemoteRelayRecoveryPassParamsSchema,
-  RemoteSessionCapabilitiesParamsSchema,
+  RemoteChatFocusSchema, RemoteSessionCapabilitiesParamsSchema,
   REMOTE_SESSION_CAPABILITY_ROUNDS,
   type RemoteSessionCapability,
 } from "@zeros/protocol/remote-agents";
@@ -79,7 +79,7 @@ export const REMOTE_HOST_VERSIONS: readonly number[] = Object.freeze([1]);
  * What a session may negotiate with `session.capabilities` on this host: `relay-recovery` only with a Relay that issues
  * recovery passes, `repository-preparation` only for a controller that may bring repositories to it.
  */
-export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds"]);
+export const HOST_SESSION_CAPABILITIES: readonly RemoteSessionCapability[] = Object.freeze(["agent-sessions", "relay-recovery", "transcript-binding", "repository-preparation", "grant-updates", "operation-catalog", "publish-requests", "questions", "agent-modes", "permission-options", "chat-rewinds", "chat-focus"]);
 
 /** Events kept per controller for resume. Older ones need a fresh snapshot. */
 export const REMOTE_REPLAY_LIMIT = 1024;
@@ -130,6 +130,7 @@ const ControllerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("status"), id: requestId, request: z.unknown(), params: z.unknown().optional() }).strict(),
   z.object({ type: z.literal("read"), id: requestId, request: z.unknown(), includeTranscriptBinding: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("answer"), id: requestId, request: z.unknown() }).strict(),
+  z.strictObject({ type: z.literal("chat-focus"), id: requestId, chats: RemoteChatFocusSchema }),
   z.object({ type: z.literal("resume"), id: requestId, bootId: uuid.optional(), cursor: z.unknown().optional() }).strict(),
   /** The controller's own unanswered prompts as the host holds them now, with their original deadlines. */
   z.object({ type: z.literal("pending"), id: requestId }).strict(),
@@ -390,6 +391,9 @@ type Session = {
   permissionOptions?: boolean;
   /** Negotiated `chat-rewinds`. */
   chatRewinds?: boolean;
+  chatFocus?: boolean;
+  focused?: Set<string>;
+  deferred?: Map<string, string>;
   /** Negotiated `agent-modes`. */
   agentModes?: boolean;
   /** Receives events only after it resumed or started fresh. */
@@ -914,6 +918,18 @@ export class RemoteHostTransport {
       this.send(session, { type: "result", id: request.id, result: { ok: false, reason } });
       return;
     }
+    if (request.type === "chat-focus") {
+      if (!session.chatFocus) {
+        this.send(session, { type: "result", id: request.id, result: { ok: false, reason: "not-available" } });
+        return;
+      }
+      // The acknowledgement and the change share one ordered step with live delivery and replay.
+      session.focused = request.chats ? new Set(request.chats.map(c => c.workspaceId + "/" + c.chatId)) : undefined;
+      if (!session.focused) session.deferred = undefined;
+      else for (const key of session.focused) session.deferred?.delete(key);
+      this.send(session, { type: "result", id: request.id, result: { ok: true, result: true } });
+      return;
+    }
     if (request.type === "resume") {
       this.send(session, { type: "result", id: request.id, result: this.resume(session, request) });
       return;
@@ -952,7 +968,7 @@ export class RemoteHostTransport {
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
-  private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" }>): Promise<HostResult> {
+  private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" }>): Promise<HostResult> {
     switch (request.type) {
       case "relay-pass": {
         const { admission } = this.deps;
@@ -1063,7 +1079,7 @@ export class RemoteHostTransport {
             ok: true,
             result: {
               bootId: this.deps.bootId, cursor: this.cursor(principal, last),
-              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority),
+              ...snapshotForSession((requestsForSession(captured, this.requestForms(session)) as { result: object }).result, session.structuredRefusals, session.agentSessions, session.authority, session.focused),
             },
           },
         });
@@ -1115,6 +1131,7 @@ export class RemoteHostTransport {
     session.questions ||= accepted.includes("questions");
     session.agentModes ||= accepted.includes("agent-modes");
     session.permissionOptions ||= accepted.includes("permission-options");
+    session.chatFocus ||= accepted.includes("chat-focus");
     session.chatRewinds ||= accepted.includes("chat-rewinds");
     return { ok: true, result: { accepted } };
   }
@@ -1243,6 +1260,19 @@ export class RemoteHostTransport {
     // An event this session's version has no form for is skipped like one it can't see.
     const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, this.requestForms(session));
     if (!event) return false;
+    if (session.focused) {
+      const { workspaceId, chatId } = entry.event, key = workspaceId + "/" + chatId;
+      if (entry.event.kind === "done" || entry.event.kind === "rewound") session.deferred?.delete(key);
+      if ((entry.event.kind === "text" || entry.event.kind === "update") && !session.focused.has(key)) {
+        const { turnId } = entry.event, deferred = session.deferred ??= new Map();
+        if (deferred.get(key) === turnId) return false;
+        if (deferred.size >= REMOTE_REPLAY_LIMIT) deferred.delete(deferred.keys().next().value!);
+        deferred.set(key, turnId);
+        this.noteShown(session, null, workspaceId);
+        return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence),
+          event: { kind: "deferred", workspaceId, chatId, turnId } });
+      }
+    }
     this.noteShown(session, null, entry.routing.workspaceId);
     return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence), event });
   }

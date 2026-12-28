@@ -59,11 +59,13 @@ const record = async (
   const preSnapshot = await snapshotWorkingTree(
     cwd,
     snapshotRef("chat", id, "pre"),
+    { largeFiles: [] },
   );
   await write(file, body);
   const postSnapshot = await snapshotWorkingTree(
     cwd,
     snapshotRef("chat", id, "post"),
+    { largeFiles: [] },
   );
   startTurn({
     chatId: "chat",

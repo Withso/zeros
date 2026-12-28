@@ -7,6 +7,12 @@ import { RemotePersonSchema, RemoteWorkspaceAccessSummarySchema } from './remote
  */
 
 const uuid = z.uuid().refine(value => value === value.toLowerCase(), 'Use the lowercase form of this id');
+export const ArchiveLossSchema = z.strictObject({
+  files: z.int().nonnegative(), commits: z.int().nonnegative(),
+  unreadable: z.int().nonnegative(), unchecked: z.int().nonnegative(),
+});
+export type ArchiveLoss = z.infer<typeof ArchiveLossSchema>;
+
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 
 /**
@@ -17,13 +23,16 @@ export const RemoteArchiveQuestionSchema = z.discriminatedUnion('kind', [
   /** Somebody else's work runs there now. `agent`: an agent of theirs, not only a terminal or a script. */
   z.strictObject({ kind: z.literal('people'), people: z.array(z.strictObject({ person: RemotePersonSchema, agent: z.boolean() })).min(1).max(20), confirm: digest }),
   /** Files or commits that only a submodule has. An archive doesn't keep them. */
-  z.strictObject({ kind: z.literal('submodules'), names: z.array(z.string().min(1).max(1024)).min(1).max(5), more: z.int().nonnegative(), confirm: digest }),
+  z.strictObject({ kind: z.literal('submodules'), names: z.array(z.string().min(1).max(1024)).min(1).max(5), more: z.int().nonnegative(), loss: ArchiveLossSchema.optional(), confirm: digest }),
   /** The repository's setting deletes the branch as well, and it has commits that were never pushed. */
   z.strictObject({ kind: z.literal('unpushed'), confirm: digest }),
 ]);
 export type RemoteArchiveQuestion = z.infer<typeof RemoteArchiveQuestionSchema>;
 
 export const RemoteWorkspaceArchiveParamsSchema = z.strictObject({
+  /** Only a client requesting revision 2 can read counts in the strict question. */
+  details: z.literal(true).optional(),
+  checkOnly: z.literal(true).optional(),
   confirmed: z.array(digest).min(1).max(8).optional(),
   /** Keeps the branch where the repository's setting deletes it. */
   keepBranch: z.literal(true).optional(),
@@ -35,6 +44,7 @@ export const RemoteWorkspaceArchiveResultSchema = z.union([
     script: z.enum(['failed', 'not-allowed']).optional(),
   }),
   z.strictObject({ workspaceId: uuid, ask: RemoteArchiveQuestionSchema }),
+  z.strictObject({ workspaceId: uuid, checked: z.literal(true) }),
 ]);
 export type RemoteWorkspaceArchiveResult = z.infer<typeof RemoteWorkspaceArchiveResultSchema>;
 

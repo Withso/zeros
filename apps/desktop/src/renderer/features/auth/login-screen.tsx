@@ -46,6 +46,7 @@ export function LoginScreen() {
     startBrowserSignIn,
     cancelPendingOAuth,
     oauthError,
+    savedSignInLost,
     clearOAuthError,
     accounts = [],
     switchAccount,
@@ -186,6 +187,14 @@ export function LoginScreen() {
             {(error || oauthError) && (
               <p role="alert" className="text-red-text text-sm">
                 {error ?? oauthError}
+              </p>
+            )}
+            {/* Not an error: signing in is all it takes. Starting a sign-in ends it. */}
+            {savedSignInLost && !error && !oauthError && (
+              <p className="text-fg2 text-sm">
+                Your saved sign-ins couldn’t be read.
+                <br />
+                Please sign in again.
               </p>
             )}
             {expiryLabel && (
