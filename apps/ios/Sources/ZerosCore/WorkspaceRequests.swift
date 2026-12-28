@@ -27,7 +27,7 @@ public enum WorkspaceNews: Sendable, Equatable {
     /// The connection is gone; the next one is on its way, unless the workspace sleeps.
     case disconnected(asleep: Bool)
     /// An agent's session changed: a piece of an answer, a step, or its background tasks. `chatID` is the chat it is for.
-    case session(chatID: String?, update: [String: CloudJSONValue])
+    case session(chatID: String?, update: [String: CloudJSONValue], agentID: String? = nil, executionID: String? = nil)
     /// Rows changed. `chatIDs` names the chats whose messages changed; nil means that it could be any of them.
     case changed(kinds: Set<String>, chatIDs: Set<String>?)
 }
@@ -94,6 +94,8 @@ public enum WorkspaceFrame: Sendable, Equatable {
     private struct SessionUpdate: Decodable {
         struct Notification: Decodable { let update: [String: CloudJSONValue] }
         let chatId: String?
+        let agentId: String?
+        let executionId: String?
         let notification: Notification
     }
     private struct Changed: Decodable { let kinds: [String]; let chatIds: [String]? }
@@ -116,7 +118,8 @@ public enum WorkspaceFrame: Sendable, Equatable {
             return .answer(id: id, try decoder.decode(CloudJSONValue.self, from: data))
         case "AGENT_SESSION_UPDATE":
             let update = try decoder.decode(SessionUpdate.self, from: data)
-            return .news(.session(chatID: update.chatId, update: update.notification.update))
+            return .news(.session(chatID: update.chatId, update: update.notification.update,
+                                  agentID: update.agentId, executionID: update.executionId))
         case "DB_CHANGED":
             let changed = try decoder.decode(Changed.self, from: data)
             return .news(.changed(kinds: Set(changed.kinds), chatIDs: changed.chatIds.map(Set.init)))

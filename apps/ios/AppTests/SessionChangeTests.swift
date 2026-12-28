@@ -79,8 +79,253 @@ import ZerosCore
         let model = try await open(["turns.reset": done], live: .working)
         #expect(model.store.sender.canStop)
         try await model.startAgain(from: "yours")
+        await model.store.open(fresh: true) // Read the cancellation that confirms who stopped the turn.
         #expect(model.store.sender.queue.stops?.count == 1 && model.store.sender.stop == .idle)
         #expect(model.chat.change.cut == "yours")
+    }
+
+    @Test(arguments: ["newer_turn", "unrecognized"])
+    func anUnsafeStopEndsTheEditWithoutCutting(_ result: String) async throws {
+        let model = try await open(["prompts.stop": ["chatId": .string(SessionSample.chatID), "epoch": "0", "result": .string(result)],
+                                    "turns.reset": Self.reset], live: .working)
+        model.change(message)
+        model.composer.text = ComposerText("my revision")
+        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: "yours") }
+        #expect(!model.changesSent && model.composer.text.sent == "my revision")
+        #expect(model.chat.change.cut == nil && model.chat.change.taken == nil)
+        #expect(model.store.sender.stopNote == .newerTurn)
+    }
+
+    @Test(arguments: [true, false])
+    func aGuardedResetNeverRetriesAfterAHistoryChange(changed: Bool) async throws {
+        let window: CloudJSONValue = ["cutRevision": true, "userRevision": 3, "historyState": ["revision": 7],
+                                      "messages": [["msgId": "tail", "kind": "text", "payload": "{}", "createdAt": 1]]]
+        let queue: CloudJSONValue = ["queueRevision": 5, "epoch": "0", "items": [
+            ["state": "completed", "cancelRequested": false, "payload": nil, "receipt": [
+                "workspaceId": .string(SessionSampleTransport.workspaceID), "chatId": .string(SessionSample.chatID),
+                "userMessageId": "yours", "epoch": "0", "sequence": "4", "workspaceState": "running",
+                "acceptedAt": "2025-01-01T00:00:00.000Z"]],
+        ]]
+        let model = try await open(["messages.window": window, "prompts.list": queue, "turns.reset": Self.reset,
+                                    "changed": .bool(changed), "expectedHistory": [
+                                        "revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "4"]])
+        try showKnownTail(in: model)
+        model.change(message)
+        model.composer.text = ComposerText("edited")
+        if changed {
+            model.chat.change.unsure = "yours"
+            await #expect(throws: SendError.inProgress) { try await model.startAgain(from: "yours") }
+            #expect(model.composer.text.sent == "edited" && model.chat.change.cut == nil)
+            #expect(!model.changesSent && model.store.transcript.ended > 0)
+        } else {
+            try await model.startAgain(from: "yours")
+            #expect(model.chat.change.taken == "reset-1")
+        }
+    }
+
+    private static let knownWindow = TranscriptLiveWindow([
+        "messageFeed": ["epoch": "one", "sequence": 1], "messages": [], "userRevision": 3,
+    ])
+
+    private func showKnownTail(in model: SessionModel) throws {
+        let last = SessionSample(messages: [.agent("Checked", id: "tail")]).rows[0]
+        let row = try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode(last))
+        model.store.shownRows = { TranscriptSnapshot(revision: 1, messageCount: 1, rows: [0: row], historyState: nil) }
+        model.chat.newest.window = Self.knownWindow
+    }
+
+    private func guarded(_ expected: String, serverOffset: TimeInterval) async throws -> (SessionModel, SessionSampleTransport) {
+        let model = try await open([
+            "messages.window": ["cutRevision": true, "historyState": ["revision": 7], "userRevision": 3,
+                                "messages": [["msgId": "tail"]]],
+            "acceptedAt": .string(Date().addingTimeInterval(serverOffset).ISO8601Format()),
+            "turns.reset": Self.reset,
+            "expectedHistory": ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": .string(expected)],
+        ])
+        try showKnownTail(in: model)
+        return (model, try #require(model.store.transport as? SessionSampleTransport))
+    }
+
+    private func elsewhere(_ id: String, in model: SessionModel, on server: SessionSampleTransport) async throws {
+        let request = CloudPromptRequest(chatId: model.key.chatID, userMessageId: id, agentId: .claude,
+                                         prompt: [.text(text: "other", annotations: nil)], startedAt: 1)
+        let outcome = await server.send(model.key, body: try JSONEncoder().encode(request))
+        guard case .accepted = outcome else { throw SendError.notSaved }
+    }
+
+    @Test(arguments: [-600, 600])
+    func aReceiptAlreadyThereDoesNotDependOnThePhoneClock(offset: Int) async throws {
+        let (model, server) = try await guarded("1", serverOffset: Double(offset))
+        try await elsewhere("prior", in: model, on: server)
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+        #expect(await server.promptReads == ["0", "1"])
+    }
+
+    @Test func anObservedReceiptSkipsTheOlderQueuePages() async throws {
+        let (model, server) = try await guarded("1", serverOffset: 600)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "prior"), options: SendOptions())
+        try await sessionWait { sender.queue.delivered?.id == id }
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(await server.promptReads.first == "1")
+        #expect(model.chat.change.taken == "reset-1")
+    }
+
+    @Test func aChatWithoutReceiptsUsesZero() async throws {
+        let (model, _) = try await guarded("0", serverOffset: 0)
+        model.change(message)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+    }
+
+    @Test(arguments: ["teammate", "my-other-phone"])
+    func anotherDeviceDuringTheEditRefusesTheCutEvenBeforeALocalReceipt(device: String) async throws {
+        let (model, server) = try await guarded("2", serverOffset: -600)
+        model.change(message)
+        model.composer.text = ComposerText("keep this")
+        try await sessionWait { await !server.promptReads.isEmpty }
+        try await elsewhere(device, in: model, on: server)
+        let sender = model.store.sender
+        let id = try await sender.send(SendContent(text: "local"), options: SendOptions())
+        try await sessionWait { sender.queue.delivered?.id == id }
+        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+        #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "keep this")
+        #expect(sender.queue.delivered?.id == id)
+    }
+
+    @Test(arguments: [true, false])
+    func acceptanceOfThisPhonesSendDoesNotDiscardItOrBlockTheEdit(alreadyQueued: Bool) async throws {
+        let (model, server) = try await guarded("1", serverOffset: 600)
+        let sender = model.store.sender
+        sender.live = .working
+        if alreadyQueued { try await sender.send("also this", options: SendOptions()) }
+        model.change(message)
+        try await sessionWait { await !server.promptReads.isEmpty }
+        if !alreadyQueued { try await sender.send("also this", options: SendOptions()) }
+        let id = try #require(sender.queue.entries.first?.id)
+        sender.live = .idle
+        await sender.drain()
+        try await sessionWait { sender.queue.delivered?.id == id }
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+        #expect(sender.queue.unsettled.contains { $0.id == id } || sender.queue.entries.contains { $0.id == id })
+    }
+
+    @Test func aLostReplyReusesTheOriginalGuardEvenAfterAnotherSend() async throws {
+        let (model, server) = try await guarded("0", serverOffset: -600)
+        model.change(message)
+        model.chat.change.expected = ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "0"]
+        model.chat.change.unsure = message.id
+        try await elsewhere("other", in: model, on: server)
+        try await model.startAgain(from: message.id)
+        #expect(model.chat.change.taken == "reset-1")
+    }
+
+    @Test func aTurnStartingWhileHistoryIsReadIsNeverStoppedByAnEdit() async throws {
+        let (model, server) = try await guarded("0", serverOffset: 0)
+        let sender = model.store.sender
+        sender.live = .working
+        sender.stopOpening = { ("first", nil) }
+        model.change(message)
+        model.composer.text = ComposerText("keep the edit")
+        // The window request suspends on the workspace connection.
+        Task { @MainActor in sender.stopOpening = { ("second", nil) } }
+        do { try await model.startAgain(from: message.id) } catch SendError.inProgress {}
+        #expect(await server.stopCount == 0)
+        #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "keep the edit")
+    }
+
+    @Test(arguments: ["same", "other words", "other id"])
+    func withoutALiveRevisionEveryShownMessageFromTheEditMustMatch(_ difference: String) async throws {
+        func row(_ index: Int, _ id: String, _ words: String) -> CloudJSONValue {
+            ["index": .integer(Int64(index)), "msgId": .string(id), "kind": "text", "createdAt": 1,
+             "payload": .string(#"{"role":"user","text":"\#(words)"}"#)]
+        }
+        let shown = [row(0, "yours", message.text), row(1, "next", "follow up"), row(2, "tail", "last")]
+        let rows = try shown.map { try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode($0)) }
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: 3,
+                                          rows: Dictionary(uniqueKeysWithValues: rows.map { ($0.index, $0) }), historyState: nil)
+        var current = shown
+        if difference == "other words" { current[1] = row(1, "next", "new words") }
+        if difference == "other id" { current[1] = row(1, "another", "follow up") }
+        let model = try await open(["messages.window": ["cutRevision": true, "historyState": ["revision": 7],
+                                                       "userRevision": 3, "messages": .array(current)],
+                                    "turns.reset": Self.reset])
+        model.store.shownRows = { snapshot }
+        model.change(message)
+        if difference == "same" {
+            try await model.startAgain(from: message.id)
+            #expect(model.chat.change.taken == "reset-1")
+        } else {
+            await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+            #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == message.text)
+        }
+    }
+
+    @Test(arguments: ["working", "older page", "teammate", "waiting", "removed", "changed words"])
+    func editingWhileAnAnswerGrows(_ scenario: String) async throws {
+        let earlier = SessionSample(messages: [.user(message.text, id: message.id), .agent("Checking", id: "seen")])
+        let rows = try earlier.rows.map { try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode($0)) }
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count,
+                                          rows: Dictionary(uniqueKeysWithValues: rows.map { ($0.index, $0) }), historyState: nil)
+        var current = earlier.messages
+        if scenario == "removed" { current.removeAll() }
+        if scenario == "older page" {
+            current.append(.raw("status", ["state": "working"], id: "status"))
+            current.append(.raw("text", ["role": "system", "text": "Started"], id: "notice"))
+        }
+        if scenario == "changed words" { current[0] = .user("revised elsewhere", id: message.id) }
+        if scenario == "teammate" { current.append(.user("another request", id: "other")) }
+        if scenario == "waiting" { current.append(.user("also check this", id: "local")) }
+        let prefix = SessionSample(messages: current).rows.map(CloudJSONValue.object)
+        let added = SessionSample(messages: [.tool("Read", kind: "read", id: "read"),
+                                             .tool("Test", kind: "execute", id: "test"),
+                                             .agent("All passed", id: "answer")]).rows.map(CloudJSONValue.object)
+        let paged = ["older page", "removed", "teammate", "changed words"].contains(scenario)
+        let model = try await open([
+            "messages.window": ["cutRevision": true, "userRevision": 3, "historyState": ["revision": 7],
+                                "messages": .array(paged ? added : prefix + added)],
+            "messages.windowOlder read": ["historyState": ["revision": 7], "messages": .array(prefix)],
+            "messages.windowOlder yours": ["historyState": ["revision": 7], "messages": []],
+            "prompts.state": "completed", "turns.reset": Self.reset,
+            "expectedHistory": ["revision": 7, "lastMsgId": "answer", "userRevision": 3,
+                                "sequence": .string(scenario == "waiting" ? "1" : "0")],
+        ], live: .working)
+        let server = try #require(model.store.transport as? SessionSampleTransport)
+        let sender = model.store.sender
+        model.store.shownRows = { snapshot }
+        sender.stopOpening = { ("yours", nil) }
+        if scenario == "working" { model.chat.newest.window = Self.knownWindow }
+        if scenario == "waiting" {
+            try await sender.send(SendContent(text: "also check this"), options: SendOptions(), id: "local")
+        }
+        model.change(message)
+        model.composer.text = ComposerText("check again")
+        if scenario == "waiting" {
+            try await sessionWait { await !server.promptReads.isEmpty }
+            sender.live = .idle
+            await sender.drain()
+            try await sessionWait { sender.newest == "local" }
+            await sender.refreshDelivered()
+        }
+        if ["teammate", "removed", "changed words"].contains(scenario) {
+            await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+            #expect(await server.stopCount == 0)
+            #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "check again")
+        } else {
+            try await model.replace(message.id) { cut in
+                #expect(cut?.reset == "reset-1")
+                try await sender.send(SendContent(text: model.composer.text.sent), options: SendOptions(), first: true, replaced: cut)
+            }
+            #expect(await server.stopCount == (scenario == "waiting" ? 0 : 1))
+            #expect(model.chat.change.cut == message.id)
+            sender.live = .idle
+            try await sessionWait { sender.newest != nil && sender.newest != "local" }
+            #expect(await server.lastSentText == "check again")
+        }
     }
 
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {

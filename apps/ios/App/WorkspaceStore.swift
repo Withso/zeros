@@ -64,6 +64,7 @@ final class WorkspaceStore {
     @ObservationIgnored private var members: [CloudMember]?
     @ObservationIgnored private var repositoryPrompts: [String: RepositoryPrompts] = [:]
     /// Changes to chats that the server hasn't answered yet.
+    @ObservationIgnored private var naming: [ChatCacheKey: Task<CloudChatEditReply.Chat, Error>] = [:]
     @ObservationIgnored private var edits: [(id: UUID, chat: ChatCacheKey, edit: CloudChatEdit)] = []
     @ObservationIgnored private var works: [ChatCacheKey.Workspace: WorkspaceWork] = [:]
     /// Asks the open workspace itself, over its live connection.
@@ -92,6 +93,7 @@ final class WorkspaceStore {
     private let savedReads: SavedCopy?
     /// The messages started here and not sent.
     private let drafts: UnsentDrafts
+    @ObservationIgnored private var openings: [ChatCacheKey.Workspace: OpeningDraft] = [:]
     @ObservationIgnored private let saves = SerialSaves()
     /// Lists and workspaces showing only what an earlier launch saved: opening them reads them again.
     private var savedPages: Set<ListFilter> = []
@@ -485,6 +487,8 @@ final class WorkspaceStore {
         return record.order > left[id] ?? 0
     }
 
+    func hasDraft(_ key: ChatCacheKey) -> Bool { drafts.chatIDs(in: key.workspace.workspaceID).contains(key.chatID) }
+
     func hasDraft(_ row: CloudWorkspaceDocument) -> Bool { drafts.contains(row.id.lowercased()) }
 
     /// Opening a workspace reads its finished turns, as bringing a chat on screen does on the Mac.
@@ -551,6 +555,7 @@ final class WorkspaceStore {
         for key in confirmed.keys where key.lowercased() == id { confirmed[key] = nil }
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
         started = started.filter { $0.key.workspace.workspaceID.lowercased() != id }
+        openings = openings.filter { $0.key.workspaceID.lowercased() != id }
         works = works.filter { $0.key.workspaceID.lowercased() != id }
         note { $0.forget(id) }
     }
@@ -590,10 +595,18 @@ final class WorkspaceStore {
 
     func hasSavedSessions(in key: ChatCacheKey.Workspace) -> Bool { savedSessions.contains(key) }
 
+    func openingDraft(_ key: ChatCacheKey.Workspace) -> OpeningDraft {
+        if let draft = openings[key] { return draft }
+        let draft = OpeningDraft(key, files: (savedReads?.journal as? any AttachmentJournal)?.attachments)
+        openings[key] = draft
+        return draft
+    }
+
     private func restoreOpening(_ key: ChatCacheKey.Workspace, into resource: Resource<WorkspaceDetail>) async {
         guard let savedReads, resource.value == nil else { return }
         async let detail = savedReads.detail(key.workspaceID)
         async let sessions = savedReads.sessions(key.workspaceID)
+        await openingDraft(key).restore()
         let (saved, list) = await (detail, sessions)
         guard let saved, valid, !Task.isCancelled, details[key] === resource, resource.value == nil else { return }
         resource.retain(saved)
@@ -727,6 +740,8 @@ final class WorkspaceStore {
 
     /// `fresh` waits out a read already on its way and starts another, for a change made after that one left.
     func loadSessions(in key: ChatCacheKey.Workspace, fresh: Bool = false) async {
+        // Add a chat can preload this list before its workspace has ever been opened.
+        await openingDraft(key).restore()
         guard details[key]?.value != nil || document(key) != nil else { return }
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
@@ -764,7 +779,7 @@ final class WorkspaceStore {
             // A change that was on its way while this read was may not be in it, and the list here shows it already.
             let since = self.edits.filter { one in !under.contains { $0.id == one.id } }
             return (under + since).reduce(result) { list, one in
-                one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: self.now()) : list
+                one.chat.workspace == key ? list.applying(one.edit, to: one.chat.chatID, at: nil) : list
             }
         }
         if fresh { await resource.reload(fetch) } else { await resource.load(fetch) }
@@ -789,17 +804,44 @@ final class WorkspaceStore {
 
     /// Renames, closes or reopens a chat. The lists show it at once, and take it back when the server refuses.
     /// `patience`: how long to ask again while the server says that the chat's agent still works.
-    func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit, patience: Duration = .zero, pause: Duration = .milliseconds(700)) async throws {
+    func edit(_ key: ChatCacheKey, _ edit: CloudChatEdit, patience: Duration = .zero, pause: Duration = .milliseconds(700),
+              automatic: Bool = false) async throws {
+        // If a person renames a chat while its fallback is being saved, their change must reach the server last.
+        if case .rename = edit, let pending = naming[key] { _ = await pending.result }
         guard valid, !isRevoked(key.workspace.workspaceID), let list = sessionLists[key.workspace] else { throw ShellError.mismatchedOwner }
+        if case .suggestTitle = edit {
+            // Even when applied is false, the response carries the name that won.
+            let reply = try await transport.editChat(key, edit)
+            guard valid, sessionLists[key.workspace] === list, let shown = list.value,
+                  let current = session(key), current.chat.title == nil,
+                  let title = reply.title, !title.isEmpty else { return }
+            let named = shown.applying(.rename(title), to: key.chatID, at: now())
+            list.retain(named)
+            keep(named, in: key.workspace, removed: [])
+            return
+        }
         let before = session(key), id = UUID()
         edits.append((id, key, edit))
-        if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: now())) }
+        if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: nil)) }
         let clock = ContinuousClock(), end = clock.now + patience
         do {
             while true {
                 do {
-                    _ = try await transport.editChat(key, edit)
-                    if case .closed(true) = edit { chatEnded(key) }
+                    let reply: CloudChatEditReply.Chat
+                    if automatic {
+                        let request = Task { [transport] in try await transport.editChat(key, edit) }
+                        naming[key] = request
+                        defer { naming[key] = nil }
+                        reply = try await request.value
+                    } else {
+                        reply = try await transport.editChat(key, edit)
+                    }
+                    if case .closed(true) = edit {
+                        if let time = reply.closedAt, let shown = list.value {
+                            list.retain(shown.applying(edit, to: key.chatID, at: Date(timeIntervalSince1970: Double(time) / 1000)))
+                        }
+                        chatEnded(key)
+                    }
                     break
                 } catch let refusal as CloudRefusal where refusal.code == "session_busy" && clock.now < end {
                     try await Task.sleep(for: pause)
@@ -884,9 +926,10 @@ final class WorkspaceStore {
     }
 
     /// The people of the organization, for a name in a workspace's details.
-    func memberName(_ id: String) async -> String? {
+    func memberName(_ id: String, displayOnly: Bool = false) async -> String? {
         if members == nil { members = try? await transport.members(owner) }
-        return members?.first { $0.id == id }?.name
+        let member = members?.first { $0.id == id }
+        return displayOnly ? member?.displayName : member?.name
     }
 
     func sentMessages(_ key: ChatCacheKey) async throws -> [CloudSentMessage] { try await transport.sentMessages(key) }
@@ -919,6 +962,14 @@ final class WorkspaceStore {
         }
         if started[chat] == nil { started[chat] = .empty }
         return chat
+    }
+
+    /// An opening draft can belong to a local chat that has never sent a message.
+    func resumeOpening(_ chat: ChatCacheKey) {
+        guard canStartSession(in: chat.workspace), !hasSavedSessions(in: chat.workspace),
+              let list = sessions(in: chat.workspace)?.value, !list.chatDeletions.contains(chat.chatID),
+              session(chat) == nil, started[chat] == nil else { return }
+        started[chat] = .empty
     }
 
     /// Saving a restored queue also registers its chat. A receipt can arrive before the chat list catches up.
@@ -972,6 +1023,7 @@ final class WorkspaceStore {
         confirmed.removeAll()
         sessionLists.removeAll()
         started.removeAll()
+        openings.removeAll()
         works.removeAll()
         edits.removeAll()
         live.removeAll()

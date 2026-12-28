@@ -412,6 +412,58 @@ import ZerosCore
 
     // MARK: How an ask ended
 
+    @Test(arguments: [("answered", LiveAskSession.Ending.How.answeredElsewhere), ("expired", .tooLate),
+                      ("rule", .ended), ("parked", .ended), ("stopped", .ended), ("turn-ended", .ended), ("future", .ended)])
+    func aPermissionEndsForTheReasonTheWorkerGives(reason: String, expected: LiveAskSession.Ending.How) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        _ = try await approval(connection, .approval("a"))
+        worker.settle("a", nil, reason: reason, reply: reason == "answered" ? "remote" : nil)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [expected])
+    }
+
+    @Test func historyRecognizesThisPhonesReplyAfterLosingTheSocket() async throws {
+        let connection = connection(), run = try await listen(connection)
+        let question = try await asked(connection, .question("q", .item("route")))
+        try write("the coast", to: question, connection)
+        try await sessionWait { worker.answers.count == 1 }
+        let id = try #require(worker.answers.first?.request)
+        worker.take("q")
+        try await sessionWait { connection.asks.isEmpty }
+        run.cancel()
+        await run.value
+        let result = try JSONDecoder().decode(InteractionResult.self, from: Data(#"{"reason":"answered","replyId":"\#(id)"}"#.utf8))
+        #expect(connection.historyEnding(result) == .answeredHere)
+    }
+
+    @Test(arguments: [true, false])
+    func theWinningReplyIdentifiesTheDeviceEvenAfterARetry(here: Bool) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let question = try await asked(connection, .question("q", .item("route")))
+        try write("the coast", to: question, connection)
+        try await sessionWait { worker.answers.count == 1 }
+        let winning = here ? worker.answers[0].request : "another-phone"
+        try await reconnect(connection)
+        try await sessionWait { connection.canAnswerAgain(.question(question)) && !connection.asks.isEmpty }
+        connection.answerAgain(.question(question))
+        try await sessionWait { worker.answers.count == 2 }
+        worker.settle("q", "answered", reason: "answered", reply: winning)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [here ? .answeredHere : .answeredElsewhere])
+    }
+
+    @Test(arguments: ["rule", "stopped", "turn-ended", "future"])
+    func aNonHumanOrUnrecognizedResultOverridesAnOlderOutcome(reason: String) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        _ = try await asked(connection, .question("q", .item("route")))
+        worker.settle("q", "declined", reason: reason)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [.ended])
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func yourOwnAnswerEndsTheAskOnceInEitherOrder(receiptFirst: Bool) async throws {
         let connection = connection(), run = try await listen(connection)
@@ -587,7 +639,7 @@ import ZerosCore
         run.cancel()
     }
 
-    @Test(.timeLimit(.minutes(1))) func aFollowUpGoesOnceWhenTheAnswerWasOutAsTheSocketClosed() async throws {
+    @Test(.timeLimit(.minutes(1))) func aMissingQuestionIsNotAReceiptForAnAnswer() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
@@ -595,10 +647,8 @@ import ZerosCore
         // The workspace took it, and its word for that is lost with the socket.
         worker.forget("q")
         try await reconnect(connection)
-        try await sessionWait(4) { !heard.said.isEmpty }
-        try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.2))
-        #expect(heard.said == [message])
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.endings == [.ended] && heard.kept == ["the coast"])
         run.cancel()
     }
 
@@ -619,20 +669,20 @@ import ZerosCore
     }
 
     /// The network is dead: the answer gets no word for ten seconds, and only then the socket closes.
-    @Test(.timeLimit(.minutes(1))) func aFollowUpIsNotLostWhenTheSocketClosesAfterTheWaitForAWord() async throws {
+    @Test(.timeLimit(.minutes(1))) func aTimeoutThenADisconnectDoesNotAuthorizeAFollowUp() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
         try await sessionWait(12) { connection.state(of: .question(question)) == .unconfirmed }
         worker.forget("q")
         try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.5))
-        #expect(heard.said == [message], "The workspace took the answer, and the agent never reads it")
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.kept == ["the coast"] && heard.endings == [.ended])
         run.cancel()
     }
 
     /// The workspace tells the question's end first and confirms the answer after it.
-    @Test(.timeLimit(.minutes(1))) func aFollowUpIsNotLostWhenTheSocketClosesBetweenTheEndAndTheReceipt() async throws {
+    @Test(.timeLimit(.minutes(1))) func anEndWithoutTheReceiptCannotAuthorizeAFollowUp() async throws {
         let connection = connection(), run = try await listen(connection)
         let question = try await asked(connection, .question("q", blocking: false, .item("route")))
         try write("the coast", to: question, connection)
@@ -640,8 +690,8 @@ import ZerosCore
         worker.settle("q", "answered")
         try await sessionWait { connection.asks.isEmpty }
         try await reconnect(connection)
-        try? await Task.sleep(for: .seconds(2.5))
-        #expect(heard.said == [message], "The workspace took the answer, and the agent never reads it")
+        try await sessionWait(4) { !heard.endings.isEmpty }
+        #expect(heard.said.isEmpty && heard.kept == ["the coast"] && heard.endings == [.ended])
         run.cancel()
     }
 
@@ -758,6 +808,8 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
     private var opened: [SessionTestSocket] = []
     private var received: [SessionTestAnswer] = []
     private var compacting: [(request: String, execution: String)] = []
+    private var supportsCompact = false
+    func offerCompact() { lock.withLock { supportsCompact = true } }
 
     var sockets: Int { lock.withLock { opened.count } }
     var answers: [SessionTestAnswer] { lock.withLock { received } }
@@ -776,7 +828,9 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
         func word(_ key: String) -> String { if case .string(let word)? = frame[key] { word } else { "" } }
         switch word("type") {
         case "AGENT_LOAD_SESSION":
-            socket.push(#"{"type":"AGENT_SESSION_LOADED","executionId":"exec"}"#)
+            socket.push(lock.withLock { supportsCompact }
+                ? #"{"type":"AGENT_SESSION_LOADED","executionId":"exec","canCompact":true}"#
+                : #"{"type":"AGENT_SESSION_LOADED","executionId":"exec"}"#)
             for ask in lock.withLock({ asks }) { socket.push(ask.frame) }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let answer = SessionTestAnswer(request: word("id"), ask: word("questionId") + word("permissionId"),
@@ -811,12 +865,14 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
     }
 
     /// The ask is over; `outcome`: how, for a question.
-    func settle(_ id: String, _ outcome: String?) {
+    func settle(_ id: String, _ outcome: String?, reason: String? = nil, reply: String? = nil) {
         let question = lock.withLock { asks.first { $0.id == id } }?.frame.contains("AGENT_QUESTION_REQUEST") == true
         forget(id)
         let how = outcome.map { #","outcome":{"outcome":"\#($0)"}"# } ?? ""
-        socket?.push(question ? #"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"\#(id)"\#(how)}"#
-            : #"{"type":"AGENT_PERMISSION_SETTLED","chatId":"chat","permissionId":"\#(id)"}"#)
+        let winner = reply.map { #","replyId":"\#($0)""# } ?? ""
+        let result = reason.map { #","result":{"reason":"\#($0)"\#(winner)}"# } ?? ""
+        socket?.push(question ? #"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"\#(id)"\#(how)\#(result)}"#
+            : #"{"type":"AGENT_PERMISSION_SETTLED","chatId":"chat","permissionId":"\#(id)"\#(result)}"#)
     }
 
     func refuse(_ id: String, _ code: String, _ message: String) {

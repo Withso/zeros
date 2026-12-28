@@ -38,6 +38,7 @@ struct SessionComposer: View {
             await SessionSample.fill(model)
             #endif
         }
+        .task(id: model.key) { _ = await model.store.sender.readStopCount() }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }
         .onChange(of: composer.text) { changed() }
@@ -261,7 +262,14 @@ struct SessionComposer: View {
     private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
     private func addMenu(_ side: CGFloat) -> some View {
-        ComposerAddMenu(side: side, photos: { field.showsPhotos = true }, camera: camera,
+        ComposerAddMenu(side: side, photos: {
+            #if DEBUG
+            if FixtureTransport.pickedPhoto { return composer.pickLocalPhoto() }
+            if FixtureTransport.fullPhoto { return composer.add(camera: Data([1, 2, 3, 4])) }
+            if FixtureTransport.missingPhoto { return composer.pickMissingPhoto() }
+            #endif
+            field.showsPhotos = true
+        }, camera: camera,
                         files: { showsFiles = true }, chat: { showsChats = true }, repositoryFile: { start(.files) },
                         pullRequest: { start(.pullRequests) }, commands: { start(.commands) })
     }

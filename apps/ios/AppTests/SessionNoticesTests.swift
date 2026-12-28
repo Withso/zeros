@@ -6,11 +6,11 @@ import ZerosCore
 /// The line under a session's title, what you may do there, and the repository's setup above the message field.
 @MainActor struct SessionNoticesTests {
     /// The sample `name`, opened as the app opens it.
-    private func open(_ name: String, chat: String = SessionSample.chatID, _ change: (inout SessionSample) -> Void = { _ in }) async throws -> SessionModel {
+    private func open(_ name: String, chat: String = SessionSample.chatID, cache: GRDBChatCache = .inMemory(), _ change: (inout SessionSample) -> Void = { _ in }) async throws -> SessionModel {
         var sample = try #require(SessionSample.chats(name))
         change(&sample)
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
-                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+                                  cache: cache, now: { .now }, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope), workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.load()
@@ -171,6 +171,22 @@ import ZerosCore
         #expect((page.pendingAsk != nil) == (status == "running"))
     }
 
+    @Test(arguments: ["", "Keep this first"])
+    func wordsForTheFirstPartReturnBelowTheCurrentDraft(_ existing: String) async throws {
+        let model = try await open("chats-idle")
+        let ask = SessionTestAsk.question("q", .item("route"), .item("day"))
+        guard case .ask(.question(let question)) = try BridgeServerFrame.parse(Data(ask.frame.utf8)) else {
+            throw SessionTestError.noAsk
+        }
+        var draft = model.desk.draft(for: question)
+        draft.write("the coast", for: question.items[0])
+        draft.page = 1
+        model.desk.keep(draft, for: question)
+        model.composer.text = ComposerText(existing)
+        model.store.asks.ended(.init(ask: .question(question), how: .ended))
+        #expect(model.composer.text.string == (existing.isEmpty ? "the coast" : "Keep this first\n\nthe coast"))
+    }
+
     @Test func aReaderHearsTheQuestionAndSeesItsAnswerWithoutLeaving() async throws {
         let app = AppDependencies(transport: FixtureTransport(viewerQuestion: true), credentials: { FixtureTransport.account },
                                   cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
@@ -193,6 +209,7 @@ import ZerosCore
         try await sessionWait { !model.desk.hasAsk }
         #expect(model.chat.page?.items.filter { if case .answered = $0 { true } else { false } }.count == 1)
         #expect(model.status(of: model.key.chatID) != .needsYou)
+        #expect(model.notice?.spoken == "Answered on another device")
     }
 
     @Test func aReaderGetsTheSameFirstApprovalAndCounter() async throws {
@@ -415,12 +432,12 @@ import ZerosCore
         #expect(try await open("chats-idle").setupStage == nil)
     }
 
-    @Test func theFailureGoesWithTheNextMessageAndNeverShowsInALaterChat() async throws {
+    @Test func theFailureStaysAcrossMessagesAndChatsUntilSetupSucceeds() async throws {
         let written = try await open("setup-failed") { $0.messages.append(.user("never mind, go on", ago: 1)) }
-        #expect(written.setupStage == nil)
+        #expect(written.setupStage == .failed)
         let later = try await open("setup-failed") { $0.chat = ["createdAt": .integer(Int64(SessionSample.time()))] }
-        #expect(later.setupStage == nil)
-        #expect(try await open("setup-failed", chat: "not-sent-yet").setupStage == nil)
+        #expect(later.setupStage == .failed)
+        #expect(try await open("setup-failed", chat: "not-sent-yet").setupStage == .failed)
         #expect(try await open("setup-failed") { $0.workspace["readOnly"] = true; $0.workspace["canExecute"] = false }.setupStage == nil)
     }
 
@@ -433,14 +450,99 @@ import ZerosCore
         #expect(model.work.setup.info?.command == "pnpm install && pnpm prepare")
     }
 
-    @Test func tryingAgainGivesTheAgentWhatItPrintedAndTheCardGoes() async throws {
+    @Test func setupRetryUsesTheFailedAttemptAndNeverAlsoSendsAMessage() async throws {
+        let model = try await open("setup-failed")
+        await model.store.sender.load()
+        let row = try #require(model.row), prior = try #require(row.setup?.startedAt)
+        var calls = 0
+        model.workspaces.ask = { _, op, params in
+            if op == "workspace.setupInfo" {
+                return ["hasCommand": true, "state": "passed", "log": "All set", "truncated": false]
+            }
+            #expect(op == "workspace.rerunSetup")
+            #expect(params["repository"] == .string(row.repository))
+            #expect(params["expectedStartedAt"] == .integer(Int64(prior)))
+            calls += 1
+            return ["startedAt": .integer(Int64(prior + 1000))]
+        }
+        model.repairSetup()
+        model.repairSetup()
+        while model.work.setup.giving { await Task.yield() }
+        await model.work.setup.read()
+        #expect(calls == 1)
+        #expect(model.store.sender.queue.isEmpty)
+        #expect(model.setupStage == nil)
+    }
+
+    @Test func aStoppedRetryIsStillAFailureAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let model = try await open("setup-failed", cache: cache)
+        let start = try #require(model.row?.setup?.startedAt) + 1000
+        model.workspaces.ask = { _, op, _ in
+            if op == "workspace.rerunSetup" { return ["startedAt": .integer(Int64(start))] }
+            return ["hasCommand": true, "state": "stopped"]
+        }
+        _ = await model.work.setup.retryTask()
+        #expect(model.setupStage == .failed)
+        for state in ["interrupted", "running", "succeeded"] {
+            let next = try await open("setup-failed", cache: cache) {
+                $0.workspace["setup"] = ["state": .string(state), "startedAt": .integer(Int64(start))]
+            }
+            next.workspaces.ask = { _, _, _ in ["hasCommand": true, "state": "stopped"] }
+            await next.work.setup.read()
+            #expect(next.setupStage == (state == "succeeded" ? nil : .failed))
+        }
+    }
+
+    @Test func aSuccessMovesToTheNextFailedRepository() async throws {
+        let model = try await open("setup-failed") {
+            $0.workspace["repositories"] = .array(["first", "second"].enumerated().map { index, name in
+                ["repository": .string("example/" + name), "checkoutPath": .string(name), "branch": "work",
+                 "baseBranch": "main", "setup": ["state": "failed", "startedAt": .integer(Int64(100 + index))]]
+            })
+        }
+        var tried: [CloudJSONValue] = []
+        model.workspaces.ask = { _, op, params in
+            if op == "workspace.setupInfo" { return ["hasCommand": true, "state": "passed"] }
+            tried.append(params["repository"] ?? .null)
+            return ["startedAt": 300]
+        }
+        for _ in 0..<2 {
+            #expect(model.setupStage == .failed)
+            model.repairSetup()
+            while model.work.setup.giving { await Task.yield() }
+        }
+        #expect(tried == ["example/first", "example/second"])
+        #expect(model.setupStage == nil)
+    }
+
+    @Test func setupBusyOrALostAnswerNeverHandsTheLogToTheAgent() async throws {
+        for error in [WorkspaceRequestFailure.refused(code: "SETUP_BUSY", message: "Busy"), .noAnswer(mayHaveRun: true)] {
+            let model = try await open("setup-failed")
+            await model.store.sender.load()
+            model.workspaces.ask = { _, _, _ in throw error }
+            model.repairSetup()
+            while model.work.setup.giving { await Task.yield() }
+            #expect(model.store.sender.queue.isEmpty)
+            #expect(model.setupStage == .failed)
+        }
+    }
+
+    @Test func anOlderWorkspaceGetsTheLogAndKeepsTheCard() async throws {
         // The agent works, so the task waits its turn like any message.
         let model = try await open("setup-failed")
         await model.workspaces.loadAgentOptions(model.workspace)
         await model.store.sender.load()
+        let ask = model.workspaces.ask
+        model.workspaces.ask = { workspace, op, params in
+            if op == "workspace.rerunSetup" {
+                throw WorkspaceRequestFailure.refused(code: "CLOUD_V2_UNSUPPORTED", message: "Unsupported")
+            }
+            return try await ask(workspace, op, params)
+        }
         model.repairSetup()
         while model.work.setup.giving { await Task.yield() }
-        #expect(model.setupStage == nil && model.work.problem == nil)
+        #expect(model.setupStage == .failed && model.work.problem == nil)
         let task = try #require(model.store.sender.queue.entries.first)
         #expect(task.text == "Try the setup again")
         #expect(String(decoding: task.body, as: UTF8.self).contains("Cannot find module 'sharp'"))
@@ -486,8 +588,7 @@ import ZerosCore
             await setup.read()
             #expect(setup.stage == stage, "\(state)")
         }
-        setup.handOver()
-        #expect(setup.stage == nil)
+        #expect(setup.stage == .failed)
         // Another run of it is news again.
         computer.startedAt = 9_000
         #expect(setup.stage == .running(since: Date(timeIntervalSince1970: 9)))

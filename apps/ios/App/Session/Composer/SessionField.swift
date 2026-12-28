@@ -135,8 +135,11 @@ extension SessionModel {
 
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
     var sendOptions: SendOptions? {
-        if let choice = editing?.choice { return SendOptions(choice) }
-        return store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value)
+        if var choice = editing?.choice {
+            if choice.speed == nil, agentOptions?.model(choice)?.supportsFast != nil { choice.speed = .off }
+            return store.sending(choice)
+        }
+        return store.sendOptions(optionsRead?.value)
     }
 
     var agentMenu: ComposerAgentMenu? {
@@ -166,7 +169,10 @@ extension SessionModel {
     func newChat(with choice: AgentChoice?, bringing: Bool = false) {
         guard let key = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: bringing && composer.isLeaving),
               let new = scope.chats.store(for: key) else { return }
-        new.picked = choice ?? store.picked ?? store.lastRun
+        if let choice { new.picked = choice }
+        else if new.picked == nil, new.savedAgent == nil {
+            new.picked = store.nextChatChoice
+        }
         guard bringing, !composer.isLeaving else { return open(chat: key) }
         let old = composer
         Task {
@@ -203,10 +209,12 @@ extension SessionModel {
             else { target = .message }
         }
         store.screen = self
-        store.submit(WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
-                                   agent: options.agent, model: options.model, effort: options.effort,
+        var upload = WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
+                                   agent: options.agent, model: options.model, effort: options.effort, speed: options.speed,
                                    permissionMode: options.permissionMode, preamble: store.sender.preamble?.text,
-                                   sideChatBreaks: store.sender.preamble?.breaks))
+                                   sideChatBreaks: store.sender.preamble?.breaks)
+        upload.stopCountAtTap = store.sender.lastStopCount
+        store.submit(upload)
     }
 
     /// Leaves a waiting message as it was.
@@ -225,7 +233,7 @@ extension SessionModel {
             choose(menu.isPlan ? ComposerAgentMenu.planOff : .mode(CloudPromptPermissionMode.plan.rawValue))
         case .ultracode: choose(.effort("ultracode"))
         case .showTools: showTools()
-        // Claude does it when it reads the words. Nothing turns Fast on in Cloud yet.
+        // Leave typed commands for the provider.
         case .compact, .fast: return false
         }
         return true
@@ -234,7 +242,7 @@ extension SessionModel {
 
 private extension WaitingUpload {
     @MainActor var edit: SessionEditing? {
-        let choice = AgentChoice(agent: agent.rawValue, model: model ?? "", effort: effort,
+        let choice = AgentChoice(agent: agent.rawValue, model: model ?? "", effort: effort, speed: speed,
                                  permissionMode: permissionMode?.rawValue ?? "")
         switch target {
         case .queued(let id, let picked): return SessionEditing(message: .queued(id: id), choice: choice, picked: picked)
@@ -258,19 +266,24 @@ extension ChatStore {
     }
 
     fileprivate func submit(_ upload: WaitingUpload, resuming: Bool = false) {
+        if case .message = upload.target, !resuming { sender.submittedMessage() }
         let waits = resuming || upload.items.contains { if case .uploaded = $0.state { false } else { true } }
         composer.send(upload: waits ? upload : nil) { [weak self] content in
             guard let self, screen?.desk.blocksWriting != true else { throw SendError.notSaved }
-            let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+            let selected = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort, speed: upload.speed,
                                        permissionMode: upload.permissionMode)
             var options = selected
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })
+            var ready = upload
+            ready.items = upload.items.map { tapped in composer.items.first { $0.id == tapped.id } ?? tapped }
             if let savedAgent, savedAgent != upload.agent.rawValue {
                 guard let edit = upload.edit, edit.picked, let screen else { throw SendError.notSaved }
                 let moving: String? = if case .queued(let id) = edit.message { id } else { nil }
-                guard await screen.sendInNewChat(content, options: options, moving: moving) else { throw SendError.inProgress }
+                guard await screen.sendInNewChat(content, options: options, moving: moving, edited: ready,
+                                                  waitedForFiles: waits) else { throw SendError.inProgress }
                 await sender.stopEditing()
             } else {
+                let files = ready.items.isEmpty ? nil : ready
                 switch upload.target {
                 case .answer(let id):
                     guard let screen, screen.canWrite, screen.desk.answering == id,
@@ -280,7 +293,7 @@ extension ChatStore {
                     }
                     return
                 case .queued(let id, let picked):
-                    try await sender.change(id, to: content, options: picked ? options : nil)
+                    try await sender.change(id, to: content, options: picked ? options : nil, files: files)
                 case .sent(let id, _):
                     guard let screen else { throw SendError.notSaved }
                     try await sender.check(content, options: options)
@@ -295,7 +308,8 @@ extension ChatStore {
                     try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
                     if let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                 case .message:
-                    try await sender.send(content, options: options, id: waits ? upload.id : nil)
+                    try await sender.send(content, options: options, id: waits || files != nil ? upload.id : nil,
+                                          files: ready, waitedForFiles: waits)
                     if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                     return
                 }

@@ -10,11 +10,33 @@ struct SessionScreen: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init(store: ChatStore, scope: OrganizationStores, showStatus: @escaping () -> Void,
-         select: @escaping (ChatCacheKey) -> Void) {
-        _model = State(initialValue: SessionModel(store: store, scope: scope, showStatus: showStatus, select: select))
+         select: @escaping (ChatCacheKey) -> Void, focused: Bool = false) {
+        let session = SessionModel(store: store, scope: scope, showStatus: showStatus, select: select)
+        session.fieldFocused = focused && session.canWrite
+        _model = State(initialValue: session)
     }
 
     private var store: ChatStore { model.store }
+
+    private struct Listening: Equatable {
+        let agent: String
+        let compactingTurn: String?
+    }
+
+    private struct ReceiptRead: Equatable {
+        let turn: String
+        let changes: Int
+    }
+
+    private var receiptRead: ReceiptRead? {
+        guard scenePhase != .background, let turn = model.desk.interruptedTurn else { return nil }
+        return ReceiptRead(turn: turn, changes: store.sender.receiptChanges)
+    }
+
+    private var listening: Listening? {
+        guard scenePhase != .background, let agent = model.listensTo else { return nil }
+        return Listening(agent: agent, compactingTurn: model.desk.compactingTurn)
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -43,23 +65,46 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
             .sessionWorkspace(model)
-            .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
+            .sheet(item: $model.sheet, onDismiss: model.closedPill) { $0.content().sessionOver(model, inSheet: true) }
             .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
             .environment(model)
             // Live questions, while a turn runs. Going to the background closes the connection, and coming back opens it
             // again, when the workspace sends what it still waits on.
-            .task(id: scenePhase == .background ? nil : model.listensTo) {
+            .task(id: listening) {
                 guard scenePhase != .background, let agent = model.listensTo else { return }
                 await store.asks.run(store.key, agentId: agent)
             }
             .sessionFollowsTasks(model)
+            .task(id: model.desk.creatorToName) { await model.desk.nameCreator() }
+            .task(id: receiptRead) {
+                guard scenePhase != .background else { return }
+                await model.desk.readInterruption()
+            }
+            .task(id: model.desk.planUsage) {
+                let desk = model.desk
+                while let seconds = desk.hints.update(desk.planUsage) {
+                    do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { refreshPlan() }
+            }
+            .onChange(of: model.isWorking) { _, working in
+                if !working { refreshPlan() }
+            }
             .task(id: store.key) {
                 let workspaces = model.workspaces, workspace = model.workspace
-                async let options: Void = workspaces.loadAgentOptions(workspace)
+                let refresh = workspaces.agentOptions(workspace)?.loading == false && model.canWrite
+                async let options: Void = workspaces.loadAgentOptions(workspace, again: refresh)
                 await store.sender.load()
                 await options
             }
+    }
+
+    private func refreshPlan() {
+        guard model.canWrite, scenePhase == .active else { return }
+        Task { await model.workspaces.loadAgentOptions(model.workspace, again: true) }
     }
 
     private var bottom: some View {

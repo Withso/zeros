@@ -69,6 +69,30 @@ import ZerosCore
         #expect(!reviews.canAdd(held, to: pull))
     }
 
+    @Test func agentOptionsAndPromptsAskForOptionalFieldFeatures() async throws {
+        let wire = Wire()
+        let (transport, account) = try await signedIn(wire)
+        let key = OrganizationKey(account: account, organizationID: Self.org).workspace(Self.workspace)
+        func features() -> [String] {
+            (wire.sent()?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? "")
+                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        wire.answer(try JSONEncoder().encode(sample("workspaces.agent-options")))
+        _ = try await transport.agentOptions(key)
+        #expect(features().contains("plan-usage-v1"))
+        #expect(features().contains("prompt-speed-v1"))
+        let chat = ChatCacheKey(workspace: key, chatID: "contract-chat")
+        let request = CloudPromptRequest(chatId: chat.chatID, userMessageId: Self.request, agentId: .claude, speed: .fast,
+                                         prompt: [.text(text: "Hello", annotations: nil)], startedAt: 1)
+        wire.answer(Data(#"{"error":{"code":"prompt_speed_unavailable"}}"#.utf8), status: 503)
+        let outcome = await transport.send(chat, body: try CloudPendingSend(request).body)
+        #expect(features().contains("prompt-speed-v1"))
+        #expect(outcome == .refused("prompt_speed_unavailable"))
+        wire.answer(try JSONEncoder().encode(sample("prompts.list")))
+        _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
+        #expect(features().contains("prompt-speed-v1"))
+    }
+
     @Test func reviewReadsNeedTheRepository() throws {
         for id in ["gh.prReviews", "gh.prInlineReview"] {
             let answer = try sample(id)
@@ -106,7 +130,9 @@ import ZerosCore
                                         effort: options.effort, permissionMode: options.permissionMode,
                                         prompt: PromptAttachment.prompt(text: "Hello", attachments: [photo]), startedAt: 1,
                                         bubble: PromptAttachment.bubble(text: "Hello", attachments: [photo]))
-        let body = try CloudPendingSend(prompt).body
+        let pending = try CloudPendingSend(prompt)
+        var delayed = QueuedSend(pending, id: Self.request, text: "Hello", createdAt: Date())
+        delayed.expectedStopCount = "0.0.0"
 
         func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, _ call: () async throws -> Void) async throws -> CloudJSONValue {
             let sample = try sample(id)
@@ -138,12 +164,16 @@ import ZerosCore
             entry("repositories.list", RepositoryListing.self) { _ = try await transport.repositories(owner) },
             entry("repositories.icons", RepositoryIconList.self) { _ = try await transport.repositoryIcons(owner) },
             entry("repositories.branches", CloudSourceBranches.self) { _ = try await transport.branches(owner, repository: "example/project") },
-            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: body) },
+            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: pending.body) },
+            entry("prompts.delayed", CloudPromptReply.self) { _ = await transport.send(chat, body: try delayed.guardedBody()) },
+            entry("prompts.start", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: false) },
+            entry("prompts.recover", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: true) },
             entry("prompts.list", CloudPromptListResponse.self) {
                 _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
             },
             entry("prompts.stop", CloudPromptStopReply.self) {
-                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0"))
+                _ = try await transport.stop(chat, .init(chatId: chat.chatID, throughEpoch: "0",
+                                                         expectedSequence: "1", expectedUserMessageId: Self.request))
             },
             entry("history.sessions", CloudHistoryReply<CloudChatListResult>.self) { _ = try await transport.sessions(key) },
             entry("history.range", CloudHistoryReply<TranscriptRange>.self) {
@@ -152,6 +182,7 @@ import ZerosCore
             entry("history.since", CloudHistoryReply<CloudMessageDeltaResult>.self) { _ = try await transport.since(chat, revision: 1) },
             entry("history.prompts", CloudHistoryReply<CloudSentMessages>.self) { _ = try await transport.sentMessages(chat) },
             entry("chats.rename", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .rename("Example title")) },
+            entry("chats.suggestTitle", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .suggestTitle("Example title")) },
             entry("chats.close", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .closed(true)) },
             entry("workspaces.archive", CloudWorkspaceResponse.self) {
                 _ = try await transport.archiveWorkspace(key, idempotencyKey: Self.request)

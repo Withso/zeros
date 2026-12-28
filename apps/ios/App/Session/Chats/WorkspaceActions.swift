@@ -42,6 +42,9 @@ extension LiveTransport {
                                                     _ owner: ChatCacheKey.Account) async throws -> Answer {
         var request = CloudWorkspaceAPI.request(to: url)
         request.httpMethod = "POST"
+        if body is CloudChatEdit {
+            request.addValue("chat-closed-at-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        }
         if let call = body as? CloudGithubCall, call.op == .checks {
             request.addValue("partial-checks-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
         }

@@ -57,7 +57,10 @@ final class SessionModel {
     }
     @ObservationIgnored private var quotePreview: String?
 
-    var sheet: SessionDestination?
+    @ObservationIgnored var pillReturn: (text: ComposerText, selection: NSRange, editing: SessionEditing?)?
+    var sheet: SessionDestination? {
+        didSet { if sheet != nil { pillReturn = nil } }
+    }
     var pushed: SessionDestination?
     /// Pictures over the whole screen.
     var cover: SessionPictureShow?
@@ -130,11 +133,15 @@ final class SessionModel {
 
     /// Puts a waiting message into the field with its pills and files. What stands there comes back afterwards.
     func edit(queued id: String, _ request: CloudPromptRequest) {
-        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort,
+        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort, speed: request.speed,
                                  permissionMode: request.permissionMode?.rawValue ?? "")
         editing = SessionEditing(message: .queued(id: id), choice: choice)
         fieldFocused = true
-        Task { await composer.beginEditing(request) }
+        if let upload = store.sender.queue.entries.first(where: { $0.id == id })?.upload {
+            composer.editingUpload(upload)
+        } else {
+            Task { await composer.beginEditing(request) }
+        }
     }
 
     func pickForEdit(_ choice: AgentChoice) {
@@ -150,11 +157,11 @@ final class SessionModel {
     }
 
     /// The message was changed, or it stays as it was.
-    func endEditing() {
+    func endEditing(keepingChanges: Bool = false) {
         guard editing != nil else { return }
         editing = nil
         desk.blockedEdit = nil
-        composer.endEditing()
+        composer.endEditing(keepingChanges: keepingChanges)
     }
 
     // MARK: Moving

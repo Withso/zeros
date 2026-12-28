@@ -5,6 +5,7 @@ extension SessionDesk {
     /// The desk of one open session: what its cards ask of the screen goes through the session's model.
     convenience init(_ model: SessionModel) {
         self.init(store: model.store, workspaces: model.workspaces, requests: model.scope.recovery)
+        store.sender.retryScope = model.scope
         chat = model.chat
         hooks.canWrite = { [weak model] in
             guard let model else { return false }
@@ -43,7 +44,8 @@ extension SessionModel {
     }
 
     @discardableResult
-    func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil) async -> Bool {
+    func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil,
+                       edited: WaitingUpload? = nil, waitedForFiles: Bool = false) async -> Bool {
         if let id, store.sender.queue.entries.first(where: { $0.id == id })?.replaced != nil {
             guard await bringBack() else { return false }
         }
@@ -53,7 +55,21 @@ extension SessionModel {
             return false
         }
         // Keep the same workspace-wide message ID across both saves. The old queue stays blocked until the new one owns it.
-        do { try await next.sender.send(content, options: options, id: id) } catch {
+        do {
+            // An edit with no files also supersedes the original. Only a direct retry uses the old record.
+            let upload = edited ?? id.flatMap { moving in store.sender.queue.entries.first { $0.id == moving }?.upload }
+            // Removing the old row releases its copies. First give the new chat its own.
+            for item in upload?.items ?? [] {
+                guard let url = composer.url(of: item), let file = item.file else { continue }
+                try await next.composer.files.copy(url, as: file, in: chat)
+                if let review = await composer.files.review(item.id, in: key) {
+                    try await next.composer.files.saveReview(review.comment, item: item, in: chat)
+                } else if item.kind == .quote || item.kind == .comment {
+                    try await next.composer.files.saveSource(item, in: chat)
+                }
+            }
+            try await next.sender.send(content, options: options, id: id, files: upload, waitedForFiles: waitedForFiles)
+        } catch {
             say(SessionNotice(id: "new-chat", words: String(localized: "iPhone is full, not saved")))
             return false
         }

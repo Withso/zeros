@@ -4,7 +4,8 @@
       {
         "id": "chat-1",
         "title": "Planning session",
-        "model": "Example model",
+        "agentId": "claude",
+        "model": "claude-opus-5-5",
         "historyCache": {"revision": 1, "messageCount": 6}
       },
       {

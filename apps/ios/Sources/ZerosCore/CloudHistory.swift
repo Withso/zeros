@@ -205,6 +205,7 @@ private struct CloudDynamicCodingKey: CodingKey {
 }
 
 public struct CloudMessageRow: Codable, Equatable, Sendable {
+    public private(set) var contextFull: Bool?
     public let msgId: String
     public let kind: String
     public let payload: String
@@ -227,6 +228,8 @@ public struct CloudIndexedMessage: Codable, Equatable, Sendable {
         public let state: String
     }
     public private(set) var permission: Permission?
+    public private(set) var contextFull: Bool?
+    public private(set) var result: InteractionResult?
     public let index: Int
     public let msgId: String
     public let kind: String

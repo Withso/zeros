@@ -181,6 +181,8 @@ for (const { name, contract } of clientContracts("ios")) {
 
     it.each(contract.entries.map(entry => [entry.id, entry] as const))("%s", async (_id, entry) => {
       if (entry.id === "workspaces.archived") await pool.query("UPDATE cloud_v2_workspaces SET archived_at=now(), archive_reason='manual' WHERE id=$1", [f.workspace.id]);
+      if (entry.id === "prompts.recover") await pool.query(
+        "UPDATE cloud_v2_workspaces SET state='failed', error_code='provider_request_failed', running_at=now() WHERE id=$1", [f.workspace.id]);
       if (entry.id === "prompts.list" || entry.id === "prompts.stop") expect((await f.send(f.prompt(undefined, { chatId }))).status).toBe(201);
       const values = { organizationId: f.organizationId, workspaceId: f.workspace.id, chatId, repository, model, requestId: "77777777-7777-4777-8777-777777777777" };
       const response = await f.call(fill(entry.path, values, entry.id, encodeURI), entry.method,

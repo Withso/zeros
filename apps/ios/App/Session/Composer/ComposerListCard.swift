@@ -122,7 +122,7 @@ struct ComposerListCard: View {
 }
 
 /// One row: what it is, its name, and a quiet second line or a word at its end.
-private struct ComposerListRow: View {
+struct ComposerListRow: View {
     let row: ComposerPicking.Row
     let isSelected: Bool
     let choose: () -> Void

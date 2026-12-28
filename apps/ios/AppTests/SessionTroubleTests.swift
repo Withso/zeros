@@ -19,11 +19,13 @@ import ZerosCore
     private typealias Row = (kind: String, payload: String)
 
     /// The rows get the ids "m0", "m1" and so on.
-    private func chat(_ rows: Row..., from first: Int = 0, openings: [Int: CloudMessageRow] = [:]) throws -> TranscriptSnapshot {
+    private func chat(_ rows: Row..., from first: Int = 0, openings: [Int: CloudMessageRow] = [:],
+                      full: Int? = nil) throws -> TranscriptSnapshot {
         let stored = try rows.enumerated().map { index, row in
             try decode(CloudIndexedMessage.self, [
                 "index": .integer(Int64(first + index)), "msgId": .string("m\(first + index)"), "kind": .string(row.kind),
                 "payload": .string(row.payload), "createdAt": .integer(Int64(Self.start + (first + index) * 1000)),
+                "contextFull": full == index ? .bool(true) : .null,
             ])
         }
         return TranscriptSnapshot(revision: 1, messageCount: first + rows.count,
@@ -165,6 +167,19 @@ import ZerosCore
 
     // MARK: 117, the usage limit
 
+    @Test func theProvidersResetTakesPrecedenceOverAnEarlierRetry() throws {
+        let now = Int(Date().timeIntervalSince1970) * 1000
+        let reset = now + 3_600_000, retry = now + 60_000
+        for (fields, expected) in [
+            (#""limitResetsAt":\#(reset)"#, reset),
+            (#""limitResetsAt":\#(reset),"retryAt":\#(retry)"#, reset),
+            (#""limitResetsAt":\#(now - 1),"retryAt":\#(retry)"#, retry),
+        ] {
+            let card = try trouble(chat(asked("failed"), failed("rate-limited", fields)))
+            #expect(card?.action(now: Date()) == .continueThen(Date(timeIntervalSince1970: Double(expected) / 1000)))
+        }
+    }
+
     @Test func aLimitSaysWhenItWorksAgainAndOffersToContinueThen() throws {
         let today = Self.start + 2 * 3_600_000, until = Date(timeIntervalSince1970: Double(today) / 1000)
         let found = try trouble(chat(asked("failed", "error"), failed("rate-limited", #""retryAt":\#(today)"#)))
@@ -224,7 +239,10 @@ import ZerosCore
         let creators = failed("auth-required", """
         "cloud":{"source":"provider","reason":"auth-required","provider":"claude","loginRequiredFrom":"creator"}
         """)
-        for row in [none, creators] { #expect(try trouble(chat(asked("failed", "error"), row))?.kind == .stopped) }
+        #expect(try trouble(chat(asked("failed", "error"), none))?.title == "An admin has to choose a new creator")
+        let card = try trouble(chat(asked("failed", "error"), creators))
+        #expect(card?.title == "The creator has to connect Claude Code")
+        #expect(card?.action(now: Self.now) == nil && detail(card) == nil)
     }
 
     // MARK: 120, the model
@@ -238,6 +256,14 @@ import ZerosCore
     }
 
     // MARK: 121 and 122, too long and cut off
+
+    @Test func theServerMarkOutranksTheRequestCapUntilTheAgentWorksAgain() throws {
+        let opening = asked("completed", "max_turn_requests", agent: "cursor")
+        let notice = failed("protocol-error", #""code":"context_length_exceeded""#)
+        #expect(try trouble(chat(opening, notice, full: 1))?.kind == .tooLong)
+        #expect(try trouble(chat(opening, notice, answer, full: 1)) == nil)
+        #expect(try trouble(chat(opening, failed("protocol-error", turn: "older"), full: 1))?.kind == .cutOff)
+    }
 
     @Test func aChatThatIsTooLongOffersToCompact() throws {
         let found = try trouble(chat(asked("failed", "prompt_too_long"), answer))
@@ -381,12 +407,29 @@ import ZerosCore
         #expect(try trouble(chat(asked(), answer, retry), busy: true) == nil)
     }
 
+    @Test func theLiveLineFollowsTheMainAgentsRetryUntilNewWorkOrTheEnd() {
+        typealias Row = SessionRowsScript.Stored
+        let opening = Row.you("Check the notebook")
+        let retry = Row(kind: "error_notice", fields: ["code": "api_retry", "severity": "warning", "recoverable": true])
+        var helper = retry
+        helper.fields["parentToolId"] = "helper"
+        let line = "Reconnecting the agent…"
+        func live(_ rows: Row...) -> String? { SessionRowsScript.page([opening] + rows, working: true).live?.text }
+        #expect(live(retry) == line)
+        #expect(live(helper) != line)
+        #expect(live(retry, helper) == line)
+        #expect(live(retry, .agent("I found it.")) != line)
+        #expect(live(retry, .read("notes.md")) != line)
+        #expect(SessionRowsScript.page([opening, retry]).live == nil)
+    }
+
     // MARK: 125 and 148, the queue card
 
     @Test(arguments: [
         ("workspace_start_failed", "The workspace didn’t start"), ("workspace_unavailable", "The workspace didn’t start"),
         ("creator_login_required", "Maya has to connect Claude Code"),
         ("workspace_creator_required", "An admin has to choose a new creator"),
+        (ChatSendQueue.missingAgent, "Claude Code isn’t set up"),
         ("agent_login_required", "Claude Code isn’t connected"), ("agent_credentials_unavailable", "Claude Code isn’t set up"),
         ("workspace_archived", "The workspace is archived"), ("conversation_deleted", "This chat was deleted"),
         ("workspace_read_only", "You can’t write here any more"), ("http_403", "You can’t write here any more"),
@@ -406,7 +449,7 @@ import ZerosCore
         #expect(words("Claude Code", nil) == "The creator has to connect Claude Code")
         #expect(words(nil, "Maya") == "Maya has to connect the agent")
         #expect(words(nil, nil) == "The creator has to connect the agent")
-        #expect(words("Claude Code", "Maya", mine: true) == "Claude Code isn’t connected")
+        #expect(words("Claude Code", "Maya", mine: true) == "Claude Code is signed out\nSign in again in Zeros on your Mac")
         let unnamed = SessionTrouble.refusal("agent_login_required", agent: nil, creator: nil, mine: false)
         #expect(unnamed == "The agent isn’t connected")
         #expect(SessionTrouble.refusal(nil, agent: nil, creator: nil, mine: false) == "Couldn’t be sent")

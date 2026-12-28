@@ -161,7 +161,7 @@ function releasedInteractionFrame(frame: BridgeMessage): BridgeMessage {
   return frame;
 }
 
-interface Client extends AppClient { setupRerun?: boolean; interactionResults?: boolean; fileSizes?: boolean; attachmentResume?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
+interface Client extends AppClient { cutRevision?: boolean; setupRerun?: boolean; interactionResults?: boolean; fileSizes?: boolean; attachmentResume?: boolean; rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** sync-repositories-v1: the one repository a syncing client's grant names (inbound bridge). */
   repository?: SyncRepositoryClaim;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
@@ -787,7 +787,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, setupRerun: message.setupRerun === true, interactionResults: message.interactionResults === true, fileSizes: message.fileSizes === true, attachmentResume: message.attachmentResume === true, mcpFormFields: message.mcpFormFields === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
+      const client: Client = { id: message.clientId, cutRevision: message.cutRevision === true, setupRerun: message.setupRerun === true, interactionResults: message.interactionResults === true, fileSizes: message.fileSizes === true, attachmentResume: message.attachmentResume === true, mcpFormFields: message.mcpFormFields === true, contextCompact: message.contextCompact === true, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.passive && message.repository ? { repository: message.repository } : {}),
         ...(message.link ? { link: { id: message.link.id, role: message.link.role, paths: new Set(message.link.paths), folders: new Set(message.link.folders), each: message.link.v === 2, reads: 0, writes: 0,
@@ -913,7 +913,7 @@ export class CloudWorker {
             }) : undefined;
             return { log: output?.lines.join("\n") ?? "", truncated: output?.truncated ?? false };
           }
-          return service.handle(frame.op, params);
+          return service.handle(frame.op, params, client);
         });
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {

@@ -602,9 +602,23 @@
               "low",
               "medium"
             ],
-            "defaultEffort": "medium"
+            "defaultEffort": "medium",
+            "supportsFast": true
           }
-        ]
+        ],
+        "usage": {
+          "provider": "claude",
+          "plan": "Pro",
+          "windows": [
+            {
+              "id": "five-hour",
+              "usedPercent": 91.5,
+              "resetsAt": 1800003600000,
+              "observedAt": 1800000000000,
+              "cycleId": "cycle"
+            }
+          ]
+        }
       }
     ],
     "permissionModes": [
@@ -654,6 +668,17 @@
       }
     ]
   },
+  "prompts.delayed": {
+    "receipt": {
+      "workspaceId": "44444444-4444-4444-8444-444444444444",
+      "chatId": "contract-chat",
+      "userMessageId": "77777777-7777-4777-8777-777777777777",
+      "sequence": "1",
+      "epoch": "0",
+      "acceptedAt": "2026-01-01T00:00:00.000Z",
+      "workspaceState": "running"
+    }
+  },
   "prompts.send": {
     "receipt": {
       "workspaceId": "44444444-4444-4444-8444-444444444444",
@@ -665,7 +690,20 @@
       "workspaceState": "running"
     }
   },
+  "prompts.start": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "prompts.recover": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
   "prompts.list": {
+    "stopCount": "0.0.0",
     "epoch": "0",
     "items": [
       {
@@ -685,6 +723,7 @@
           "agentId": "claude",
           "model": "contract-model",
           "effort": "medium",
+          "speed": "fast",
           "mode": "prompt",
           "permissionMode": "bypass",
           "planReview": {
@@ -731,6 +770,7 @@
         },
         "cancelRequested": false,
         "startFailed": true,
+        "stoppedByUserId": "11111111-1111-4111-8111-111111111111",
         "cancelCause": "user",
         "begun": true
       }
@@ -739,6 +779,7 @@
     "queueRevision": 1
   },
   "prompts.stop": {
+    "result": "stopped",
     "chatId": "contract-chat",
     "epoch": "1"
   },
@@ -748,6 +789,8 @@
         {
           "id": "contract-chat",
           "title": "Chat",
+          "archived": true,
+          "closedAt": 1700000000000,
           "historyCache": {
             "revision": 3,
             "messageCount": 1
@@ -776,7 +819,9 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
+          "contextFull": true
         }
       ],
       "historyState": {
@@ -787,7 +832,8 @@
         "msgId": "message-1",
         "kind": "text",
         "payload": "{}",
-        "createdAt": 1
+        "createdAt": 1,
+        "contextFull": true
       }
     },
     "workspace": {
@@ -808,7 +854,9 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "allowed" },
+          "result": { "reason": "answered", "replyId": "reply-1" },
+          "contextFull": true
         }
       ],
       "historyState": {
@@ -956,13 +1004,23 @@
   "chats.rename": {
     "chat": {
       "id": "contract-chat",
+      "closedAt": 1700000000000,
       "title": "Example title",
-      "archived": false
+      "archived": true
+    }
+  },
+  "chats.suggestTitle": {
+    "chat": {
+      "id": "contract-chat",
+      "closedAt": 1700000000000,
+      "title": "Example title",
+      "archived": true
     }
   },
   "chats.close": {
     "chat": {
       "id": "contract-chat",
+      "closedAt": 1700000000000,
       "title": "Example title",
       "archived": true
     }

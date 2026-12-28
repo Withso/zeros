@@ -7,7 +7,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public enum Wait: Sendable, Equatable {
         /// The agent's turn.
         case agent
-        case workspace, connection
+        case workspace, connection, files
         /// The server is being updated.
         case maintenance
         /// A time that you agreed to.
@@ -34,7 +34,7 @@ public struct SendQueueFace: Sendable, Equatable {
     /// Something is on its way without you: the loader turns beside the words.
     public var loads: Bool {
         switch wait {
-        case .workspace, .connection, .maintenance: true
+        case .workspace, .connection, .maintenance, .files: true
         case .agent, .until, .pausedByStop, .pausedByError, .unconfirmed, .refused: false
         }
     }
@@ -43,7 +43,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public var isBad: Bool {
         switch wait {
         case .unconfirmed, .refused: true
-        case .agent, .workspace, .connection, .maintenance, .until, .pausedByStop, .pausedByError: false
+        case .agent, .workspace, .connection, .maintenance, .files, .until, .pausedByStop, .pausedByError: false
         }
     }
 
@@ -71,7 +71,8 @@ public struct SendQueueFace: Sendable, Equatable {
         public init() {}
     }
 
-    public init?(_ queue: ChatSendQueue, _ now: Surroundings) {
+    /// A login can return on its own. Offer a switch only when another agent can take this message.
+    public init?(_ queue: ChatSendQueue, _ now: Surroundings, canReplaceLogin: (String) -> Bool = { _ in false }) {
         let waiting = Self.waitingForWorkspace(queue, now)
         let shown = Self.outgoing(queue, now).map(\.id)
         let entries = queue.entries.filter { !shown.contains($0.id) }
@@ -79,10 +80,12 @@ public struct SendQueueFace: Sendable, Equatable {
         guard count > 0 else { return nil }
         if let lost = entries.first(where: { $0.state == .unconfirmed }), !now.confirming {
             (wait, action, first) = (.unconfirmed, .check, lost.id)
+        } else if queue.pause == nil, let failed = entries.first(where: { $0.fileFailure != nil }) {
+            (wait, action, first) = (.refused(failed.fileFailure), nil, failed.id)
         } else if let failed = entries.first(where: { $0.state == .notSent && !$0.wasStopped })
                     ?? (waiting == nil && queue.pause != .stop && entries.allSatisfy(\.wasStopped) ? entries.first : nil) {
             wait = .refused(failed.reason)
-            action = Self.recovery(failed, canChooseAgent: now.canChooseAgent)
+            action = Self.recovery(failed, canChooseAgent: now.canChooseAgent, canReplaceLogin: canReplaceLogin)
             first = failed.id
         } else if let waiting {
             (wait, action, first) = (.workspace, nil, waiting.id)
@@ -95,6 +98,8 @@ public struct SendQueueFace: Sendable, Equatable {
         } else if let pause = queue.pause {
             wait = pause == .stop ? .pausedByStop : .pausedByError
             (action, first) = (.resume, entries.first?.id)
+        } else if let head = queue.head, head.needsFiles {
+            (wait, action, first) = (now.running ? .files : .workspace, nil, head.id)
         } else if let time = queue.wakes(after: now.at) {
             (wait, action, first) = (.until(time), nil, entries.first?.id)
         } else {
@@ -128,7 +133,7 @@ public struct SendQueueFace: Sendable, Equatable {
             $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) && !($0.state == .waiting && away)
         }
         shown += steering.map { .init(id: $0.id, text: $0.text, sending: true) }
-        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.head, !head.steer,
+        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.head, !head.steer, !head.needsFiles,
               !head.waits(at: now.at) else { return shown }
         switch head.state {
         case .waiting, .sending: shown.append(.init(id: head.id, text: head.text, sending: true))
@@ -140,11 +145,13 @@ public struct SendQueueFace: Sendable, Equatable {
 
     /// The one button for a message that wasn't taken. None where the same message can't be taken any more: it can be
     /// changed, copied or deleted from its menu.
-    static func recovery(_ failed: QueuedSend, canChooseAgent: Bool) -> Action? {
+    private static func recovery(_ failed: QueuedSend, canChooseAgent: Bool, canReplaceLogin: (String) -> Bool) -> Action? {
         switch failed.reason {
         case "http_403", "http_404", "mismatched_owner", "workspace_archived", "workspace_read_only", "conversation_deleted",
-             "payload_too_large", "http_413", CloudSendOutcome.creatorLoginRequired, "workspace_creator_required":
+             "payload_too_large", "http_413", "workspace_creator_required":
             nil
+        case CloudSendOutcome.creatorLoginRequired, "agent_login_required":
+            canReplaceLogin(failed.id) ? .chooseAgent(failed.id) : nil
         case ChatSendQueue.missingModel, ChatSendQueue.missingAgent: .chooseAgent(failed.id)
         case "agent_credentials_unavailable": canChooseAgent ? .chooseAgent(failed.id) : .retry(failed.id)
         default: .retry(failed.id)

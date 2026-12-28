@@ -70,11 +70,16 @@ private struct SessionOpenChat: View {
     let chat: WorkspaceChat
 
     var body: some View {
+        let draft = model.workspaces.hasDraft(model.chatKey(chat))
+        let status = model.status(of: chat.id)
+        let words = SessionChatWords.state(status, of: chat)
         Button {
             model.sheet = nil
             model.show(chat)
-        } label: { SessionChatRow(chat: chat, status: model.status(of: chat.id)) }
+        } label: { SessionChatRow(chat: chat, status: status, words: words, draft: draft) }
             .buttonStyle(.plain)
+            .accessibilityLabel(SessionChatWords.draftLabel(chat, state: words), isEnabled: draft)
+            .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
             .contextMenu { SessionChatActions(model: model, chat: chat) }
             .accessibilityAddTraits(chat.id == model.key.chatID ? .isSelected : [])
     }
@@ -98,6 +103,8 @@ private struct SessionChatActions: View {
 private struct SessionChatRow: View {
     let chat: WorkspaceChat
     let status: WorkspaceChatStatus
+    let words: String
+    let draft: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var lead = 20.0
     /// As high as the name's line, which the mark stands beside.
@@ -109,12 +116,15 @@ private struct SessionChatRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: chat.name).font(.body).foregroundStyle(ZerosColor.ink)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                let words = SessionChatWords.state(status, of: chat)
                 if !words.isEmpty {
                     Text(verbatim: words).font(.subheadline).foregroundStyle(SessionChatWords.tone(status))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if draft {
+                Image("lucide-pencil").font(.body).foregroundStyle(ZerosColor.secondary)
+                    .frame(height: line).accessibilityHidden(true)
+            }
         }
         .padding(.vertical, 10).frame(minHeight: 60)
         .contentShape(.rect)

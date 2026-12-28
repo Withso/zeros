@@ -134,6 +134,18 @@ nonisolated struct SavedCopy: Sendable {
         try? await journal.save([SavedReadChange(Self.icons, in: organization, value: value)], of: owner.account, at: date)
     }
 
+    /// The attempts the phone restarted, keyed by repository within this workspace.
+    @concurrent func setupRetries(in id: String) async -> [String: Int] {
+        guard let read = try? await journal.savedRead("setupRetries", in: workspace(id), of: owner.account) else { return [:] }
+        return (try? JSONDecoder().decode([String: Int].self, from: read.value)) ?? [:]
+    }
+
+    @concurrent func save(setupRetries: [String: Int], in id: String) async {
+        guard let data = try? JSONEncoder().encode(setupRetries) else { return }
+        let change = SavedReadChange("setupRetries", in: workspace(id), value: data)
+        try? await journal.save([change], of: owner.account, at: .now)
+    }
+
     /// The words not sent yet, by lowercase workspace id and chat.
     @concurrent func drafts() async throws -> [String: [String: String]] {
         try await journal.savedReads(Self.drafts, inWorkspacesOf: owner.organizationID, of: owner.account)

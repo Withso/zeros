@@ -80,8 +80,26 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
             chat.messageCount = next.messageCount
             chat.historyState = next.historyState
             chat.turnOpenings = next.turnOpenings
+            if let senders = chat.senders {
+                let ids = Set(next.rows.values.map(\.msgId) + next.turnOpenings.values.map(\.msgId))
+                chat.senders = senders.filter { ids.contains($0.key) }
+            }
             try chat.update(db)
             return .committed
+        }
+    }
+
+    public func rememberSenders(_ people: [String: String], for page: ChatCacheRead) async throws {
+        guard !people.isEmpty, let writer = databases[page.key.workspace.account] else { return }
+        try await writer.write { db in
+            guard var chat = try ChatRecord.lookup(page.key).fetchOne(db), chat.generation == page.generation,
+                  let snapshot = try chat.read(page.key, db).snapshot else { return }
+            let ids = Set(snapshot.rows.values.map(\.msgId) + snapshot.turnOpenings.values.map(\.msgId))
+            let known = (chat.senders ?? [:]).merging(people.filter { ids.contains($0.key) }) { $1 }
+            if known != chat.senders {
+                chat.senders = known
+                try chat.update(db)
+            }
         }
     }
 
@@ -284,6 +302,9 @@ public actor GRDBChatCache: ChatCache, AttachmentJournal {
                 t.primaryKey(["organizationID", "workspaceID", "name"])
             }
         }
+        migrator.registerMigration("v6-chat-senders") { db in
+            try db.alter(table: ChatRecord.databaseTableName) { t in t.add(column: "senders", .text) }
+        }
         try migrator.migrate(writer)
         databases[account] = writer
         return writer
@@ -300,6 +321,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
     var messageCount = 0
     var historyState: CloudHistoryState?
     var turnOpenings = [Int: CloudMessageRow]()
+    var senders: [String: String]?
 
     static func lookup(_ key: ChatCacheKey) -> QueryInterfaceRequest<Self> {
         filter(Column("organizationID") == key.workspace.organizationID && Column("workspaceID") == key.workspace.workspaceID
@@ -313,7 +335,7 @@ private struct ChatRecord: Codable, Sendable, FetchableRecord, PersistableRecord
                                       rows: Dictionary(uniqueKeysWithValues: messages.map { ($0.position, $0.message) }),
                                       historyState: historyState, turnOpenings: turnOpenings)
         }
-        return ChatCacheRead(key: key, generation: generation, snapshot: snapshot)
+        return ChatCacheRead(key: key, generation: generation, snapshot: snapshot, senders: senders ?? [:])
     }
 }
 
@@ -331,6 +353,12 @@ extension GRDBChatCache: SendJournal {
         let writer = try open(chat.workspace)
         guard let record = try writer.read({ db in try SendQueueRecord.lookup(chat).fetchOne(db) }) else { return ChatSendQueue() }
         return try JSONDecoder().decode(ChatSendQueue.self, from: record.queue)
+    }
+
+    public nonisolated static func storageFailure(_ error: Error) -> Bool {
+        if let db = error as? DatabaseError { return db.resultCode == .SQLITE_FULL || db.resultCode == .SQLITE_IOERR }
+        if let disk = error as? CocoaError { return disk.code == .fileWriteOutOfSpace || disk.code == .fileWriteUnknown }
+        return (error as? POSIXError).map { $0.code == .ENOSPC || $0.code == .EIO } ?? false
     }
 
     public func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) throws {

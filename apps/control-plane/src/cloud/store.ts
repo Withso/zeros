@@ -14,7 +14,7 @@ import type pg from "pg";
 import { createHash } from "node:crypto";
 import { CloudPlanUsage } from "./plan-usage.js";
 import { CloudApiReads } from "./api/reads.js";
-import { acknowledgeCloudChatEdits, CloudV2ChatEdits, overlayCloudChatEdits } from "./chat-edits.js";
+import { acknowledgeCloudChatEdits, CloudV2ChatEdits, overlayCloudChatEdits, UNNAMED_CHAT_TITLES } from "./chat-edits.js";
 import type { ApiWorkspaceList } from "./api/contract.js";
 import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
@@ -852,16 +852,13 @@ async function denyCreatorAccess(tx: Tx, id: string, userId: string): Promise<ne
   throw notFound();
 }
 
-/** Titles a chat carries before it is named; they never name a workspace. */
-const UNNAMED_CHAT_TITLES = new Set(["", "Untitled", "New chat"]);
-
 /** The title a workspace takes from a chat row: its name, unless it is still
  * unnamed, a terminal tab or archived. Mirrors the Local engine's rule. */
 export function workspaceTitleFromChat(chat: unknown): string | null {
   const row = chat as { title?: unknown; kind?: unknown; archived?: unknown } | null;
   if (!row || typeof row.title !== "string" || row.kind === "terminal" || row.archived === true) return null;
   const title = row.title.normalize("NFC").replace(/\s+/g, " ").trim();
-  return UNNAMED_CHAT_TITLES.has(title) ? null : Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
+  return UNNAMED_CHAT_TITLES.includes(title) ? null : Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
 }
 
 /** The earliest-created named chat in one mirror write. */

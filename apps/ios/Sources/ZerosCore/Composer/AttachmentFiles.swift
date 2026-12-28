@@ -22,7 +22,7 @@ public final class AttachmentFile: Sendable {
         self.size = size
     }
 
-    convenience init(_ url: URL) throws {
+    public convenience init(_ url: URL) throws {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else {
             throw [ENOENT, ELOOP, ENOTDIR].contains(errno) ? AttachmentFilesError.notFound : .failed
@@ -82,7 +82,13 @@ public actor AttachmentFiles {
     @discardableResult
     public func copy(_ source: URL, as id: String, in chat: ChatCacheKey,
                      limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
-        let source = try AttachmentFile(source)
+        try copy(AttachmentFile(source), as: id, in: chat, limit: limit)
+    }
+
+    /// Photos can remove its temporary URL before the phone has room to make the chat's copy.
+    @discardableResult
+    public func copy(_ source: AttachmentFile, as id: String, in chat: ChatCacheKey,
+                     limit: Int = AttachmentPolicy.maxBytes) throws -> Int {
         guard source.size <= limit else { throw AttachmentFilesError.tooLarge }
         try place(id, in: chat) { copy in
             #if canImport(Darwin)
@@ -240,6 +246,43 @@ public actor AttachmentFiles {
               members[workspace.account]?.contains(organization) ?? true else { throw ChatCacheError.workspacePurged }
     }
 
+    /// Before the rename only the workspace reads the opening. After it, SavedDraft reads the
+    /// chat and draft fields at the destination. A failed rename leaves the opening intact.
+    private struct Opening: Codable {
+        let opening: Data
+        var chat: ChatCacheKey?
+        var draft: ComposerDraft?
+    }
+
+    private func openingURL(_ workspace: ChatCacheKey.Workspace) -> URL {
+        folder(workspace).appending(path: "opening.json")
+    }
+
+    public func opening(_ workspace: ChatCacheKey.Workspace) throws -> Data? {
+        try admit(workspace)
+        do {
+            let file = try AttachmentFile(openingURL(workspace))
+            return try JSONDecoder().decode(Opening.self, from: file.read(at: 0, count: file.size)).opening
+        } catch AttachmentFilesError.notFound { return nil }
+    }
+
+    public func saveOpening(_ data: Data?, in workspace: ChatCacheKey.Workspace) throws {
+        try admit(workspace)
+        let url = openingURL(workspace)
+        guard let data else { return try Self.remove(url) }
+        try prepare(folder(workspace), of: workspace.account)
+        try JSONEncoder().encode(Opening(opening: data)).write(to: url, options: .atomic)
+    }
+
+    public func moveOpening(_ data: Data, draft: ComposerDraft, to chat: ChatCacheKey) throws {
+        guard try opening(chat.workspace) == data else { throw AttachmentFilesError.failed }
+        try prepare(folder(chat), of: chat.workspace.account)
+        let source = openingURL(chat.workspace), target = folder(chat).appending(path: Self.draftName)
+        let prepared = Opening(opening: data, chat: chat, draft: draft)
+        try JSONEncoder().encode(prepared).write(to: source, options: .atomic)
+        guard rename(source.path, target.path) == 0 else { throw AttachmentFilesError.failed }
+    }
+
     // MARK: Folders
 
     // Account, organization, workspace and chat, one inside the other. Ids are hashed: a server's id never becomes a
@@ -264,6 +307,7 @@ public actor AttachmentFiles {
     func chatFolders(of account: ChatCacheKey.Account) throws -> [URL] {
         try admit(account)
         return try Self.contents(folder(account)).flatMap(Self.contents).flatMap(Self.contents)
+            .filter { $0.pathExtension.isEmpty }
     }
 
     private static func hash(_ parts: [String]) -> String {
@@ -312,9 +356,10 @@ public actor AttachmentFiles {
         let part = folder.appending(path: name + "." + UUID().uuidString)
         do {
             try fill(part)
-            guard rename(part.path, folder.appending(path: name).path) == 0 else { throw AttachmentFilesError.failed }
+            guard rename(part.path, folder.appending(path: name).path) == 0 else { throw Self.writeError() }
         } catch {
             unlink(part.path)
+            if GRDBChatCache.storageFailure(error) { throw error }
             throw error is AttachmentFilesError ? error : AttachmentFilesError.failed
         }
     }
@@ -339,9 +384,14 @@ public actor AttachmentFiles {
         #endif
     }
 
+    private static func writeError() -> Error {
+        let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EINVAL)
+        return GRDBChatCache.storageFailure(error) ? error : AttachmentFilesError.failed
+    }
+
     static func create(_ url: URL) throws -> FileHandle {
         let descriptor = newFile(url)
-        guard descriptor >= 0 else { throw AttachmentFilesError.failed }
+        guard descriptor >= 0 else { throw writeError() }
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 
