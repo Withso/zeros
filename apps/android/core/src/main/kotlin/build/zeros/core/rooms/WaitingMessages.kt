@@ -5,6 +5,9 @@ import build.zeros.core.send.Cleared
 
 /** What the person sent in a session and this phone still has. */
 internal interface WaitingMessages {
+    /** Withdraw pending submissions without cancelling their files. True for an unsent draft. */
+    fun withdrawSend(chat: ChatAddress): Boolean = false
+
     /** How many there are that the server doesn't have. */
     suspend fun count(chat: ChatAddress): Int
 

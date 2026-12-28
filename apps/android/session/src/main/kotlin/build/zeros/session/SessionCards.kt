@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import build.zeros.composer.AgentLook
 import build.zeros.composer.Composer
 import build.zeros.composer.MessageToChange
+import build.zeros.composer.SendLook
 import build.zeros.core.Workspace
 import build.zeros.core.above.ChatDesk
 import build.zeros.core.above.DeskEvent
@@ -127,9 +128,13 @@ internal class SessionCards(
     private val work: CoroutineScope,
 ) : SessionQueue(session, chat),
     AboveActions {
-    /** What the person wrote for the agent. While a message is changed, the words in the field belong to that one. */
+    /** A pending Send owns the field until it finishes or is withdrawn, even if more words follow. */
     val words: String
-        get() = if (above.changing != null || composer.look.value.isChanging) "" else composer.state.words.words.written
+        @Composable get() {
+            val look by composer.look.collectAsState()
+            if (above.changing != null || look.isChanging || look.send == SendLook.Waits) return ""
+            return composer.state.words.words.written
+        }
 
     /** What the message field would send with now. */
     val options: SendOptions?

@@ -100,6 +100,7 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
+        stopped: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
@@ -117,7 +118,11 @@ public data class SendQueue internal constructor(
                 handoff = handoff ?: pending?.copy(choice = message.options.choice),
             )
         // A new message means "go on". An answer says nothing about what else waits.
-        return if (place == SendPlace.Last) queue.resumed() else queue
+        return when {
+            stopped -> queue.copy(isPaused = true)
+            place == SendPlace.Last -> queue.resumed()
+            else -> queue
+        }
     }
 
     internal fun sending(

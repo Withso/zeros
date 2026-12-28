@@ -223,6 +223,7 @@ internal class OpenSession(
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val stopNumber = desk.sender.state.value.stopNumber
         val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
@@ -241,7 +242,7 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest))
+                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest, stopNumber))
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.

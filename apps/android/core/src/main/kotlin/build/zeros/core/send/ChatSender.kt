@@ -276,7 +276,8 @@ public class ChatSender internal constructor(
             if (stop == StopState.Failed) stop = StopState.Idle
             val saved =
                 change(submitted = submitted) {
-                    val next = it.with(message, place)
+                    val stopped = submitted?.stopNumber?.let { number -> number != stops } == true
+                    val next = it.with(message, place, stopped)
                     if (tooLarge) {
                         next.notSent(checkNotNull(next[id]), Posted.Refused(SendProblem.TooLarge))
                     } else if (unavailable) {

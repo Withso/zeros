@@ -230,15 +230,17 @@ public class OrganizationHome internal constructor(
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
 
-    private var drafts: Drafts? = null
+    @Volatile private var drafts: Drafts? = null
 
     /** The message fields are created lazily on the main thread. */
     public fun attachDrafts(fields: Drafts) {
-        scope.launch { drafts = fields }
+        drafts = fields
     }
 
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
+
+        override fun withdrawSend(chat: ChatAddress): Boolean = drafts?.withdrawSend(chat) == true
 
         override suspend fun count(chat: ChatAddress) =
             chat.sender.state

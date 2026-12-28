@@ -130,8 +130,8 @@ public class Composers(
     public suspend fun awaitUploads(chat: ChatAddress): Boolean {
         val address = chat.lowercase()
         val waiting = open[address.workspace]?.desk?.waiting ?: return false
-        if (waiting.value.none { it.chat == address }) return false
-        waiting.first { messages -> messages.none { it.chat == address } }
+        if (waiting.current.none { it.chat == address }) return false
+        waiting.changes.first { messages -> messages.none { it.chat == address } }
         return true
     }
 

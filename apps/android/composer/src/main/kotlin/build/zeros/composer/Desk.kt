@@ -16,30 +16,23 @@ import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.Suggestions
 import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Uploads
+import build.zeros.core.composer.WaitingMessage
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.updated
 import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.time.Clock
-
-/** The next message of a [chat], or the one that is being changed under the id [changed]. */
-internal data class WaitingMessage(
-    val chat: ChatAddress,
-    val changed: String?,
-)
 
 internal class AgentOfChat(
     val tools: ChatTools,
@@ -65,11 +58,7 @@ internal class Desk(
     val place = MutableStateFlow(place)
 
     private val agentsOfChats = mutableMapOf<Pair<String, String>, AgentOfChat>()
-    private val waits = mutableMapOf<WaitingMessage, Job>()
-    private val mutableWaiting = MutableStateFlow<Set<WaitingMessage>>(emptySet())
-
-    /** They go as soon as their files are in the workspace. */
-    val waiting: StateFlow<Set<WaitingMessage>> = mutableWaiting.asStateFlow()
+    val waiting = drafts.waitingUploads
 
     /**
      * The agent of a chat that has begun. How full a chat is, is said only once, so this listens as long as the
@@ -95,14 +84,14 @@ internal class Desk(
         startWorkspace: () -> Unit,
         onReady: (Draft, Words) -> Unit,
     ) {
-        stopWaiting(message)
-        mutableWaiting.update { it + message }
-        waits[message] =
-            scope.launch {
-                launch {
-                    untilItStops(startWorkspace)
-                    stopWaiting(message)
-                }
+        val job =
+            scope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext.job
+                val watching =
+                    launch {
+                        untilItStops(startWorkspace)
+                        owner.cancel()
+                    }
                 // Only the copies and uploads of the tiles present at Send may join the submission.
                 var keptStart = true
                 val ready =
@@ -120,7 +109,8 @@ internal class Desk(
                                 }
                             tapped.copy(tiles = completed)
                         }.first { it?.sendState != SendState.Waiting }
-                stopWaiting(message)
+                watching.cancel()
+                if (!waiting.take(message, owner)) return@launch
                 val now = draft.of(message.changed)?.words ?: return@launch
                 if (ready != null) {
                     val left =
@@ -132,6 +122,7 @@ internal class Desk(
                     onReady(ready, left)
                 }
             }
+        waiting.start(message, job)
     }
 
     /**
@@ -149,8 +140,7 @@ internal class Desk(
     }
 
     fun stopWaiting(message: WaitingMessage) {
-        mutableWaiting.update { it - message }
-        waits.remove(message)?.cancel()
+        waiting.cancel(message)
     }
 
     /** The files of a message that is being changed. It is not a draft, so nobody else uploads them. */
@@ -173,7 +163,11 @@ internal class Desk(
         scope.launch { drafts.upload(address, uploads, intake.coming) }
         scope.launch {
             // The person was told that it goes, so the files go up also after they left.
-            waiting.map { it.isNotEmpty() }.distinctUntilChanged().collectLatest { if (it) link.stayOpen() }
+            waiting.changes
+                .map { messages ->
+                    messages.any { it.chat.workspace == address }
+                }.distinctUntilChanged()
+                .collectLatest { if (it) link.stayOpen() }
         }
     }
 }

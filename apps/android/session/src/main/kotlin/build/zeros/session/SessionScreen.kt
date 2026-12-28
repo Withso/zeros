@@ -86,6 +86,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /** One open workspace, with the session that needs the person, or else the one that was looked at last. */
 @Composable
@@ -122,7 +123,7 @@ public fun SessionScreen(
     val mayWrite = rights?.mayWrite == true
     val room = sessions.current
     if (mayWrite && room != null) StayConnected(home, workspaceId, room)
-    KeepUnsent(fields, home, rooms, workspaceId)
+    KeepUnsent(fields, home, rooms)
     val front = remember(home, workspaceId) { SessionInFront() }
     val links = remember(home, host) { DetailsLinks(host, home.slug) }
     val drafts = remember(fields, workspaceId) { fields.drafts(workspaceId) }
@@ -413,14 +414,31 @@ private fun KeepUnsent(
     fields: SessionFields,
     home: OrganizationHome,
     rooms: WorkspaceRooms,
-    workspaceId: String,
 ) {
     LaunchedEffect(fields, home, rooms) {
         val drafts = fields.composers.drafts
         // Until both are read, a session only seems to have none.
         drafts.restored()
         home.senders.restored()
-        val here = { chat: ChatAddress -> chat.workspace.workspaceId.equals(workspaceId, ignoreCase = true) }
+        val here = { chat: ChatAddress ->
+            chat.workspace.placement == rooms.address.placement &&
+                chat.workspace.workspaceId.equals(rooms.address.workspaceId, ignoreCase = true) &&
+                chat.workspace.organizationId.equals(rooms.address.organizationId, ignoreCase = true)
+        }
+        launch {
+            // A deleted chat cannot accept a draft, even after a restart. Move it before opening its replacement.
+            combine(rooms.deleted, drafts.unsent) { deleted, words ->
+                words.keys.filter { here(it) && it.chatId in deleted }
+            }.distinctUntilChanged().collect { lost ->
+                for (chat in lost) {
+                    fields.composers.awaitImports(chat)
+                    drafts.awaitSubmission(chat)
+                    if (drafts[chat].isEmpty) continue
+                    val next = chat.copy(chatId = UUID.randomUUID().toString())
+                    if (drafts.move(chat, next).await()) rooms.start(next.chatId)
+                }
+            }
+        }
         launch {
             rooms.dropped.collect { dropped ->
                 val chats = drafts.unsent.value.keys
