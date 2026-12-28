@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdtempSync,
   rmSync,
+  renameSync,
   existsSync,
   writeFileSync,
   linkSync,
@@ -160,8 +162,8 @@ it("rolls back a failed publication, and retries an acknowledged-on-disk save on
   expect(restarted.history(second.file_id)).toHaveLength(2);
   expect(String(await restarted.read(first.id))).toBe("first");
   const blob = blobPath(second.sha256);
-  expect(statSync(blob).mode & 0o077).toBe(0);
   writeFileSync(blob, "broken");
+  expect(statSync(blob).mode & 0o077).toBe(0);
   await expect(restarted.read(second.id)).rejects.toThrow(/verification/);
 });
 
@@ -239,6 +241,35 @@ it("keeps owner totals separate and Finder folder names unique through renames",
   ]);
 });
 
+const swap = vi.hoisted(() => ({ afterOpen: undefined as (() => void) | undefined }));
+vi.mock("node:fs/promises", async (load) => {
+  const fs = await load<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async open(...args: Parameters<typeof fs.open>) {
+      const file = await fs.open(...args);
+      const replace = swap.afterOpen;
+      swap.afterOpen = undefined;
+      replace?.();
+      return file;
+    },
+  };
+});
+
+it("rejects a source replaced after its file descriptor opens", async () => {
+  const { store, drive } = await setup();
+  const source = join(root, "original");
+  const replacement = join(root, "replacement");
+  writeFileSync(source, "first");
+  writeFileSync(replacement, "second");
+  swap.afterOpen = () => {
+    renameSync(source, join(root, "moved"));
+    renameSync(replacement, source);
+  };
+  await expect(store.saveFile(drive, root, "original", null, person, randomUUID())).rejects.toThrow(/moved/);
+  expect(store.list(drive)).toHaveLength(0);
+});
+
 it("rejects links, directories, oversize files and key text without reporting their contents", async () => {
   const { store, drive } = await setup();
   const source = join(root, "source");
@@ -248,13 +279,16 @@ it("rejects links, directories, oversize files and key text without reporting th
   symlinkSync("a", join(source, "alias"));
   writeFileSync(join(source, "b"), "b");
   linkSync(join(source, "b"), join(source, "hard"));
+  if (process.platform !== "win32") execFileSync("mkfifo", [join(source, "pipe")]);
+  for (const name of ["linked/a", "alias", "hard", ...(process.platform === "win32" ? [] : ["pipe"])])
+    await expect(store.saveFile(drive, source, name, null, person, randomUUID())).resolves.toMatchObject({
+      result: "refused",
+      code: "name",
+    });
   mkdirSync(join(source, "folder"));
   writeFileSync(join(source, "large"), "");
   truncateSync(join(source, "large"), 100_000_001);
   for (const name of [
-    "linked/a",
-    "alias",
-    "hard",
     "folder",
     "large",
     "../else",
