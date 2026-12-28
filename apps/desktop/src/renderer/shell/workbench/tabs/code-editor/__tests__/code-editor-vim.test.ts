@@ -3,6 +3,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openSearchPanel } from "@codemirror/search";
+import { setCodeFont } from "@/renderer/shared/theme/code-font";
 import { EditorView } from "@codemirror/view";
 import { Vim, getCM } from "@replit/codemirror-vim";
 import { CodeEditor, type CodeEditorProps } from "../code-editor";
@@ -63,6 +65,25 @@ describe("CodeEditor Vim keybindings", () => {
     expect(vimOf(view)).toBeNull();
     expect(view.dom.matches("[data-vim-keys]")).toBe(false);
     expect(view.state.doc.toString()).toBe("one\ntwo");
+  });
+
+  it("keeps Insert mode, find, selection, history and scroll when the code font changes", async () => {
+    const view = await renderCode({ value: "one\ntwo", keybindings: "vim", onChange: vi.fn() });
+    await vi.waitFor(() => expect(vimOf(view)).not.toBeNull());
+    keys(view, "d", "d", "i");
+    act(() => { openSearchPanel(view); });
+    const panel = host.querySelector(".cm-search");
+    expect(panel).not.toBeNull();
+    const selection = view.state.selection;
+    view.scrollDOM.scrollTop = 42;
+    act(() => setCodeFont("Menlo"));
+    expect(vimOf(view)!.insertMode).toBe(true);
+    expect(host.querySelector(".cm-search")).toBe(panel);
+    expect(view.state.selection.eq(selection)).toBe(true);
+    expect(view.scrollDOM.scrollTop).toBe(42);
+    keys(view, "<Esc>", "u");
+    expect(view.state.doc.toString()).toBe("one\ntwo");
+    act(() => setCodeFont(null));
   });
 
   it("leaves an editor that names no keybindings on the default keys", async () => {

@@ -278,7 +278,7 @@ export function McpConnectionForm({ value, onChange, legacyTransport, savedClien
                 const [command = "", ...rest] = splitCommandLine(line);
                 onChange({ ...value, draft: { ...draft, command }, args: rest.map((word) => ({ id: nextKvId(), value: word })), line });
               }}
-              placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-mono")} spellCheck={false} autoComplete="off" />
+              placeholder="npx -y @acme/mcp" className={cn(fieldCls, "font-code")} spellCheck={false} autoComplete="off" />
           </SettingsField>
           {showName ? <NameField id={`${id}-name`} value={draft.name} server={server} autoFocus={nameAutoFocus} source={!existing} logo={logo} onLogo={onLogo} onChange={(name) => set("name", name)} /> : null}
         </>

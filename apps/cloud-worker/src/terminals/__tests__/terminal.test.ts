@@ -76,6 +76,8 @@ it("auto-starts a visible Run PTY and counts it in the runtime census until stop
   services.push(service);
   const action = { id: "dev", name: "Dev", command: "npm run dev" };
   await service.startRun(scope.root, action);
+  expect(service.runBusy(scope.root)).toBe(true);
+  expect(service.runBusy(scope.root + "/other")).toBe(false);
   const sessionId = runSessionId(scope.root, action.id);
   const viewer = client("viewer");
   await service.handle(viewer.client, frame("PTY_LIST"));
@@ -89,6 +91,7 @@ it("auto-starts a visible Run PTY and counts it in the runtime census until stop
   expect(viewer.frames.at(-1)).toMatchObject({ type: "PTY_CREATED", reattached: true, replay: expect.stringContaining("Listening") });
   await service.handle(viewer.client, frame("PTY_KILL", { sessionId }));
   expect(native.killed).toBe(true);
+  expect(service.runBusy(scope.root)).toBe(false);
   expect(service.runtimeBusy).toBe(false);
 });
 

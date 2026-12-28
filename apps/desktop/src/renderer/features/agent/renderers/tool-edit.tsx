@@ -159,7 +159,7 @@ const EditFileRow = memo(function EditFileRow({
         </div>
       )}
       {fallbackText && (
-        <pre className="text-fg1 m-0 px-3 pb-2 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+        <pre className="text-fg1 m-0 px-3 pb-2 font-code text-xs leading-relaxed break-words whitespace-pre-wrap">
           {fallbackText}
         </pre>
       )}
