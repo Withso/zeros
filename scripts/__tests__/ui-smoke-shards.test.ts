@@ -42,6 +42,7 @@ const originalOrder = [
   "workbench-status",
   "simulator-tab",
   "chat-redraws",
+  "live-answer",
   "context-gauge",
   "remote-chat-dock",
   "remote-create",
