@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { linkSync, lstatSync, renameSync, unlinkSync, type Stats } from "node:fs";
-import { lstat, open, readdir, mkdir, unlink } from "node:fs/promises";
+import { constants, linkSync, lstatSync, renameSync, unlinkSync, type Stats } from "node:fs";
+import { copyFile, lstat, open, readdir, mkdir, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { openBoundedDirectorySync } from "../files/bounded-read-sync";
 import { excludeLocalGitPath } from "../git/local-path-exclude";
@@ -88,7 +88,15 @@ export async function publish(
     }
     if (expected) renameSync(temp, target);
     else {
-      linkSync(temp, target);
+      try {
+        linkSync(temp, target);
+      } catch (error) {
+        if (
+          !["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EXDEV"].includes((error as NodeJS.ErrnoException).code ?? "")
+        )
+          throw error;
+        await copyFile(temp, target, constants.COPYFILE_EXCL);
+      }
       unlinkSync(temp);
     }
     staged = false;
@@ -108,7 +116,7 @@ export async function readMark(root: string) {
     });
     if (!stat) return;
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) throw new DriveError("Unexpected Drive mark.");
-    const { constants } = await import("node:fs");
+
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       if (!same(stat, await handle.stat())) throw new DriveError("The Drive mark changed.");
@@ -123,7 +131,13 @@ export async function readMark(root: string) {
   }
 }
 
-export async function inspect(root: string) {
+const staging = /^\.zeros-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export function ignored(name: string) {
+  return /^(?:\.DS_Store$|\.localized$|\._|Icon\r$|Thumbs\.db$|desktop\.ini$|~\$|.*\.swp$|\.zeros-)/i.test(name);
+}
+export async function inspect(root: string, retiring = false) {
+  let leftovers = false;
+  const directories: string[] = [];
   const files = new Map<string, Seen>(),
     refused = new Map<string, string>();
   let count = 0;
@@ -134,17 +148,37 @@ export async function inspect(root: string) {
       if (names.includes(".git")) throw new DriveError("Another repository owns this folder.");
       for (let i = 0; i < names.length; i += 64) {
         const group = names.slice(i, i + 64);
-        const stats = await Promise.all(group.map((name) => lstat(join(folder.path, name))));
+        const stats = await Promise.all(
+          group.map((name) =>
+            lstat(join(folder.path, name)).catch((error) => {
+              if (!absent(error)) throw error;
+            }),
+          ),
+        );
         for (const [j, name] of group.entries()) {
           if (!depth && name === mark) continue;
           const path = prefix + name,
             stat = stats[j];
+          if (!stat) continue;
+          if (ignored(name)) {
+            if (
+              stat.isFile() &&
+              stat.nlink === 1 &&
+              ((staging.test(name) && (retiring || stat.mtimeMs < Date.now() - 3600000)) ||
+                (retiring && name === ".DS_Store"))
+            ) {
+              const target = join(folder.path, name);
+              if (same(stat, lstatSync(target))) unlinkSync(target);
+            } else leftovers = true;
+            continue;
+          }
           if (!stat.isDirectory() && ++count > maxFiles) throw new DriveError("A Drive holds up to 10,000 files.");
           try {
             checkPath(path);
             if (stat.isDirectory()) {
               if (depth >= 16) throw new DriveError("A Drive holds up to 16 levels of folders.");
               await visit(path + "/", depth + 1);
+              directories.push(path);
             } else {
               if (!stat.isFile() || stat.nlink !== 1) throw new DriveError("Choose a regular file without links.");
               if (stat.size > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
@@ -153,6 +187,7 @@ export async function inspect(root: string) {
               files.set(key, { path, stat });
             }
           } catch (error) {
+            if (absent(error)) continue;
             if (count > maxFiles || !(error instanceof DriveError)) throw error;
             refused.set(path, reason(error));
           }
@@ -163,5 +198,5 @@ export async function inspect(root: string) {
     }
   };
   await visit("", 0);
-  return { files, refused };
+  return { files, refused, leftovers, directories };
 }

@@ -19,6 +19,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync } from "node:fs";
+import { driveFolders } from "../drive/folders";
 import { archiveContext, bringContextBack } from "../files/archived-contexts";
 import { changedSubmodules } from "./git-programs";
 import { allChangesFloor } from "./diff";
@@ -3435,6 +3436,7 @@ async function archiveWorkspaceInner(
         ...(archivedHead ? { parent: archivedHead } : {}),
         forceAddPaths: archiveIncludePaths,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3611,6 +3613,7 @@ async function archiveWorkspaceInner(
         ...(finalHead ? { parent: finalHead } : {}),
         forceAddPaths: archiveIncludePaths,
         keepContext: true,
+        storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
         onTiming: recordSnapshotTiming,
         excludePaths: [
           path.relative(
@@ -3656,6 +3659,7 @@ async function archiveWorkspaceInner(
       try {
         await archiveContext({
           ...contextOwner(ws),
+          storedDrive: await driveFolders()?.open(ws.id, ws.path, { archive: true, removing: true }) || undefined,
           repository: ws.repoSlug,
           workspace: path.basename(ws.path),
         });
@@ -3715,6 +3719,7 @@ async function archiveWorkspaceInner(
     archiveSnapshot: journal.archiveSnapshot,
   });
   stagedWorktree?.commit();
+  await driveFolders()?.release(ws.id);
   // Cleanup follows the DB commit. A crash here leaves only a stale app-data
   // seed; seed recovery will not resurrect it because the row already exists.
   removeWorktreeSeed(ws.path);
@@ -4299,6 +4304,8 @@ export async function locateWorkspaceFolder(
           rebindChatsFolder(ws.path, targetPath, ws.id);
         },
       );
+      await driveFolders()?.release(ws.id);
+      await driveFolders()?.open(ws.id, targetPath, { restore: true });
       removeWorktreeSeed(ws.path);
       const workspace = getWorkspace(ws.id);
       writeWorktreeSeed(workspace);
@@ -4946,6 +4953,7 @@ async function restoreWorkspaceInner(
       }
     },
   );
+  await driveFolders()?.open(workspaceId, targetPath, { restore: true });
   await clearWorkspaceBranchOwnershipMarkerFor(
     ws.repoRoot,
     workspaceId,
@@ -5041,6 +5049,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
   // An external volume can reconnect after this check. Retire only Zeros state
   // so the checkout and Git branch survive.
   deleteWorkspaceWithSettings(workspaceId, () => deleteWorkspaceRow(workspaceId));
+  await driveFolders()?.release(workspaceId);
   removeWorktreeSeed(current.path);
 }
 
@@ -5145,6 +5154,7 @@ async function deleteWorkspaceInner(
       message:
         "Finish deleting the saved snapshot before deleting this workspace.",
     });
+  await driveFolders()?.open(ws.id, ws.path, { removing: true });
   if (isAdoptedWorkspace(ws.id)) {
     // Adoption is registry-only regardless of where the external tool happened
     // to place its worktree. A path under Zeros' root is not ownership proof.
@@ -5157,6 +5167,7 @@ async function deleteWorkspaceInner(
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
     deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
+    await driveFolders()?.release(ws.id);
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5179,6 +5190,7 @@ async function deleteWorkspaceInner(
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
     deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
+    await driveFolders()?.release(ws.id);
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5208,6 +5220,7 @@ async function deleteWorkspaceInner(
     // gone. There is no filesystem/branch cleanup to attempt; preserving the
     // stale row here resurrected it when the same repository was added again.
     deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
+    await driveFolders()?.release(ws.id);
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5264,6 +5277,7 @@ async function deleteWorkspaceInner(
   // gc-able — best-effort, and a no-op for a workspace that was never archived.
   await deleteArchiveSnapshotRef(repoRoot, opts.workspaceId);
   deleteWorkspaceWithSettings(opts.workspaceId, () => deleteWorkspaceRow(opts.workspaceId));
+  await driveFolders()?.release(opts.workspaceId);
   stagedWorktree?.commit();
   removeWorktreeSeed(ws.path); // drop the app-data crash-recovery seed
 }

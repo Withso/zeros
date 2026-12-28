@@ -1,3 +1,4 @@
+import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
@@ -3173,6 +3174,9 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
+        // The active Local workspace asks for its setup summary on open,
+        // including rowless main checkouts and plain project folders.
+        if (!remote && !optBool(params, "statusOnly")) void driveFolders()?.open(workspaceId, repoRoot);
         const live: SetupInfo | null =
           this.setupInfoGetter?.(workspaceId) ?? null;
         const state = live?.state ?? ws?.setupState ?? null;
@@ -4636,8 +4640,11 @@ export class WorkspaceService {
         upsertChatMessagesBulk(chatId, rows);
         return { ok: true, imported: rows.length };
       }
-      case "workspace.get":
-        return getWorkspace(reqStr(params, "workspaceId"));
+      case "workspace.get": {
+        const ws = getWorkspace(reqStr(params, "workspaceId"));
+        if (!remote) void driveFolders()?.open(ws.id, ws.path);
+        return ws;
+      }
       case "workspace.rename": {
         if (!hostLocalResources) {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Rename this Local workspace on its Mac." });

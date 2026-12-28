@@ -83,7 +83,12 @@ function absorb(db: Db, keep: string, other: string) {
   return true;
 }
 
-export function resolveDrive(db: Db, canonicalId: string, organization: string | null) {
+export function resolveDrive(
+  db: Db,
+  canonicalId: string,
+  organization: string | null,
+  pending: ReadonlyMap<string, Promise<void>>,
+) {
   const project = db
     .prepare("SELECT root_path,remote_url,name FROM repos WHERE canonical_id=? AND hidden=0")
     .get(canonicalId) as { root_path: string; remote_url: string | null; name: string | null } | undefined;
@@ -120,6 +125,8 @@ export function resolveDrive(db: Db, canonicalId: string, organization: string |
   let id = bound?.id ?? match?.id;
   const name = project.name || "Project";
   if (bound && match) {
+    const wait = pending.get(bound.id) ?? pending.get(match.id);
+    if (wait) return { wait };
     const older =
       bound.created_at < match.created_at || (bound.created_at === match.created_at && bound.rowid < match.rowid);
     id = older ? bound.id : match.id;

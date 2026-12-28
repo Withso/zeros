@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { rmdir } from "node:fs/promises";
 import type Database from "better-sqlite3";
+import { archiveDigest, type ArchivedDrive } from "./archive";
 import { digest, readSource } from "./blobs";
 import { inspect, mark, prepare, publish, readMark, reason, type Place, type Seen } from "./folder-io";
-import { pathKey, DriveError } from "./names";
+import { pathKey, DriveError, Refusal } from "./names";
 import { maxTextBytes } from "./merge";
 import type { DriveStore, Writer, Entry } from "./store";
 
@@ -25,10 +26,11 @@ export interface Options {
   restore?: boolean;
   removing?: boolean;
   archive?: boolean;
+  retry?: boolean;
 }
 export interface Intake {
   changed: boolean;
-  stored: Map<string, string>;
+  stored: ArchivedDrive;
 }
 
 export class Reconciler {
@@ -37,7 +39,7 @@ export class Reconciler {
   constructor(
     private db: Database.Database,
     private store: DriveStore,
-    private revisit: (place: Place) => void,
+    private revisit: (place: Place, delay?: number) => void,
   ) {}
   private warn(place: Place) {
     if (!this.warned.has(place.key)) {
@@ -70,14 +72,17 @@ export class Reconciler {
     }[];
   }
   private remember(key: string, refused: Map<string, string>) {
+    const before = new Map(this.refusals(key).map((row) => [row.path, row.reason]));
+    if (!before.size && !refused.size) return;
+    const put = this.db.prepare("INSERT OR REPLACE INTO drive_refusals VALUES (?,?,?)");
+    const drop = this.db.prepare("DELETE FROM drive_refusals WHERE place=? AND path=?");
     this.db.transaction(() => {
-      this.db.prepare("DELETE FROM drive_refusals WHERE place=?").run(key);
-      const add = this.db.prepare("INSERT INTO drive_refusals VALUES(?,?,?)");
-      for (const [path, message] of refused) add.run(key, path, message);
+      for (const [path, message] of refused) if (before.get(path) !== message) put.run(key, path, message);
+      for (const path of before.keys()) if (!refused.has(path)) drop.run(key, path);
     })();
   }
   async sync(place: Place, opts: Options): Promise<Intake> {
-    const result = { changed: false, stored: new Map<string, string>() };
+    const result = { changed: false, stored: new Map<string, Awaited<ReturnType<typeof archiveDigest>>>() };
     const { root, drive, key } = place;
     if (!(await prepare(place))) return result;
     const owner = await readMark(root);
@@ -96,8 +101,8 @@ export class Reconciler {
       }
       await publish(root, mark, Buffer.from(drive), undefined, () => true);
     }
-    const { files, refused } = await inspect(root).catch((error) => {
-      this.remember(key, new Map([["", reason(error)]]));
+    const { files, refused, leftovers, directories } = await inspect(root, place.retiring).catch((error) => {
+      if (error instanceof DriveError) this.remember(key, new Map([["", reason(error)]]));
       throw error;
     });
     const copies = this.copies(place);
@@ -116,6 +121,11 @@ export class Reconciler {
       try {
         const match =
           copy && copy.bytes === stat.size && copy.mtime_ms === stat.mtimeMs && copy.ctime_ms === stat.ctimeMs;
+        if (!match && !opts.end && !opts.archive && !opts.removing && Date.now() - stat.ctimeMs < 1000) {
+          this.revisit(place, 1050);
+          protectedPaths.add(name);
+          continue;
+        }
         let marked = false;
         let version = match ? copy.version_id : null;
         let hash = copy?.sha256;
@@ -148,7 +158,7 @@ export class Reconciler {
               randomUUID(),
               { place: key, path, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs },
             );
-            if (saved.result === "refused") throw new DriveError(saved.code);
+            if (saved.result === "refused") throw new Refusal(saved.code, saved.code);
             if (!saved.saved) throw new DriveError("The saved version is unavailable.");
             version = saved.saved.id;
             marked = true;
@@ -156,31 +166,31 @@ export class Reconciler {
           }
           if (opts.archive || place.retiring) {
             // A matching row alone isn't enough to omit a file from a backup.
-            if ((await digest(await this.store.read(version))) === hash) result.stored.set(path, hash);
+            if ((await digest(await this.store.read(version))) === hash)
+              result.stored.set(path, await archiveDigest(data, hash));
           }
         }
         if (!marked && (!match || copy?.path !== path || version !== copy.version_id)) record(version, path, stat);
         accepted.set(name, version);
       } catch (error) {
-        refused.set(path, reason(error));
+        if (error instanceof Refusal) refused.set(path, error.code);
+        else if (opts.archive || opts.end || opts.removing) {
+          if (!opts.retry) throw error;
+          this.revisit(place, 1500);
+        } else this.revisit(place, 1500);
         protectedPaths.add(name);
       }
     }
     if (place.retiring) {
-      if (refused.size || result.stored.size !== files.size) {
+      if (leftovers || refused.size || result.stored.size !== files.size) {
         this.warn(place);
         this.remember(key, refused);
         return result;
       }
       for (const { path, stat } of files.values()) await publish(root, path, null, stat, () => true);
+      for (const dir of directories) await rmdir(join(root, dir));
       await publish(root, mark, null, owner!.stat, () => true);
-      const dirs = new Set<string>();
-      for (const { path } of files.values()) {
-        const parts = path.split("/");
-        while (parts.pop() && parts.length) dirs.add(parts.join("/"));
-      }
-      for (const dir of [...dirs].sort((a, b) => b.length - a.length)) await rmdir(join(root, dir)).catch(() => {});
-      await rmdir(root).catch(() => this.warn(place));
+      await rmdir(root);
       this.release(key);
       this.db
         .prepare("UPDATE drive_redirects SET finder_name=NULL,finder_key=NULL WHERE old_id=?")
@@ -188,7 +198,10 @@ export class Reconciler {
       return result;
     }
     if (redirect && !refused.size) await publish(root, mark, Buffer.from(drive), owner.stat, () => true);
-    if (opts.archive) result.stored.set(mark, await digest(Buffer.from(redirect && refused.size ? owner!.id : drive)));
+    if (opts.archive) {
+      const bytes = Buffer.from(redirect && refused.size ? owner!.id : drive);
+      result.stored.set(mark, await archiveDigest(bytes, await digest(bytes)));
+    }
     for (const path of refused.keys()) protectedPaths.add(pathKey(path));
     for (const [name, copy] of copies) {
       if (files.has(name)) continue;
@@ -233,8 +246,8 @@ export class Reconciler {
               accepted.delete(name);
             }
           }
-        } catch (error) {
-          refused.set(item.path, reason(error));
+        } catch {
+          this.revisit(place, 1500);
         }
       }
       for (const head of latest) {
@@ -249,8 +262,8 @@ export class Reconciler {
           if (!data) continue;
           const stat = await publish(root, path, data, item?.stat, () => !item || !opts.busy());
           if (stat) record(head.id, path, stat);
-        } catch (error) {
-          refused.set(path, reason(error));
+        } catch {
+          this.revisit(place, 1500);
         }
       }
     }
