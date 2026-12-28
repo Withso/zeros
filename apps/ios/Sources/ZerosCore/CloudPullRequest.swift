@@ -163,6 +163,9 @@ public struct CloudPullRequestChecks: Codable, Equatable, Sendable {
     public let pending: Int?
     /// Checks GitHub requires that haven't reported yet.
     public let expected: [Expected]?
+    /// A partial list cannot say whether an unseen required check has started.
+    public struct Partial: Codable, Equatable, Sendable { public let unseen: [String] }
+    public let partial: Partial?
 
     /// The checks in GitHub's order, with what somebody has to look at in front: failed, then waiting for approval.
     public var ordered: [Check] {

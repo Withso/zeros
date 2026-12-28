@@ -65,17 +65,7 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
         guard body.contains("<!--") else { return body.trimmingCharacters(in: .whitespacesAndNewlines) }
         var result = "", hidden = false
         let lines = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        // Outdenting a list or quote preserves the line's end index in the original source.
-        var code = Set<String.Index>()
-        var reader = SessionMarkdownReader { _ in AttributedString() }
-        reader.picturesAsText = true
-        reader.codeLine = { code.insert($0.endIndex) }
-        _ = reader.blocks(lines.map(SessionMarkdownLine.init), level: 0)
-        for line in lines {
-            if !hidden, code.contains(line.endIndex) {
-                result += line + "\n"
-                continue
-            }
+        func read(_ line: Substring) {
             var rest = line
             while !rest.isEmpty {
                 if hidden {
@@ -100,6 +90,21 @@ nonisolated struct ReviewRow: Identifiable, Sendable {
             }
             if !hidden { result += "\n" }
         }
+
+        // The reader visits code in source order. Consume the prose before each candidate
+        // first, so a fence inside a hidden note cannot change what the reader takes as code.
+        var pending = lines[...]
+        var reader = SessionMarkdownReader { _ in AttributedString() }
+        reader.picturesAsText = true
+        reader.codeLine = { text in
+            // Lists and quotes strip prefixes, but preserve the original line's end index.
+            while let line = pending.first, line.endIndex < text.endIndex { read(pending.removeFirst()) }
+            guard !hidden, pending.first?.endIndex == text.endIndex else { return false }
+            result += pending.removeFirst() + "\n"
+            return true
+        }
+        _ = reader.blocks(lines.map(SessionMarkdownLine.init), level: 0)
+        for line in pending { read(line) }
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -41,20 +41,22 @@ final class WorkspaceWork {
         }
         changes = ChangesWork(workspaceID: workspace.workspaceID, document: document, ask: ask)
         setup = SetupWork(workspaceID: workspace.workspaceID, document: document, ask: ask)
+        for pull in pulls { pull.changes = changes }
     }
 
     /// The one whose next step counts most, for the line above the message field.
     var pull: PullRequestWork? {
-        func weight(_ stage: PullRequestStage?) -> Int {
-            switch stage {
+        func weight(_ pull: PullRequestWork) -> Int {
+            switch pull.stage {
             case .failed, .conflicts, .notMergeable: 5
             case .ready: 4
-            case .merged, .closed: 1
+            case .merged: pull.newWork ? 2 : 1
+            case .closed: 1
             case nil: 0
             default: 3
             }
         }
-        return pulls.enumerated().max { (weight($0.element.stage), -$0.offset) < (weight($1.element.stage), -$1.offset) }?.element
+        return pulls.enumerated().max { (weight($0.element), -$0.offset) < (weight($1.element), -$1.offset) }?.element
     }
 
     /// Shows for a while that a chat was closed.

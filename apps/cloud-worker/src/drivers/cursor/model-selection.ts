@@ -47,7 +47,7 @@ export class CursorModelCatalog {
     return undefined;
   }
 
-  selection(requested: string, effort: string | undefined, fast: boolean, context?: string): CursorModelSelection {
+  selection(requested: string, effort: string | undefined, fast: boolean, context?: string, frozenSpeed?: "fast" | "off"): CursorModelSelection {
     const model = requested.trim();
     if (REGISTRY_MODELS.has(model) && !this.ids.has(model)) throw unavailableSettings();
     const base = this.ids.has(model) ? this.aliases.get(model) ?? model
@@ -59,7 +59,16 @@ export class CursorModelCatalog {
       this.ids.has(base) ? base : FALLBACKS.find(id => this.ids.has(id)) ?? base, effort, fast, this.ids);
     const id = this.aliases.get(resolved) ?? resolved, record = this.records.get(id);
     if (REGISTRY_MODELS.has(id) && (!record || !Array.isArray(record.parameters) && !Array.isArray(record.variants))) throw unavailableSettings();
-    return parameterSelection(id, record, effort, fast, context);
+    const selection = parameterSelection(id, record, effort, fast, context);
+    if (frozenSpeed) {
+      const nativeFast = /-fast\b/i.test(id) || selection.params?.some(p => FAST_PARAMETER.test(p.id) &&
+        /^(true|fast|on)$/i.test(p.value) && record?.parameters?.some(param => param.id === p.id && param.values?.some(v => v.value === p.value)));
+      if (frozenSpeed === "fast" && !nativeFast)
+        throw new Error("Fast is unavailable for this Cursor model. Try again later or turn Fast off.");
+      if (frozenSpeed === "off" && nativeFast)
+        throw new Error("This Cursor model requires Fast. Choose another model and try again.");
+    }
+    return selection;
   }
 }
 

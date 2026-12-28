@@ -331,8 +331,17 @@ describe("the card that a row opens", () => {
     const large = { x: 300, y: 100, width: 300, height: 220 };
     const at = place({ area, selection: large });
     expect(at.y >= large.y + large.height || at.y + card.height <= large.y || at.x >= large.x + large.width).toBe(true);
-    // A small part of it may be covered, so that the card stays level with its row.
-    expect(place({ area, selection: { ...large, height: 110 } })).toEqual({ x: 364, y: 192 });
+  });
+
+  it("goes a little up or down to leave all of the selection free", () => {
+    const low = { x: 300, y: 100, width: 300, height: 110 };
+    expect(place({ area, selection: low })).toEqual({ x: 364, y: 222 });
+    expect(place({ area, selection: { ...low, y: 380 } })).toEqual({ x: 364, y: 168 });
+    // Farther away it would lose its row, and here it has no room there.
+    const wall = { x: 300, y: -500, width: 300, height: 740 };
+    expect(place({ area, selection: wall }).y).toBe(252);
+    expect(place({ area, selection: { ...wall, x: 8, width: 592, height: 860 } })).toEqual({ x: 364, y: 192 });
+    expect(place({ area: { ...area, bottom: 405 }, selection: low })).toEqual({ x: 364, y: 192 });
   });
 
   it("covers none of the cards it came from", () => {

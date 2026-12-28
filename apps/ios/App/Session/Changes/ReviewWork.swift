@@ -33,7 +33,7 @@ final class ReviewWork {
 
     func page(_ pull: PullRequestWork) -> Page? {
         guard var page = reads[pull.repository]?.page.value, page.number == pull.number else { return nil }
-        if page.inline?.result.matches(pull.pull) == false {
+        if page.inline?.result.matches(pull.pull) == false || (pull.pull == nil && pull.stage == .checking) {
             page.inline = nil
             page.rows.removeAll { $0.comment.file != nil }
         }

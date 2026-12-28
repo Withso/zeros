@@ -1061,6 +1061,13 @@
                           "type": "string",
                           "maxLength": 64
                         },
+                        "speed": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "fast"
+                          ]
+                        },
                         "mode": {
                           "type": "string",
                           "enum": [

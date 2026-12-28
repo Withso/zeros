@@ -149,7 +149,8 @@ private nonisolated struct SessionInnerLines {
 nonisolated struct SessionMarkdownReader {
     let inline: (String) -> AttributedString
     var picturesAsText = false
-    var codeLine: ((Substring) -> Void)?
+    /// Review notes can hide an opening fence. Report each literal line in source order.
+    var codeLine: ((Substring) -> Bool)?
     private var pictures = 0
 
     init(inline: @escaping (String) -> AttributedString) { self.inline = inline }
@@ -163,6 +164,7 @@ nonisolated struct SessionMarkdownReader {
             if line.isBlank {
                 at += 1
             } else if line.fence != nil {
+                guard codeLine?(line.text) != false else { at += 1; continue }
                 blocks.append(code(lines, &at))
             } else if line.indent >= 4 {
                 blocks.append(indentedCode(lines, &at))
@@ -193,7 +195,7 @@ nonisolated struct SessionMarkdownReader {
         var isOpen = true
         while at < lines.count, isOpen {
             if lines[at].closes(fence.mark, fence.count) { isOpen = false } else {
-                codeLine?(lines[at].text)
+                _ = codeLine?(lines[at].text)
                 body.append(lines[at].outdented(indent).whole)
             }
             at += 1
@@ -207,7 +209,7 @@ nonisolated struct SessionMarkdownReader {
     private func indentedCode(_ lines: [SessionMarkdownLine], _ at: inout Int) -> SessionBlock {
         var body: [String] = []
         while at < lines.count, lines[at].isBlank || lines[at].indent >= 4 {
-            codeLine?(lines[at].text)
+            _ = codeLine?(lines[at].text)
             body.append(lines[at].outdented(4).whole)
             at += 1
         }

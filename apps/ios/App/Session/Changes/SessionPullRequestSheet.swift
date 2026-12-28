@@ -35,16 +35,16 @@ struct SessionPullRequestSheet: View {
             .listSectionSpacing(14)
             .contentMargins(.top, 0, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 46)
-            .refreshable { await read(pulls) }
+            .refreshable { await read(pulls, again: true) }
         }
     }
 
-    private func read(_ pulls: [PullRequestWork]) async {
+    private func read(_ pulls: [PullRequestWork], again: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
             for pull in pulls {
                 let before = pull.reviewRevision
                 group.addTask { [model] in
-                    await pull.read()
+                    await pull.read(again: again)
                     await model.work.reviews.read(pull, transport: model.store.transport, ifChanged: before != pull.reviewRevision)
                 }
             }
@@ -109,6 +109,16 @@ private struct SessionPullRequestParts: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 12, trailing: 6))
             }
             SessionReviewComments(model: model, pull: pull)
+            if pull.newWork, model.allows(.create) {
+                Section {
+                    SessionCardButton(title: Text("Create PR")) { create(pull) }.disabled(pull.giving).bareRow()
+                }
+                if model.allows(.archive), model.work.pulls.first(where: \.newWork) === pull {
+                    Section {
+                        SessionCardButton(title: Text("Archive")) { model.take(.archive, of: pull) }.bareRow()
+                    }
+                }
+            }
             if let url = pull.url {
                 Section {
                     SessionCardButton(title: Text("Open on GitHub"), id: "pull-request-github") { openURL(url) }.bareRow()
@@ -151,7 +161,8 @@ private struct SessionPullRequestHead: View {
             layout {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(face.icon).font(.subheadline).foregroundStyle(face.tone.color).accessibilityHidden(true)
-                    Text(verbatim: SessionPullRequestFace.line(stage, base: base)).font(.subheadline).foregroundStyle(ZerosColor.secondary)
+                    Text(verbatim: SessionPullRequestFace.line(stage, base: base, checks: pull.checks, mergeableState: pull.pull?.mergeableState))
+                        .font(.subheadline).foregroundStyle(ZerosColor.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

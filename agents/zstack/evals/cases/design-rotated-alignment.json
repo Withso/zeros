@@ -1,0 +1,9 @@
+{
+  "id": "design-rotated-alignment",
+  "kind": "replay",
+  "area": "desktop-design",
+  "fixedBy": "pr:3590",
+  "symptom": "Align left on a 100 by 70 layer rotated 30 degrees left a corner nearly 11 pixels outside its parent.",
+  "rule": "Alignment uses the layer's painted bounds in parent coordinates, including its own transform and pivot. Preserve the layer's dimensions and the other axis.",
+  "check": "pnpm test:git apps/desktop/src/renderer/features/design-workspace/__tests__/design-layout-values.test.ts"
+}

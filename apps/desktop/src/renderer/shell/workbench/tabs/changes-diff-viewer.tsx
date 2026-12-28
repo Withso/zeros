@@ -56,6 +56,7 @@ import type { FileChangeStatus } from "@/renderer/platform/git";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { useWorkbenchStatusSource } from "../tab-status";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
+import { useCodeFontRevision } from "@/renderer/shared/theme/code-font";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
@@ -651,6 +652,7 @@ export function ChangesDiffViewer({
     >(),
   );
   const theme = useCodeTheme();
+  const fontRevision = useCodeFontRevision();
   const diffStyle = useDiffStyle();
   const hideWhitespace = useHideWhitespace();
   const viewedVersion = useViewedVersion();
@@ -828,8 +830,9 @@ export function ChangesDiffViewer({
       changesDiffOptions<ChangesAnnotationPayload>({
         diffStyle,
         codeThemeId: theme,
+        fontRevision,
       }),
-    [diffStyle, theme],
+    [diffStyle, theme, fontRevision],
   );
   const sharedDiffOptions = useMemo(
     () => ({
