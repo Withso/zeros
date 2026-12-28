@@ -53,7 +53,20 @@ extension SessionModel {
             return false
         }
         // Keep the same workspace-wide message ID across both saves. The old queue stays blocked until the new one owns it.
-        do { try await next.sender.send(content, options: options, id: id) } catch {
+        do {
+            let upload = id.flatMap { moving in store.sender.queue.entries.first { $0.id == moving }?.upload }
+            // Removing the old row releases its copies. First give the new chat its own.
+            for item in upload?.items ?? [] {
+                guard let url = composer.url(of: item), let file = item.file else { continue }
+                try await next.composer.files.copy(url, as: file, in: chat)
+                if let review = await composer.files.review(item.id, in: key) {
+                    try await next.composer.files.saveReview(review.comment, item: item, in: chat)
+                } else if item.kind == .quote || item.kind == .comment {
+                    try await next.composer.files.saveSource(item, in: chat)
+                }
+            }
+            try await next.sender.send(content, options: options, id: id, files: upload)
+        } catch {
             say(SessionNotice(id: "new-chat", words: String(localized: "iPhone is full, not saved")))
             return false
         }

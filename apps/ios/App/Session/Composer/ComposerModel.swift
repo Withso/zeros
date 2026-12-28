@@ -41,6 +41,8 @@ final class ComposerModel {
     @ObservationIgnored private var recording: Task<Void, Never>?
     @ObservationIgnored weak var sender: ChatSender?
     @ObservationIgnored var diskFull: () -> Void = {}
+    /// The camera and a paste have no other copy. Keep their tile in place until a write succeeds.
+    @ObservationIgnored private var unwritten: [String: (ComposerItem, Data)] = [:]
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -237,6 +239,7 @@ final class ComposerModel {
     func invalidate(keepingDraft: Bool = false) {
         if keepingDraft, let waiting { removedSend = (waiting, lastDraft) }
         ended = true
+        unwritten.removeAll()
         listening?.cancel()
         pending = nil
         // A delayed save still reads these words and files after the chat disappears.
@@ -292,8 +295,34 @@ final class ComposerModel {
         return true
     }
 
+    func keepBytes(_ ready: ComposerItem, _ bytes: Data) {
+        guard !ended, let tile = (items + (aside?.items ?? [])).first(where: { $0.id == ready.id }) else { return }
+        var item = ready
+        item.quote = tile.quote
+        unwritten[item.id] = (item, bytes)
+        stopWaiting()
+        diskFull()
+    }
+
+    private func retryWrite(_ id: String) {
+        guard let (item, bytes) = unwritten.removeValue(forKey: id) else { return }
+        Task {
+            do {
+                try await files.write(bytes, as: id, in: key)
+                place(item)
+            } catch {
+                if GRDBChatCache.storageFailure(error) { return keepBytes(item, bytes) }
+                guard !ended, items.contains(where: { $0.id == id }) else { return }
+                unwritten[id] = (item, bytes)
+                stopWaiting()
+                note = .words(String(localized: "Couldn’t save this message. Try again."))
+            }
+        }
+    }
+
     /// One was read: it goes up, or its tile says why it can't.
     func place(_ item: ComposerItem) {
+        guard item.state != .preparing else { return }
         // Reviews already saved their full conversation with the upload.
         guard item.file != nil, item.review == nil, item.quote != nil || item.kind == .comment else { return finishPlacing(item) }
         Task {
@@ -338,6 +367,7 @@ final class ComposerModel {
     @discardableResult func remove(_ id: String) -> Undo? {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
         let item = items.remove(at: index)
+        unwritten[id] = nil
         waits[id] = nil
         flying.remove(id)
         Task { await uploads.cancel(id) }
@@ -444,6 +474,7 @@ final class ComposerModel {
         let selected = upload?.items ?? items.filter { !$0.staysBehind }
         let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
         pending = message
+        for id in message.tiles { retryWrite(id) }
         #if DEBUG
         if FixtureTransport.missingPhoto { FixtureTransport.photoGate.continuation.finish() }
         #endif

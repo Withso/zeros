@@ -88,10 +88,24 @@ nonisolated enum ComposerIntake {
     /// The same for bytes that never were a file: a photo from the camera, a long pasted text.
     @concurrent static func read(_ data: Data, id: String, kind: ComposerItem.Kind, name: String, label: String? = nil,
                                  detail: String? = nil, mimeType: String, group: CloudPromptSegmentGroupName? = nil,
-                                 into files: AttachmentFiles, of chat: ChatCacheKey) async -> ComposerItem {
+                                 into files: AttachmentFiles, of chat: ChatCacheKey,
+                                 onFull: (@MainActor @Sendable (ComposerItem, Data) -> Void)? = nil) async -> ComposerItem {
         var item = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail ?? size(data.count),
                                 mimeType: mimeType, size: data.count, file: id, group: group, state: .waiting)
-        do { try await files.write(data, as: id, in: chat) } catch {
+        do {
+            #if DEBUG
+            if FixtureTransport.photoWriteFails.withLock({ full in defer { full = false }; return full }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
+            try await files.write(data, as: id, in: chat)
+        } catch {
+            if GRDBChatCache.storageFailure(error), let onFull {
+                await onFull(item, data)
+                item.state = .preparing
+                item.file = nil
+                return item
+            }
             item.file = nil
             item.state = .notFound
         }
@@ -222,7 +236,7 @@ extension ComposerModel {
         }
         Task {
             place(await ComposerIntake.read(photo, id: id, kind: .photo, name: "Photo.jpg", mimeType: "image/jpeg",
-                                            into: files, of: key))
+                                            into: files, of: key, onFull: keepBytes))
         }
     }
 
@@ -308,7 +322,7 @@ extension ComposerModel {
         }
         Task {
             var item = await ComposerIntake.read(Data(words.utf8), id: id, kind: kind, name: name, label: label, detail: detail,
-                                                 mimeType: mimeType, into: files, of: key)
+                                                 mimeType: mimeType, into: files, of: key, onFull: keepBytes)
             item.quote = quote
             place(item)
         }

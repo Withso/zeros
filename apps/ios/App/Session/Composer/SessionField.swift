@@ -203,10 +203,12 @@ extension SessionModel {
             else { target = .message }
         }
         store.screen = self
-        store.submit(WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
+        var upload = WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
                                    agent: options.agent, model: options.model, effort: options.effort,
                                    permissionMode: options.permissionMode, preamble: store.sender.preamble?.text,
-                                   sideChatBreaks: store.sender.preamble?.breaks))
+                                   sideChatBreaks: store.sender.preamble?.breaks)
+        upload.stopCountAtTap = store.sender.lastStopCount
+        store.submit(upload)
     }
 
     /// Leaves a waiting message as it was.
@@ -298,7 +300,8 @@ extension ChatStore {
                     try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
                     if let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                 case .message:
-                    try await sender.send(content, options: options, id: waits || files != nil ? upload.id : nil, files: files)
+                    try await sender.send(content, options: options, id: waits || files != nil ? upload.id : nil,
+                                          files: ready, waitedForFiles: waits)
                     if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                     return
                 }

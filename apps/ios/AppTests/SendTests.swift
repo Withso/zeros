@@ -19,11 +19,68 @@ struct SendTests {
                           }, settleDelay: settleDelay)
     }
 
+    @Test func theFirstCountAfterAnOfflineTapCannotAuthorizeTheMessage() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let first = sender(server, journal: journal)
+        first.pathOnline = false
+        try await first.send("wait", options: SendOptions())
+        await first.posting?.value
+        await server.stopsAt("0.25.0")
+        let next = sender(server, journal: journal)
+        await next.load()
+        #expect(await server.posts.isEmpty)
+        #expect(next.queue.pausedAfterStop)
+        #expect(try await journal.sendQueue(Self.key).pausedAfterStop)
+        await next.resume()
+        #expect(await server.posts.count == 1)
+        #expect(next.queue.delivered?.text == "wait")
+    }
+
+    @Test(arguments: [true, false])
+    func anOfflineSendUsesTheCountFromBeforeTheTapAfterRelaunch(stopped: Bool) async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        await server.stopsAt("0.24.0")
+        let first = sender(server, journal: journal)
+        _ = await first.readStopCount()
+        first.pathOnline = false
+        try await first.send("after this", options: SendOptions())
+        await first.posting?.value
+        #expect(try await journal.sendQueue(Self.key).head?.expectedStopCount == "0.24.0")
+        if stopped { await server.stopsAt("0.25.0") }
+        let next = sender(server, journal: journal)
+        await next.load()
+        #expect(next.queue.pausedAfterStop == stopped)
+        #expect(await server.posts.count == (stopped ? 0 : 1))
+    }
+
+    @Test func aReplacementModelKeepsTheLocalSourcesUntilAcceptance() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let phone = sender(server, journal: journal)
+        let file = ComposerItem(id: "one", kind: .photo, name: "one.png", detail: "", mimeType: "image/png",
+                                size: 4, file: "one", state: .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png"))
+        let upload = WaitingUpload(target: .message, text: ComposerText("look"), items: [file], agent: .claude,
+                                   model: "old", effort: nil, permissionMode: nil, preamble: nil)
+        await server.answer(.refused(ChatSendQueue.missingModel))
+        try await phone.enqueue(upload)
+        await phone.drain()
+        try #require(phone.queue.head?.reason == ChatSendQueue.missingModel)
+        phone.pathOnline = false
+        await phone.retry(upload.id, with: SendOptions(agent: .claude, model: "new"))
+        await phone.savesSettled()
+        let row = try #require(try await journal.sendQueue(Self.key).entries.first)
+        #expect(row.upload?.items == [file])
+        #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: row.body).model == "new")
+    }
+
     @Test func aDelayedTextKeepsTheOriginalStopCountUntilResume() async throws {
         let journal = GRDBChatCache.inMemory()
         let server = SendScript(journal: journal, key: Self.key)
         await server.stopsAt("0.24.0")
         let first = sender(server, journal: journal)
+        _ = await first.readStopCount()
         first.live = .working
         let id = try await first.send(SendContent(text: "after this"), options: SendOptions())
         await first.posting?.value
@@ -585,6 +642,8 @@ struct SendTests {
         try await sender.send("after", options: SendOptions())
         await transport.releaseStops()
         await stopping.value
+        // An ongoing drain can pick up the post after stopTurn returns, without another user action.
+        try await waitUntil { sender.queue.delivered?.text == "after" }
         #expect(await transport.posts.count == 2)
         #expect(sender.queue.entries.isEmpty && sender.queue.delivered?.text == "after" && !sender.queue.pausedAfterStop)
     }

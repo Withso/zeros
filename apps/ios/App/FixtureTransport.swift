@@ -12,6 +12,8 @@ actor FixtureTransport: ShellTransport {
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
+    static let fullPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
+    static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
@@ -102,6 +104,7 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if Self.uploadAfterNext { revisited["chatEdits"] = 1 }
         if Self.sharedActor != nil {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true
@@ -662,6 +665,7 @@ actor FixtureTransport: ShellTransport {
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        if Self.fullPhoto, prompt.bubble?.attachments?.map(\.name) != ["Photo.jpg"] { return .refused("attachment_missing") }
         if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
            let expected = fields["expectedStopCount"] as? String, expected != "0.1.0" {
@@ -848,7 +852,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && FixtureTransport.uploadAfterNext:
+            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto):
             if FixtureTransport.resumeFile { return try writePart(frame) }
             guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
                   let name = params["filename"] as? String, let encoded = params["base64"] as? String,
