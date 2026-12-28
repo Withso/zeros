@@ -200,6 +200,47 @@ import ZerosCore
         #expect(model.chat.change.taken == "reset-1")
     }
 
+    @Test func aTurnStartingWhileHistoryIsReadIsNeverStoppedByAnEdit() async throws {
+        let (model, server) = try await guarded("0", serverOffset: 0)
+        let sender = model.store.sender
+        sender.live = .working
+        sender.stopOpening = { ("first", nil) }
+        model.change(message)
+        model.composer.text = ComposerText("keep the edit")
+        // The window request suspends on the workspace connection.
+        Task { @MainActor in sender.stopOpening = { ("second", nil) } }
+        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+        #expect(await server.stopCount == 0)
+        #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == "keep the edit")
+    }
+
+    @Test(arguments: ["same", "other words", "other id"])
+    func withoutALiveRevisionEveryShownMessageFromTheEditMustMatch(_ difference: String) async throws {
+        func row(_ index: Int, _ id: String, _ words: String) -> CloudJSONValue {
+            ["index": .integer(Int64(index)), "msgId": .string(id), "kind": "text", "createdAt": 1,
+             "payload": .string(#"{"role":"user","text":"\#(words)"}"#)]
+        }
+        let shown = [row(0, "yours", message.text), row(1, "next", "follow up"), row(2, "tail", "last")]
+        let rows = try shown.map { try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode($0)) }
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: 3,
+                                          rows: Dictionary(uniqueKeysWithValues: rows.map { ($0.index, $0) }), historyState: nil)
+        var current = shown
+        if difference == "other words" { current[1] = row(1, "next", "new words") }
+        if difference == "other id" { current[1] = row(1, "another", "follow up") }
+        let model = try await open(["messages.window": ["cutRevision": true, "historyState": ["revision": 7],
+                                                       "userRevision": 3, "messages": .array(current)],
+                                    "turns.reset": Self.reset])
+        model.store.shownRows = { snapshot }
+        model.change(message)
+        if difference == "same" {
+            try await model.startAgain(from: message.id)
+            #expect(model.chat.change.taken == "reset-1")
+        } else {
+            await #expect(throws: SendError.inProgress) { try await model.startAgain(from: message.id) }
+            #expect(model.chat.change.cut == nil && !model.changesSent && model.composer.text.sent == message.text)
+        }
+    }
+
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {
         let model = try await open([:])
         model.change(message)

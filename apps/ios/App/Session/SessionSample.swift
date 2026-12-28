@@ -162,6 +162,7 @@ actor SessionSampleTransport: ShellTransport {
     private let base: FixtureTransport
     private var sent: [CloudPromptReceipt] = []
     private(set) var promptReads: [String] = []
+    private(set) var stopCount = 0
     private var sends = 0
     private var epoch = 0
     private lazy var rows = sample.rows
@@ -308,6 +309,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         guard isSample(key) else { return try await base.stop(key, stop) }
+        stopCount += 1
         try await hold(.stop)
         if let reply = sample.answers["prompts.stop"] {
             let decoded = try JSONDecoder().decode(CloudPromptStopReply.self, from: JSONEncoder().encode(reply))
