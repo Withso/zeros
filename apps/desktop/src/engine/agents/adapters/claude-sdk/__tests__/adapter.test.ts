@@ -14,6 +14,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { addresses } from "../../shared/__tests__/network-fixture";
 import { ClaudeSdkAdapter } from "../adapter";
 import { FULL_ACCESS_STAYS_MS } from "../../shared/constants";
 import * as containedProcess from "../contained-process";
@@ -2262,6 +2263,27 @@ describe("ClaudeSdkAdapter", () => {
     await adapter.dispose();
   });
 
+  it.each([false, true])("resumes the same Claude chat before sending on a new network (host=%s)", async onHost => {
+    const network = addresses({ en0: ["192.0.2.1"] });
+    const { queryFn, captured, control } = makeScriptedQuery([
+      [initMsg("sdk-wifi"), resultOk("sdk-wifi")],
+      [assistantText("resumed"), resultOk("sdk-wifi")],
+    ], { keepAliveAfterResult: true });
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx([], []), onHost: onHost || undefined }, { queryFn });
+    try {
+      const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+      expect(network.read).not.toHaveBeenCalled();
+      const send = () => adapter.prompt({ sessionId, prompt: [textBlock("continue")] });
+      await send();
+      network.set({ en0: ["198.51.100.1"] });
+      const next = send();
+      expect(control.closes).toBe(1);
+      await next;
+      expect(captured[1]?.resume).toBe("sdk-wifi");
+      expect(network.read).toHaveBeenCalledTimes(2);
+    } finally { await adapter.dispose(); }
+  });
+
   it("closes an idle Claude query at the configured deadline and lazily resumes the next turn", async () => {
     vi.useFakeTimers();
     try {
@@ -2310,6 +2332,7 @@ describe("ClaudeSdkAdapter", () => {
     });
     try {
       const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const network = addresses({ en0: ["192.0.2.1"] });
       const first = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("first")] as never });
       await flushMicrotasks();
       live.push(initMsg("persistent"), {
@@ -2317,6 +2340,7 @@ describe("ClaudeSdkAdapter", () => {
         tasks: [{ task_id: "ongoing", description: "Ongoing work", ambient }],
       }, resultOk("persistent"));
       await first;
+      network.set({ en0: ["192.0.2.1"], utun3: ["10.0.0.5"] });
       const second = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("follow up")] as never });
       await flushMicrotasks();
       live.push(initMsg("persistent"), resultOk("persistent"));

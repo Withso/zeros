@@ -1,3 +1,4 @@
+import { networkChanged, readSessionNetwork, type SessionNetwork } from "../shared/session-network";
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
@@ -377,6 +378,7 @@ function selectedFastTier(session: CodexSession, model: string | undefined): str
 
 export interface CodexSession {
   idleStop?: Promise<void>;
+  lastNetwork?: SessionNetwork;
   waking?: Promise<CodexSession>;
   deleted?: boolean;
   restoringIdleTurn?: boolean;
@@ -1502,17 +1504,26 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private armIdle(s: CodexSession): void {
     const id = s.zerosSessionId;
     if (!this.ctx.localRuntimeIdle || this.ctx.onHost || this.sessions.get(id) !== s || s.idleStop) return;
-    this.ctx.localRuntimeClocks?.arm(id, () =>
-      this.sessions.get(id) === s && s.runtimeAlive && s.runtime.idle === true && !s.accountCheck &&
+    const { eligible, confirm, retire } = this.idleChecks(s, "timer");
+    this.ctx.localRuntimeClocks?.arm(id, eligible, confirm, retire);
+  }
+
+  private idleChecks(s: CodexSession, reason: "timer" | "send") {
+    const sending = reason === "send";
+    const id = s.zerosSessionId;
+    // A send can immediately follow turn/completed while the background
+    // terminal list is still being read. Require an idle transport at disposal.
+    const eligible = (phase?: "before") =>
+      this.sessions.get(id) === s && s.runtimeAlive && (phase === "before" || s.runtime.idle === true) && !s.accountCheck &&
       !!s.idleTurn && !s.deleted && !s.needsHistoryReplay &&
-      !s.exactModelFailure && !s.turnActive && !this.promptCancellations.has(id) &&
+      !s.exactModelFailure && !s.turnActive && (this.promptCancellations.get(id)?.size ?? 0) === (sending ? 1 : 0) &&
       !s.activeTurnId && !s.activeTurns.size && !s.turnCommands.size && !s.activeTurnSettings?.pending &&
       !s.interruptFlights && !s.cancelRequested && Date.now() >= s.postCancelInterruptUntil && !s.pendingConnection &&
       !s.pendingApprovals.size && !s.pendingQuestions.size && !s.pendingAsyncQuestions.size &&
       !s.guardianRetryOperations.size && !s.notifications.hasPendingRuntimeWork &&
       !s.backgroundTasks.size && !s.backgroundWaiting && !s.backgroundStopOperations.size &&
-      !!this.ctx.localRuntimeIdle?.(id, s.threadId),
-    async () => {
+      (sending || !!this.ctx.localRuntimeIdle?.(id, s.threadId));
+    const confirm = async () => {
       const descendants = await collectLoadedDescendantThreadIds(
         (method, params, options) => s.runtime.request(method, params, options), s.threadId);
       const threads = new Set([...s.backgroundThreadIds, ...descendants]);
@@ -1536,12 +1547,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
         "thread/turns/list", { threadId: s.threadId, ...lastTurnPage(s.idleTurn) });
       if (!this.matchesSavedTurn(data[0], s.idleTurn)) return false;
       // Keep metadata reads independent of the sleeping transport.
-      s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
+      if (!sending) s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
       return true;
-    }, () => {
+    };
+    const retire = () => {
       s.runtimeAlive = false;
       s.idleStop = stopIdleRuntime(() => s.runtime.dispose());
-    });
+    };
+    return { eligible, confirm, retire };
   }
 
   private async wake(s: CodexSession): Promise<CodexSession> {
@@ -1619,6 +1632,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
     if (staged) staged.restoringIdleTurn = false;
+    const network = readSessionNetwork();
+    if (staged && !staged.idleStop && networkChanged(staged.lastNetwork, network)) {
+      const turn = staged.idleTurn;
+      const epoch = staged.backgroundRefreshEpoch;
+      const { eligible, confirm, retire } = this.idleChecks(staged, "send");
+      if (eligible("before") && await confirm().catch(() => false) && !signal.aborted &&
+          staged.idleTurn === turn && staged.backgroundRefreshEpoch === epoch && eligible()) retire();
+    }
     if (staged?.idleStop) {
       await this.wake(staged);
       this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
@@ -1951,6 +1972,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const stopReason = session.cancelRequested
         ? "cancelled"
         : mapStopReason(result.status, session.translator.stopReason);
+      if (network && stopReason === "end_turn") session.lastNetwork = network;
       const effectiveModel = model ?? session.threadModel ?? undefined;
       // stopReason rides INSIDE the response too: the gateway returns only
       // the inner response (it discards the outer field), so omitting it here
