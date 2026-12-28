@@ -36,6 +36,22 @@ afterEach(() => {
 });
 
 describe("sanitized chat prose", () => {
+  it.each(["http://[::1]:5173/", "http://[::1]", "https://[::1]:80/path?q=1&b=2"])(
+    "keeps the IPv6 host in bare and labeled Markdown links to %s", (url) => {
+      const prose = `Try ${url}. [Preview](${url}) or \`${url}\``;
+      for (const html of [
+        renderMarkdown(prose),
+        renderMarkdownSegments(prose).map(part => part.type === "html" ? part.html : "").join(""),
+      ]) {
+        const node = document.createElement("div");
+        node.innerHTML = html;
+        expect([...node.querySelectorAll("a")].map(a => [a.textContent, a.getAttribute("href")]))
+          .toEqual([[url, url], ["Preview", url]]);
+        expect(node.querySelector("code")?.textContent).toBe(url);
+      }
+    },
+  );
+
   it.each([local, cloud])("scopes image sources and anchors in %s", (cwd) => {
     const html = renderMarkdown(`<details open><summary><img src="./nested.png" alt="nested" onerror="bad()"></summary>
 <img src="file://${local}/sample.png" alt="local-file">

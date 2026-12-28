@@ -33,19 +33,3 @@ export function handleWorkspaceLoopback(folder: string | null | undefined, url: 
   noticeId = toast.info(`${address} runs on ${machine}`, { id, description });
   return true;
 }
-
-// Only renderer-owned surfaces may supply an origin. In particular, attributes
-// in provider-authored markup cannot mark a link as running on this Mac.
-const origins = new WeakMap<EventTarget, string>();
-
-export function registerWorkspaceLinks(element: HTMLElement, folder: string | undefined): void {
-  if (folder) origins.set(element, folder);
-  else origins.delete(element);
-}
-
-export function workspaceLinkOrigin(event: MouseEvent): string | undefined {
-  for (const node of event.composedPath()) {
-    const folder = origins.get(node);
-    if (folder) return folder;
-  }
-}

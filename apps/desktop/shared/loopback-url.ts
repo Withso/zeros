@@ -3,7 +3,7 @@
  *  IPv6 `::1`, and the unspecified `0.0.0.0` dev servers bind to.
  *  Private LAN ranges are not loopback. */
 export function isLoopbackHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const h = hostname.toLowerCase().replace(/^\[|\]$|\.$/g, "");
   if (h === "localhost" || h.endsWith(".localhost")) return true;
   if (h === "0.0.0.0" || h === "::1") return true;
   const match = h.match(/^127(?:\.(\d{1,3})){3}$/);

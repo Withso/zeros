@@ -2,8 +2,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { act, createElement as h, Fragment } from "react";
+import { createRoot } from "react-dom/client";
+import { WorkbenchTabFrame } from "../../shell/workbench/tab-status";
+import { MarkdownPreview } from "../../shell/workbench/tabs/markdown-preview";
+import { ReviewDescriptionMarkdown } from "../../shell/workbench/tabs/review-description-markdown";
+import { ReviewMarkdown } from "../../features/code-review/review-suggestion";
+import { ReviewCommentPreviewDialog } from "../../features/code-review/review-comment-preview";
+import { ToolMarkdownResource } from "../../features/agent/renderers/tool-markdown-resource";
 import * as hosts from "../bridge/remote-host-bridge";
-import { registerWorkspaceLinks } from "../workspace-links";
+import { registerWorkspaceLinks, WorkspaceLinkFolder } from "../workspace-link-origin";
 import { toast } from "../../shared/ui/primitives/elements/toast";
 import { externalLinkActivation, installExternalLinkRouter } from "../external-links";
 
@@ -162,7 +170,7 @@ describe("app link router", () => {
   });
 });
 
-describe("workspace links in a retained transcript", () => {
+describe("workspace links in tabs and transcripts", () => {
   const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
   const remote = cloud.replace("cloud:", "remote:");
 
@@ -174,6 +182,63 @@ describe("workspace links in a retained transcript", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  const body = "[Preview](http://localhost:5173/)";
+  it.each([cloud, remote])("routes README, review description and comment links from %s", async folder => {
+    install();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const render = (owner: string) => act(() => root.render(h(WorkbenchTabFrame, {
+      tab: { type: "files", id: "readme", title: "README" }, folder: owner, active: true,
+      children: h(Fragment, null,
+        h(MarkdownPreview, { markdown: body, path: "README.md" }),
+        h(ReviewDescriptionMarkdown, { body }),
+        h(ReviewMarkdown, { body })),
+    })));
+    try {
+      await render(folder);
+      const links = container.querySelectorAll("a");
+      expect(links).toHaveLength(3);
+      for (const anchor of links) press(anchor);
+      expect(opened).toEqual([]);
+      expect(toast.info).toHaveBeenCalledTimes(3);
+      await render("/local");
+      press(container.querySelector("a")!);
+      expect(opened).toEqual(["http://localhost:5173/"]);
+    } finally {
+      await act(() => root.unmount());
+    }
+  });
+
+  it.each(["report", "comment"])("keeps the workspace in a %s dialog outside the tab", async kind => {
+    install();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(h(WorkbenchTabFrame, {
+        tab: { type: "chat", id: "chat", title: "Chat" }, folder: kind === "report" ? "/local" : cloud, active: true,
+        children: kind === "report"
+          ? h(WorkspaceLinkFolder.Provider, { value: cloud },
+            h(ToolMarkdownResource, { label: "Report", text: body, active: true }))
+          : h(ReviewCommentPreviewDialog, {
+            reference: { kind: "pr-comment", key: "test", prNumber: 1, body, title: "Comment",
+              author: { name: "Reviewer", avatarUrl: null, bot: false }, createdAt: 0, url: null },
+            open: true, onOpenChange: vi.fn(),
+          }),
+      })));
+      if (kind === "report") await act(() => container.querySelector<HTMLButtonElement>('[aria-label="Preview Report"]')!.click());
+      const anchor = document.querySelector('[role="dialog"] a')!;
+      expect(anchor).toBeTruthy();
+      expect(container.contains(anchor)).toBe(false);
+      press(anchor, { type: "auxclick", button: 1 });
+      expect(opened).toEqual([]);
+      expect(toast.info).toHaveBeenCalledWith("localhost:5173 runs on the cloud machine", expect.anything());
+    } finally {
+      await act(() => root.unmount());
+    }
   });
 
   it.each([cloud, remote])("stops normal, modified, and middle clicks in %s before any fallback", (folder) => {

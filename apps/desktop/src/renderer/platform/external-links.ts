@@ -12,7 +12,8 @@
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { shellOpenUrl } from "./app";
 import { nativeListen } from "./runtime";
-import { handleWorkspaceLoopback, workspaceLinkOrigin } from "./workspace-links";
+import { handleWorkspaceLoopback } from "./workspace-links";
+import { workspaceLinkOrigin } from "./workspace-link-origin";
 import { isLoopbackUrl } from "../../../shared/loopback-url";
 
 export interface ExternalLinkActivation {

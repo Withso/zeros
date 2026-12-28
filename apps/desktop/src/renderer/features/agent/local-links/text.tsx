@@ -11,6 +11,7 @@ import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { useLocalLinks } from "./context";
 import { chipLink, chipLinkInScope, localLinkSpans, mayContainChipLinks } from "./model";
 import { LocalLinkPill } from "./pill";
+import { useWorkspaceLinkRef } from "@/renderer/platform/workspace-link-origin";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
 import { MarkdownTable } from "../renderers/markdown-table";
@@ -175,6 +176,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   writing?: boolean;
 }) {
   const { enabled, cloud: cloudLinks, computers, scheme } = useLocalLinks();
+  const linkSurface = useWorkspaceLinkRef();
   const cloud = isCloudWorkspace(workspaceCwd);
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
@@ -254,12 +256,13 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   }, [enabled, cloudLinks, computers, scheme, html, workspaceCwd, workspaceActive, openImages, links, writing, cloud, cloudConnected]);
   return content === null ? (
     <div
+      ref={linkSurface}
       id={id}
       className={className}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   ) : (
-    <div id={id} className={className}>
+    <div ref={linkSurface} id={id} className={className}>
       {content}
     </div>
   );

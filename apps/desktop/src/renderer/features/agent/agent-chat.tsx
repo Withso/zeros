@@ -44,7 +44,8 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { useOpenChatPreviewInWorkbench } from "@/renderer/shell/workbench/use-open-browser";
-import { handleWorkspaceLoopback, registerWorkspaceLinks } from "../../platform/workspace-links";
+import { handleWorkspaceLoopback } from "../../platform/workspace-links";
+import { WorkspaceLinkFolder, useWorkspaceLinkRef } from "../../platform/workspace-link-origin";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { useOpenChatFileInWorkbench, warmChatFileInWorkbench } from "@/renderer/shell/workbench/use-open-file";
 import { chatFileOpenCwd } from "@/renderer/shell/workbench/direct-file-open";
@@ -456,7 +457,9 @@ export function AgentChat(props: AgentChatProps) {
   const cwd = chat?.folder ?? props.session.cwd;
   return <LocalLinksProvider cwd={cwd} active={props.surfaceActive ?? true}>
     <ActivityScope.Provider value={cwd && !isCloudWorkspace(cwd) ? props.surfaceActive ?? true : undefined}>
-      <AgentChatBody {...props} />
+      <WorkspaceLinkFolder.Provider value={chat?.folder || undefined}>
+        <AgentChatBody {...props} />
+      </WorkspaceLinkFolder.Provider>
     </ActivityScope.Provider>
   </LocalLinksProvider>;
 }
@@ -944,9 +947,8 @@ function AgentChatBody({
   const chatPreviewRef = useRef({ chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined });
   chatPreviewRef.current = { chatId: chatId ?? "", executionId: session.executionId ?? undefined, ports: session.boundaryPorts ?? undefined };
   const chatFolder = chatThread?.folder || undefined;
-  const linkSurface = useCallback((element: HTMLDivElement | null) => {
-    if (element) registerWorkspaceLinks(element, chatFolder);
-  }, [chatFolder]);
+  // Notices, sent text and tool resource links also live outside Markdown.
+  const linkSurface = useWorkspaceLinkRef();
   const openPreviewUrlThroughRef = useCallback((url: string) => readOnly
     ? handleWorkspaceLoopback(chatFolder, url)
     : openChatPreview(chatFolder ?? chatCwdRef.current, url, chatPreviewRef.current),
