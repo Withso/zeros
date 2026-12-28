@@ -143,7 +143,7 @@ class SetupTest {
                 val phone = Phone(this, workspace("failed"))
                 phone.failure = CloudFailure(CloudFailure.Reason.Refused, code = code)
                 phone.setup.rerun(checkNotNull(phone.state.run?.startedAt)) { error("Unexpected repair") }
-                assertEquals(null, phone.state.retry)
+                assertEquals(if (code == "SETUP_BUSY") SetupState.Retry.Failed else null, phone.state.retry)
                 assertTrue(phone.jobs.isEmpty())
                 assertTrue(phone.state.needsCard)
             }

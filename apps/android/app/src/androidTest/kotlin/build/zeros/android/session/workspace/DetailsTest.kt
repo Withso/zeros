@@ -31,6 +31,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTouchHeightIsEqualTo
@@ -441,7 +442,7 @@ class DetailsTest {
         tap("Try again")
         setup = setup.copy(repair = SetupState.Repair.Given)
         text("The setup failed").assertIsDisplayed()
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertDone("show", "repair", "repair")
     }
 
@@ -539,6 +540,7 @@ class DetailsTest {
                 setup.takeIf { isOpen },
                 SetupOutputActions(
                     onReadAgain = { done += "again" },
+                    onRepair = { done += "repair" },
                     onStart = { done += "start" },
                 ),
                 onClose = {
@@ -592,25 +594,28 @@ class DetailsTest {
     }
 
     @Test
-    fun theOutputCanBeCopiedWithoutAssigningARepair() {
+    fun theOutputIsCopiedAndGivenToTheAgent() {
         val output = SetupOutput(listOf("one", "two"), isCut = true)
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = output))
         text("It printed too much to keep, so the end is missing").assertIsDisplayed()
         press("Copy, Output")
         assertCopied("one\ntwo")
-        assertMissing("Let the agent fix it")
-        assertDone()
+        tap("Let the agent fix it")
+        assertDone("repair")
+
+        setup = setup.copy(repair = SetupState.Repair.Sending)
+        compose.waitForIdle()
+        setup = setup.copy(repair = SetupState.Repair.Given)
+        assertDone("repair", "close")
     }
 
     @Test
-    fun aFailedAssignmentStaysOnTheCardWhenReadingTheOutput() {
+    fun aJobThatDidntArriveKeepsTheOutputOpen() {
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput))
         setup = setup.copy(repair = SetupState.Repair.Sending)
         compose.waitForIdle()
         setup = setup.copy(repair = SetupState.Repair.Failed)
-        assertMissing("Let the agent fix it")
-        assertMissing("Couldn’t give it to the agent")
-        text("The setup failed").assertIsDisplayed()
+        text("Couldn’t give it to the agent").assertIsDisplayed()
         assertDone()
     }
 
@@ -906,7 +911,7 @@ class DetailsTest {
                 now,
             )
             YourMessagesSheet(DetailsSamples.written.takeIf { sheet == 1 }, {}, {}, {}, now)
-            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}), {}, now)
+            SetupOutputSheet(failed.takeIf { sheet == 2 }, SetupOutputActions({}, {}, {}), {}, now)
         }
         assertEveryButtonCanBeUsed("iOS native redesign")
         sheet = 1
@@ -920,8 +925,7 @@ class DetailsTest {
         useLargeText()
         showOutput(DetailsSamples.setupState(SetupRun.State.Failed, output = DetailsSamples.failedOutput))
         compose.onNodeWithContentDescription("Copy, Output").assertIsDisplayed()
-        assertMissing("Let the agent fix it")
-        text("The setup failed").assertIsDisplayed()
+        text("Let the agent fix it").assertIsDisplayed()
         stage.save("136-output-large")
     }
 

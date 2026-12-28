@@ -209,7 +209,6 @@ private fun FailedCard(
                 onRepair,
                 Modifier.setupAction(run, stringResource(R.string.chat_try_again)),
                 busy = state.retry == SetupState.Retry.Starting || state.repair == SetupState.Repair.Sending,
-                isEnabled = state.repair != SetupState.Repair.Given,
             )
         }
     }

@@ -312,23 +312,39 @@ public class WorkspaceDesk internal constructor(
 
     // What the person asks for.
 
+    internal fun repair(setup: Setup): (() -> Unit)? {
+        val workspace = around ?: return null
+        val assign = assignment(setup) ?: return null
+        return {
+            workspace.carryOut {
+                assign()
+                if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&
+                    opened.repository == setup.repository
+                ) {
+                    opened.sheet = null
+                }
+            }
+        }
+    }
+
+    /** Capture the visible chat before either an output read or an older worker's refusal. */
+    private fun assignment(setup: Setup): (suspend () -> Unit)? {
+        val send = requests.send ?: return null
+        val id = sessions.current?.id ?: return null
+        return {
+            setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
+                send(id, job)
+            }
+        }
+    }
+
     private fun trySetup(setup: Setup): (() -> Unit)? {
         val from =
             setup.state.value.run
                 ?.startedAt ?: return null
         val workspace = around ?: return null
-        val send = requests.send ?: return null
-        val id = sessions.current?.id ?: return null
-        return {
-            workspace.carryOut {
-                setup.rerun(from) {
-                    // Only an older worker needs an agent, in the chat on screen at the tap.
-                    setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
-                        send(id, job)
-                    }
-                }
-            }
-        }
+        val assign = assignment(setup) ?: return null
+        return { workspace.carryOut { setup.rerun(from, assign) } }
     }
 
     /** Null where nothing can be sent. */

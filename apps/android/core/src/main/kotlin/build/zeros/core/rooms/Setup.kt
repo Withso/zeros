@@ -322,10 +322,6 @@ public class Setup internal constructor(
                             return@here
                         }
 
-                        "SETUP_BUSY" -> {
-                            before.retry
-                        }
-
                         "SETUP_CHANGED" -> {
                             refresh()
                             null

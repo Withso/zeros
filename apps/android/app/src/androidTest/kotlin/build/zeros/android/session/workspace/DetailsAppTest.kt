@@ -15,7 +15,6 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -419,10 +418,9 @@ class DetailsAppTest {
         waitFor("tools output")
         setup.end(running, SampleSetup.State.Failed, exitCode = 1, repository = other)
         waitFor("The setup failed")
-        text("Let the agent fix it").assertDoesNotExist()
-        button("Close").performClick()
+        waitFor("Let the agent fix it")
+        tap("Let the agent fix it")
         waitForSession()
-        button("Try again, $other").performClick()
         app.waitUntil { prompts.isNotEmpty() }
         val job = prompts.single().text
         assertTrue(other in job && "tools output" in job && "pnpm install" !in job)
@@ -430,13 +428,13 @@ class DetailsAppTest {
         waitWithout("Setting up")
         text("The setup failed").assertIsDisplayed()
         save("session-136-tools")
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         openDetails()
         tap("Setup failed")
         waitFor("tools output")
         reopen()
         waitFor("tools · make, exit 1")
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertEquals(1, prompts.size)
     }
 
@@ -637,16 +635,16 @@ class DetailsAppTest {
         compose.mainClock.advanceTimeBy(600)
         tap("Delete")
         waitFor("Undo")
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         tap("Undo")
         waitFor(JOB)
         compose.mainClock.advanceTimeBy(A_NOTICE)
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertEquals(0, prompts.size)
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals(chat, prompts.single().chat)
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
     }
 
     @Test
@@ -799,12 +797,10 @@ class DetailsAppTest {
         waitFor(OUR_CARD)
         tap("Show")
         waitFor(ERROR)
-        text("Let the agent fix it").assertDoesNotExist()
-        button("Close").performClick()
-        waitForSession()
-        compose.onNode(hasSetTextAction()).performTextInput("Fix the setup")
-        waitForButton("Send")
-        button("Send").performClick()
+        text("Let the agent fix it").assertIsDisplayed()
+        tap("Let the agent fix it")
+        waitWithout(ERROR)
+        assertEquals(0, setup.attempts)
         app.waitUntil { prompts.isNotEmpty() }
         app.closeKeyboard()
         compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
@@ -821,6 +817,29 @@ class DetailsAppTest {
         waitWithout("Setting up")
         text("The setup failed").assertDoesNotExist()
         assertEquals(2, setup.reran.size)
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
+    fun rerunAfterTheWorkerUpgradesWithAnOldAssignment() {
+        setup.supportsRerun = false
+        failSetup()
+        open()
+        waitFor(OUR_CARD)
+        tap("Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        tap("Try again")
+        compose.mainClock.advanceTimeBy(A_NOTICE)
+        assertEquals(1, prompts.size)
+        setup.supportsRerun = true
+        reopen()
+        waitFor(OUR_CARD)
+        text("Try again").assertIsEnabled()
+        tap("Try again")
+        waitFor("Setting up")
+        assertEquals(1, setup.reran.size)
         assertEquals(1, prompts.size)
     }
 
@@ -847,7 +866,7 @@ class DetailsAppTest {
         app.cloud.operations["workspace.rerunSetup"] = { _, _ -> throw SampleRefusal(409, "SETUP_BUSY") }
         tap("Try again")
         compose.mainClock.advanceTimeBy(A_NOTICE)
-        text(OUR_CARD).assertIsDisplayed()
+        text("Couldn’t start setup").assertIsDisplayed()
         text("Try again").assertIsEnabled()
         val reads = count("/" + running.id)
         app.cloud.operations["workspace.rerunSetup"] = { _, _ -> throw SampleRefusal(409, "SETUP_CHANGED") }
@@ -902,7 +921,7 @@ class DetailsAppTest {
         text("The setup failed").assertIsDisplayed()
         reopen()
         waitFor(OUR_CARD)
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertEquals(1, prompts.size)
 
         // The worker preserves the terminal result across wake, even after an agent edited files.
@@ -911,7 +930,7 @@ class DetailsAppTest {
         compose.runOnIdle { app.cloud.change(running, WorkspaceState.Running) }
         compose.mainClock.advanceTimeBy(A_NOTICE)
         text("The setup failed").assertIsDisplayed()
-        text("Try again").assertIsNotEnabled()
+        text("Try again").assertIsEnabled()
         assertEquals(1, prompts.size)
     }
 
@@ -923,10 +942,9 @@ class DetailsAppTest {
         waitFor("The setup failed")
         showSetup()
         waitFor(ERROR)
-        text("Let the agent fix it").assertDoesNotExist()
-        button("Close").performClick()
+        waitFor("Let the agent fix it")
+        tap("Let the agent fix it")
         waitWithout(ERROR)
-        tap("Try again")
         waitFor(JOB)
         text(OUR_CARD).assertIsDisplayed()
         save("setup-waits")

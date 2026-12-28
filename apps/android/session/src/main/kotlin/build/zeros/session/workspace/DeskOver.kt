@@ -333,6 +333,7 @@ private fun WorkspaceDesk.Sheets() {
                 actions =
                     SetupOutputActions(
                         onReadAgain = selected::readAgain,
+                        onRepair = repair(selected),
                         onStart = around.sleep::start,
                     ),
                 onClose = close,
