@@ -1,3 +1,4 @@
+import { linuxWorkload } from "./linux-workload";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { buildLoginArgs, pickShell } from "../pty/shell-setup";
@@ -18,7 +19,7 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
   const shell = env.SHELL || userInfo().shell || pickShell();
   if (!isAbsolute(shell) || !authorized()) throw new Error("terminal-unavailable");
   const through = github?.terminal(shell, env);
-  const pty = spawnPty(shell, [...buildLoginArgs(), ...through?.args ?? []], { ...size, cwd, env: through?.env ?? env, name: env.TERM });
+  const pty = spawnPty(...linuxWorkload(shell, [...buildLoginArgs(), ...through?.args ?? []]), { ...size, cwd, env: through?.env ?? env, name: env.TERM });
   let force: NodeJS.Timeout | undefined;
   pty.onExit(() => clearTimeout(force));
   return {

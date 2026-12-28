@@ -31,6 +31,11 @@ it.runIf(process.platform === "darwin" || process.platform === "linux")(
       const other = join(dir, hostServiceLabel(randomUUID()) + extension);
       writeFileSync(file, registration, { mode: 0o600 });
       expect(discoverLocalProfile()).toBe(id);
+      if (!mac) {
+        writeFileSync(file, registration.replace("OOMPolicy=continue\n", ""));
+        expect(discoverLocalProfile()).toBe(id);
+        writeFileSync(file, registration);
+      }
       const settings = join(home, ".zeros-host");
       mkdirSync(settings);
       chmodSync(settings, 0o775);

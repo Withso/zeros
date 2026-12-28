@@ -10,7 +10,8 @@ import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { withoutInheritedRights } from "./inherited-rights";
 import { systemdArguments } from "./service-inventory";
-import { launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
+import { readPrivateFile, writePrivateFile } from "./private-file";
+import { launchdPlist, previousHostUnit, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
 
 export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
 
@@ -256,6 +257,21 @@ function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType
     for (let wait = 0; wait < 20 && loaded() !== "absent"; wait++) c.sleep(500);
   }
   return false;
+}
+
+/** The updater restarts an installed host with the new launcher. Leave every custom unit alone. */
+export function refreshHostUnit(spec: ServiceSpec, deps: ServiceInstallDeps = {}): void {
+  if ((deps.platform ?? process.platform) !== "linux" || withoutSystemd(deps)) return;
+  const file = serviceDefinitionFile(spec.label, deps)!, dir = path.dirname(file), name = path.basename(file);
+  try {
+    const old = previousHostUnit(spec), next = systemdUnit(spec);
+    if (readPrivateFile(dir, name, Buffer.byteLength(old)) !== old) return;
+    if (writePrivateFile(dir, name, next, { exclusive: false, expected: old }) !== "written") return;
+    if (context(deps).run(SYSTEMCTL, ["--user", "daemon-reload"]).status !== 0)
+      writePrivateFile(dir, name, old, { exclusive: false, expected: next });
+  } catch {
+    // A read-only or replaced registration must not prevent the existing service from starting.
+  }
 }
 
 /** Starts it again, also after a permanent stop or too many crashes. */

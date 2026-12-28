@@ -1,7 +1,7 @@
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -11,6 +11,7 @@ import {
   manageHostService, runHostService, SERVICE_CONFIG_FILE, SERVICE_LOCK_FILE, SERVICE_STOP_FILE, SERVICE_USAGE, serviceSupervisor,
   type ServiceCliDeps,
 } from "../service-cli";
+import { hostServiceSpec, systemdUnit } from "../service-definition";
 import { SERVICE_EXIT } from "../service-exit";
 import { installService, type ServiceInstallDeps } from "../service-install";
 import { installedServices } from "../service-inventory";
@@ -108,6 +109,54 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(s.files.size).toBe(0);
   expect(await run("status", "--profile", p.root)).toBe(0);
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
+});
+
+it.runIf(process.platform === "linux")("refreshes only an exact generated unit on the update's service start, once", async () => {
+  const p = await profile(), s = systemd();
+  const home = join(p.root, "home");
+  const install = { ...s.install, home, uid: process.getuid!(), writeFile: undefined };
+  const run = (verb: string) => manageHostService([verb, "--profile", p.root], {
+    io: p.io, install, store, node: process.execPath, launcher: __filename, tempRoots: [], stopHost: async () => false,
+  });
+  expect(await p.storeKey()).toBe(0);
+  expect(await run("enable")).toBe(0);
+  const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
+  const spec = hostServiceSpec(p.root, config), file = join(home, ".config/systemd/user", spec.label + ".service");
+  const old = systemdUnit(spec).replace("OOMPolicy=continue\n", "");
+  const start = async () => { s.calls.length = 0; expect(await run("start")).toBe(0); };
+  writeFileSync(file, old);
+  chmodSync(file, 0o400);
+  await start();
+  expect(readFileSync(file, "utf8")).toBe(old);
+  expect(s.calls).not.toContain("systemctl --user daemon-reload");
+  chmodSync(file, 0o600);
+  install.run = (command, args) => args.includes("daemon-reload") ? { status: 1, stdout: "" } : s.install.run!(command, args);
+  await start();
+  expect(readFileSync(file, "utf8")).toBe(old);
+  const edited = old.replace("RestartSec=30", "RestartSec=45");
+  install.run = (command, args) => {
+    if (!args.includes("daemon-reload")) return s.install.run!(command, args);
+    writeFileSync(file, edited);
+    return { status: 1, stdout: "" };
+  };
+  await start();
+  expect(readFileSync(file, "utf8")).toBe(edited);
+  install.run = s.install.run;
+  writeFileSync(file, old);
+  await start();
+  expect(readFileSync(file, "utf8")).toContain("\nOOMPolicy=continue\n");
+  expect(s.calls).toEqual(["systemctl --user daemon-reload", "systemctl --user reset-failed " + spec.label + ".service", "systemctl --user restart " + spec.label + ".service"]);
+  await start();
+  expect(s.calls).not.toContain("systemctl --user daemon-reload");
+  writeFileSync(file, edited);
+  await start();
+  expect(readFileSync(file, "utf8")).toBe(edited);
+  expect(s.calls).not.toContain("systemctl --user daemon-reload");
+  rmSync(file);
+  writeFileSync(file + ".mine", old, { mode: 0o600 });
+  symlinkSync(file + ".mine", file);
+  await start();
+  expect(readFileSync(file, "utf8")).toBe(old);
 });
 
 it.skipIf(process.platform === "win32")("runs by itself on a Linux without systemd, with nothing of the person's shell, and is found again to stop and to update", async () => {

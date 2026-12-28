@@ -136,12 +136,17 @@ ExecStart=${[spec.program, ...spec.args].map(systemdArg).join(" ")}
 ${spec.nightly ? "TimeoutStartSec=infinity\n" : `Restart=on-failure
 RestartSec=30
 RestartPreventExitStatus=${PERMANENT_SERVICE_EXITS.join(" ")}
-KillMode=mixed
+${spec.label.startsWith(hostServiceLabel("")) ? "OOMPolicy=continue\n" : ""}KillMode=mixed
 TimeoutStopSec=45
 
 [Install]
 WantedBy=default.target
 `}`;
+}
+
+/** Existing registrations must match the entire generated file, including its launcher and profile. */
+export function previousHostUnit(spec: ServiceSpec): string {
+  return systemdUnit(spec).replace("\nOOMPolicy=continue\n", "\n");
 }
 
 /** One argument as the Microsoft C runtime parses a command line back into argv. */

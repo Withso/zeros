@@ -14,7 +14,7 @@ import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
-  installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
+  installService, linuxWords, opensWindow, refreshHostUnit, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason, SERVICE_CONFIG_FILE } from "./service-marker";
 import {
@@ -225,6 +225,7 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         out("Host service is already running.");
         return 0;
       }
+      refreshHostUnit(hostServiceSpec(root, config), deps.install);
       startService(label, deps.install);
       out("Host service started.");
       return 0;
