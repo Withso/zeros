@@ -98,8 +98,12 @@ extension CloudAgentOptions {
         let effort = model.effortLevels.first { keepsModel && $0 == preferred?.effort }
             ?? model.defaultEffort.flatMap { model.effortLevels.contains($0) ? $0 : nil }
         let mode = permissionModes.first { $0.id == preferred?.permissionMode }?.id ?? defaultPermissionMode
-        // An unspecified speed can inherit a previous Fast run on the worker.
-        let speed: CloudPromptSpeed? = model.supportsFast == true ? (keepsModel ? preferred?.speed ?? .off : .off) : nil
+        // An earlier queued message can turn Fast on. Only older servers omit supportsFast.
+        let speed: CloudPromptSpeed? = switch model.supportsFast {
+        case true?: keepsModel ? preferred?.speed ?? .off : .off
+        case false?: .off
+        case nil: nil
+        }
         return AgentChoice(agent: agent.id, model: model.id, effort: effort, speed: speed, permissionMode: mode)
     }
 

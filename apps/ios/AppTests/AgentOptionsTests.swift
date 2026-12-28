@@ -57,6 +57,11 @@ struct AgentOptionsTests {
 
         let fast = try #require(ComposerAgentMenu(list, wanted: store.picked, savedAgent: store.savedAgent))
         store.picked = fast.pick(.model("claude-haiku-4-5"))
+        let normal = try #require(ComposerAgentMenu(list, wanted: store.picked, savedAgent: store.savedAgent))
+        #expect(normal.fast == nil)
+        // The saved Off setting alone cannot prove the model offers a Fast button.
+        let offline = try #require(ComposerAgentMenu(nil, wanted: normal.now, savedAgent: store.savedAgent))
+        #expect(offline.fast == nil)
         try await store.sender.send("Second", options: #require(store.sendOptions(.options(list))))
         await store.sender.posting?.value
         let requests = try store.sender.queue.entries.map { try JSONDecoder().decode(CloudPromptRequest.self, from: $0.plainBody) }
