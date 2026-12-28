@@ -75,6 +75,83 @@ class UploadsTest {
     private fun phone(test: suspend TestScope.(Phone) -> Unit) = runTest { test(Phone(this)) }
 
     @Test
+    fun `a restored file whose final receipt expired is resolved without uploading twice`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 10)
+            phone.keep(film)
+            phone.assertArrived(film)
+            phone.keep()
+            advanceTimeBy(6.minutes)
+            phone.workspace.asked.clear()
+            phone.uploads.resume("queued", listOf(film))
+            runCurrent()
+            phone.assertArrived(film)
+            assertEquals(listOf(0L, 4L, 8L), phone.workspace.offsets)
+        }
+
+    @Test
+    fun `a new process resumes from the workers confirmed offset even after a long break`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 12)
+            phone.workspace.retention = 10.minutes
+            phone.hold()
+            phone.keep(film)
+            repeat(2) { phone.answer() }
+            phone.uploads.stop(film.id)
+            phone.workspace.answers.complete(Unit)
+            phone.workspace.asked.clear()
+            advanceTimeBy(6.minutes)
+            val fresh =
+                Uploads(
+                    FakeWorkspace.WORKSPACE,
+                    phone.workspace,
+                    phone.files,
+                    backgroundScope,
+                    StandardTestDispatcher(testScheduler),
+                    chunkBytes = 4,
+                )
+            fresh.resume("queued", listOf(film))
+            runCurrent()
+            phone.assertAsked("film?", "film 8+4")
+            assertEquals(TileState.Ready::class, fresh.states.value[film.id]?.let { it::class })
+            assertContentEquals(
+                phone.files.places["/files/film"],
+                phone.workspace.files.values
+                    .single(),
+            )
+        }
+
+    @Test
+    fun `a changed file of the same size cannot complete the old upload`() =
+        phone { phone ->
+            val film = phone.files.tile("film", size = 12)
+            phone.hold()
+            phone.keep(film)
+            repeat(2) { phone.answer() }
+            phone.go(LinkState.Opening)
+            phone.files.places
+                .getValue("/files/film")
+                .fill(12)
+            phone.workspace.answers.complete(Unit)
+            phone.workspace.asked.clear()
+            phone.go(LinkState.Open)
+            phone.assertArrived(film)
+            assertEquals(listOf(0L, 4L, 0L, 4L, 8L), phone.workspace.offsets)
+        }
+
+    @Test
+    fun `without a checked position a retry starts from zero`() =
+        phone { phone ->
+            phone.workspace.checked = false
+            val tile = phone.files.tile("clip", size = 12)
+            phone.workspace.troubles += listOf(Trouble.None, Trouble.None, Trouble.None, Trouble.LostAnswer)
+            phone.keep(tile)
+            advanceTimeBy(2.seconds)
+            phone.assertArrived(tile)
+            assertEquals(listOf(0L, 4L, 0L, 4L, 8L), phone.workspace.offsets)
+        }
+
+    @Test
     fun `a saved message can resume with only its tiles and recover a lost receipt`() =
         phone { phone ->
             val tile = phone.files.tile("one", size = 3)
@@ -188,7 +265,7 @@ class UploadsTest {
             phone.workspace.answers.complete(Unit)
             runCurrent()
             // The answer to the second piece was on its way when it broke.
-            phone.assertAsked("film?", "film 4+4", "film 8+4")
+            phone.assertAsked("film?", "film 8+4")
             phone.assertArrived(film)
         }
 
@@ -229,9 +306,6 @@ class UploadsTest {
             phone.workspace.answers.complete(Unit)
             phone.workspace.asked.clear()
             phone.go(LinkState.Open)
-            phone.assertAsked("film?", "film 4+4", "film 8+4", "film ×")
-            advanceTimeBy(1.seconds)
-            runCurrent()
             phone.assertAsked("film?", "film 0+4", "film 4+4", "film 8+4")
             phone.assertArrived(film)
         }
@@ -240,14 +314,14 @@ class UploadsTest {
     fun `an answer that was lost doesn't send the file twice`() =
         phone { phone ->
             val film = phone.files.tile("film", size = 10)
-            phone.workspace.troubles += listOf(Trouble.None, Trouble.LostAnswer, Trouble.None, Trouble.None)
+            phone.workspace.troubles += listOf(Trouble.None, Trouble.LostAnswer, Trouble.None)
             phone.workspace.troubles += listOf(Trouble.None, Trouble.LostAnswer)
             phone.keep(film)
             phone.assertAsked("film?", "film 0+4")
             advanceTimeBy(1.seconds)
             runCurrent()
             // The first piece had arrived, and so had the last one.
-            phone.assertAsked("film?", "film 0+4", "film 4+4", "film 8+2")
+            phone.assertAsked("film?", "film 4+4", "film 8+2")
             advanceTimeBy(1.seconds)
             runCurrent()
             phone.assertAsked("film?")
@@ -317,9 +391,7 @@ class UploadsTest {
             // As when the disk of the workspace is full.
             val other = phone.files.tile("other", size = 12)
             phone.workspace.troubles.clear()
-            phone.workspace.troubles += Trouble.None
-            phone.workspace.troubles +=
-                List(12) { listOf(Trouble.None, Trouble.Refused, Trouble.None, Trouble.None) }.flatten()
+            phone.workspace.troubles += List(12) { listOf(Trouble.None, Trouble.None, Trouble.Refused) }.flatten()
             phone.workspace.asked.clear()
             phone.keep(other)
             advanceTimeBy(5.minutes)
@@ -437,7 +509,7 @@ class UploadsTest {
             phone.workspace.answers.complete(Unit)
             phone.workspace.asked.clear()
             phone.keep(film)
-            phone.assertAsked("film?", "film 4+4", "film 8+4")
+            phone.assertAsked("film?", "film 8+4")
             advanceTimeBy(1.minutes)
             phone.assertArrived(film)
 

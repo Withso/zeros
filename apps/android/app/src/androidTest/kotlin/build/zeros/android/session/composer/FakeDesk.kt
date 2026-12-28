@@ -187,17 +187,24 @@ internal class FakeWorkspace : WorkspaceLink {
         val operation = fields.getValue("op").jsonPrimitive.content
         if (operation.startsWith("tools.session.")) return Json.parseToJsonElement(TOOLS)
         if (operation != "attachment.write") return JsonArray(emptyList())
+        val resume = asked["resume"]?.jsonObject
         val name = asked.getValue("filename").jsonPrimitive.content
         // Without a size it is asked whether the file is there already.
         val total = asked["totalBytes"]?.jsonPrimitive?.long ?: sizes[name] ?: return JsonObject(emptyMap())
         sizes[name] = total
+        if ("abort" in asked) files.remove(name)
+        val chunk = resume?.get("chunk") ?: asked["base64"]
+        if (chunk != null && "offset" in asked) {
+            names += name
+            files[name] = (files[name] ?: ByteArray(0)) + Base64.getDecoder().decode(chunk.jsonPrimitive.content)
+            isTaking.first { it }
+        }
+        // The file arrived but the answer was lost. A retry can resolve it without another copy.
         if (isBroken) return JsonObject(emptyMap())
-        names += name
-        files[name] = files[name] ?: ByteArray(0)
-        files[name] = files.getValue(name) + Base64.getDecoder().decode(asked.getValue("base64").jsonPrimitive.content)
-        isTaking.first { it }
         return buildJsonObject {
-            put("bytes", total)
+            val bytes = files[name]?.size?.toLong() ?: 0L
+            put("bytes", bytes)
+            if (bytes < total) put("pending", true)
             put("relativePath", ".context/attachments/$name")
             put("absolutePath", "/workspace/.context/attachments/$name")
         }

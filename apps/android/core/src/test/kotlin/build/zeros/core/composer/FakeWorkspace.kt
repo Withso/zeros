@@ -35,11 +35,16 @@ internal class FakeWorkspace(
     private class Part(
         val attachment: String,
         val total: Long,
+        val hash: String?,
     ) {
         var bytes = byteArrayOf()
         var forgetting: Job? = null
     }
 
+    var retention = 5.minutes
+    var checked = true
+    val offsets = mutableListOf<Long>()
+    private val completed = mutableSetOf<String>()
     private val parts = mutableMapOf<String, Part>()
 
     /** What arrived whole, by its path. */
@@ -83,7 +88,10 @@ internal class FakeWorkspace(
         val trouble = troubles.removeFirstOrNull() ?: Trouble.None
         asked += short(params)
         if (trouble == Trouble.LostRequest) throw CloudFailure(CloudFailure.Reason.Unreachable)
-        if (trouble == Trouble.Refused) refuse("WORKSPACE_ERROR")
+        if (trouble == Trouble.Refused) {
+            params["uploadId"]?.let { forget(it.jsonPrimitive.content) }
+            refuse("WORKSPACE_ERROR")
+        }
         val answer = runCatching { answer(params) }
         answers.await()
         if (trouble == Trouble.LostAnswer) throw CloudFailure(CloudFailure.Reason.Unreachable)
@@ -96,24 +104,42 @@ internal class FakeWorkspace(
         val path = ".context/attachments/$attachment/${AttachmentPolicy.safeFilename(params.text("filename"))}"
         if (params.flag("resolve")) return done(path, files[path] ?: refuse("ATTACHMENT_UNAVAILABLE"))
         val upload = params.text("uploadId")
+        val resume = params["resume"]?.jsonObject
+        val hash = resume?.text("sha256")
+        if (resume != null) {
+            if (!checked) refuse("CLOUD_V2_UNSUPPORTED")
+            check("base64" !in params)
+            if (resume.flag("probe")) {
+                if (upload in completed) files[path]?.let { return done(path, it) }
+                return buildJsonObject {
+                    put("pending", true)
+                    put("bytes", parts[upload]?.bytes?.size ?: 0)
+                }
+            }
+        }
         if (params.flag("abort")) {
             forget(upload)
             return buildJsonObject { put("pending", true) }
         }
         val offset = params.getValue("offset").jsonPrimitive.long
         val total = params.getValue("totalBytes").jsonPrimitive.long
-        val bytes = Base64.getDecoder().decode(params.text("base64"))
+        offsets += offset
+        val bytes = Base64.getDecoder().decode(resume?.text("chunk") ?: params.text("base64"))
         val known = parts[upload]
         if (known == null && (offset != 0L || parts.size == MOST_PARTS)) refuse(INVALID)
-        val part = known ?: Part(attachment, total).also { parts[upload] = it }
-        if (part.attachment != attachment || part.total != total || part.bytes.size.toLong() != offset) refuse(INVALID)
+        val part = known ?: Part(attachment, total, hash).also { parts[upload] = it }
+        if (part.hash != hash || part.attachment != attachment || part.total != total ||
+            part.bytes.size.toLong() != offset
+        ) {
+            refuse(INVALID)
+        }
         if (offset > 0 && bytes.isEmpty()) refuse(INVALID)
         part.bytes += bytes
         part.forgetting?.cancel()
         if (part.bytes.size < total) {
             part.forgetting =
                 scope.launch {
-                    delay(5.minutes)
+                    delay(retention)
                     forget(upload)
                 }
             return buildJsonObject {
@@ -124,8 +150,23 @@ internal class FakeWorkspace(
             }
         }
         forget(upload)
+        if (hash != null &&
+            java.security.MessageDigest
+                .getInstance("SHA-256")
+                .digest(part.bytes)
+                .toHexString() != hash
+        ) {
+            refuse(INVALID)
+        }
         if (path in files) refuse(INVALID)
         files[path] = part.bytes
+        if (hash != null) {
+            completed += upload
+            scope.launch {
+                delay(retention)
+                completed -= upload
+            }
+        }
         return done(path, part.bytes)
     }
 
@@ -148,9 +189,15 @@ internal class FakeWorkspace(
     private fun short(params: JsonObject): String {
         val name = params.text("attachmentId")
         return when {
+            params["resume"]?.jsonObject?.flag("probe") == true -> "$name?"
+
             params.flag("resolve") -> "$name?"
+
             params.flag("abort") -> "$name ×"
-            else -> "$name ${params.text("offset")}+${Base64.getDecoder().decode(params.text("base64")).size}"
+
+            else -> "$name ${params.text(
+                "offset",
+            )}+${Base64.getDecoder().decode(params["resume"]?.jsonObject?.text("chunk") ?: params.text("base64")).size}"
         }
     }
 

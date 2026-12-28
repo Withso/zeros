@@ -58,6 +58,7 @@ internal class OtherApp(
         val kind: String?,
         val size: Long?,
         val bytes: ByteArray?,
+        val sparse: Boolean = false,
     )
 
     private val entries = mutableMapOf<String, Entry>()
@@ -91,6 +92,16 @@ internal class OtherApp(
     ): Source {
         val key = "${entries.size}"
         entries[key] = Entry(name, kind, size, bytes)
+        return Source(Uri.parse("content://$OTHER_APP/$key"))
+    }
+
+    fun largeFile(
+        name: String,
+        kind: String,
+        size: Long,
+    ): Source {
+        val key = "${entries.size}"
+        entries[key] = Entry(name, kind, size, null, sparse = true)
         return Source(Uri.parse("content://$OTHER_APP/$key"))
     }
 
@@ -135,6 +146,11 @@ internal class OtherApp(
         val entry = entry(uri)
         opened += uri.lastPathSegment.orEmpty()
         check(gate.await(1, TimeUnit.MINUTES)) { "Nobody opened the gate" }
+        if (entry.sparse) {
+            val file = folder.apply { mkdirs() }.resolve("other-${uri.lastPathSegment}")
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(checkNotNull(entry.size)) }
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        }
         val bytes = entry.bytes ?: throw FileNotFoundException()
         val file = folder.apply { mkdirs() }.resolve("other-${uri.lastPathSegment}").apply { writeBytes(bytes) }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)

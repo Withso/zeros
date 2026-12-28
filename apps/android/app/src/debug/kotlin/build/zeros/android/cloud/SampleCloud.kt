@@ -832,7 +832,11 @@ internal class SampleCloud(
             ) {
                 throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
             }
-            val result = operation(workspace(request), frame.getValue("params").jsonObject)
+            val params = frame.getValue("params").jsonObject
+            if (name == "attachment.write" && "resume" in params && !request.hasFeature("attachment-resume-v1")) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            val result = operation(workspace(request), params)
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
                 put("result", result)
