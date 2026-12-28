@@ -71,9 +71,23 @@ public fun Draft.replace(
     return copy(tiles = tiles.take(index) + new + tiles.drop(index + 1))
 }
 
+/** A saved comment can reappear during restore or Undo with another tile id. */
+internal fun TileContent.Comment.matches(other: TileContent): Boolean =
+    other is TileContent.Comment && id == other.id && source?.number == other.source?.number &&
+        source?.repository.equals(other.source?.repository, ignoreCase = true)
+
+/** Decide on the draft passed in, since a change can run again after reading the saved field. */
+public fun Draft.withComment(tile: Tile): Added {
+    val comment = tile.content as TileContent.Comment
+    val earlier = tiles.firstOrNull { comment.matches(it.content) } ?: return add(tile)
+    return Added(replace(earlier.id, listOf(earlier.copy(content = comment))), 0)
+}
+
 /** Takes back a [remove]. */
 public fun Draft.putBack(taken: Placed): Draft {
     if (tiles.size >= AttachmentPolicy.MAX_COUNT || find(taken.tile.id) != null) return this
+    val comment = taken.tile.content as? TileContent.Comment
+    if (comment != null && tiles.any { comment.matches(it.content) }) return this
     return copy(tiles = tiles.toMutableList().apply { add(minOf(taken.index, size), taken.tile) })
 }
 

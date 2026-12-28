@@ -11,7 +11,11 @@ import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
 import build.zeros.core.send.SendOptions
+import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.retryHandoff
+import build.zeros.core.transcripts.withoutHandoff
 import build.zeros.core.trouble.Row
+import build.zeros.core.trouble.TurnRecord
 import build.zeros.core.trouble.part
 import build.zeros.core.trouble.text
 import build.zeros.core.trouble.value
@@ -28,8 +32,17 @@ internal class SentBefore(
 ) {
     private val fields: JsonObject? = Row(message).takeIf { it.isPersons }?.fields
 
-    /** What the person wrote. */
-    val text: String? = fields?.let { it.text("retryText") ?: it.text("text") }
+    private val retry = fields?.text("retryText")
+    private val shown = fields?.text("text")
+    private val original = retry?.removePrefix(TurnRecord.CONTINUATION)
+    val handoff =
+        when {
+            retry == null -> shown?.handoff()
+            shown == null || shown == retry -> null
+            else -> original?.retryHandoff(shown)
+        }
+    val text: String? = if (retry == null) shown?.withoutHandoff() else shown
+    private val request = if (handoff == null) retry else original?.removePrefix(handoff.prefix)
 
     private val hasFiles = (fields?.get("attachments") as? JsonArray)?.any() == true
 
@@ -42,15 +55,17 @@ internal class SentBefore(
             if (hasFiles && files.isEmpty()) return null
             val bubble =
                 PromptBubble(
-                    retryText = fields?.text("retryText"),
-                    displayText = fields?.text("text")?.takeIf { it != text },
+                    retryText = request,
+                    displayText = text.takeIf { request != null },
                     attachments = attachments,
                     segments = read<List<PromptSegment>>("segments"),
                     autoAction = fields?.text("autoAction"),
                 )
-            val words = listOf(text).filter { it.isNotBlank() }
+            val words = listOf(request ?: text).filter { it.isNotBlank() }
             return MessageContent(
                 text = text,
+                handoff = handoff,
+                isContinuation = handoff != null && original != retry,
                 parts = (words + files).map(PromptPart::Text),
                 bubble = bubble.takeIf { it != PromptBubble() },
             )

@@ -35,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -60,7 +61,14 @@ internal class FakeDesk(
 ) {
     val chat = address("easing")
     val workspace = FakeWorkspace()
-    val session = RecordedSession()
+    val session =
+        RecordedSession(drafts, chat) { edit, read, callback ->
+            val next = address("next")
+            scope.launch {
+                val moved = composers.drafts.move(chat, next, edit, read).await()
+                callback(next.takeIf { moved })
+            }
+        }
     val ears = FakeEars()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val composers =
@@ -113,12 +121,14 @@ internal class FakeDrafts(
         return texts.toMap()
     }
 
-    override suspend fun save(
+    override suspend fun saveDrafts(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ) {
-        if (draft == null) texts -= chat else texts[chat] = draft
+        changes: Map<ChatAddress, String?>,
+    ): Boolean {
+        for ((chat, draft) in changes) {
+            if (draft == null) texts -= chat else texts[chat] = draft
+        }
+        return true
     }
 
     override suspend fun eraseWorkspace(
@@ -198,7 +208,11 @@ private const val TOOLS =
     """{"state":"ready","entries":[{"id":"linear","name":"Linear","status":"connected","toolCount":12}]}"""
 
 /** Writes down what the field asks of the rest of the session. */
-internal class RecordedSession : ComposerSession {
+internal class RecordedSession(
+    private val storage: FakeDrafts,
+    private val source: ChatAddress,
+    private val move: (Boolean, () -> Draft, (ChatAddress?) -> Unit) -> Unit,
+) : ComposerSession {
     override val news = MutableStateFlow(SessionNews(title = "Easing on the desktop"))
     val sent = mutableListOf<Pair<Draft, AgentChoice?>>()
     val done = mutableListOf<String>()
@@ -207,14 +221,17 @@ internal class RecordedSession : ComposerSession {
     val answered = mutableListOf<String?>()
     override var asked: String? = null
 
-    override fun send(
-        message: Draft,
+    override fun delivery(
         choice: AgentChoice?,
         asked: String?,
-    ) {
-        sent += message to choice
-        answered += asked
-    }
+        unavailable: Boolean,
+    ): suspend (Draft, String?) -> Boolean =
+        { message, rest ->
+            if (rest == null) storage.texts.remove(source) else storage.texts[source] = rest
+            sent += message to choice
+            answered += asked
+            true
+        }
 
     override fun stopAgent() {
         done += "stop"
@@ -231,6 +248,17 @@ internal class RecordedSession : ComposerSession {
 
     override fun startChat(choice: AgentChoice?) {
         done += "new chat ${choice?.agent} ${choice?.model}"
+    }
+
+    override fun switchAgent(
+        choice: AgentChoice,
+        isEdit: Boolean,
+        read: () -> Draft,
+        queuedId: String?,
+        onResult: (ChatAddress?) -> Unit,
+    ) {
+        startChat(choice)
+        move(isEdit, read, onResult)
     }
 
     override fun open(content: TileContent) {

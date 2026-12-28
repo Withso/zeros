@@ -5,6 +5,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.link.LinkState
+import build.zeros.core.transcripts.Handoff
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,25 @@ class DraftsTest {
     private val rows = address("rows")
     private val page =
         Tile("page", TileContent.File("page.png", "image/png", 9, "/files/page"), TileState.Ready("page"))
+
+    @Test
+    fun `an empty side chat retains the context and agent until there is something to send`() =
+        runTest {
+            val phone = Phone(this)
+            val handoff = Handoff("earlier words", AgentChoice("cursor", "model", "high", "plan"))
+            phone.drafts.change(rows) { it.copy(handoff = handoff) }
+            phone.drafts.settled()
+            val restored = phone.restarted()[rows]
+            assertEquals(true, restored.isEmpty)
+            assertEquals(handoff, restored.handoff)
+            assertEquals(
+                handoff,
+                restored
+                    .copy(words = Words("Hi"))
+                    .send()
+                    .message.handoff,
+            )
+        }
 
     @Test
     fun `a later launch has the words, pills and tiles`() =
@@ -57,6 +77,16 @@ class DraftsTest {
             phone.drafts.settled()
 
             assertEquals(mapOf(rows to draft), phone.restarted().all.value)
+
+            val next = address("next")
+            phone.drafts.move(rows, next)
+            phone.drafts.settled()
+            val moved =
+                tiles.map { tile ->
+                    val quote = tile.content as? TileContent.Quote ?: return@map tile
+                    tile.copy(content = quote.copy(chatId = rows.chatId))
+                }
+            assertEquals(mapOf(next to draft.copy(tiles = moved)), phone.restarted().all.value)
         }
 
     @Test
@@ -245,6 +275,97 @@ class DraftsTest {
         }
 
     @Test
+    fun `after a restart a moved file already received by the workspace is resolved without sending it twice`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            val next = address("next")
+            val file = files.tile("small", size = 4)
+            val quote = Tile("quote", TileContent.Quote("message", "Which?"), TileState.Ready())
+            phone.drafts.change(rows) { Draft(tiles = listOf(file, quote)) }
+            workspace.answers = CompletableDeferred()
+            backgroundScope.launch { phone.drafts.upload(rows.workspace, phone.uploads(workspace, files)) }
+            runCurrent()
+            phone.drafts.move(rows, next)
+            phone.drafts.settled()
+            assertEquals(1, workspace.files.size)
+            val later = phone.restarted()
+            workspace.answers = CompletableDeferred(Unit)
+            backgroundScope.launch { later.upload(rows.workspace, phone.uploads(workspace, files)) }
+            advanceTimeBy(1.minutes)
+            assertEquals(SendState.Ready, later[next].sendState)
+            assertEquals(TileContent.Quote("message", "Which?", rows.chatId), later[next].tiles.last().content)
+            assertEquals(listOf("small 0+4", "small?"), workspace.asked)
+        }
+
+    @Test
+    fun `retrying a failed tile after moving and restarting checks the receipt first`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            val next = address("next")
+            val file = files.tile("small", size = 4)
+            val uploads = phone.uploads(workspace, files)
+            workspace.answers = CompletableDeferred()
+            phone.drafts.change(rows) { Draft(tiles = listOf(file)) }
+            backgroundScope.launch { phone.drafts.upload(rows.workspace, uploads) }
+            runCurrent()
+            uploads.stop(file.id)
+            runCurrent()
+            phone.drafts.move(rows, next)
+            phone.drafts.settled()
+            workspace.answers = CompletableDeferred(Unit)
+            val later = phone.restarted()
+            val retry = phone.uploads(workspace, files)
+            backgroundScope.launch { later.upload(rows.workspace, retry) }
+            runCurrent()
+            assertEquals(TileState.Failed, later[next].tiles.single().state)
+            retry.retry(file.id)
+            advanceTimeBy(1.minutes)
+            assertEquals(SendState.Ready, later[next].sendState)
+            assertEquals(listOf("small 0+4", "small?"), workspace.asked)
+        }
+
+    @Test
+    fun `switching chats keeps the request in flight and the waiting and failed tiles`() =
+        runTest {
+            val phone = Phone(this)
+            val workspace = FakeWorkspace(backgroundScope)
+            val files = FakeFiles()
+            val next = address("next")
+            val tiles =
+                listOf("one", "two", "three").map { files.tile(it, size = 4) } +
+                    files.tile("four", size = 4).copy(state = TileState.Failed)
+            phone.drafts.change(rows) { Draft(Words("Keep these"), tiles) }
+            workspace.answers = CompletableDeferred()
+            val uploads = phone.uploads(workspace, files)
+            backgroundScope.launch { phone.drafts.upload(rows.workspace, uploads) }
+            runCurrent()
+            assertEquals(2, workspace.asked.size)
+            phone.drafts.move(rows, next)
+            runCurrent()
+            workspace.answers.complete(Unit)
+            advanceTimeBy(1.minutes)
+            assertEquals(listOf("one 0+4", "two 0+4", "three 0+4"), workspace.asked)
+            assertEquals(
+                TileState.Failed,
+                phone.drafts[next]
+                    .tiles
+                    .last()
+                    .state,
+            )
+            uploads.retry("four")
+            advanceTimeBy(1.minutes)
+            phone.drafts.settled()
+            val restored = phone.restarted()
+            assertEquals(setOf(next), restored.all.value.keys)
+            assertEquals(SendState.Ready, restored[next].sendState)
+            assertEquals(tiles.map { it.id }, restored[next].tiles.map { it.id })
+        }
+
+    @Test
     fun `an upload that a person stops isn't started again by its draft`() =
         runTest {
             val phone = Phone(this)
@@ -376,14 +497,16 @@ class DraftsTest {
             return saved.toMap()
         }
 
-        override suspend fun save(
+        override suspend fun saveDrafts(
             account: AccountKey,
-            chat: ChatAddress,
-            draft: String?,
-        ) {
-            saves += "${chat.chatId} ${draft?.substringAfter("\"text\":\"")?.substringBefore('"')}"
-            gate.await()
-            if (draft == null) saved -= chat else saved[chat] = draft
+            changes: Map<ChatAddress, String?>,
+        ): Boolean {
+            for ((chat, draft) in changes) {
+                saves += "${chat.chatId} ${draft?.substringAfter("\"text\":\"")?.substringBefore('"')}"
+                gate.await()
+                if (draft == null) saved -= chat else saved[chat] = draft
+            }
+            return true
         }
 
         override suspend fun eraseWorkspace(

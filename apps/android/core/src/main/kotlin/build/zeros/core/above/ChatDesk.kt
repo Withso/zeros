@@ -13,9 +13,9 @@ import build.zeros.core.asks.AskSession
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
-import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.Writers
 import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.home.isAtRest
 import build.zeros.core.home.machineFailed
@@ -28,6 +28,7 @@ import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
 import build.zeros.core.send.SendState
+import build.zeros.core.send.sideChatRetry
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.Trouble.Action
 import build.zeros.core.trouble.TurnRecord
@@ -82,6 +83,7 @@ internal class DeskSigns(
 public class ChatDesk internal constructor(
     public val chat: ChatAddress,
     private val viewerId: String,
+    private val writers: Writers,
     /** For all that a person does with messages. */
     public val sender: ChatSender,
     private val openChat: () -> Chat,
@@ -215,6 +217,8 @@ public class ChatDesk internal constructor(
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
         val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, newId)
+        asks.restrict { _, _ -> false }
+        visitScope.launch { followRights(asks) }
         asks.takeOver(undelivered)
         undelivered = emptyList()
         val visit =
@@ -280,13 +284,10 @@ public class ChatDesk internal constructor(
             val queued =
                 sender.state.value.decisions
                     .mapTo(HashSet()) { it.decision.askId }
-            return state.value.asks.waiting.filterNot { it.ask.id in queued }.mapNotNull {
-                when (val delivery = it.delivery) {
-                    is Delivery.Answering -> it.ask.wordsIn(delivery.answer)
-                    is Delivery.NotDelivered -> it.ask.wordsIn(delivery.answer)
-                    Delivery.Waiting -> null
-                }?.let(AttachmentPolicy::withNames)
-            }
+            return state.value.asks.unconfirmed
+                .filterKeys { it !in queued }
+                .values
+                .map(AttachmentPolicy::withNames)
         }
 
     /** Null when nobody knows. */
@@ -306,13 +307,36 @@ public class ChatDesk internal constructor(
         if (isQueueRead) sender.shows(messageIds)
     }
 
+    /** The worker can replay an approval before it says whose turn is running. */
+    private suspend fun followRights(asks: AskSession) {
+        combine(signs.workspace, asks.parkedTurn, ::Pair).collectLatest { (workspace, turn) ->
+            var mine: String? = null
+
+            fun mayAnswer(
+                actor: String?,
+                parked: String?,
+            ): Boolean {
+                if (workspace == null || !signs.workspace.value.mayAnswer()) return false
+                if (actor != null) return actor == viewerId
+                return signs.workspace.value?.canExecute == null || (parked != null && parked == mine)
+            }
+            asks.restrict(::mayAnswer)
+            if (workspace?.canExecute == true && turn != null && writers.isMine(chat, turn)) {
+                mine = turn
+                asks.restrict(::mayAnswer)
+            }
+        }
+    }
+
+    /** A failed wake still needs its plan card so its owner can try again. */
+    private fun Workspace?.mayAnswer(): Boolean {
+        val access = this?.takeIf { it.archivedAt == null }?.access(viewerId)
+        return (access as? WorkspaceAccess.Available)?.canExecute == true
+    }
+
     /** The server lets nobody in who only reads. */
     private suspend fun keepLink() {
-        val isAllowed =
-            signs.workspace.map { workspace ->
-                val access = workspace?.takeIf { it.archivedAt == null }?.access(viewerId)
-                (access as? WorkspaceAccess.Available)?.canExecute == true
-            }
+        val isAllowed = signs.workspace.map { it.mayAnswer() }
         combine(isAllowed, agent, ::Pair).distinctUntilChanged().collectLatest { (isAllowed, agent) ->
             if (!isAllowed) return@collectLatest
             if (agent == null) link.stayOpen() else link.stayOpen(chat.chatId, agent)
@@ -350,7 +374,13 @@ public class ChatDesk internal constructor(
             val stuck =
                 sender.state.value.decisions
                     .find { it.decision.askId == askId && it.isStuck }
-            if (isKnown || stuck == null) asks.retry(askId) else followUps.retry(stuck)
+            if (isKnown || stuck == null) {
+                asks.retry(askId)
+            } else if (asks.state.value.waiting
+                    .any { it.ask.id == askId }
+            ) {
+                followUps.retry(stuck)
+            }
         }
     }
 
@@ -408,7 +438,7 @@ public class ChatDesk internal constructor(
         val messageId = trouble.messageId
         return when (action) {
             Action.TryAgain -> messageId != null && sendAgain(messageId)
-            Action.Continue -> send(MessageContent(CONTINUE))
+            Action.Continue -> messageId?.let { sendAgain(it, continuing = true) } ?: send(MessageContent(CONTINUE))
             Action.Start -> start(isRecovery = false) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Recover -> start(isRecovery = true) && (messageId == null || sendAgain(messageId, isAsked = false))
             Action.Compact -> messageId != null && makeRoom(messageId)
@@ -421,15 +451,24 @@ public class ChatDesk internal constructor(
     private suspend fun sendAgain(
         messageId: String,
         isAsked: Boolean = true,
+        continuing: Boolean = false,
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
+        val local = sender.localRetry(messageId)
+        val history = message?.handoff ?: local?.handoff ?: content?.handoff
+        if (continuing && (history == null || turn?.isFromOtherChat == true)) return send(MessageContent(CONTINUE))
         return when {
             // Another model or more room is all that helps there.
             turn?.isFromOtherChat == true -> {
                 true
+            }
+
+            content != null && history != null -> {
+                val goOn = continuing || content.isContinuation || local?.isContinuation == true
+                send(content.sideChatRetry(history, local?.words, CONTINUE.takeIf { goOn }))
             }
 
             content != null -> {
@@ -437,7 +476,7 @@ public class ChatDesk internal constructor(
             }
 
             text != null -> {
-                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true))
+                mutableEvents.send(DeskEvent.Returned(text, hadFiles = true, handoff = history))
                 true
             }
 
@@ -449,7 +488,7 @@ public class ChatDesk internal constructor(
 
     private suspend fun send(content: MessageContent): Boolean {
         val options = options(agent = null, joinsTurn = false) ?: return false
-        return sender.send(content, options) is SendResult.Saved
+        return sender.send(content, options, isRetry = true) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */

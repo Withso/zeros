@@ -17,6 +17,7 @@ import type { CloudExecutionContexts } from "./execution/store.js";
 import { CloudWorkspaceCreateSchema, CloudWorkspaceRepositoryCreateSchema, createCloudWorkspaceOperations } from "./workspace-create.js";
 import { rateLimit } from "../ratelimit.js";
 import { mayConnect } from "../remote-hosts/staff.js";
+import { requestsPromptWake, wakeOptions } from "./prompt-wake.js";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -33,6 +34,7 @@ import type { CloudV2Capabilities } from "./contract.js";
 import type { CloudV2InstalledRepository, CloudV2Store, CloudV2Workspace } from "./store.js";
 import { cloudV2RetentionListSignal } from "./store.js";
 import { CloudV2DraftSchema, CloudV2RecipeSchema, type CloudV2Computers } from "./computer.js";
+import { wantsChatClosedAt } from "./chat-edits.js";
 import { readCloudV2History } from "./history.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL } from "./relay.js";
 import { createCloudV2PromptRoutes } from "./prompt-routes.js";
@@ -194,7 +196,11 @@ export type CloudV2RouteDeps = {
   bridgeBaseUrl: string;
   /** Default branch names start with this, e.g. "zeros/". */
   branchPrefix?: string;
-  github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[], viewerUserId: string): Promise<CloudGithubWorkspaceDocument[]> };
+  github?: { service: Pick<CloudGithubPrService, "execute">;
+    mergedPulls?(id: string, userId: string, repository?: string, before?: number): Promise<{
+      items: { repository: string; number: number; mergedAt: number; headSha: string }[]; nextBefore: number | null;
+    }>;
+    documents(workspaces: readonly CloudV2Workspace[], viewerUserId: string): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
   repositoryBehavior?: Hono;
@@ -343,9 +349,20 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const chat = await chatEdits.apply({ organizationId: workspace.organizationId, userId: user.id }, id.data, chatId.data, patch, async tx => {
       if (user.authentication && !await securityStreamAuthority(tx, user))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-    });
+    }, wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
     await personActivity(id.data);
     return c.json({ chat });
+  });
+
+  const mergedPulls = (c: Context) => c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === "merged-pulls-v1") === true;
+  app.get("/v1/cloud-v2/workspaces/:id/github/merged-pulls", async c => {
+    c.header("Cache-Control", "no-store");
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success || !mergedPulls(c) || !deps.github?.mergedPulls) throw new HttpError(404, "not_found", "Merge history is not available.");
+    const query = z.object({ repository: CloudWorkspaceRepositoryCreateSchema.shape.repository.optional(),
+      before: z.coerce.number().int().positive().max(2_147_483_647).optional() }).strict().safeParse(c.req.query());
+    if (!query.success) throw new HttpError(422, "invalid_input", "Invalid merge history request.");
+    return c.json(await deps.github.mergedPulls(id.data, c.get("user").id, query.data.repository, query.data.before));
   });
 
   app.post("/v1/cloud-v2/workspaces/:id/github", bodyLimit({ maxSize: 72 * 1024 }), async c => {
@@ -357,7 +374,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     labelRequestOperation(body?.op, CLOUD_GITHUB_PR_OPERATIONS);
     const userId = c.get("user").id;
     const partialChecks = c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === PARTIAL_CHECKS_FEATURE) === true;
-    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks });
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body, { partialChecks, ...(mergedPulls(c) ? { mergedPulls: true } : {}) });
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);
@@ -545,7 +562,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const tailRange = deps.historyTailRange === true && !!deps.store.messageTail;
     const result = await readCloudV2History(deps.store, workspace.id, await c.req.json().catch(() => null), {
-      tailRange, desktop: () => {
+      tailRange, includeClosedAt: wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")),
+        contextCompact: c.req.header("X-Zeros-Client-Features")?.split(",").some(v => v.trim() === "context-compact-v1") === true, includeResults: c.req.header("X-Zeros-Client-Features")?.split(",").some(item => item.trim() === "interaction-result-v1") === true,
+        desktop: () => {
         const device = localDeviceHeaders(c, true);
         return device && { device, user: c.get("user") };
       },
@@ -554,14 +573,19 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     return c.json({ result, workspace: { id: workspace.id, organizationId: workspace.organizationId }, ...(tailRange ? { historyTail: 1 } : {}) });
   });
 
+  // Ordinary lifecycle requests have no body to read.
+  for (const action of ["start", "recover"]) {
+    app.use(`/v1/cloud-v2/workspaces/:id/${action}`, (c, next) => requestsPromptWake(c) ? json(c, next) : next());
+  }
   for (const action of ["start", "stop", "archive", "restart"] as const) {
     app.post(`/v1/cloud-v2/workspaces/:id/${action}`, async c => {
       const id = uuid.safeParse(c.req.param("id"));
       if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
       const user = c.get("user"), active = await activeWorkspace(c, id.data);
       const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership)
-        : await deps.store.requestLifecycle(id.data, user.id, action);
+      const options = action === "start" && requestsPromptWake(c) ? [await wakeOptions(c)] as const : [] as const;
+      const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership, ...options)
+        : await deps.store.requestLifecycle(id.data, user.id, action, ...options);
       if (active && ownership && deps.teamSharing) return c.json({
         workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
         teamSharing: 1,teamOwnership: 1,
@@ -578,7 +602,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const user = c.get("user"), active = await activeWorkspace(c, id.data);
     const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
-    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, active ? { user, ownership } : {});
+    const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, {
+      ...(active ? { user, ownership } : {}), ...(requestsPromptWake(c) && await wakeOptions(c)),
+    });
     if (active && ownership && deps.teamSharing) return c.json({
       workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
       teamSharing: 1, teamOwnership: 1,

@@ -109,6 +109,7 @@ public fun <T : Any> ZerosSheet(
     raises: Int = 0,
     /** Stays at the end of the screen, such as the button that ends a choice. */
     foot: (@Composable (T) -> Unit)? = null,
+    titleOverflow: TextOverflow = TextOverflow.Ellipsis,
     content: LazyListScope.(T) -> Unit,
 ) {
     var footHeight by remember { mutableIntStateOf(0) }
@@ -117,6 +118,7 @@ public fun <T : Any> ZerosSheet(
         title = title,
         onClose = onClose,
         canGrow = true,
+        titleOverflow = titleOverflow,
         opensAt = opensAt,
         raises = raises,
         foot = foot?.let { { item -> Box(Modifier.onSizeChanged { footHeight = it.height }) { it(item) } } },
@@ -164,6 +166,7 @@ private fun <T : Any> SheetLayer(
     opensAt: Float = HALF,
     raises: Int = 0,
     foot: (@Composable (T) -> Unit)? = null,
+    titleOverflow: TextOverflow = TextOverflow.Ellipsis,
     content: @Composable (T) -> Unit,
 ) {
     val state = rememberBottomSheetState(SheetValue.Hidden, if (canGrow) GROWING else FIXED)
@@ -221,7 +224,7 @@ private fun <T : Any> SheetLayer(
         ) {
             Box((if (canGrow) Modifier.height(height) else Modifier.heightIn(max = height)).topEdge()) {
                 content(item)
-                SheetTitle(name, state, onClose)
+                SheetTitle(name, state, onClose, titleOverflow)
             }
         }
         if (foot != null) {
@@ -255,6 +258,7 @@ private fun SheetTitle(
     title: String,
     state: SheetState,
     onClose: () -> Unit,
+    overflow: TextOverflow,
 ) {
     Column {
         Handle(state)
@@ -265,7 +269,7 @@ private fun SheetTitle(
             Text(
                 title,
                 Modifier.semantics { heading() },
-                overflow = TextOverflow.Ellipsis,
+                overflow = overflow,
                 maxLines = 1,
                 style = ZerosType.sheetTitle,
             )

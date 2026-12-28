@@ -79,7 +79,7 @@ public data class TurnRecord(
 
     public companion object {
         /** `TURN_CONTINUATION_PREAMBLE` of the protocol. */
-        private const val CONTINUATION =
+        internal const val CONTINUATION =
             "Continue the interrupted request below. Check the current state and preserve completed work; " +
                 "do not repeat completed actions.\n\nOriginal request:\n"
 

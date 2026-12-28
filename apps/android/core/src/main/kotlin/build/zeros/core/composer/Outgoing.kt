@@ -123,8 +123,9 @@ public suspend fun Draft.outgoing(
     transcript: suspend (chat: TileContent.Chat, room: Int) -> String,
 ): Outgoing {
     val room = roomForChats
+    val sending = tiles.filterNot { it.state.isFaulty }
     val files =
-        tiles.filterNot { it.state.isFaulty }.map { tile ->
+        sending.map { tile ->
             val path = (tile.state as? TileState.Ready)?.path
             when (val content = tile.content) {
                 is TileContent.File -> {
@@ -154,8 +155,18 @@ public suspend fun Draft.outgoing(
     val sent = words.trimmed()
     val text = sent.written
     val segments = sent.segments()
+    return outgoing(text, segments, files)
+}
+
+private fun outgoing(
+    text: String,
+    segments: List<PromptSegment>,
+    files: List<Attached>,
+): Outgoing {
     val attachments = files.map { it.second }
-    val isPlain = files.isEmpty() && segments.none { it is PromptSegment.Mention }
+    // Separate, identical display and retry fields keep even a verbatim pasted handoff visible.
+    val isPlain =
+        files.isEmpty() && segments.none { it is PromptSegment.Mention } && !text.startsWith("<context_handoff")
     return Outgoing(
         text = text,
         // The API of Claude refuses an empty text.
@@ -219,7 +230,7 @@ private fun uploaded(
 }
 
 /** Its bytes name it, because the workspace refuses another text under a name it has. */
-private fun carried(
+internal fun carried(
     name: String,
     text: String,
 ): Attached {
@@ -238,7 +249,7 @@ private fun carried(
         PromptAttachment(name, PLAIN_TEXT, PromptAttachment.Kind.Text, "reference", bytes.size.toLong(), path, id)
 }
 
-private val PromptAttachment.segment: PromptSegment
+internal val PromptAttachment.segment: PromptSegment
     get() = PromptSegment.Attachment(name, mimeType, kind, delivery, size, diskPath, attachmentId)
 
 private fun Words.trimmed(): Words = copy(text = text.trim())

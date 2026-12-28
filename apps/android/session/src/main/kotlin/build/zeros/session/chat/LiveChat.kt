@@ -25,6 +25,7 @@ import build.zeros.core.turns.ChatReader
 import build.zeros.core.turns.LiveAgent
 import build.zeros.core.turns.LiveState
 import build.zeros.core.turns.Merge
+import build.zeros.core.turns.Turning
 import build.zeros.core.turns.Working
 import build.zeros.core.turns.WorkspaceFiles
 import kotlinx.coroutines.Dispatchers
@@ -243,7 +244,8 @@ private class Pages {
 
 /** Without the message [id] and all after it. */
 private fun ChatPage.before(id: String?): ChatPage {
-    val place = items.indexOfFirst { it.id == id }
+    if (id == null) return this
+    val place = items.indexOfFirst { it.id == id || (it is Turning && it.promptId == id) }
     return if (place < 0) this else copy(items = items.take(place))
 }
 

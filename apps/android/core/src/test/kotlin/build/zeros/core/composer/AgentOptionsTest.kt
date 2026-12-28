@@ -3,8 +3,11 @@ package build.zeros.core.composer
 import build.zeros.core.CloudFailure
 import build.zeros.core.FakeSavedReads
 import build.zeros.core.Fixtures
+import build.zeros.core.Placement
 import build.zeros.core.WireJson
+import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
+import build.zeros.core.chat.ChatAddress
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
@@ -17,6 +20,11 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentOptionsTest {
+    private val firstChat =
+        ChatAddress(
+            WorkspaceAddress(Placement.Cloud, "org", "workspace"),
+            "chat-1",
+        )
     private val options = Fixtures.read<AgentOptions>("workspace-agent-options-response")
     private val claude = AgentChoice("claude", "claude-opus-5-5[1m]", "medium", "bypass")
 
@@ -182,21 +190,21 @@ class AgentOptionsTest {
             fun start() = AgentChoices(account, saved, backgroundScope, Clock.systemUTC()).also { runCurrent() }
             val choices = start()
             assertNull(choices.last.value)
-            choices.choose("chat-1", high)
+            choices.choose(firstChat, high)
             runCurrent()
-            assertEquals(mapOf("chat-1" to high), choices.chats.value)
+            assertEquals(mapOf(firstChat to high), choices.chats.value)
 
             // The next start of the app.
             assertEquals(high, start().last.value)
 
             // Plan stays with its chat.
-            choices.choose("chat-1", high.copy(permissionMode = "plan"))
+            choices.choose(firstChat, high.copy(permissionMode = "plan"))
             assertEquals(high, options.choice(choices.last.value))
             // The server takes no empty mode, and a new chat can begin before the list of agents is there.
             assertEquals(AgentChoice.FULL, choices.last.value?.permissionMode)
-            assertEquals(true, choices.chats.value["chat-1"]?.isPlan)
+            assertEquals(true, choices.chats.value[firstChat]?.isPlan)
 
-            choices.sent("chat-1")
+            choices.sent(firstChat)
             assertEquals(emptyMap(), choices.chats.value)
         }
 
@@ -205,11 +213,11 @@ class AgentOptionsTest {
         runTest {
             val account = AccountKey("alpha", "me")
             val saved = FakeSavedReads()
-            AgentChoices(account, saved, backgroundScope, Clock.systemUTC()).choose("chat-1", claude)
+            AgentChoices(account, saved, backgroundScope, Clock.systemUTC()).choose(firstChat, claude)
             runCurrent()
 
             val choices = AgentChoices(account, saved, backgroundScope, Clock.systemUTC())
-            choices.choose("chat-2", claude.copy(effort = "max"))
+            choices.choose(firstChat.copy(chatId = "chat-2"), claude.copy(effort = "max"))
             runCurrent()
 
             assertEquals("max", choices.last.value?.effort)

@@ -28,7 +28,9 @@ import build.zeros.android.cloud.SampleContent
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleWorkspace
 import build.zeros.android.pressBack
+import build.zeros.android.session.OPTIONS
 import build.zeros.android.session.above.assertNoWordIsHuge
+import build.zeros.android.session.noAgents
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
@@ -426,6 +428,19 @@ class ChangesAppTest {
         openChanges()
         waitFor(BRANCH)
         text("Create PR").assertDoesNotExist()
+    }
+
+    @Test
+    fun creatingAPullRequestCannotStartAnUnconnectedAgent() {
+        allowPullRequest(running)
+        running.chats = emptyList()
+        app.cloud.routes[OPTIONS] = { noAgents(running.id) }
+        open(place = "zeros · New chat")
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { sent.isNotEmpty() || isThere("Couldn’t give it to the agent") }
+        assertEquals(0, sent.size)
     }
 
     @Test

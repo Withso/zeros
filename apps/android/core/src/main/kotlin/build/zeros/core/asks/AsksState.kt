@@ -11,6 +11,8 @@ public data class AsksState(
     val hiddenPlans: Set<String> = emptySet(),
     /** Nothing else waits. Until the workspace has told all of it, what isn't in [waiting] can still wait. */
     val isComplete: Boolean = false,
+    /** Words to recover even if the person can no longer answer the request. */
+    internal val unconfirmed: Map<String, String> = emptyMap(),
 )
 
 public data class WaitingAsk(

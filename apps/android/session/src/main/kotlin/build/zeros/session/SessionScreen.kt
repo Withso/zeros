@@ -10,7 +10,9 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -33,7 +35,9 @@ import build.zeros.core.asks.Plan
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
+import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.TileContent
 import build.zeros.core.home.Connection
@@ -49,6 +53,7 @@ import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.send.StopState
 import build.zeros.core.send.asked
+import build.zeros.core.transcripts.sideChat
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
 import build.zeros.core.turns.Merge
@@ -135,7 +140,11 @@ public fun SessionScreen(
         val chat = remember(home, workspaceId, room.id) { home.chats.open(workspaceId, room.id) }
         if (!room.isNew) StayCurrent(home, workspaceId, room.id, chat)
         val app = LocalContext.current.packageName
-        val requests = remember(app, onBack) { Requests(app, onBack) }
+        val scope = rememberCoroutineScope()
+        val requests =
+            remember(app, onBack, rooms, fields, chat) {
+                Requests(app, onBack, chat.address, rooms, scope)
+            }
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
         val known by desk.state.collectAsState()
@@ -164,6 +173,7 @@ public fun SessionScreen(
                         authors = authors(writers),
                         unknownWriter = unknown,
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
+                        canBranch = canWrite,
                         canChange = canWrite,
                         // Nobody else asks who it was.
                         stopped = known.stopped.takeIf { canWrite },
@@ -182,7 +192,7 @@ public fun SessionScreen(
             }
         SideEffect {
             requests.field = field
-            requests.openPage = live.phone::open
+            requests.opened = live
         }
         if (field != null) ShowOpened(field, live, around)
         front.Follow(live, field?.composer)
@@ -247,7 +257,9 @@ public fun SessionScreen(
 private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
     return remember(writers, former) {
-        writers.mapValues { (_, writer) -> if (writer.isViewer) null else Author(writer.name ?: former) }
+        writers.mapValues { (_, writer) ->
+            if (writer.isViewer) null else Author(writer.name ?: former, writer.picture)
+        }
     }
 }
 
@@ -266,7 +278,13 @@ private class SessionInFront {
         workspaceId: String,
     ): WorkspaceDeskRequests {
         val composer = composer
-        return remember(home, fields, workspaceId, composer) {
+        // A saved field may already be full when the page opens after a restart.
+        val drafts = fields.composers.drafts
+        val restored by produceState(drafts.isRestored, drafts) {
+            drafts.restored()
+            value = true
+        }
+        return remember(home, fields, workspaceId, composer, restored) {
             WorkspaceDeskRequests(
                 send =
                     if (home.sends) {
@@ -274,6 +292,7 @@ private class SessionInFront {
                     } else {
                         null
                     },
+                attach = if (restored) fields.composers::attach else null,
                 goTo = { chatId, messageId -> goal = chatId to messageId },
                 openContext = composer?.let { it::showContext },
                 openTools = composer?.let { it::showTools },
@@ -361,8 +380,9 @@ private fun ShowOpened(
                 is Shown.Tile -> {
                     when (val content = shown.content) {
                         is TileContent.Chat -> around.rooms.show(content.chatId)
-                        is TileContent.Comment -> content.url?.let(chat.phone::open)
-                        is TileContent.File, is TileContent.PastedText, is TileContent.Quote -> Unit
+                        is TileContent.Comment -> around.openComment(content)
+                        is TileContent.Quote -> chat.goTo(content.messageId)
+                        is TileContent.File, is TileContent.PastedText -> Unit
                     }
                 }
             }
@@ -407,17 +427,48 @@ private fun OpenedChat.show(
 private class Requests(
     private val app: String,
     private val onBack: () -> Unit,
+    private val source: ChatAddress,
+    private val rooms: WorkspaceRooms,
+    private val scope: CoroutineScope,
 ) : ChatRequests {
     var field: SessionField? = null
-    var openPage: (String) -> Unit = {}
+    lateinit var opened: OpenedChat
 
     override fun change(asked: Asked) {
         field?.change(asked)
     }
 
-    override fun branch(said: Said) = Unit
+    override fun quote(
+        messageId: String,
+        words: String,
+    ) {
+        val composer = field?.composer ?: return
+        val written = composer.state.words
+        val current = written.words
+        written.show(EditedWords(current, current.text.length))
+        composer.attach(TileContent.Quote(messageId, words))
+    }
 
-    override fun updateApp(): Unit = openPage("https://play.google.com/store/apps/details?id=$app")
+    override fun branch(said: Said) {
+        val field = field ?: return
+        val messages = opened.state as? ChatContentState.Messages ?: return
+        val room =
+            rooms.state.value.current
+                ?.takeIf { it.id == source.chatId } ?: return
+        val choice =
+            field.composer.look.value.agent.choice ?: room.last
+                ?: room.agentId?.let { AgentChoice(it, "", permissionMode = AgentChoice.FULL) }
+        scope.launch {
+            val handoff =
+                messages.chat.page.sideChat(said.id, room.title ?: "New chat", choice, messages.hasOlder)
+                    ?: return@launch
+            val now = rooms.state.value
+            if (now.current?.id != source.chatId || !now.rights.canStart || this@Requests.field == null) return@launch
+            field.session.startSideChat(handoff)
+        }
+    }
+
+    override fun updateApp(): Unit = opened.phone.open("https://play.google.com/store/apps/details?id=$app")
 
     override fun goHome() = onBack()
 }

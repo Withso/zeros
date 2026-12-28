@@ -42,6 +42,7 @@ export interface CloudGithubPrDependencies {
     context: CloudGithubPrContext,
     identity: CloudGithubRepositoryIdentity,
     access: CloudGithubPrAccess,
+    startedAt: Date,
   ): Promise<void>;
   recordPr(
     context: CloudGithubPrContext,
@@ -71,7 +72,7 @@ export function assertCloudGithubPrContext(expected: CloudGithubPrContext, curre
 }
 
 /** What the requesting app understands beyond the first contract (X-Zeros-Client-Features). */
-export type CloudGithubPrClient = { partialChecks: boolean };
+export type CloudGithubPrClient = { partialChecks: boolean; mergedPulls?: boolean };
 
 /** All published PR data uses HTTPS and the creator's selected user credential.
  * Neither reads nor GitHub API writes start a worker or touch its checkout. */
@@ -144,6 +145,7 @@ export class CloudGithubPrService {
       branch: context.branch,
       baseBranch: context.baseBranch,
     };
+    const startedAt = new Date();
     const identity = await access.api.repository(target);
     const authority: CloudGithubPrAuthority = {
       connectionGeneration: access.generation,
@@ -162,7 +164,7 @@ export class CloudGithubPrService {
       )
     )
       throw changed();
-    await this.deps.repository(context, identity, access);
+    await this.deps.repository(context, identity, access, startedAt);
     const assertCurrent = () => access.assertCurrent();
     const canonical = {
       ...target,
@@ -293,6 +295,11 @@ export class CloudGithubPrService {
           request.params.prNumber,
           request.params,
         );
+        // The merge reply only names the resulting commit. A later sync can repair a missing observation.
+        if (client.mergedPulls) {
+          const merged = await api.get(canonical, request.params.prNumber).catch(() => null);
+          if (merged?.state === "merged" && merged.headSha === request.params.headSha) remembered = merged;
+        }
         break;
       case "gh.prComment": {
         const p = request.params;

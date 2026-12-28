@@ -55,6 +55,49 @@ suite("history-batch-v1: frames from several chats in one request and one transa
     expect(await historySequence()).toBe(3);
   });
 
+  it("keeps a settled step in a later chunk of a legacy replacement but drops absent steps after the digest", async () => {
+    const chatId = "split";
+    const step = { ...row("step"), kind: "tool", payload: JSON.stringify({ toolCallId: "native" }) };
+    const saved = { ...step, result: { reason: "answered" as const, replyId: "winner" }, permission: { state: "allowed" as const } };
+    const read = async () => (await pool.query("SELECT interaction_result FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND msg_id='step'",
+      [f.workspace.id, chatId])).rows[0]?.interaction_result;
+    await f.cp.store.writeHistory(f.workspace.id, { chats: [{ id: chatId }], messages: { chatId, rows: [saved] } });
+    const start = [{ chats: [{ id: chatId }] }, { messages: { chatId, replace: true, historyState: { revision: 0 }, rows: [row("first")] } }];
+    expect((await batch(1, start)).status).toBe(200);
+    expect((await batch(3, [{ messages: { chatId, rows: [step], digest } }])).status).toBe(200);
+    expect(await read()).toEqual({ result: saved.result, permission: saved.permission });
+    expect((await batch(4, [...start, { messages: { chatId, rows: [], digest } }])).status).toBe(200);
+    expect((await batch(7, [{ messages: { chatId, rows: [step] } }])).status).toBe(200);
+    expect(await read()).toBeNull();
+  });
+
+  it.each(["restart", "ack", "restart with ack"])("recovers a later decision after a split replacement (%s)", async mode => {
+    const chatId = "interrupted";
+    const step = { ...row("step"), kind: "tool", payload: JSON.stringify({ toolCallId: "native" }) };
+    const decision = { result: { reason: "answered" as const, replyId: "winner" }, permission: { state: "allowed" as const } };
+    const chat = { chats: [{ id: chatId }] };
+    await f.cp.store.writeHistory(f.workspace.id, { ...chat, messages: { chatId, rows: [{ ...step, ...decision }] } });
+    const first = { messages: { chatId, replace: true, historyState: { revision: 0 }, rows: [row("first")] } };
+    let sequence = 1;
+    const send = async (...frames: object[]) => {
+      expect((await batch(sequence, frames)).status).toBe(200);
+      sequence += frames.length;
+    };
+    if (mode.startsWith("restart")) await send(chat, first);
+    const ack = mode.includes("ack");
+    await send({ ...chat, ...(ack ? { chatEditAcks: [{ chatId, version: "1" }] } : {}) }, first);
+    expect(await window(chatId)).toEqual(["first"]);
+    // A replacement carrying an edit acknowledgement has no final digest.
+    await send({ messages: { chatId, rows: [step], ...(!ack ? { digest } : {}) } });
+    const read = async () => (await pool.query("SELECT interaction_result FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND msg_id='step'",
+      [f.workspace.id, chatId])).rows[0]?.interaction_result;
+    expect(await read()).toEqual(decision);
+    await send(chat, first);
+    await send({ chatDeletions: [chatId] });
+    await send(chat, first, { messages: { chatId, rows: [step], digest } });
+    expect(await read()).toBeNull();
+  });
+
   it("keeps a replacement chain's digest rule inside one batch", async () => {
     const response = await batch(1, [{ chats: [{ id: "native" }] },
       { messages: { chatId: "native", replace: true, historyState: { revision: 0 }, rows: [row("first")], digest } }]);

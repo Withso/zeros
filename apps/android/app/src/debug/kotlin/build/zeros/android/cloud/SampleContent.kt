@@ -79,7 +79,8 @@ internal class SampleContent(
         messages: List<SampleMessage>,
     ) = SampleChat("55555555-5555-4555-8555-55555555550$number", title, startedAt, messages)
 
-    private fun redesign() = firstTurn() + secondTurn()
+    /** Questions, two groups of tools and answers. */
+    fun redesign() = firstTurn() + secondTurn()
 
     fun firstTurn() =
         listOf(

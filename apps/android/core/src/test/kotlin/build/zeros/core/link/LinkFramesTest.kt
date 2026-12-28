@@ -52,6 +52,24 @@ class LinkFramesTest {
             }
 
     @Test
+    fun `a later screen gets the current turn before its questions and never a finished turn`() =
+        phone { phone ->
+            phone.open("a")
+            loaded(phone, phone.received().single())
+            phone.say(question("1"))
+
+            fun turn(state: String) =
+                phone.say(
+                    """{"type":"AGENT_SESSION_UPDATE","chatId":"a","notification":{"update":{
+                    "sessionUpdate":"turn_state","turnId":"u1","state":"$state","actingUserId":"someone"}}}""",
+                )
+            turn("running")
+            assertEquals(listOf("SESSION_UPDATE a", "QUESTION_REQUEST 1"), phone.listen().names.takeLast(2))
+            turn("completed")
+            assertEquals(listOf("ENGINE_READY", "SESSION_LOADED a"), phone.listen().names)
+        }
+
+    @Test
     fun `asks for the open questions of the sessions on screen, each time it opens`() =
         phone { phone ->
             phone.show("a")

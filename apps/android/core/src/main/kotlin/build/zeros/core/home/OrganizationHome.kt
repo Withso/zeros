@@ -22,6 +22,7 @@ import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Writer
 import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Drafts
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -30,6 +31,8 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.rooms.AccountEdits
 import build.zeros.core.rooms.Rooms
 import build.zeros.core.rooms.WaitingMessages
+import build.zeros.core.rooms.WrittenMessages
+import build.zeros.core.rooms.written
 import build.zeros.core.send.AttachedChats
 import build.zeros.core.send.ChatSenders
 import build.zeros.core.send.MessageContent
@@ -215,11 +218,21 @@ public class OrganizationHome internal constructor(
             scope = scope,
             clock = clock,
             onArrived = { chat, message ->
-                rooms.open(chat.workspace.workspaceId).accepted(chat.chatId, message.id, message.content.text)
+                rooms
+                    .open(
+                        chat.workspace.workspaceId,
+                    ).accepted(chat.chatId, message.id, message.content.text, message.options)
             },
             onGone = { mutableSettled.tryEmit(it.content) },
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
+
+    private var drafts: Drafts? = null
+
+    /** The message fields are created lazily on the main thread. */
+    public fun attachDrafts(fields: Drafts) {
+        scope.launch { drafts = fields }
+    }
 
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
@@ -232,7 +245,7 @@ public class OrganizationHome internal constructor(
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,
-        ) = chat.sender.hold(isHeld)
+        ) = chat.sender.hold(isHeld, delete = isHeld, drafts = drafts)
 
         override suspend fun clear(chat: ChatAddress) = chat.sender.clear()
 
@@ -243,6 +256,7 @@ public class OrganizationHome internal constructor(
 
     private val desks =
         ChatDesks(
+            writers = writers,
             account = account,
             organizationId = organizationId,
             client = client,
@@ -275,6 +289,8 @@ public class OrganizationHome internal constructor(
         }.distinctUntilChanged()
 
     /** One workspace as it was read last, also once it is archived. Null while no list has it. */
+    public fun currentWorkspace(id: String): Workspace? = lists.state.value.find(id)
+
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
     /** The known writers in [chat], by the id of the message. Nobody else does where nothing is shared. */
@@ -284,6 +300,42 @@ public class OrganizationHome internal constructor(
             .map { it?.following != null }
             .distinctUntilChanged()
             .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
+
+    /** A shared chat lists only messages this phone or the server can identify as ours. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public fun yourMessages(chat: Chat): Flow<WrittenMessages> =
+        workspace(chat.address.workspace.workspaceId)
+            .map { workspace -> workspace?.let { it.following != null } }
+            .distinctUntilChanged()
+            .flatMapLatest { shared ->
+                when (shared) {
+                    null -> {
+                        flowOf(WrittenMessages())
+                    }
+
+                    false -> {
+                        chat.written()
+                    }
+
+                    true -> {
+                        val sender = senders.open(chat.address.workspace.workspaceId, chat.address.chatId)
+                        combine(chat.written(), writers.mine(chat, sender.sentIds)) { written, mine ->
+                            written.copy(
+                                messages = written.messages?.filter { it.id in mine },
+                                isComplete = written.isComplete && mine.isComplete,
+                                failure = mine.failure ?: written.failure,
+                            )
+                        }
+                    }
+                }
+            }
+
+    public fun retrySenders(chat: Chat): Unit = writers.retrySenders(chat)
+
+    public fun refreshMembers(): Unit = writers.refresh()
+
+    /** The name of another member, when they still belong to this organization. */
+    public fun memberName(id: String): Flow<String?> = writers.name(id)
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =
@@ -380,6 +432,7 @@ public class OrganizationHome internal constructor(
     /** The workspace is on screen until [leave]. */
     public fun show(workspaceId: String) {
         scope.launch {
+            writers.refresh()
             open.value = workspaceId.lowercase()
             read(workspaceId)
         }

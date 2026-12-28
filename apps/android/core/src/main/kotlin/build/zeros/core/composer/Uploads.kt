@@ -79,13 +79,14 @@ public class Uploads(
     public fun keep(
         message: String,
         tiles: List<Tile>,
+        restored: Set<String> = emptySet(),
     ) {
         val uploaded = tiles.filter { it.content.isUploaded && it.state !is TileState.Ready && !it.state.isFaulty }
         orders[message] = uploaded.map { it.id }
         if (uploaded.isEmpty()) orders -= message
         for (tile in uploaded) {
             uploads[tile.id]?.takeIf { !it.isOf(tile) }?.let(::giveUp)
-            val upload = uploads.getOrPut(tile.id) { Upload(tile, newId()) }
+            val upload = uploads.getOrPut(tile.id) { Upload(tile, newId(), hasBegun = tile.id in restored) }
             upload.leaving?.cancel()
             upload.leaving = null
             val state = if (tile.state == TileState.Failed) TileState.Failed else TileState.Waiting
@@ -192,7 +193,7 @@ public class Uploads(
     }
 
     private suspend fun bring(upload: Upload): TileState {
-        // A large one may be there since before the app was closed. A small one is sent as quickly as it is asked for.
+        // Even a small upload may be complete when Android killed the app before its receipt was saved.
         if (upload.hasBegun || upload.size > chunkBytes) find(upload)?.let { return it }
         while (true) {
             val bytes = read(upload, minOf(upload.size - upload.sent, chunkBytes.toLong()).toInt())
@@ -320,6 +321,7 @@ private class Upload(
     val tile: Tile,
     /** The workspace knows the parts of one try by it. */
     var id: String,
+    var hasBegun: Boolean,
 ) {
     private val file = tile.content as? TileContent.File
     private val pasted = tile.content as? TileContent.PastedText
@@ -342,8 +344,6 @@ private class Upload(
 
     /** Forgets it soon. */
     var leaving: Job? = null
-
-    var hasBegun = false
 
     /** What the workspace said it has. */
     var sent = 0L

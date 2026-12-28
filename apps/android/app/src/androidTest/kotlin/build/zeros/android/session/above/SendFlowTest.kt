@@ -32,6 +32,7 @@ import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -305,6 +306,35 @@ class SendFlowTest : AboveFlow() {
         write("Leave the gallery out")
         press("Approve with note")
         app.waitUntil { app.cloud.frames.any { it.text("type") == "AGENT_PERMISSION_RESPONSE" } }
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        app.home.enter(OTHER)
+        app.waitUntil { (app.home.place.value as? AccountPlace.Inside)?.home !== home }
+        compose.waitForIdle()
+        assertEquals("Leave the gallery out", app.drafts[address].words.text)
+    }
+
+    @Test
+    fun aNoteSurvivesLosingTheRightToAnswer() {
+        workspace.fields["canExecute"] = JsonPrimitive(true)
+        app.cloud.actingUserId = SampleAccount.ID
+        app.cloud.change(workspace)
+        open()
+        play("plan")
+        waitFor(hasText("Plan ready for review"))
+        app.cloud.answers["AGENT_PERMISSION_RESPONSE"] = {}
+        write("Leave the gallery out")
+        press("Approve with note")
+        app.waitUntil { app.cloud.frames.any { it.text("type") == "AGENT_PERMISSION_RESPONSE" } }
+        compose.runOnIdle { app.cloud.isOnline = false }
+        app.waitUntil { !app.cloud.isConnected(workspace) }
+        compose.runOnIdle {
+            app.cloud.answerElsewhere(chat)
+            app.cloud.isOnline = true
+        }
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        compose.mainClock.advanceTimeBy(4_000)
+        assertTrue(prompts.isEmpty())
         val home = (app.home.place.value as AccountPlace.Inside).home
         val address = home.chats.open(workspace.id, chat.id).address
         app.home.enter(OTHER)

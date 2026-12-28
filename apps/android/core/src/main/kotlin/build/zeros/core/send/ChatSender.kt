@@ -2,16 +2,19 @@ package build.zeros.core.send
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
-import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.DraftMove
+import build.zeros.core.composer.Drafts
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.QueuedMessage.State
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -22,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.time.Clock
@@ -114,6 +118,8 @@ public class ChatSender internal constructor(
 
     /** The person is closing the session. */
     private var isHeld = false
+    private var discarded = false
+    private var discardedDraft: Draft? = null
 
     /** What wasn't in the queue, or on its way, when that was cleared. It doesn't wait here again. */
     private var cleared = emptySet<String>()
@@ -196,6 +202,8 @@ public class ChatSender internal constructor(
 
     // What the person does
 
+    internal suspend fun localRetry(id: String): LocalRetry? = here { queue.localRetry?.takeIf { it.id == id } }
+
     /** Saves a message, and returns as soon as that is done. It goes when it is its turn. */
     public suspend fun send(
         content: MessageContent,
@@ -205,12 +213,19 @@ public class ChatSender internal constructor(
         id: String = newId(),
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
+        unavailable: Boolean = false,
+        submitted: SubmittedDraft? = null,
+        isRetry: Boolean = false,
     ): SendResult =
         here {
             val message =
                 QueuedMessage(
                     id = id,
-                    content = content,
+                    content =
+                        content.copy(
+                            handoff =
+                                content.handoff ?: queue.localRetry?.takeIf { it.id == replaces }?.handoff,
+                        ),
                     options = options,
                     createdAt = clock.millis(),
                     planReview = planReview,
@@ -224,7 +239,19 @@ public class ChatSender internal constructor(
             }
             stopNotice = null
             if (stop == StopState.Failed) stop = StopState.Idle
-            if (change { it.with(message, place) }) SendResult.Saved(id) else SendResult.NotSaved
+            val saved =
+                change(submitted = submitted) {
+                    val next = it.with(message, place, isRetry)
+                    if (unavailable) {
+                        next.notSent(
+                            checkNotNull(next[id]),
+                            Posted.Refused(SendProblem.AgentNotSetUp, options.agent),
+                        )
+                    } else {
+                        next
+                    }
+                }
+            if (saved) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
     /** Sends one before all others, and into the turn that runs. */
@@ -249,7 +276,9 @@ public class ChatSender internal constructor(
             change(mustSave = false) { if (own != null && it[own]?.isHere == true) it.copy(editing = own) else it }
             if (own == null || queue.editing != own) return@here null
             stopPreparing(own)
-            queue[own]
+            queue[own]?.let { item ->
+                item.copy(content = item.content.copy(handoff = item.content.handoff ?: queue.handoff))
+            }
         }
 
     /** Keeps its place. [ofId] is the message the words are for, so they never replace those of another one. */
@@ -257,13 +286,19 @@ public class ChatSender internal constructor(
         content: MessageContent,
         options: SendOptions,
         ofId: String? = null,
+        submitted: SubmittedDraft? = null,
     ): SendResult =
         here {
             val id = queue.editing?.takeIf { ofId == null || it == ofId } ?: return@here SendResult.NotSaved
             val message = queue[id] ?: return@here SendResult.NotSaved
             if (content.isEmpty) return@here SendResult.Empty
             if (message.copy(content = content, options = options).isTooLarge) return@here SendResult.TooLarge
-            val isSaved = change { it.edited(id, content, options) }
+            val updated =
+                content.copy(
+                    handoff = message.content.handoff,
+                    expectedRevision = content.expectedRevision ?: message.content.expectedRevision,
+                )
+            val isSaved = change(submitted = submitted) { it.edited(id, updated, options) }
             if (isSaved && queue[id] != null) SendResult.Saved(id) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
@@ -271,6 +306,22 @@ public class ChatSender internal constructor(
     public suspend fun leaveEdit(ofId: String? = null) {
         here { change(mustSave = false) { if (ofId == null || it.editing == ofId) it.copy(editing = null) else it } }
     }
+
+    /** The new field takes ownership of the files, so this removal has no undo or cleanup. */
+    public suspend fun moveEdit(
+        id: String,
+        move: DraftMove,
+    ): Boolean =
+        here {
+            val moved = NewDraft(move.destination.chatId, { move.onStored(move) }) { move.text }
+            change(isLast = false, moved = moved, submitted = SubmittedDraft(move.restText)) { now ->
+                if (now.editing != id || now[id]?.isHere != true) return@change now
+                val rest = now.without(id)
+                // A sibling still waiting in this queue gets the history instead of the moved prompt.
+                move.keepHistoryOnSource = rest.messages.isNotEmpty() || rest.unreadable.isNotEmpty()
+                if (move.keepHistoryOnSource) rest else rest.copy(handoff = null)
+            }
+        } ?: false
 
     /** False if it can't be deleted any more, or that couldn't be saved. */
     public suspend fun delete(id: String): Boolean =
@@ -342,16 +393,42 @@ public class ChatSender internal constructor(
             isNew
         } ?: false
 
-    /**
-     * While the person can still undo closing the session, nothing leaves. This isn't saved: if the app ends meanwhile,
-     * the session was never closed and goes on.
-     */
-    public suspend fun hold(isHeld: Boolean) {
+    /** After Delete and close, only this running app can restore the waiting messages with Undo. */
+    public suspend fun hold(
+        isHeld: Boolean,
+        delete: Boolean = false,
+        drafts: Drafts? = null,
+    ): Boolean =
         here {
+            if (isHeld) {
+                this.isHeld = true
+                preparing?.job?.cancel()
+            }
+            if (delete || discarded) {
+                if (!discard(isHeld, drafts)) {
+                    if (isHeld) this.isHeld = false
+                    look()
+                    return@here false
+                }
+            }
             this.isHeld = isHeld
-            if (isHeld) preparing?.job?.cancel() else cleared = emptySet()
+            if (!isHeld) cleared = emptySet()
             look()
-        }
+            true
+        } ?: false
+
+    private suspend fun discard(
+        deleting: Boolean,
+        drafts: Drafts?,
+    ): Boolean {
+        if (drafts == null) return change(discard = deleting) { it }
+        val rest = if (deleting) Draft() else discardedDraft ?: Draft()
+        val previous =
+            drafts.exchange(chat, rest) { text ->
+                here { change(submitted = SubmittedDraft(text), discard = deleting) { it } } == true
+            } ?: return false
+        discardedDraft = previous.takeIf { deleting }
+        return true
     }
 
     /** Deletes for good what waits here, because its session is closed. What is written after that goes as always. */
@@ -364,7 +441,7 @@ public class ChatSender internal constructor(
             withTimeoutOrNull(SETTLING) { news.first { queue.messages.none { it.state == State.Sending } } }
             val before = cleared
             val isSaved =
-                change {
+                change(discard = false) {
                     val others = it.messages.filterNot(QueuedMessage::isHere) + listOfNotNull(deleted?.message)
                     cleared = before + others.map(QueuedMessage::id)
                     it.cleared()
@@ -372,6 +449,7 @@ public class ChatSender internal constructor(
             if (!isSaved) cleared = before
             isHeld = wasHeld && !isSaved
             if (isSaved) {
+                discardedDraft = null
                 deleted?.let { onGone(it.message) }
                 deleted = null
             }
@@ -496,7 +574,9 @@ public class ChatSender internal constructor(
         var wait = FIRST_WAIT
         while (true) {
             try {
-                kept = saved.sendQueue(account, chat)?.queue() ?: SendQueue()
+                val record = saved.sendQueue(account, chat)
+                kept = record?.queue() ?: SendQueue()
+                queue = kept.restored(record?.editedId)
                 break
             } catch (_: IOException) {
                 // A damaged queue must not keep the person from reading the chat.
@@ -505,7 +585,6 @@ public class ChatSender internal constructor(
                 wait = minOf(wait * 2, LONGEST_WAIT)
             }
         }
-        queue = kept.restored()
         if (queue.stop != null) stop = StopState.Unsure
         if (queue.stop != null || queue.unsure != null) lost()
         if (queue.messages.any { it.mustReplace }) takingOut = settling()
@@ -523,13 +602,24 @@ public class ChatSender internal constructor(
         mustSave: Boolean = true,
         /** What leaves the queue doesn't come back. */
         isLast: Boolean = true,
+        submitted: SubmittedDraft? = null,
+        moved: NewDraft? = null,
+        discard: Boolean? = null,
         change: (SendQueue) -> SendQueue,
     ): Boolean =
         saves.withLock {
-            val next = change(queue).without(cleared)
-            if (hasEnded) return@withLock false
-            val isSaved = next == kept || saved.save(account, chat, next.changeFrom(kept))
-            if (isSaved) kept = next
+            val changed = change(queue)
+            if (hasEnded || (moved != null && (changed == queue || discarded))) return@withLock false
+            val next = changed.without(cleared)
+            val deleting = discard ?: discarded
+            val durable = if (deleting) next.cleared() else next
+            val isSaved =
+                (durable == kept && submitted == null && moved == null) ||
+                    saved.save(account, chat, durable.changeFrom(kept, moved, submitted))
+            if (isSaved) {
+                kept = durable
+                discarded = deleting
+            }
             isPhoneFull = !isSaved
             val isNew = next != queue && (isSaved || !mustSave)
             val before = queue.messages
@@ -578,6 +668,7 @@ public class ChatSender internal constructor(
         mutableState.value =
             SendState(
                 isReady = true,
+                pendingChoice = queue.handoff?.choice,
                 rows = rows,
                 outgoing = outgoing,
                 isPaused = queue.isPaused,
@@ -687,15 +778,30 @@ public class ChatSender internal constructor(
         }
     }
 
+    private suspend fun QueuedMessage.encoded(): EncodedPrompt {
+        body?.let { return EncodedPrompt(it) }
+        val selected = content.copy(handoff = content.handoff ?: queue.handoff)
+        if (selected.handoff == null) return EncodedPrompt(request().encodedWithComments(selected, MOST_BYTES))
+        return withContext(Dispatchers.Default) { request().encodedWithHandoff(selected, MOST_BYTES) }
+    }
+
     private suspend fun post(message: QueuedMessage) {
         val stopsBefore = stops
-        val body = message.body ?: message.request()
-        if (body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
+        val encoded = message.encoded()
+        val body = encoded.body
+        if (encoded.missing || body.encodeToByteArray().size > MOST_BYTES) return fail(message, SendProblem.TooLarge)
         // Nothing leaves that isn't on the disk as leaving, or that isn't what is next any more.
         val isSaved =
             change {
                 val isNext = stop != StopState.Stopping && !isHeld && it.next(isBusy) == message
-                if (isNext) it.sending(message.id, body) else it
+                if (!isNext) return@change it
+                val sending = it.sending(message.id, body)
+                val retry = encoded.localRetry ?: return@change sending
+                val words =
+                    message.content.bubble
+                        ?.retryText
+                        ?.takeUnless { it == message.content.text }
+                sending.copy(localRetry = LocalRetry(message.id, retry, words, message.content.isContinuation))
             }
         if (!isSaved) {
             trying.end()
@@ -833,9 +939,12 @@ public class ChatSender internal constructor(
 
     /** Done twice, it takes out nothing more. */
     private suspend fun replace(message: QueuedMessage) {
-        if (message.isTooLarge) return fail(message, SendProblem.TooLarge)
+        if (message.isTooLarge || message.encoded().missing) return fail(message, SendProblem.TooLarge)
         val open = queue.delivered.filter { !it.hasBegun }
         val begun = open.filter { isInChat(it) ?: throw CloudFailure(CloudFailure.Reason.Unreachable) }.map { it.id }
+        // The worker truncates by message ID alone. Recheck even after an offline wait or a restart.
+        val expected = message.content.expectedRevision ?: return fail(message, SendProblem.HistoryChanged)
+        if (client.messages(chat, 0 until 1).revision != expected) return fail(message, SendProblem.HistoryChanged)
         if (!change { it.cut(begun) }) return hold(Hold.Busy, SAVE_AGAIN)
         // The person tapped Stop, closed the session or changed it meanwhile.
         if (stop == StopState.Stopping || isHeld || queue.next(isBusy) != message) return
@@ -996,7 +1105,15 @@ public class ChatSender internal constructor(
         change(mustSave = false) { now ->
             // Meanwhile the person may have taken one back.
             val done = over.filter { (message) -> message.id != takenBack && now[message.id]?.state == State.Delivered }
-            var next = now.begun(begun).read(lastOver?.receipt?.sequence?.minus(1) ?: 0)
+            var next =
+                now
+                    .begun(
+                        begun +
+                            done
+                                .map {
+                                    it.first.id
+                                }.filterNot(names::containsKey),
+                    ).read(lastOver?.receipt?.sequence?.minus(1) ?: 0)
             for ((message) in done) {
                 val again = names[message.id]
                 next =
@@ -1232,30 +1349,39 @@ public class ChatSender internal constructor(
     // The request
 
     private val QueuedMessage.isTooLarge: Boolean
-        get() = !content.waitsForFiles && request().encodeToByteArray().size > MOST_BYTES
+        get() {
+            if (content.waitsForFiles) return false
+            // The optional retry copy can be omitted when the final body is fitted.
+            val request = request()
+            val required =
+                if (content.handoff == null) {
+                    request
+                } else {
+                    request.copy(bubble = request.bubble?.copy(retryText = null))
+                }
+            return required.encodedWithComments(content, MOST_BYTES).encodeToByteArray().size > MOST_BYTES
+        }
 
-    private fun QueuedMessage.request(): String {
+    private fun QueuedMessage.request(): PromptBody {
         val isAnswer = planReview != null
-        return WireJson.encodeToString(
-            PromptBody(
-                chatId = chat.chatId,
-                userMessageId = id,
-                agentId = options.agent,
-                // The answer to a plan names nothing that the plan has settled.
-                model = options.model.takeUnless { isAnswer },
-                effort = options.effort.takeUnless { isAnswer },
-                mode =
-                    when {
-                        isAnswer -> PromptMode.Prompt
-                        joinsTurn -> PromptMode.Steer
-                        else -> null
-                    },
-                permissionMode = options.permissionMode.takeUnless { isAnswer },
-                planReview = planReview,
-                prompt = content.parts,
-                startedAt = createdAt,
-                bubble = content.bubble,
-            ),
+        return PromptBody(
+            chatId = chat.chatId,
+            userMessageId = id,
+            agentId = options.agent,
+            // The answer to a plan names nothing that the plan has settled.
+            model = options.model.takeUnless { isAnswer },
+            effort = options.effort.takeUnless { isAnswer },
+            mode =
+                when {
+                    isAnswer -> PromptMode.Prompt
+                    joinsTurn -> PromptMode.Steer
+                    else -> null
+                },
+            permissionMode = options.permissionMode.takeUnless { isAnswer },
+            planReview = planReview,
+            prompt = content.parts,
+            startedAt = createdAt,
+            bubble = content.bubble,
         )
     }
 

@@ -10,7 +10,9 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Transcript
+import build.zeros.core.send.NewDraft
 import build.zeros.core.send.SendQueueChange
+import build.zeros.core.send.SubmittedDraft
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,6 +56,29 @@ class SavedSendsTest {
             assertEquals("only a head" to emptyMap<String, String>(), later.saved(chat.copy(chatId = "stop")))
             assertNull(later.saved(chat.copy(chatId = "CHAT")))
             assertEquals(listOf(chat), later.chatsWithSends(dana, "ORG-1"))
+        }
+
+    @Test
+    fun aQueueRowAndItsNewDraftMoveTogetherOrNeitherChanges() =
+        runBlocking {
+            val store = store()
+            val next = chat.copy(chatId = "next")
+            val move = SendQueueChange(null, emptyMap(), setOf("one"), NewDraft(next.chatId, "changed"))
+            assertTrue(store.save(dana, chat, change("queue", "one" to "first")))
+            database {
+                execSQL(
+                    "CREATE TRIGGER full BEFORE DELETE ON send_queue BEGIN SELECT RAISE(ABORT, 'full'); END",
+                )
+            }
+            assertFalse(store.save(dana, chat, move))
+            val later = store()
+            assertEquals("queue" to mapOf("one" to "first"), later.saved(chat))
+            assertEquals(emptyMap<ChatAddress, String>(), later.drafts(dana))
+            database { execSQL("DROP TRIGGER full") }
+            assertTrue(later.save(dana, chat, move))
+            val restarted = store()
+            assertNull(restarted.saved(chat))
+            assertEquals(mapOf(next to "changed"), restarted.drafts(dana))
         }
 
     @Test
@@ -121,6 +146,28 @@ class SavedSendsTest {
             val half = "😀".take(1)
             store.save(dana, chat, change("""["$half"]""", "a" to """{"text":"cut $half"}"""))
             assertEquals("""["?"]""" to mapOf("a" to """{"text":"cut ?"}"""), store.saved(chat))
+        }
+
+    @Test
+    fun theQueueAndRemainingFieldCommitOrRollBackTogether() =
+        runBlocking {
+            val store = store()
+            store.save(dana, chat, "original and later")
+            val change =
+                SendQueueChange("head", mapOf("a" to "original"), emptySet(), submitted = SubmittedDraft("later"))
+            database { failBefore("INSERT ON send_message") }
+            assertFalse(store.save(dana, chat, change))
+            assertEquals("original and later", store.drafts(dana)[chat])
+            assertNull(store.saved(chat))
+            database { execSQL("DROP TRIGGER full") }
+            assertTrue(store.save(dana, chat, change))
+            val later = store()
+            assertEquals("later", later.drafts(dana)[chat])
+            assertEquals("head" to mapOf("a" to "original"), later.saved(chat))
+            val edit = SendQueueChange("saved", mapOf("a" to "changed"), emptySet(), submitted = SubmittedDraft(null))
+            assertTrue(later.save(dana, chat, edit))
+            assertNull(later.drafts(dana)[chat])
+            assertEquals("saved" to mapOf("a" to "changed"), later.saved(chat))
         }
 
     @Test

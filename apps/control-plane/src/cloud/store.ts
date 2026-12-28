@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { assertPromptWake, type PromptWakeGuard } from "./prompt-wake.js";
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
 import { WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
@@ -10,6 +12,7 @@ import type { BackupProbe } from "./checkpoint.js";
 import type { ExecutionConnectAuthority } from "./execution/clients.js";
 import type pg from "pg";
 import { createHash } from "node:crypto";
+import { CloudPlanUsage } from "./plan-usage.js";
 import { CloudApiReads } from "./api/reads.js";
 import { acknowledgeCloudChatEdits, CloudV2ChatEdits, overlayCloudChatEdits } from "./chat-edits.js";
 import type { ApiWorkspaceList } from "./api/contract.js";
@@ -20,7 +23,7 @@ import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-creden
 import type { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParameters } from "../security-events.js";
 import { HttpError } from "../authz.js";
-import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
+import { type CloudPlanObservation, CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
@@ -714,7 +717,52 @@ export type CloudV2HealCandidate = { id: string; stopGeneration: string; fence: 
 
 /** `recover`: only a recoverable failed workspace (failure-retry.ts) may start (store.recoverFailedWorkspace). */
 /** cause: who asked, recorded on the sends a stop cancels. Only a person's or an admin's request names one. */
-type LifecycleOptions = { recover?: boolean; cause?: "user" };
+type LifecycleOptions = { recover?: boolean; cause?: "user"; wakeGuard?: PromptWakeGuard };
+
+function interactionRecord(row: CloudV2MessageRow) {
+  if (row.kind !== "tool" || !row.result && !row.permission) return null;
+  return { ...(row.result && { result: row.result }), ...(row.permission && { permission: row.permission }) };
+}
+
+type SavedDecision = {
+  msg_id: string; created_at_ms: string; step: string;
+  interaction_result: Pick<CloudV2MessageRow, "result" | "permission">;
+};
+
+type DecisionReplay = { revision: number | null; decisions: SavedDecision[] };
+
+// A released worker has no field for settled decisions. Match before the replacement cuts the suffix.
+// An updated tool can change its output. Without a call ID, require exactly the same payload.
+async function replayDecisions(tx: Tx, workspaceId: string, batch: NonNullable<HistoryInput["messages"]>,
+  prior: DecisionReplay | null, split: boolean) {
+  const ids = batch.rows.filter(row => row.kind === "tool" && !interactionRecord(row)).map(row => row.msgId);
+  const revision = batch.replace ? batch.historyState?.revision ?? null : prior?.revision ?? null;
+  const saved = new Map(prior?.revision === revision ? prior.decisions.map(item => [item.msg_id, item] as const) : []);
+  if (ids.length || split) {
+    const matches = await tx.query<SavedDecision>(`SELECT msg_id,created_at_ms::text,interaction_result,
+      encode(sha256(convert_to(CASE WHEN jsonb_typeof(call_id)='string' AND call_id #>> '{}' <> ''
+        THEN 'call:' || (call_id #>> '{}') ELSE 'payload:' || payload END,'UTF8')),'hex') AS step
+      FROM (SELECT msg_id,created_at_ms,interaction_result,payload,
+        CASE WHEN pg_input_is_valid(payload,'jsonb') THEN payload::jsonb->'toolCallId' END AS call_id
+        FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2 AND kind='tool'
+          AND (interaction_result ? 'result' OR interaction_result->'permission'->>'state' IN ('allowed','denied')) AND ($3::boolean OR msg_id=ANY($4::text[]))) m`,
+      [workspaceId, batch.chatId, split, ids]);
+    for (const item of matches.rows) saved.set(item.msg_id, item);
+  }
+  const rows = batch.rows.map(row => {
+    const item = saved.get(row.msgId);
+    if (!item) return row;
+    saved.delete(row.msgId);
+    if (row.kind !== "tool" || item.created_at_ms !== String(row.createdAt) || interactionRecord(row)) return row;
+    let call: unknown;
+    try { call = JSON.parse(row.payload)?.toolCallId; } catch { /* Opaque legacy payload. */ }
+    const step = typeof call === "string" && call ? "call:" + call : "payload:" + row.payload;
+    return createHash("sha256").update(step).digest("hex") === item.step ? { ...row, ...item.interaction_result } : row;
+  });
+  const remaining = saved.size && !batch.digest && (!batch.replace || split)
+    ? { revision, decisions: [...saved.values()] } : null;
+  return { rows, remaining };
+}
 
 /** A replacement frame (`messages.replace`) makes the chat's rows exactly `rows`, in order, with later frames of the same
  * replacement appending. A worker replaces a whole chat on every reconnect after any change since its last digest stamp,
@@ -725,14 +773,15 @@ type LifecycleOptions = { recover?: boolean; cause?: "user" };
  * message row, so its history cache revision and its readers' snapshots stay put. The caller holds the workspace lock. */
 async function replaceStoredMessages(tx: Tx, workspaceId: string, chatId: string, rows: readonly CloudV2MessageRow[]): Promise<readonly CloudV2MessageRow[]> {
   // One row past the replacement shows whether stored rows remain after it.
-  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; ord: string }>(
-    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,ord::text
+  const { rows: stored } = await tx.query<{ msg_id: string; kind: string; created_at_ms: string; payload_sha256: string; interaction_result: unknown; ord: string }>(
+    `SELECT msg_id,kind,created_at_ms::text,encode(sha256(convert_to(payload,'UTF8')),'hex') AS payload_sha256,interaction_result,ord::text
      FROM cloud_v2_messages m WHERE workspace_id=$1 AND chat_id=$2 ORDER BY m.ord LIMIT $3`,
     [workspaceId, chatId, rows.length + 1]);
   let kept = 0;
   while (kept < rows.length && kept < stored.length) {
     const row = rows[kept]!, existing = stored[kept]!;
     if (existing.msg_id !== row.msgId || existing.kind !== row.kind || existing.created_at_ms !== String(row.createdAt)
+      || !isDeepStrictEqual(existing.interaction_result, interactionRecord(row))
       || existing.payload_sha256 !== createHash("sha256").update(row.payload, "utf8").digest("hex")) break;
     kept++;
   }
@@ -759,8 +808,9 @@ function markActiveIn(tx: Tx, id: string) {
   return tx.query(`UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]);
 }
 type SessionRow = Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string };
-function workerSessionStatement(token: string, bootId: string): SqlFragment {
-  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w
+function workerSessionStatement(token: string, bootId: string, pending = false): SqlFragment {
+  return sql`SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, execution_transition_id, recovery_attempt_id, access_epoch::text, login_revision::text
+    ${pending ? sql`, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending` : sql``} FROM cloud_v2_workspaces w
     WHERE worker_token_hash=decode(${SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)}, 'hex')
       AND worker_boot_id=${SqlFragment.uuid(bootId.toLowerCase())}
       AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
@@ -862,11 +912,13 @@ function relayProof(binding: CloudV2WorkerBinding): SqlFragment {
 }
 
 export class CloudV2Store {
+  readonly planUsage: CloudPlanUsage;
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
     private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">) {
+    this.planUsage = new CloudPlanUsage(environmentKeys);
     this.prompts = new CloudV2PromptOutbox(pool);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
@@ -1284,12 +1336,13 @@ export class CloudV2Store {
    * in the same stop generation, so what that generation recorded (an archive scrub to undo, the checkpoint it saved,
    * a pending restore) still applies. Shared workspaces go through the caller's execution authority. Refused with 409
    * workspace_not_recoverable otherwise. */
-  async recoverFailedWorkspace(id: string, userId: string, options: { user?: AuthedUser; ownership?: boolean } = {}):
+  async recoverFailedWorkspace(id: string, userId: string, options: { user?: AuthedUser; ownership?: boolean; wakeGuard?: PromptWakeGuard } = {}):
     Promise<{ workspace: CloudV2Workspace; moved: boolean }> {
     const execution = this.prompts.execution;
+    const intent = { recover: true, ...(options.wakeGuard && { wakeGuard: options.wakeGuard }) };
     if (options.user && execution && await execution.active(id, undefined, userId))
-      return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, { recover: true });
-    return this.requestLifecycle(id, userId, "start", { recover: true });
+      return this.requestExecutionLifecycle(id, userId, "start", undefined, options.user, false, options.ownership ?? true, intent);
+    return this.requestLifecycle(id, userId, "start", intent);
   }
 
   async recoverBotParentIn(tx: Tx, id: string, owner: string, botId: string, chat: string) {
@@ -1302,6 +1355,7 @@ export class CloudV2Store {
 
   private async lifecycleIntent(tx: Tx, id: string, current: Row, action: "start" | "stop" | "archive" | "restart", initiator?: string,
     executionAuthority?: ExecutionIntentAuthority, options: LifecycleOptions = {}) {
+      if (options.wakeGuard) await assertPromptWake(tx, id, options.wakeGuard);
       // Decided on the locked row before anything changes. Its first error stays until a boot is running.
       if (options.recover && !cloudV2RecoverableFailure(current))
         throw new HttpError(409, "workspace_not_recoverable", "This cloud workspace cannot be recovered. Delete it and create a new one.");
@@ -1311,11 +1365,13 @@ export class CloudV2Store {
         WHERE workspace_id=$1 AND state<>'retired' AND stop_generation<$2::bigint LIMIT 1`, [id, current.stop_generation])).rowCount === 1;
       if (action === "stop" || action === "archive") await cancelExecutionActivation(tx, id);
       else await assertNoExecutionTransition(tx, id);
+      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       // A create still waiting for its organization's base has no machine to stop: stop ends it, plainly, with none made.
       if (action === "stop" && current.state === "creating" && current.boat_sandbox_id === null && current.waiting_for_base_at) {
         const stopped = (await tx.query<Row>(`UPDATE cloud_v2_workspaces SET state='failed', error_code='cloud_create_stopped',
+            person_stopped_at=CASE WHEN $2::boolean THEN date_trunc('milliseconds',clock_timestamp()) ELSE person_stopped_at END,
             waiting_for_base_at=NULL, attempts=0, next_attempt_at=NULL, updated_at=clock_timestamp()
-          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id])).rows[0];
+          WHERE id=$1 AND state='creating' AND boat_sandbox_id IS NULL AND waiting_for_base_at IS NOT NULL RETURNING ${COLUMNS}`, [id, personStop])).rows[0];
         if (stopped) return { workspace: workspace(stopped), moved: true };
       }
       const intent = (await tx.query<{ stop_generation: string; restart_stop_generation: string | null; execution_mode: string }>(
@@ -1340,8 +1396,6 @@ export class CloudV2Store {
       const restart = interruptedStop ? intent.stop_generation
         : state === "stopping" && action === "restart" ? (BigInt(intent.stop_generation) + (moved ? 1n : 0n)).toString()
         : state === "stopping" && action === "start" && priorRestart === intent.stop_generation ? priorRestart : null;
-      // Kept to the millisecond, as documents and the apps carry it.
-      const personStop = options.cause === "user" && (action === "stop" || action === "archive");
       if (personStop && !moved && ["stopping", "stopped", "failed"].includes(state)) await cancelWakingPrompts(tx, id);
       if (!moved && archived === (current.archived_at !== null) && restart === priorRestart) {
         if (!personStop) return { workspace: workspace(current), moved };
@@ -1764,8 +1818,10 @@ export class CloudV2Store {
   }
 
   /** The same session read as workerSession, as the first statement of a caller's transaction. */
-  async workerSessionIn(tx: Tx, token: string, bootId: string): Promise<CloudV2WorkerSession | null> {
-    return workerSessionFrom((await tx.query<SessionRow>(workerSessionStatement(token, bootId).text)).rows[0]);
+  async workerSessionIn(tx: Tx, token: string, bootId: string, pending = false): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
+    const row = (await tx.query<SessionRow & { prompts_pending?: boolean }>(workerSessionStatement(token, bootId, pending).text)).rows[0];
+    const session = workerSessionFrom(row);
+    return session && row?.prompts_pending !== undefined ? { ...session, promptsPending: row.prompts_pending } : session;
   }
 
   async reportWorkerSetup(token: string, bootId: string, value: CloudV2SetupStatus,
@@ -1843,8 +1899,8 @@ export class CloudV2Store {
 
   /** Sequence and rows commit together. A retry after a lost HTTP response is
    * a no-op, while a gap or a conflicting reuse cannot overwrite newer rows. */
-  async writeWorkerHistory(token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests = false): Promise<void> {
-    await withSystemTx(this.pool, tx => this.applyWorkerHistory(tx, token, bootId, sequence, input, historyDigests));
+  async writeWorkerHistory(token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests = false, results = false): Promise<void> {
+    await withSystemTx(this.pool, tx => this.applyWorkerHistory(tx, token, bootId, sequence, input, historyDigests, results));
   }
 
   /** history-batch-v1: frames that queued together (any chats) commit in one transaction. Frame i takes sequence
@@ -1852,20 +1908,21 @@ export class CloudV2Store {
   /** events (turn-events-v1) run after the frames in the same transaction; a replayed batch (frames already applied)
    * still runs them, since each event is idempotent. */
   async writeWorkerHistoryBatch<T = void>(token: string, bootId: string, first: number, frames: readonly HistoryInput[], historyDigests = false,
-    events?: (tx: Tx) => Promise<T>): Promise<T | undefined> {
+    events?: (tx: Tx) => Promise<T>, results = false): Promise<T | undefined> {
     return withSystemTx(this.pool, async tx => {
-      for (const [index, frame] of frames.entries()) await this.applyWorkerHistory(tx, token, bootId, first + index, frame, historyDigests);
+      for (const [index, frame] of frames.entries()) await this.applyWorkerHistory(tx, token, bootId, first + index, frame, historyDigests, results);
       return events ? events(tx) : undefined;
     });
   }
 
-  private async applyWorkerHistory(tx: Tx, token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests: boolean): Promise<void> {
+  private async applyWorkerHistory(tx: Tx, token: string, bootId: string, sequence: number, input: HistoryInput, historyDigests: boolean, results: boolean): Promise<void> {
     const digest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     {
       // Invalidation may preserve only this boot's immediately preceding
       // replacement. Other writers clear it without knowing this protocol.
-      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean }>(
+      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean; replay: DecisionReplay | null }>(
         `SELECT id, worker_boot_id, worker_history_sequence::text, worker_history_digest,
+           (SELECT interaction_replay FROM cloud_v2_chats h WHERE h.workspace_id=w.id AND h.chat_id=$2 AND h.deleted_at IS NULL) AS replay,
            EXISTS (SELECT 1 FROM cloud_v2_chats h WHERE h.workspace_id=w.id AND h.chat_id=$2
              AND h.history_replacement_boot_id=$3 AND h.history_replacement_sequence=$4::bigint-1) AS history_replacement,
            set_config('app.cloud_history_workspace',CASE WHEN $5::boolean THEN w.id::text ELSE '' END,true),
@@ -1883,7 +1940,7 @@ export class CloudV2Store {
       if (sequence === previous && digest !== row.worker_history_digest) throw new HttpError(409, "history_sequence_conflict", "History request was already used");
       if (sequence <= previous) return;
       if (sequence !== previous + 1) throw new HttpError(409, "history_sequence_gap", "History sequence is not contiguous");
-      await this.mirrorHistory(tx, row.id, input);
+      await this.mirrorHistory(tx, row.id, input, results, row.replay);
       const batch = input.messages;
       const prepare = historyDigests && !batch ? input.chats?.filter(chat =>
         !input.chatDeletions?.includes(chat.id) && !input.chatEditAcks?.some(ack => ack.chatId === chat.id)).map(chat => chat.id) : undefined;
@@ -1947,9 +2004,9 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport): Promise<CloudV2WorkerSession | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport, readings?: CloudPlanObservation[]): Promise<(CloudV2WorkerSession & { promptsPending?: boolean }) | null> {
     return withSystemTx(this.pool, async tx => {
-      const session = await this.workerSessionIn(tx, token, bootId);
+      const session = await this.workerSessionIn(tx, token, bootId, !!readings);
       if (session && !idle) await markActiveIn(tx, session.id);
       // D87: an idle worker runs no turn that keeps a server its creator's choices left out. A turn waiting for a person
       // still may (D94): live-waiting-v1 names its chat once per change, so a report without the set (the pulse, a repeat)
@@ -1961,6 +2018,7 @@ export class CloudV2Store {
             AND p.state IN ('dispatching','accepted') AND p.awaiting_input))`, [session.id, !!waiting, bootId]);
       if (session && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, session.id, bootId, sql`w.worker_token_hash=decode(${
         SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)},'hex') AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)} SELECT 1`.text);
+      if (session && readings) await this.planUsage.observe(tx, session, bootId, readings);
       return session;
     });
   }
@@ -3022,6 +3080,7 @@ export class CloudV2Store {
       await tx.query(`UPDATE cloud_v2_workspaces SET worker_token_hash = NULL, worker_boot_id = NULL WHERE id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_tokens WHERE workspace_id = $1`, [id]);
       if (!history) return;
+      await tx.query(`DELETE FROM cloud_v2_merged_pulls WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_prompt_chats WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id = $1`, [id]);
       await tx.query(`DELETE FROM cloud_v2_chats WHERE workspace_id = $1`, [id]);
@@ -3036,16 +3095,18 @@ export class CloudV2Store {
     });
   }
 
-  private async mirrorHistory(tx: Tx, workspaceId: string, input: HistoryInput): Promise<void> {
+  private async mirrorHistory(tx: Tx, workspaceId: string, input: HistoryInput, results = false, pending?: DecisionReplay | null) {
       const ids = new Set(input.chats?.map(chat => chat.id));
       if (input.chatEditAcks?.some(ack => !ids.has(ack.chatId)))
         throw new HttpError(400, "invalid_request", "A chat edit acknowledgement requires its row in the same history batch");
       const chats = await overlayCloudChatEdits(tx, workspaceId, input.chats ?? []);
+      // Only the control plane saw the close. A worker may be replaying an old archive days later.
       for (const chat of chats) {
         await tx.query(
-          `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, $3::jsonb - 'historyState')
+          `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, $3::jsonb - 'historyState' - 'closedAt')
            ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = EXCLUDED.row ||
              CASE WHEN cloud_v2_chats.row ? 'historyState' THEN jsonb_build_object('historyState', cloud_v2_chats.row->'historyState') ELSE '{}'::jsonb END,
+             closed_at = CASE WHEN EXCLUDED.row->'archived'='true'::jsonb THEN cloud_v2_chats.closed_at END,
              deleted_at = NULL, updated_at = clock_timestamp()`,
           [workspaceId, chat.id, JSON.stringify(chat)],
         );
@@ -3062,12 +3123,18 @@ export class CloudV2Store {
         await tx.query(`DELETE FROM cloud_v2_messages WHERE workspace_id = $1 AND chat_id = $2`, [workspaceId, chatId]);
         await tx.query(
           `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row, deleted_at) VALUES ($1, $2, jsonb_build_object('id', $2::text), clock_timestamp())
-           ON CONFLICT (workspace_id, chat_id) DO UPDATE SET deleted_at = clock_timestamp(), updated_at = clock_timestamp()`,
+           ON CONFLICT (workspace_id, chat_id) DO UPDATE SET closed_at = NULL, deleted_at = clock_timestamp(), updated_at = clock_timestamp(), interaction_replay = NULL`,
           [workspaceId, chatId],
         );
       }
       const batch = input.messages;
-      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, batch.rows) : batch?.rows;
+      // A reconnect resends the chat header. An edit acknowledgement even suppresses the
+      // final digest. Neither ends the decision replay for this history revision.
+      const prior = batch && !input.chatDeletions?.includes(batch.chatId) ? pending ?? null : null;
+      const replay = batch && !results ? await replayDecisions(tx, workspaceId, batch, prior,
+        pending !== undefined && !!batch.replace && !batch.digest && batch.rows.length > 0) : undefined;
+      const incoming = replay?.rows ?? batch?.rows;
+      const rows = batch?.replace ? await replaceStoredMessages(tx, workspaceId, batch.chatId, incoming!) : incoming;
       if (batch?.historyState) await tx.query(
         `INSERT INTO cloud_v2_chats (workspace_id, chat_id, row) VALUES ($1, $2, jsonb_build_object('id', $2::text, 'historyState', $3::jsonb))
          ON CONFLICT (workspace_id, chat_id) DO UPDATE SET row = jsonb_set(cloud_v2_chats.row, '{historyState}', $3::jsonb), updated_at = clock_timestamp()`,
@@ -3075,23 +3142,32 @@ export class CloudV2Store {
       );
       if (batch && rows?.length) {
         await tx.query(
-          `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms)
-           SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms
-           FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint)
+          `INSERT INTO cloud_v2_messages (workspace_id, chat_id, msg_id, kind, payload, created_at_ms, interaction_result)
+           SELECT $1, $2, r.msg_id, r.kind, r.payload, r.created_at_ms, r.interaction_result
+           FROM jsonb_to_recordset($3::jsonb) AS r(msg_id text, kind text, payload text, created_at_ms bigint, interaction_result jsonb)
            ON CONFLICT (workspace_id, chat_id, msg_id) DO UPDATE
-             SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms`,
+             SET kind = EXCLUDED.kind, payload = EXCLUDED.payload, created_at_ms = EXCLUDED.created_at_ms,
+                 interaction_result = EXCLUDED.interaction_result`,
           [workspaceId, batch.chatId, JSON.stringify(rows.map(row => ({
             msg_id: row.msgId, kind: row.kind, payload: row.payload, created_at_ms: row.createdAt,
+            interaction_result: interactionRecord(row),
           })))],
         );
       }
       if (batch?.digest) await letGoOfTakenBack(tx, workspaceId, batch.chatId);
       await acknowledgeCloudChatEdits(tx, workspaceId, input.chatEditAcks ?? []);
+      if (batch && (prior || replay?.remaining)) await tx.query(
+        "UPDATE cloud_v2_chats SET interaction_replay=$3::jsonb WHERE workspace_id=$1 AND chat_id=$2 AND deleted_at IS NULL",
+        [workspaceId, batch.chatId, replay?.remaining ? JSON.stringify(replay.remaining) : null]);
   }
 
-  async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop) {
+  async listChats(workspaceId: string, includeActor = false, includeCache = false, desktop?: HistoryDesktop, includeClosedAt = false) {
+    const chat = includeClosedAt ? `(h.row-'actingUser'-'closedAt') ||
+      CASE WHEN h.closed_at IS NOT NULL AND h.row->'archived'='true'::jsonb
+        THEN jsonb_build_object('closedAt',floor(extract(epoch FROM h.closed_at)*1000)::bigint) ELSE '{}'::jsonb END`
+      : "h.row-'actingUser'-'closedAt'";
     const query = includeActor
-      ? `SELECT h.chat_id,h.deleted_at,h.updated_at,(h.row-'actingUser') || CASE WHEN w.execution_mode='active' THEN
+      ? `SELECT h.chat_id,h.deleted_at,h.updated_at,(${chat}) || CASE WHEN w.execution_mode='active' THEN
           jsonb_build_object('actingUser',CASE WHEN c.state='active' AND c.expires_at>clock_timestamp() THEN
             jsonb_build_object('userId',c.user_id,'generation',c.generation::text,'userMessageId',c.user_message_id) ELSE NULL END)
           ELSE '{}'::jsonb END AS row
@@ -3099,7 +3175,7 @@ export class CloudV2Store {
         LEFT JOIN cloud_v2_prompt_chats p ON p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id
         LEFT JOIN cloud_v2_execution_contexts c ON c.workspace_id=h.workspace_id AND c.id=p.active_context_id
         WHERE h.workspace_id=$1 ORDER BY h.updated_at DESC LIMIT 1000`
-      : "SELECT chat_id,row-'actingUser' AS row,deleted_at,updated_at FROM cloud_v2_chats WHERE workspace_id=$1 ORDER BY updated_at DESC LIMIT 1000";
+      : `SELECT chat_id,${chat} AS row,deleted_at,updated_at FROM cloud_v2_chats h WHERE workspace_id=$1 ORDER BY updated_at DESC LIMIT 1000`;
     const cached = `WITH chats AS (${query}) SELECT h.*,coalesce(s.revision,0)::text AS revision,
       coalesce(s.message_count,(SELECT count(*) FROM cloud_v2_messages m WHERE m.workspace_id=$1 AND m.chat_id=h.chat_id))::text AS message_count
       FROM chats h LEFT JOIN LATERAL (SELECT c.revision,c.message_count FROM cloud_v2_history_cache c
@@ -3126,16 +3202,16 @@ export class CloudV2Store {
     return withSystemTx(this.pool, tx => mirrorPromptIndex(tx, workspaceId, chatId), { consistentRead: true });
   }
 
-  messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageRange(tx, workspaceId, chatId, fromIndex, toIndex, includeSenders), { consistentRead: true });
+  messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageRange(tx, workspaceId, chatId, fromIndex, toIndex, includeSenders, includeResults), { consistentRead: true });
   }
 
-  messageTail(workspaceId: string, chatId: string, tail: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageTail(tx, workspaceId, chatId, tail, includeSenders), { consistentRead: true });
+  messageTail(workspaceId: string, chatId: string, tail: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageTail(tx, workspaceId, chatId, tail, includeSenders, includeResults), { consistentRead: true });
   }
 
-  messageSince(workspaceId: string, chatId: string, revision: number, includeSenders = false) {
-    return withSystemTx(this.pool, tx => mirrorMessageDelta(tx, workspaceId, chatId, revision, includeSenders), { consistentRead: true });
+  messageSince(workspaceId: string, chatId: string, revision: number, includeSenders = false, includeResults = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageDelta(tx, workspaceId, chatId, revision, includeSenders, includeResults), { consistentRead: true });
   }
 
   messageSenders(workspaceId: string, chatId: string, userMessageIds: string[]) {

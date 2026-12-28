@@ -1,5 +1,6 @@
 package build.zeros.session.chat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,12 +26,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -91,7 +95,7 @@ internal fun AskedMessage(
                     maxLines = 1,
                     style = NameStyle,
                 )
-                FirstLetter(author)
+                AuthorPicture(author, pictures.portraits)
             }
         }
         if (asked.attachments.isNotEmpty()) {
@@ -209,7 +213,19 @@ private fun Modifier.fadesOut(): Modifier =
 
 /** The first letter of a person's name, where there is no picture. It doesn't grow with the phone's text size. */
 @Composable
-private fun FirstLetter(author: Author) {
+private fun AuthorPicture(
+    author: Author,
+    pictures: Pictures,
+) {
+    val side = with(LocalDensity.current) { 20.dp.roundToPx() }
+    val image =
+        author.picture?.let { address ->
+            key(address) { (rememberDrawn(address, side, pictures).value as? Drawn.Ready)?.image }
+        }
+    if (image != null) {
+        Image(image, null, Modifier.size(20.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+        return
+    }
     val size = with(LocalDensity.current) { 10.dp.toSp() }
     Box(
         Modifier.size(20.dp).background(ZerosColors.bg4, CircleShape).clearAndSetSemantics {},

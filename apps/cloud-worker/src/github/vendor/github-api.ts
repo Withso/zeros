@@ -334,6 +334,22 @@ const MAX_JOB_RUNS = 30;
 const MAX_JOB_PAGES = 3;
 const JOB_READ_CONCURRENCY = 6;
 
+const MAX_RULE_PAGES = 5;
+// Missing lists are allowed. A malformed list must not discard the other list.
+const classicCheckList = z.array(z.unknown()).max(200).nullable().catch(null).optional();
+const checkContext = z.object({ context: z.string().min(1).max(512) });
+
+/** Keep each confirmed name even if another definition in the same list is incomplete. */
+function collectRequirements(names: Set<string>, entries: unknown[]): boolean {
+  let complete = true;
+  for (const entry of entries) {
+    const check = checkContext.safeParse(entry);
+    if (check.success) names.add(check.data.context);
+    else complete = false;
+  }
+  return complete;
+}
+
 /** Stateless GitHub operations. The caller owns the connection generation,
  * workspace authorization and confirmed branch; this service never wakes a VM. */
 export class CloudGithubApi {
@@ -985,57 +1001,61 @@ export class CloudGithubApi {
     ].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
   }
 
-  /** The check names the base branch requires, from classic protection and
-   * rulesets; null when neither can be read, which never fails the checks. */
-  private async requiredCheckNames(path: string, branch: string): Promise<Set<string> | null> {
+  /** Retain positive evidence even if a later page or a neighboring rule is unreadable. */
+  private async requiredRules(path: string) {
+    const rule = z.object({
+      type: z.string().min(1).max(100),
+      parameters: z.object({ required_status_checks: z.array(z.unknown()).max(200).optional() }).nullable().optional(),
+    });
+    const names = new Set<string>();
+    let complete = true;
+    for (let page = 1; page <= MAX_RULE_PAGES; page++) {
+      const rows = await this.http.json(`${path}?per_page=100&page=${page}`, z.array(z.unknown()).max(100)).catch(() => null);
+      if (!rows) return page === 1 ? null : { names, complete: false };
+      for (const row of rows) {
+        const parsed = rule.safeParse(row);
+        if (!parsed.success) { complete = false; continue; }
+        if (parsed.data.type !== "required_status_checks") continue;
+        const checks = parsed.data.parameters?.required_status_checks;
+        if (!checks?.length || !collectRequirements(names, checks)) complete = false;
+      }
+      if (rows.length < 100) return { names, complete };
+    }
+    return { names, complete: false };
+  }
+
+  /** Either source can confirm a requirement. GitHub also identifies unprotected branches explicitly. */
+  private async requiredCheckNames(path: string, branch: string) {
     const ref = branch.split("/").map(encodeURIComponent).join("/");
-    const context = z.object({ context: z.string().max(512) });
-    const [protection, rules] = await Promise.allSettled([
+    const [classic, rules] = await Promise.all([
       this.http.json(
         `${path}/branches/${ref}`,
         z.object({
-          protection: z
-            .object({
-              required_status_checks: z
-                .object({
-                  contexts: z.array(z.string().max(512)).max(200).optional(),
-                  checks: z.array(context).max(200).optional(),
-                })
-                .nullable()
-                .optional(),
-            })
-            .nullable()
-            .optional(),
+          protected: z.boolean().optional(),
+          protection: z.object({
+            required_status_checks: z.object({
+              contexts: classicCheckList,
+              checks: classicCheckList,
+            }).nullish(),
+          }).nullish(),
         }),
-      ),
-      this.http.json(
-        `${path}/rules/branches/${ref}`,
-        z
-          .array(
-            z.object({
-              type: z.string().max(100),
-              parameters: z
-                .object({ required_status_checks: z.array(context).max(200).optional() })
-                .passthrough()
-                .nullable()
-                .optional(),
-            }),
-          )
-          .max(500),
-      ),
+      ).catch(() => null),
+      this.requiredRules(`${path}/rules/branches/${ref}`),
     ]);
-    if (protection.status === "rejected" && rules.status === "rejected") return null;
+    if (!classic && !rules) return null;
+    const required = classic?.protection?.required_status_checks;
     const names = new Set<string>();
-    if (protection.status === "fulfilled") {
-      const required = protection.value.protection?.required_status_checks;
-      for (const name of required?.contexts ?? []) names.add(name);
-      for (const check of required?.checks ?? []) names.add(check.context);
-    }
-    if (rules.status === "fulfilled")
-      for (const rule of rules.value)
-        if (rule.type === "required_status_checks")
-          for (const check of rule.parameters?.required_status_checks ?? []) names.add(check.context);
-    return names;
+    const unprotected = classic?.protected === false;
+    const valid = collectRequirements(names, [
+      ...(required?.contexts ?? []).map(context => ({ context })),
+      ...(required?.checks ?? []),
+    ]);
+    const classicComplete = valid && required?.contexts !== null && required?.checks !== null &&
+      (unprotected || required === null || required?.contexts !== undefined || required?.checks !== undefined);
+    for (const name of rules?.names ?? []) names.add(name);
+    // An explicit unprotected branch can cover a refused rules read. A partial
+    // rule list is evidence of active rules and must still be treated as incomplete.
+    return { names, complete: classicComplete && (rules?.complete ?? unprotected) };
   }
 
   /** Start the failed jobs of the head commit's failed Actions runs again. */
@@ -1279,7 +1299,7 @@ export class CloudGithubApi {
           description: row.description,
           url: row.target_url,
         });
-      if (!isDeployment || required?.has(row.context))
+      if (!isDeployment || required?.names.has(row.context))
         checks.push({
           name: row.context,
           status: row.state === "pending" ? "in_progress" : "completed",
@@ -1291,9 +1311,12 @@ export class CloudGithubApi {
     }
     let missing: string[] | undefined;
     if (required) {
-      for (const row of checks) row.required = required.has(row.name);
+      for (const row of checks) {
+        if (required.names.has(row.name)) row.required = true;
+        else if (required.complete) row.required = false;
+      }
       const reported = new Set(checks.map((row) => row.name));
-      missing = [...required].filter((name) => !reported.has(name));
+      missing = [...required.names].filter((name) => !reported.has(name));
     }
     // Without every check, "not on the list" no longer means "has not reported".
     const partial = refused.checks || refused.statuses

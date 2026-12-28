@@ -604,7 +604,7 @@ describe("cloud GitHub API", () => {
       if (path.includes("/statuses")) return Response.json([]);
       if (path === "/repositories/42/branches/main")
         return Response.json({ protection: { required_status_checks: { contexts: ["test"], checks: [] } } });
-      if (path === "/repositories/42/rules/branches/main")
+      if (path.split("?")[0] === "/repositories/42/rules/branches/main")
         return Response.json([
           { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Preview deployment" }] } },
         ]);
@@ -617,6 +617,116 @@ describe("cloud GitHub API", () => {
     ]);
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
+  it.each(["classic", "ruleset"])("leaves unconfirmed checks unknown when the %s read fails", async unreadable => {
+    let outage = false;
+    const { api } = fixture(path => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 1, check_runs: [{
+        name: "build", status: "completed", conclusion: "failure", details_url: null, html_url: null,
+        started_at: null, completed_at: null, app: { slug: "github-actions" },
+      }] });
+      if (path.includes("/statuses")) return Response.json(["lint", "extra"].map(context => ({
+        context, state: "failure", target_url: null, description: null,
+      })));
+      if (path === "/repositories/42/branches/main")
+        return outage && unreadable === "classic" ? new Response(null, { status: 403 })
+          : Response.json({ protection: { required_status_checks: { contexts: ["lint", "classic pending"] } } });
+      if (path.split("?")[0] === "/repositories/42/rules/branches/main")
+        return outage && unreadable === "ruleset" ? new Response(null, { status: 403 })
+          : Response.json([{ type: "required_status_checks", parameters: {
+            required_status_checks: [{ context: "build" }, { context: "ruleset pending" }],
+          } }]);
+      return Response.json(pull);
+    });
+    expect((await api.checks(target, 7)).checks.map(row => row.required)).toEqual([true, true, false]);
+    outage = true;
+    const result = await api.checks(target, 7);
+    const confirmed = unreadable === "classic" ? "build" : "lint";
+    expect(result.checks.map(row => row.name)).toEqual(["build", "lint", "extra"]);
+    expect(result.checks.find(row => row.name === confirmed)?.required).toBe(true);
+    expect(result.expected).toEqual([{ name: unreadable === "classic" ? "ruleset pending" : "classic pending" }]);
+    expect(result).not.toHaveProperty("partial");
+    for (const row of result.checks.filter(row => row.name !== confirmed)) expect(row).not.toHaveProperty("required");
+  });
+
+  describe("branch rule coverage", () => {
+    const required = (context: string) => ({ type: "required_status_checks", parameters: { required_status_checks: [{ context }] } });
+    const classic = { protected: true, protection: { required_status_checks: { contexts: ["classic"] } } };
+    const full = (size: number) => [required("first"), ...Array.from({ length: size - 1 }, () => ({ type: "deletion" }))];
+    const read = (branch: object, rules: (page: number, size: number) => Response) => {
+      const { api } = fixture(path => {
+        if (path === "/repositories/42") return Response.json(repository);
+        if (path.includes("/check-runs")) return Response.json({
+          total_count: 1, check_runs: [{ name: "build", status: "completed", conclusion: "failure" }],
+        });
+        if (path.includes("/statuses")) return Response.json([]);
+        if (path.endsWith("/branches/main") && !path.includes("/rules/")) return Response.json(branch);
+        if (path.includes("/rules/branches/main")) {
+          const params = new URL(path, "https://api.github.com").searchParams;
+          return rules(Number(params.get("page") ?? 1), Number(params.get("per_page") ?? 30));
+        }
+        return Response.json(pull);
+      });
+      return api.checks(target, 7);
+    };
+
+    it("keeps a failed job required when its rule is on the second page", async () => {
+      const result = await read(classic, (page, size) => Response.json(page === 1 ? full(size) : [required("build")]));
+      expect(result.checks).toMatchObject([{ name: "build", required: true }]);
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+    });
+
+    it.each(["refused", "limit"])("retains confirmed names and leaves other jobs unknown at a page %s", async reason => {
+      const pages: number[] = [];
+      const result = await read(classic, (page, size) => {
+        pages.push(page);
+        if (page > 1 && reason === "refused") return new Response(null, { status: 403 });
+        return Response.json(page <= 5 ? full(size) : [required("build")]);
+      });
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+      expect(pages).toEqual(reason === "refused" ? [1, 2] : [1, 2, 3, 4, 5]);
+    });
+
+    it("allows one optional failure on an explicitly unprotected branch when rules are unreadable", async () => {
+      const result = await read({ protected: false }, () => new Response(null, { status: 403 }));
+      expect(result.checks).toMatchObject([{ name: "build", required: false }]);
+      expect(result.expected).toEqual([]);
+      const confirmed = await read({ protected: false }, () => Response.json([required("build")]));
+      expect(confirmed.checks[0]?.required).toBe(true);
+    });
+
+    it("leaves incomplete rule definitions unknown even if the branch read says unprotected", async () => {
+      const result = await read({ protected: false }, () => Response.json([
+        required("first"), { type: "required_status_checks" },
+      ]));
+      expect(result.expected).toEqual([{ name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("retains classic contexts when the sibling check list is unreadable", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: null } } },
+        () => Response.json([]));
+      expect(result.expected).toEqual([{ name: "classic" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it("keeps valid requirements beside malformed entries in either source", async () => {
+      const result = await read({ protection: { required_status_checks: { contexts: ["classic"], checks: [{}] } } },
+        () => Response.json([{ type: "required_status_checks", parameters: {
+          required_status_checks: [{ context: "first" }, {}],
+        } }]));
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+
+    it.each([undefined, {}, { required_status_checks: null }])("keeps missing definitions unknown (%j)", async parameters => {
+      const result = await read(classic, () => Response.json([required("first"), { type: "required_status_checks", parameters }]));
+      expect(result.expected).toEqual([{ name: "classic" }, { name: "first" }]);
+      expect(result.checks[0]).not.toHaveProperty("required");
+    });
+  });
+
   describe("with a fine-grained token that GitHub refuses the Checks API", () => {
     const forbidden = () => Response.json({ message: "Resource not accessible by personal access token" }, { status: 403 });
     const job = (id: number, name: string, conclusion: string | null) => ({
@@ -643,7 +753,7 @@ describe("cloud GitHub API", () => {
           return Response.json([{ context: "ci/legacy", state: "success", target_url: null, description: null }]);
         if (path === "/repositories/42/branches/main")
           return Response.json({ protection: { required_status_checks: { contexts: ["test", "Preview deployment"], checks: [] } } });
-        if (path === "/repositories/42/rules/branches/main") return Response.json([]);
+        if (path.split("?")[0] === "/repositories/42/rules/branches/main") return Response.json([]);
         return Response.json(pull);
       }, token);
     };

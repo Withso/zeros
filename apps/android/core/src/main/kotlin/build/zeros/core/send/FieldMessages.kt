@@ -8,6 +8,7 @@ import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.ChatTurn
+import build.zeros.core.composer.CommentSource
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Outgoing
@@ -15,9 +16,13 @@ import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
 import build.zeros.core.composer.TileState
 import build.zeros.core.composer.Words
+import build.zeros.core.composer.carried
 import build.zeros.core.composer.conciseTranscript
+import build.zeros.core.composer.matches
 import build.zeros.core.composer.outgoing
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.withoutHandoff
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.ChatReader
@@ -28,6 +33,7 @@ import java.time.LocalDateTime
 import build.zeros.core.composer.PromptAttachment as FieldAttachment
 import build.zeros.core.composer.PromptPart as FieldPart
 import build.zeros.core.composer.PromptSegment as FieldSegment
+import build.zeros.core.composer.segment as fieldSegment
 
 /**
  * What the message field holds, as a message that can wait. [asDraft] brings it back into the field. The words of
@@ -40,8 +46,10 @@ public suspend fun Draft.message(
 ): MessageContent {
     val isWhole = tiles.none { it.content is TileContent.Chat }
     return outgoing(now, checkoutPath) { _, _ -> "" }.content.copy(
-        draft = WireJson.encodeToString(this),
+        draft = WireJson.encodeToString(copy(handoff = null)),
+        handoff = handoff,
         waitsForFiles = !isWhole,
+        expectedRevision = expectedRevision,
     )
 }
 
@@ -67,11 +75,12 @@ public val AgentJob.message: MessageContent
 public val MessageContent.asDraft: Draft
     get() =
         try {
-            draft?.let { WireJson.decodeFromString<Draft>(it) }
+            draft?.let { WireJson.decodeFromString<Draft>(it).copy(handoff = handoff) }
         } catch (_: IllegalArgumentException) {
             // Another part of the app keeps something else there.
             null
-        } ?: Draft(Words(bubble?.retryText ?: text))
+        } ?: bubble?.displayText?.let { Draft(Words(it), handoff = handoff) }
+            ?: Draft(Words(text.withoutHandoff()), handoff = handoff ?: text.handoff())
 
 /** A message that comes back into the field, with [rest], which was written since, behind it. */
 public fun Draft.followedBy(rest: Draft): Draft {
@@ -79,7 +88,16 @@ public fun Draft.followedBy(rest: Draft): Draft {
     val start = words.copy(text = words.text + gap)
     return Draft(
         words = EditedWords(start, start.text.length).insert(rest.words).words,
-        tiles = (tiles + rest.tiles).distinctBy { it.id },
+        tiles =
+            (
+                tiles.filterNot { tile ->
+                    val old = tile.content as? TileContent.Comment
+                    old != null && rest.tiles.any { old.matches(it.content) }
+                } + rest.tiles
+            ).distinctBy { it.id },
+        choice = choice ?: rest.choice,
+        handoff = handoff ?: rest.handoff,
+        revision = revision ?: rest.revision,
     )
 }
 
@@ -108,6 +126,7 @@ public val OutgoingMessage.asked: Asked
                 },
             isOnItsWay = !hasArrived,
             canChange = !joinsTurn,
+            handoff = content.handoff,
         )
 
 /** A message of the session, for the field. Its files are in the workspace already. */
@@ -115,6 +134,7 @@ public val Asked.asDraft: Draft
     get() =
         Draft(
             words = Words(text),
+            handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->
                     val path = file.path ?: return@mapIndexedNotNull null
@@ -142,6 +162,9 @@ public val AgentChoice.options: SendOptions?
         return SendOptions(agent, model.ifBlank { null }, effort, mode)
     }
 
+public val SendOptions.choice: AgentChoice get() =
+    AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL)
+
 private val PermissionMode.wireName get() = PermissionMode.serializer().descriptor.getElementName(ordinal)
 
 /** Puts the words of other chats into a message that goes. */
@@ -157,7 +180,7 @@ internal class AttachedChats(
         content.asDraft
             .outgoing(LocalDateTime.now(clock), checkoutPath(chat.workspace.workspaceId), ::transcript)
             .content
-            .copy(draft = content.draft)
+            .copy(draft = content.draft, handoff = content.handoff, expectedRevision = content.expectedRevision)
 
     private suspend fun transcript(
         content: TileContent.Chat,
@@ -194,6 +217,73 @@ internal class AttachedChats(
             }
         }
     }
+}
+
+/** Only a complete request tells us how much room the replies have. Keep the original draft for editing. */
+internal fun PromptBody.encodedWithComments(
+    content: MessageContent,
+    limit: Int,
+): String {
+    val full = WireJson.encodeToString(this)
+    val shown = bubble ?: return full
+    val files = shown.attachments ?: return full
+    if (content.draft == null || prompt.none { it is PromptPart.Resource }) return full
+    var excess = full.encodeToByteArray().size - limit
+    if (excess <= 0) return full
+
+    // The field puts one part per tile after the words, and the same files first in the segments.
+    val tiles = content.asDraft.tiles.filterNot { it.state.isFaulty }
+    if (tiles.size != files.size || prompt.size < files.size) return full
+    val parts = prompt.toMutableList()
+    val attachments = files.toMutableList()
+    val segments = shown.segments?.toMutableList()
+    val sizeFields = if (segments == null) 1 else 2
+    for (index in tiles.indices.sortedByDescending { files[it].size }) {
+        val comment = tiles[index].content as? TileContent.Comment ?: continue
+        val source = comment.source ?: continue
+        if (source.bodyStart == null || source.replyStarts.isEmpty()) continue
+        val size = files[index].size?.toInt() ?: continue
+        val part = parts.size - files.size + index
+        val reduced = source.omitEarlierReplies(size, sizeFields, excess)
+        val (file, attachment) = carried(files[index].name, reduced)
+        val saved = encodedSize(size, sizeFields) - encodedSize(attachment.size.toInt(), sizeFields)
+        if (saved <= 0) continue
+        parts[part] = file.part
+        attachments[index] = attachment.attachment
+        segments?.set(index, attachment.fieldSegment.segment)
+        excess -= saved
+        if (excess <= 0) {
+            val updated = shown.copy(attachments = attachments, segments = segments)
+            return WireJson.encodeToString(copy(prompt = parts, bubble = updated))
+        }
+    }
+    return full
+}
+
+// Only the Base64 and the decimal sizes change length. The content UUID always has the same width.
+private fun encodedSize(
+    bytes: Int,
+    sizeFields: Int,
+): Int = (bytes + 2) / 3 * 4 + sizeFields * bytes.toString().length
+
+private fun CommentSource.omitEarlierReplies(
+    size: Int,
+    sizeFields: Int,
+    excess: Int,
+): String {
+    val target = encodedSize(size, sizeFields) - excess
+    var remaining = size
+    for ((index, from) in replyStarts.withIndex()) {
+        val end = replyStarts.getOrNull(index + 1) ?: document.length
+        remaining -= document.encodeToByteArray(from, end).size
+        val count = index + 1
+        val label = if (count == 1) "reply" else "replies"
+        val note = "\n$count earlier $label omitted.\n"
+        if (encodedSize(remaining + note.length, sizeFields) <= target || end == document.length) {
+            return document.substring(0, replyStarts.first()) + note + document.substring(end)
+        }
+    }
+    return document
 }
 
 // The message field names the parts of a message itself, with only those fields that it uses.
