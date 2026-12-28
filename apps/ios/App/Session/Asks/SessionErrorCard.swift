@@ -12,7 +12,7 @@ struct SessionErrorCard: SessionDockCard {
 
     var body: some View {
         if desk.asksAboutStop {
-            SessionStopCard(checking: desk.sender.checkingStop) { desk.checkStop() }
+            SessionStopCard(message: desk.stopCardTitle, checking: desk.sender.checkingStop) { desk.checkStop() }
         } else if let trouble = desk.trouble {
             SessionTroubleCard(trouble: trouble, working: desk.acting, act: { desk.act($0, on: trouble) }, close: close(trouble),
                                models: desk.models(for: trouble))

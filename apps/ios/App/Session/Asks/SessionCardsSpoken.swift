@@ -56,7 +56,7 @@ extension SessionDesk {
         if let ask = new.ask, ask != old.ask { return asked }
         if let problem = new.problem, problem != old.problem { return problem }
         if let error = new.error, error != old.error {
-            if asksAboutStop { return SessionStopCard.title }
+            if asksAboutStop { return stopCardTitle }
             return trouble.map { [$0.title, $0.detail(now: now)].compactMap(\.self).joined(separator: ". ") }
         }
         guard old.isRead else { return nil }

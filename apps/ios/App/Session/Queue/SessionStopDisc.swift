@@ -43,6 +43,7 @@ private struct SessionStopStyle: ButtonStyle {
 struct SessionStopCard: View {
     static var title: String { String(localized: "Not sure if it stopped") }
 
+    let message: String
     let checking: Bool
     let check: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -53,7 +54,7 @@ struct SessionStopCard: View {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                Text(verbatim: Self.title).boardFont(16, weight: .medium, relativeTo: .callout)
+                Text(verbatim: message).boardFont(16, weight: .medium, relativeTo: .callout)
                     .foregroundStyle(ZerosColor.deletionText)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

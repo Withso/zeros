@@ -147,7 +147,11 @@ final class SessionDesk {
 
     /// A Stop has no answer. It stands before what went wrong: the turn may still run.
     var asksAboutStop: Bool {
-        if case .unconfirmed = sender.stop { true } else { sender.checkingStop }
+        if case .unconfirmed = sender.stop { true } else { sender.stop == .lookupFailed || sender.checkingStop }
+    }
+
+    var stopCardTitle: String {
+        sender.stop == .lookupFailed ? SessionStopNotice.notSent.text : SessionStopCard.title
     }
 
     // MARK: Questions, approvals and plans

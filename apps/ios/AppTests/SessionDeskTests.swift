@@ -1652,6 +1652,7 @@ import ZerosCore
         let screen = try await screen()
         screen.sender.live = .working
         try await screen.sender.send("later", options: SendOptions())
+        await screen.sender.posting?.value
         await server.failReads(true)
         await screen.sender.stopTurn()
         #expect(screen.sender.stopNote == .notSent && screen.desk.asksAboutStop)
