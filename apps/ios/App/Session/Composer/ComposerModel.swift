@@ -44,6 +44,8 @@ final class ComposerModel {
     @ObservationIgnored var mirrored: (String, Bool) -> Void = { _, _ in }
     /// Starts the sleeping workspace. Adding a file never does; sending one does.
     @ObservationIgnored var wake: () async throws -> Void = {}
+    /// For side chats and queued edits, the sender measures the complete request before saving it.
+    @ObservationIgnored var usesExactRequestSize: () -> Bool = { false }
     @ObservationIgnored var isAsleep: () -> Bool = { false }
     /// It isn't on its way any more: it was sent, or something kept it here.
     @ObservationIgnored var stayed: () -> Void = {}
@@ -354,7 +356,7 @@ final class ComposerModel {
     private func finish(_ sent: (text: ComposerText, items: [ComposerItem]),
                         with deliver: @MainActor (SendContent) async throws -> Void) async {
         let message = ComposerMessage(sent.text, items: sent.items)
-        guard message.fits else {
+        guard usesExactRequestSize() || message.fits else {
             note = .words(String(localized: "This message is too long to send."))
             return
         }

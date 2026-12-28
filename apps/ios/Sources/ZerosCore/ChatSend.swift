@@ -16,6 +16,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
 
     public fileprivate(set) var id: String
     public fileprivate(set) var body: Data
+    /// UTF-8 boundaries of the hidden transcript in a side chat. Kept locally for edits and new turns only.
+    public fileprivate(set) var sideChatBreaks: [Int]?
     public fileprivate(set) var text: String
     /// Names of the photos and files sent with it.
     public fileprivate(set) var attachments: [String]
@@ -54,14 +56,16 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         let text: String
         let body: Data
         let attachments: [String]
+        let sideChatBreaks: [Int]?
     }
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
-                notBefore: Date? = nil, replaced: Replaced? = nil) {
+                notBefore: Date? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
         self.id = id
         self.replaced = replaced
         self.notBefore = notBefore
         body = pending.body
+        self.sideChatBreaks = sideChatBreaks
         self.text = text
         self.attachments = attachments
         self.createdAt = createdAt
@@ -79,10 +83,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         self.reason = reason
         spent = true
         replaced = delivered.replaced
+        sideChatBreaks = delivered.sideChatBreaks
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced
+        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced, sideChatBreaks
     }
 
     // A queue saved by an earlier version has no attachment names.
@@ -90,6 +95,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         body = try container.decode(Data.self, forKey: .body)
+        sideChatBreaks = try container.decodeIfPresent([Int].self, forKey: .sideChatBreaks)
         text = try container.decode(String.self, forKey: .text)
         attachments = try container.decodeIfPresent([String].self, forKey: .attachments) ?? []
         createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -201,6 +207,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let deliveredAt: Date
         /// What was sent, for a message that never ran: nil in a queue saved before this was kept.
         public var body: Data?
+        public var sideChatBreaks: [Int]?
         public var attachments: [String]?
         /// The account stream showed the agent at work on it.
         public var began: Bool?
@@ -228,6 +235,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let text: String
         public let attachments: [String]
         public let body: Data?
+        public var sideChatBreaks: [Int]?
         public let kind: Kind
         public let at: Date
     }
@@ -380,7 +388,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
                 // for you to decide, and go under an id of their own.
                 started(Delivered(id: id, text: earlier.text, sequence: receipt.sequence, epoch: receipt.epoch,
                                   workspaceState: receipt.workspaceState, deliveredAt: now, body: earlier.body,
-                                  attachments: earlier.attachments))
+                                  sideChatBreaks: earlier.sideChatBreaks, attachments: earlier.attachments))
                 entries[index].unsteer()
                 entries[index].state = .notSent
                 entries[index].reason = Self.changedTooLate
@@ -429,16 +437,19 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Changes a message in its place. Only one the server can't hold: `body` keeps the id, so that if an earlier version
     /// did arrive after all, the server sees one message and not two.
-    @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String]) -> Bool {
+    @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String],
+                                                    sideChatBreaks: [Int]? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return false }
         // `body` is the plain request: a Send now that was refused is an ordinary message again.
         entries[index].unsteer()
         // A read didn't find it, and yet it may arrive late: then the server has these words, not the new ones.
         if entries[index].reason == Self.notReceived, entries[index].posted == nil {
             let entry = entries[index]
-            entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments)
+            entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments,
+                                         sideChatBreaks: entry.sideChatBreaks)
         }
         entries[index].body = body
+        entries[index].sideChatBreaks = sideChatBreaks
         entries[index].text = text
         entries[index].attachments = attachments
         // One that was refused goes again once it is changed; a spent id still has to be renewed first.
@@ -638,7 +649,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
         // A message sent since is the way on: nothing is said about the turn before it.
         guard let kind, delivered == nil else { return }
-        lastEnd = TurnEnd(id: id, text: turn.text, attachments: turn.attachments ?? [], body: turn.body, kind: kind, at: now)
+        lastEnd = TurnEnd(id: id, text: turn.text, attachments: turn.attachments ?? [], body: turn.body,
+                          sideChatBreaks: turn.sideChatBreaks, kind: kind, at: now)
         if pausing, entries.contains(where: { $0.state == .waiting }) {
             pausedAfterStop = false
             pausedAfterError = true
@@ -746,7 +758,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         // Until the agent has it, the phone keeps it: the workspace may never start.
         let taken = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.plainBody,
-                              attachments: entry.attachments, replaced: entry.replaced)
+                              sideChatBreaks: entry.sideChatBreaks, attachments: entry.attachments, replaced: entry.replaced)
         if entry.steer, delivered != nil { joined = (joined ?? []) + [taken] } else { started(taken) }
     }
 

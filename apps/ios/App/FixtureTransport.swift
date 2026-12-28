@@ -491,6 +491,7 @@ actor FixtureTransport: ShellTransport {
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
+                if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? index - 1 : index
                 guard sample.indices.contains(offset) else { throw ShellError.missingFixture }
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }

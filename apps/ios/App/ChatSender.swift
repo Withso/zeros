@@ -51,6 +51,7 @@ nonisolated struct SendContent: Sendable {
     var prompt: [CloudPromptContent]
     var bubble: CloudPromptBubble?
     var names: [String]
+    private var sideChatBreaks: [Int]?
 
     init(text: String, prompt: [CloudPromptContent], bubble: CloudPromptBubble?, names: [String] = []) {
         self.text = text
@@ -76,7 +77,10 @@ nonisolated struct SendContent: Sendable {
     func retried(shown: String) -> SendContent {
         let label = CloudPromptBubble(retryText: bubble?.retryText ?? text, displayText: shown,
                                       autoAction: bubble?.autoAction, attachments: bubble?.attachments)
-        return SendContent(text: shown, prompt: prompt, bubble: label, names: names)
+        var next = self
+        next.text = shown
+        next.bubble = label
+        return next
     }
 
     /// The same message with `preamble` before its words, and only `shown` in the chat.
@@ -88,22 +92,57 @@ nonisolated struct SendContent: Sendable {
         } else {
             parts.insert(.text(text: words, annotations: nil), at: 0)
         }
-        return SendContent(text: shown, prompt: parts,
-                           bubble: CloudPromptBubble(retryText: words, displayText: shown, attachments: bubble?.attachments),
-                           names: names)
+        var next = self
+        next.text = shown
+        next.prompt = parts
+        next.bubble = CloudPromptBubble(retryText: words, displayText: shown, attachments: bubble?.attachments)
+        return next
+    }
+
+    func carryingHistory(from turn: ChatSendQueue.TurnEnd) -> Self {
+        var next = self
+        next.sideChatBreaks = turn.sideChatBreaks
+        return next
+    }
+
+    /// A new turn can already contain the history, with Continue in front of it. Replace only that history.
+    func fitting(_ side: SessionSideChat.Preamble?, encode: (SendContent) throws -> CloudPendingSend)
+        throws -> (CloudPendingSend, [Int]?) {
+        do {
+            if let side {
+                return try side.fitting { prefix in
+                    try encode(prefix.map { continued($0, shown: text) } ?? self)
+                }
+            }
+            guard let breaks = sideChatBreaks, case .text(let first, let annotations)? = prompt.first else {
+                return (try encode(self), nil)
+            }
+            let lead = first.hasPrefix(ChatSender.continuation) ? ChatSender.continuation : ""
+            let original = String(first.dropFirst(lead.count))
+            guard let prefix = SessionSideChat.prefix(of: original, breaks: breaks) else { return (try encode(self), nil) }
+            let words = original.dropFirst(prefix.count)
+            return try SessionSideChat.Preamble.saved(prefix, breaks: breaks).fitting { shorter in
+                let retry = lead + (shorter ?? "") + words
+                var message = self
+                message.prompt[0] = .text(text: retry, annotations: annotations)
+                message.bubble = CloudPromptBubble(retryText: retry, displayText: bubble?.displayText ?? text,
+                                                   attachments: bubble?.attachments)
+                return try encode(message)
+            }
+        } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
     }
 }
 
 private nonisolated extension CloudPromptRequest {
     /// What goes unseen before the words of a side chat's first message.
-    var preamble: String? {
+    func preamble(_ breaks: [Int]?) -> String? {
         guard case .text(let text, _)? = prompt.first else { return nil }
-        return SessionSideChat.prefix(of: text)
+        return SessionSideChat.prefix(of: text, breaks: breaks)
     }
 
     /// The message as the field shows it.
-    var withoutPreamble: CloudPromptRequest {
-        guard let preamble, case .text(let text, let annotations)? = prompt.first else { return self }
+    func withoutPreamble(_ breaks: [Int]?) -> CloudPromptRequest {
+        guard let preamble = preamble(breaks), case .text(let text, let annotations)? = prompt.first else { return self }
         let words = String(text.dropFirst(preamble.count))
         let parts = (words.isEmpty ? [] : [CloudPromptContent.text(text: words, annotations: annotations)]) + prompt.dropFirst()
         return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort,
@@ -171,7 +210,9 @@ final class ChatSender {
     @ObservationIgnored var pausesAfterError = false
     /// What the first message takes along unseen, such as the chat a side chat was started from. It goes with the next
     /// message, once.
-    @ObservationIgnored var preamble: String?
+    @ObservationIgnored var preamble: SessionSideChat.Preamble?
+    /// A queued side chat can have no history left. Every edit is checked against its exact request in change.
+    var usesExactRequestSize: Bool { preamble != nil || editing != nil }
     /// The phone has a network path.
     var pathOnline = true
     private(set) var checking = false
@@ -333,11 +374,11 @@ final class ChatSender {
         let id = known ?? uuid().uuidString.lowercased()
         guard !queue.entries.contains(where: { $0.id == id }) else { return id }
         let created = now(), carried = preamble
-        let pending = try self.pending(content, id: id, options: options, at: created)
+        let (pending, breaks) = try self.pending(content, id: id, options: options, at: created)
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
-                                 replaced: replaced), first: first)
+                                 replaced: replaced, sideChatBreaks: breaks), first: first)
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -374,17 +415,19 @@ final class ChatSender {
     }
 
     /// The message as it is posted, behind what the chat before it hands on.
-    private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date) throws -> CloudPendingSend {
-        let content = preamble.map { content.continued($0, shown: content.text) } ?? content
-        // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
-        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                         effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
-                                         permissionMode: options.permissionMode,
-                                         planReview: options.planReview,
-                                         prompt: content.prompt,
-                                         startedAt: Self.milliseconds(created),
-                                         bubble: content.bubble)
-        do { return try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
+    private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date)
+        throws -> (CloudPendingSend, [Int]?) {
+        try content.fitting(preamble) { content in
+            // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
+            let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
+                                             effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                             permissionMode: options.permissionMode,
+                                             planReview: options.planReview,
+                                             prompt: content.prompt,
+                                             startedAt: Self.milliseconds(created),
+                                             bubble: content.bubble)
+            return try CloudPendingSend(request)
+        }
     }
 
     /// Sends what can go now, one message at a time.
@@ -689,7 +732,7 @@ final class ChatSender {
         guard valid, loaded, let entry = queue.entries.first(where: { $0.id == id }), entry.changeable,
               let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
         editing = id
-        return request.withoutPreamble
+        return request.withoutPreamble(entry.sideChatBreaks)
     }
 
     /// Leaves the message as it was.
@@ -708,13 +751,16 @@ final class ChatSender {
               let old = try? JSONDecoder().decode(CloudPromptRequest.self, from: before.plainBody) else { throw SendError.gone }
         submitting = true
         defer { submitting = false }
-        let content = old.preamble.map { content.continued($0, shown: content.text) } ?? content
-        let body: Data
-        do {
-            body = try CloudPendingSend(Self.changed(old, to: content, options: options)).body
-        } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
-        guard queue.change(id, body: body, text: content.text, attachments: content.names) else { throw SendError.gone }
-        edited(id, old.prompt, content.prompt)
+        let side = old.preamble(before.sideChatBreaks).map { SessionSideChat.Preamble.saved($0, breaks: before.sideChatBreaks) }
+        var editedPrompt = content.prompt
+        let (pending, breaks) = try content.fitting(side) { message in
+            let pending = try CloudPendingSend(Self.changed(old, to: message, options: options))
+            editedPrompt = message.prompt
+            return pending
+        }
+        guard queue.change(id, body: pending.body, text: content.text, attachments: content.names,
+                           sideChatBreaks: breaks) else { throw SendError.gone }
+        edited(id, old.prompt, editedPrompt)
         // One the server had taken needs an id of its own before it can go again.
         let current = renewed(id) ?? id
         do { try await persist() } catch {
@@ -739,8 +785,9 @@ final class ChatSender {
     func retry(_ id: String, with options: SendOptions) async {
         guard let entry = queue.entries.first(where: { $0.id == id }), entry.state == .notSent,
               let old = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return }
-        try? await change(id, to: SendContent(text: entry.text, prompt: old.prompt, bubble: old.bubble, names: entry.attachments),
-                          options: options)
+        let plain = old.withoutPreamble(entry.sideChatBreaks)
+        try? await change(id, to: SendContent(text: entry.text, prompt: plain.prompt, bubble: plain.bubble,
+                                              names: entry.attachments), options: options)
     }
 
     /// Moves a waiting message to another place in the queue.
@@ -761,6 +808,7 @@ final class ChatSender {
         if let end, let body = end.body {
             let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
+                .carryingHistory(from: end)
         } else {
             content = SendContent(sent: original ?? end?.text ?? "", attachments: attachments)
         }
@@ -782,7 +830,7 @@ final class ChatSender {
 
     /// What the Mac puts before a request it asks the agent to take up again. The worker and the agent read it, so it is
     /// never translated.
-    static let continuation = "Continue the interrupted request below. Check the current state and preserve completed work; do not repeat completed actions.\n\nOriginal request:\n"
+    nonisolated static let continuation = "Continue the interrupted request below. Check the current state and preserve completed work; do not repeat completed actions.\n\nOriginal request:\n"
 
     /// The card about the last turn is put away.
     func forgetEnd() async {
@@ -804,8 +852,10 @@ final class ChatSender {
         guard valid else { return nil }
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: removed.body) else { return (removed.text, []) }
         // Sent again from the field, it takes along what it did.
-        if let carried = request.preamble { preamble = carried }
-        return PromptAttachment.recover(request.withoutPreamble)
+        if let carried = request.preamble(removed.sideChatBreaks) {
+            preamble = .saved(carried, breaks: removed.sideChatBreaks)
+        }
+        return PromptAttachment.recover(request.withoutPreamble(removed.sideChatBreaks))
     }
 
     /// A turn is running that a Send now can join.

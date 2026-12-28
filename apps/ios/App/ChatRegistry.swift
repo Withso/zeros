@@ -84,6 +84,7 @@ final class ChatStore {
             guard let self else { return }
             if draft != words { draft = words } else { drafted(words, hasFiles) }
         }
+        composer.usesExactRequestSize = { [weak sender] in sender?.usesExactRequestSize == true }
         composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
     }
 
