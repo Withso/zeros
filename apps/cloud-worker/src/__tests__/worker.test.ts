@@ -175,6 +175,30 @@ describe("worker bridge routing through a fake relay", () => {
     expect(await op("messages.window", { chatId: "chat" })).toMatchObject({ result: { messages: [message] } });
   });
 
+  it("keeps a second device's new message when an earlier window requests a cut", async () => {
+    const { chat, op } = await setup(undefined, "codex", { historyReplacement: 1 });
+    await chat();
+    const append = (id: string, clientId: string) => op("messages.import", { chatId: "chat", messages: [
+      { msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) },
+    ] }, clientId);
+    await append("one", CLIENT_A);
+    const read = () => op("messages.window", { chatId: "chat" });
+    expect(await read()).toMatchObject({ result: { messages: [{ msgId: "one" }], historyState: { revision: 0 } } });
+    await append("two", CLIENT_B);
+    const cut = await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one", expectedHistory: { revision: 0, lastMsgId: "one" } });
+    expect(await read()).toMatchObject({ result: { messages: [{ msgId: "one" }, { msgId: "two" }], historyState: { revision: 0 } } });
+    expect(cut).toMatchObject({ type: "WORKSPACE_ERROR", code: "CHAT_HISTORY_CHANGED" });
+  });
+
+  it("announces guarded cuts only on a negotiated window", async () => {
+    const { relay, chat, op } = await setup(undefined, "codex", { historyReplacement: 1 });
+    await chat();
+    const open = { t: "open" as const, clientId: randomUUID(), cutRevision: true };
+    await relay.receive(open);
+    expect(await op("messages.window", { chatId: "chat" }, open.clientId)).toMatchObject({ result: { cutRevision: true } });
+    expect(await op("messages.window", { chatId: "chat" })).not.toHaveProperty("result.cutRevision");
+  });
+
   it("broadcasts an empty transcript replacement to all clients before returning the cut", async () => {
     const { relay, chat, op, worker } = await setup();
     await relay.receive({ ...config, historyReplacement: 1 });

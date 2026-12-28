@@ -18,7 +18,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsDeviceCommands, workerSupportsWorkspaceCommands, workerSupportsAgentHandovers, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsMcpOffHere, workerSupportsMcpToolPermissions, workerSupportsMcpToolAccount, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositoryRunActions, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsMcpFormFields, workerSupportsContextCompact, workerSupportsSetupRerun, workerSupportsCutRevision, workerSupportsMergePreview, workerSupportsInteractionResults, workerSupportsFileSizes, workerSupportsAttachmentResume, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute, workerSupportsMcpMemberToolRules } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -146,7 +146,7 @@ type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; pro
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
-type RelayClient = { ws: WebSocket; attachmentResume?: boolean; fileSizes?: boolean; interactionResults?: boolean; mergePreview?: boolean; setupRerun?: boolean; mcpFormFields?: boolean; contextCompact?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+type RelayClient = { ws: WebSocket; cutRevision?: boolean; attachmentResume?: boolean; fileSizes?: boolean; interactionResults?: boolean; mergePreview?: boolean; setupRerun?: boolean; mcpFormFields?: boolean; contextCompact?: boolean; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
   rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean>;
   /** Offered prompt-receipts-v1; `receiptsAdmitted` once its admission completed and its stream frame was sent. */
   receipts?: boolean; receiptsAdmitted?: boolean;
@@ -1021,6 +1021,15 @@ export class CloudV2Relay implements PromptReceiptSink {
   private async forwardCurrent(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
     const client = room.clients.get(clientId), epoch = room.accessEpoch, admitting = this.clock();
     if (!client || room.revoked || room.worker !== worker) return;
+    // A queued request can land on a different worker from the one that served the window.
+    const cut = frame as { type?: string; op?: string; params?: { expectedHistory?: unknown }; id?: unknown } | null;
+    if (cut?.type === "WORKSPACE_REQUEST" && (cut.op === "messages.truncateFrom" || cut.op === "turns.reset") &&
+        cut.params?.expectedHistory !== undefined && !workerSupportsCutRevision(worker)) {
+      if (typeof cut.id === "string" && cut.id.length <= 256)
+        send(client.ws, { type: "WORKSPACE_ERROR", source: "engine", id: randomUUID(), timestamp: Date.now(),
+          requestId: cut.id, op: cut.op, code: "CLOUD_V2_UNSUPPORTED", message: "This workspace cannot check for newer messages yet." });
+      return;
+    }
     if (room.acting && this.deps.execution) {
       try {
         if (client.openedOn !== worker && !await this.openClient(room, worker, clientId)) return;
@@ -1284,6 +1293,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         sessionId,
         mcpFormFields: requested.has("mcp-form-fields-v1"),
         contextCompact: requested.has("context-compact-v1"),
+        cutRevision: requested.has("cut-revision-v1"),
         attachmentResume: requested.has("attachment-resume-v1"),
         fileSizes: requested.has("file-sizes-v1"),
         interactionResults: requested.has("interaction-result-v1"),
@@ -1411,6 +1421,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     const features = {
       ...(client.mcpFormFields && workerSupportsMcpFormFields(worker) ? { mcpFormFields: true as const } : {}),
       ...(client.contextCompact && workerSupportsContextCompact(worker) ? { contextCompact: true as const } : {}),
+      ...(client.cutRevision && workerSupportsCutRevision(worker) ? { cutRevision: true as const } : {}),
       ...(client.attachmentResume && workerSupportsAttachmentResume(worker) ? { attachmentResume: true as const } : {}),
       ...(client.fileSizes && workerSupportsFileSizes(worker) ? { fileSizes: true as const } : {}),
       ...(client.interactionResults && workerSupportsInteractionResults(worker) ? { interactionResults: true as const } : {}),
