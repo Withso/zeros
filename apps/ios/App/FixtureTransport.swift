@@ -726,11 +726,11 @@ actor FixtureTransport: ShellTransport {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
         if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
-        if Self.toolsExample == "failed" || Self.toolsExample == "asleep" && started {
+        if ["failed", "connecting", "live-empty"].contains(Self.toolsExample ?? "") || Self.toolsExample == "asleep" && started {
             var sample = SessionSample(answers: ["AGENT_LOAD_SESSION": ["agentId": "claude", "executionId": "run",
                 "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]]])
-            if Self.toolsExample == "asleep" {
-                let entries: CloudJSONValue = [
+            if Self.toolsExample != "failed" {
+                let entries: CloudJSONValue = Self.toolsExample == "live-empty" ? [] : [
                     ["id": "Calendar_aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa", "name": "Calendar", "status": "connected"]
                 ]
                 sample.answers["tools.session.repositoryInventory"] = ["state": "ready", "entries": entries,

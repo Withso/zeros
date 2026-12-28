@@ -18,6 +18,7 @@ public struct SessionTool: Sendable, Equatable, Identifiable {
     }
 
     public let id: String
+    public let signInID: String?
     /// "Linear", or "Linear · Acme" when the organization has two of that name.
     public let name: String
     public let state: State
@@ -35,7 +36,7 @@ public struct CloudChatTools: Decodable, Sendable {
 }
 
 public struct SessionToolList: Sendable, Equatable {
-    public let tools: [SessionTool]
+    public private(set) var tools: [SessionTool]
     /// False while the agent hasn't reported every server.
     public let isComplete: Bool
     /// The workspace's own sentence about the list: "Claude reports its MCP servers after the next message starts."
@@ -54,9 +55,18 @@ public struct SessionToolList: Sendable, Equatable {
         ["workspaceId": .string(workspaceID), "agentId": .string(agent), "sessionId": .string(execution)]
     }
 
+    public var unverified: Self {
+        var copy = self
+        copy.tools = tools.map {
+            guard $0.state == .connected || $0.state == .connecting else { return $0 }
+            return SessionTool(id: $0.id, signInID: $0.signInID, name: $0.name, state: .notVerified, detail: nil, toolCount: nil)
+        }
+        return copy
+    }
+
     public init(server: CloudChatTools) {
         tools = server.tools.map(Row.init).sorted(by: Row.precedes).map {
-            SessionTool(id: $0.id, name: $0.name, state: $0.state, detail: nil, toolCount: nil)
+            SessionTool(id: $0.id, signInID: $0.id, name: $0.name, state: $0.state, detail: nil, toolCount: nil)
         }
         isComplete = false
         note = nil
@@ -73,7 +83,7 @@ public struct SessionToolList: Sendable, Equatable {
         tools = rows.sorted(by: Row.precedes).map { row in
             // Codex can have the same server once for the chat and once for each of its environments.
             let place = doubled[row.name] == nil ? "" : " (\(row.environment ?? "Thread"))"
-            return SessionTool(id: row.id, name: row.name + place, state: row.state, detail: row.detail,
+            return SessionTool(id: row.id, signInID: row.signInID, name: row.name + place, state: row.state, detail: row.detail,
                                toolCount: row.toolCount)
         }
         isComplete = source["state"]?.string == "ready" && answer["state"]?.string == "ready"
@@ -92,8 +102,7 @@ public struct SessionToolList: Sendable, Equatable {
         }
         let detail, environment: String?
         let toolCount: Int?
-        /// From the agent's own settings on that machine, not from Zeros.
-        let isAgentsOwn: Bool
+        let signInID: String?
 
         init(_ tool: CloudChatTools.Tool) {
             (id, name) = (tool.id, tool.name)
@@ -102,7 +111,7 @@ public struct SessionToolList: Sendable, Equatable {
             detail = nil
             environment = nil
             toolCount = nil
-            isAgentsOwn = false
+            signInID = tool.id
         }
 
         init?(_ entry: CloudJSONValue) {
@@ -124,12 +133,17 @@ public struct SessionToolList: Sendable, Equatable {
             detail = entry["detail"]?.string
             environment = entry["environmentId"]?.string
             toolCount = entry["toolCount"]?.count
-            isAgentsOwn = entry["source"]?.string == "local"
+            // Codex hashes the environment into the row id. Only the original driver key names an extension.
+            if id.hasPrefix("@env/") {
+                let key = entry["name"]?.string ?? ""
+                let suffix = key.split(separator: "_").last ?? ""
+                signInID = UUID(uuidString: key) != nil || (key.contains("_") && suffix.count == 32 && suffix.allSatisfy(\.isHexDigit))
+                    ? key : nil
+            } else { signInID = id }
         }
 
         static func precedes(_ one: Row, _ other: Row) -> Bool {
             if one.rank != other.rank { return one.rank < other.rank }
-            if one.isAgentsOwn != other.isAgentsOwn { return other.isAgentsOwn }
             return one.name.precedes(other.name)
         }
     }

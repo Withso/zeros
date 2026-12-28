@@ -67,6 +67,28 @@ final class SessionToolsTests: SessionAsksCase {
         XCTAssertTrue(words(app, "Calendar").waitForExistence(timeout: 5))
     }
 
+    @MainActor func testLiveUpdatesWhileTheSheetStaysOpen() {
+        let app = open("connecting")
+        let row = words(app, "Calendar")
+        XCTAssertTrue(eventually { row.exists && row.label.hasSuffix("Connecting") })
+        XCTAssertTrue(eventually(12) { row.exists && row.label.hasSuffix("Connected") })
+    }
+
+    @MainActor func testAnEmptyLiveAnswerHasWords() {
+        let app = open("live-empty")
+        XCTAssertTrue(words(app, "No tools yet. Add them in Zeros on your Mac.").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testOfflineWithoutACopy() {
+        let app = launch("offline")
+        XCTAssertTrue(words(app, "Offline").waitForExistence(timeout: 5))
+        press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
+        press(app.buttons["Tools"].firstMatch)
+        XCTAssertTrue(words(app, "You’re offline").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Try again"].exists)
+    }
+
     @MainActor func testTheLargestText() {
         let app = open("at-rest", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
         let name = words(app, "Linear"), button = app.buttons["Sign in, Linear"].firstMatch

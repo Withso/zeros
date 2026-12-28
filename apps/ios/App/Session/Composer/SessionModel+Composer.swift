@@ -197,29 +197,40 @@ private struct SessionToolsSheet: View {
     @Environment(\.scenePhase) private var phase
 
     private struct Read: Equatable {
+        let chat: ChatCacheKey
         let asleep, online: Bool
         let attempt: Int
+        let agent: String?
+        let working: Bool
+        let run: SessionBackground.Run
     }
 
     var body: some View {
         let asleep = model.listsAsleep, online = model.scope.chats.online
+        let agent = model.store.savedAgent
+        let list = tools.visible(in: model.key, agent: agent, live: online && !asleep)
         ZStack {
-            if asleep && tools.list == nil {
+            if asleep && list == nil {
                 SessionSheet(title: String(localized: "Tools")) { SessionAsleep(model: model) {} }
-            } else if !asleep && (online ? tools.failed : tools.list == nil) {
+            } else if list == nil && !online {
+                SessionSheet(title: String(localized: "Tools")) { QuietScreen(line: "You’re offline") }
+            } else if list == nil && tools.failed {
                 SessionSheet(title: String(localized: "Tools")) {
                     QuietScreen(line: "Couldn’t load tools", button: "Try again") { attempt += 1 }
                 }
+            } else if list == nil && !tools.idle {
+                SessionSheet(title: String(localized: "Tools")) { SessionSheetLoader() }
             } else {
-                ComposerToolsSheet(tools: tools.list?.tools.map(ComposerTool.init) ?? [], note: note,
+                ComposerToolsSheet(tools: list?.tools.map(ComposerTool.init) ?? [], note: note(list),
                                    sleeping: asleep ? model : nil, signIn: signIn)
             }
         }
-        .task(id: Read(asleep: asleep, online: online, attempt: attempt)) {
+        .task(id: Read(chat: model.key, asleep: asleep, online: online, attempt: attempt, agent: agent,
+                       working: model.isWorking, run: model.chat.background.run)) {
             guard online else { return }
             signInFailed = false
             let workspace = model.workspace, store = model.workspaces
-            await tools.read(model.key, open: store.chats(in: workspace).map(\.id), closed: model.closedChats.map(\.id),
+            await tools.read(model.key, agent: agent, open: store.chats(in: workspace).map(\.id), closed: model.closedChats.map(\.id),
                              server: { try await model.store.transport.chatTools($0) }, live: { await live() })
         }
         .onChange(of: phase) { _, now in
@@ -227,32 +238,24 @@ private struct SessionToolsSheet: View {
         }
     }
 
-    private var note: String? {
+    private func note(_ list: ZerosCore.SessionToolList?) -> String? {
         if signInFailed { return String(localized: "Couldn’t start the sign-in") }
-        if tools.idle { return String(localized: "The tools show while the agent works.") }
-        if let list = tools.list, list.tools.isEmpty, !list.isComplete {
-            return String(localized: "No tools yet. Add them in Zeros on your Mac.")
-        }
-        return tools.list?.note
+        guard let list else { return String(localized: "The tools show while the agent works.") }
+        if let note = list.note, !note.isEmpty { return note }
+        return list.tools.isEmpty ? String(localized: "No tools yet. Add them in Zeros on your Mac.") : nil
     }
 
-    private func live() async -> ZerosCore.SessionToolList? {
+    private func live() async -> WorkspaceTools.Stream? {
         guard !model.listsAsleep, let agent = model.store.savedAgent, let run = await model.openRun(),
               !Task.isCancelled, !model.listsAsleep, let loader = model.makeLoader() else { return nil }
-        for await state in await loader.tools(agent: agent, execution: run) {
-            switch state {
-            case .loading: continue
-            case .rows(let list), .empty(let list): return list
-            case .failed: return nil
-            }
-        }
-        return nil
+        return await loader.tools(agent: agent, execution: run)
     }
 
     private func signIn(_ tool: ComposerTool) {
+        guard let key = tool.signInID, let row = model.row else { return }
         let owner = model.scope.key, transport = model.store.transport
         Task {
-            guard let page = try? await transport.toolSignIn(owner, server: tool.id), tools.valid else {
+            guard let page = try? await transport.toolSignIn(owner, server: key, repositories: row.toolRepositories), tools.valid else {
                 signInFailed = true
                 return
             }

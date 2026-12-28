@@ -9,10 +9,12 @@ nonisolated struct ComposerTool: Identifiable, Equatable, Sendable {
     let state: SessionTool.State
     /// "Connected", "Needs you to sign in".
     let words: String
+    var driverKey: String?
+    var signInID: String? { id.hasPrefix("@env/") ? driverKey : id }
 }
 
 extension ComposerTool {
-    init(_ tool: SessionTool) { self.init(id: tool.id, name: tool.name, state: tool.state, words: tool.state.word) }
+    init(_ tool: SessionTool) { self.init(id: tool.id, name: tool.name, state: tool.state, words: tool.state.word, driverKey: tool.signInID) }
 }
 
 /// The servers whose tools this chat's agent can use, and what is wrong with one that doesn't work.
@@ -74,7 +76,7 @@ struct ComposerToolsSheet: View {
     @ViewBuilder private func control(_ tool: ComposerTool) -> some View {
         switch tool.state {
         case .needsSignIn:
-            if let signIn { button("Sign in", tool, action: signIn) }
+            if let signIn, tool.signInID != nil { button("Sign in", tool, action: signIn) }
         case .failed:
             if let tryAgain { button("Try again", tool, action: tryAgain) }
         case .connected, .connecting, .notVerified, .off:
