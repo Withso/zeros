@@ -30,7 +30,7 @@ const NOTICE_TONE: Record<AgentNoticeTone, string> = { accent: "bg-accent-bg", n
 /** Provider prose is plain text; only explicit web URLs become links. */
 export function AgentNoticeText({ message }: { message: string }) {
   const parts = modelRejectionDisplayText(sanitizeProviderDisplayText(message)).split(
-    /(https?:\/\/[^\s<>"\]]+[^\s<>"\].,;)])/g,
+    /(https?:\/\/(?:\[[\da-fA-F:.]+\](?:[^\s<>"\]]*[^\s<>"\].,;)])?|[^\s<>"\]]+[^\s<>"\].,;)]))/g,
   );
   return (
     <div className="wrap-anywhere whitespace-pre-wrap select-text">

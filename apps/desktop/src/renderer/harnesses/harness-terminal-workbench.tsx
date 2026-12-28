@@ -22,6 +22,7 @@ import {
   ActionsCtx,
   type SessionsCtx,
 } from "../features/agent/sessions-context";
+import { Toaster } from "../shared/ui/primitives/elements/toast";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
 import { loadProjects, upsertProject } from "../state/projects-store";
 import { loadShortcuts } from "../state/shortcuts";
@@ -736,6 +737,7 @@ createRoot(document.getElementById("root")!).render(
   <BridgeProvider>
     <ActionsCtx.Provider value={{} as SessionsCtx}>
       <TooltipProvider>
+        <Toaster />
         <Harness />
       </TooltipProvider>
     </ActionsCtx.Provider>

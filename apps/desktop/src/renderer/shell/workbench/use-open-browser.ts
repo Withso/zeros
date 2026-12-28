@@ -12,6 +12,7 @@ import {
   workbenchScopeKey,
 } from "@/renderer/state/workspace-store";
 import { isLoopbackUrl } from "./tabs/localhost-url";
+import { handleWorkspaceLoopback } from "../../platform/workspace-links";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../../features/team/cloud-workspace-account-access";
@@ -92,10 +93,11 @@ export function useOpenChatPreviewInWorkbench(): (cwd: string | undefined, url: 
   const cloudPreviews = useCloudWorkspaceAccountAccess();
   return useCallback((cwd, url, agent) => {
     if (!cwd || !isLoopbackUrl(url)) return false;
+    if (!workspacePreviewAvailable(cwd)) return handleWorkspaceLoopback(cwd, url);
     const cloud = isCloudWorkspace(cwd);
     // Consume cloud-local URLs even when unavailable; the OS must never open
     // them against a coincidental listener on this Mac.
-    if (!workspacePreviewAvailable(cwd) || (cloud && (!cloudPreviews || !hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(cwd)?.organizationId) || !cloudWorkspaceCanEdit(cwd)))) return cloud;
+    if (cloud && (!cloudPreviews || !hasCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(cwd)?.organizationId) || !cloudWorkspaceCanEdit(cwd))) return true;
     let previewSource: BrowserPreviewSource | undefined;
     if (cloud) {
       const parsed = new URL(url);

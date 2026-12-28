@@ -221,6 +221,11 @@
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
     },
     {
+      "id": "desktop-loopback-url",
+      "include": ["apps/desktop/shared/loopback-url.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-check-run-log",
       "include": ["apps/desktop/shared/check-run-log.ts"],
       "lanes": ["desktop-engine", "electron", "cloud-runtime"]
