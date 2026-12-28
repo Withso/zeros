@@ -142,6 +142,33 @@ struct SessionTaskWatchTests {
         }
     }
 
+    @Test func usageFollowsTheDeliveredTurnWhileTheSummaryStillNamesTheOldModel() async throws {
+        let server = SessionTestServer()
+        await server.begin([])
+        let screen = try SessionTestScreen(server, settings: .standard, agent: "claude", mode: "bypass", messages: 0)
+        let store = screen.store, old = try #require(store.lastRun)
+        try await screen.sender.send("Next", options: SendOptions(model: "sonnet"))
+        await screen.sender.posting?.value
+        let sent = try #require(screen.sender.queue.delivered)
+        let next = AgentChoice(agent: "claude", model: "sonnet", permissionMode: "bypass")
+        store.picked = old
+        func update(_ id: String, used: Int) async {
+            let (stream, news) = AsyncStream<WorkspaceNews>.makeStream()
+            news.yield(.session(chatID: "chat", update: ["sessionUpdate": "turn_state", "state": "running",
+                "turnId": .string(id), "startedAt": 1], agentID: "claude", executionID: "run"))
+            news.yield(.session(chatID: "chat", update: ["sessionUpdate": "usage_update", "used": .integer(used),
+                "size": 100], agentID: "claude", executionID: "run"))
+            news.finish()
+            await SessionChat().follow(stream, chatID: "chat", agent: "claude", calls: TaskScript([:]), store: store) { [] }
+        }
+        await update(sent.id, used: 62)
+        #expect(store.context.usage(for: old) == nil)
+        #expect(store.context.usage(for: next)?.percent == 62)
+        await update("unknown", used: 91)
+        #expect(store.context.usage(for: old) == nil)
+        #expect(store.context.usage(for: next)?.percent != 91)
+    }
+
     @Test func aConnectionReadsTheListAndUpdatesReplaceIt() async throws {
         let line = Line([.success(loaded("a", "b"))])
         line.news.yield(.connected)

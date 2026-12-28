@@ -76,6 +76,21 @@ final class FieldChoicesTests: SessionAsksCase {
         XCTAssertFalse(app.buttons["Fast"].firstMatch.exists)
     }
 
+    @MainActor func testASideChatStartsAtNormal() {
+        let app = field("side")
+        chooseFast(app)
+        let answer = words(app, "The notebook is ready.")
+        hold(answer)
+        press(app.buttons["Side chat from here"])
+        XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        let model = app.buttons["model-menu"]
+        XCTAssertTrue(eventually(10) { model.exists && model.value as? String == "Opus 5.5" })
+        press(model)
+        press(app.buttons["Fast"].firstMatch)
+        XCTAssertTrue(app.buttons["Normal"].firstMatch.isSelected)
+    }
+
     @MainActor func testUnavailableSpeedLeavesTheMessageInTheQueue() {
         let app = field("refusal")
         chooseFast(app)
@@ -83,7 +98,7 @@ final class FieldChoicesTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         let card = app.buttons["queue-card"]
         XCTAssertTrue(eventually(10) {
-            card.exists && card.label.contains("Couldn’t be sent") && app.buttons["Try again"].firstMatch.exists
+            card.exists && card.label.contains("Fast isn’t available right now") && app.buttons["Try again"].firstMatch.exists
         })
         press(card)
         hold(row(app, "Keep my choice"))

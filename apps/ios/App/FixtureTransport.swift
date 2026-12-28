@@ -495,6 +495,10 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "turn-\(index)", "kind": "text", "createdAt": start,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if Self.fieldCase == "side", key.chatID == "chat-5", index == 8 {
+                return ["index": index, "msgId": "run-9", "kind": "text", "createdAt": index,
+                        "payload": #"{"role":"agent","text":"The notebook is ready."}"#]
+            }
             if Self.quoteBack, key.chatID == "chat-5", index == 8 {
                 let text = "Beginning of the answer.\n\n" + String(repeating: "Another paragraph in the answer.\n\n", count: 32) + "End of the answer."
                 let payload = try JSONEncoder().encode(["role": "agent", "text": text])

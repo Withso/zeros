@@ -206,6 +206,18 @@ import ZerosCore
         #expect(try posts.map(speed) == ["fast", "fast"])
     }
 
+    @Test func anotherModelDoesNotChangeTheSpeedOfARetry() async throws {
+        let phone = sender()
+        try await phone.send("first", options: speedChoice(false))
+        try await waitUntil { phone.queue.delivered != nil }
+        await server.end(try #require(phone.queue.delivered?.id), "failed", ["begun": true])
+        await phone.refreshDelivered()
+        try await phone.tryAgain(continuing: false, original: nil, options: SendOptions(model: "other", speed: .fast))
+        try await waitUntil { await server.accepted.count == 2 }
+        let posts = await server.posts
+        #expect(try posts.map(speed) == ["off", "off"])
+    }
+
     @Test func anUnavailableSpeedNeedsAnExplicitRetry() async throws {
         let phone = sender()
         await server.refuseNext(503, "prompt_speed_unavailable")

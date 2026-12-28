@@ -30,6 +30,18 @@ struct AgentOptionsTests {
                   transport: OptionsScript(), metadata: { _ in summary })
     }
 
+    @Test func normalCancelsAnInheritedFastSettingEvenOnAnotherModel() throws {
+        let options = try FixtureTransport.fieldOptions(Self.workspace.workspaceID, scenario: "fast")
+        for fields in [#","speed":"fast""#, #","fast":true"#] {
+            let store = store(try chat(#","agentId":"claude","model":"claude-opus-5-5""# + fields))
+            #expect(store.sendOptions(nil)?.speed == .off)
+            store.picked = AgentChoice(agent: "claude", model: "claude-haiku-4-5", permissionMode: "bypass")
+            #expect(store.sendOptions(.options(options))?.speed == .off)
+        }
+        let older = store(try chat(#","agentId":"claude","model":"claude-haiku-4-5""#))
+        #expect(older.sendOptions(.options(options))?.speed == nil)
+    }
+
     @Test func aNewChatNeedsAChoiceEvenWithOnlyOneAvailableAgent() throws {
         let fresh = store(nil)
         #expect(fresh.sendOptions(nil) == nil)
