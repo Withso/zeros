@@ -142,6 +142,10 @@ export function setMainWindow(win: BrowserWindow): void {
       localNavigationReady = false;
     }
   });
+  // The page that listened is gone; the one that comes back asks for what waited.
+  win.webContents.on("render-process-gone", () => {
+    if (mainWindow === win) localNavigationReady = false;
+  });
   onWindowClosed(win, () => {
     if (mainWindow === win) {
       mainWindow = null;

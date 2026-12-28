@@ -258,7 +258,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
   const nextProjects = new Map<string, Project>();
   const nextFilterOwners = new Map<string, string>();
   const nextOwners = new Map<string, Project>();
-  const layouts = new Map<string, CloudRepositoryLayout>();
+  const layouts = new Map<string, CloudRepositoryLayout | null>();
   const prior = new Map(rows.map((row) => [row.id, row]));
   const readable = documents.filter(canReadCloudWorkspace);
   const severalOf = new Map(readable.map(doc => [doc, cloudWorkspaceRepositories(doc, documentKey(doc))]));
@@ -272,6 +272,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
       const slug = `${doc.repository.owner}/${doc.repository.name}`;
       const several = severalOf.get(doc);
       if (several) layouts.set(key, { repositories: several.map(entry => ({ repository: entry.repository, folder: entry.folder })) });
+      else if (!doc.root && !doc.repositories) layouts.set(key, null);
       // A workspace of several repositories is grouped under its project, which
       // joins no Mac folder (Local workspaces hold one repository); one of one
       // repository stays under its repository, as before projects.

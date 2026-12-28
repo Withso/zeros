@@ -29,6 +29,7 @@ import {
   forkSnapshotRef,
   restoreWorktreeFromSnapshot,
   snapshotWorkingTree,
+  unchangedFiles,
 } from "./turns-git";
 import { workspaceViewMode, type CreatedWorkspace, type Workspace } from "./types";
 import { addProvisionPaths, createWorkspace, workspaceFilesToCopy, type CreateWorkspaceInput } from "./worktree";
@@ -130,12 +131,7 @@ export async function checkWorkspaceFork(workspaceId: string): Promise<Workspace
 /** Files that a Git filter stores in another form, such as large or encrypted ones, and that nobody changed. Zeros' Git
  * runs no filters, so it would save each as it reads here and then show it as a change. They arrive as Git stores them,
  * as in any new workspace. */
-async function unchangedFilteredFiles(root: string): Promise<string[]> {
-  const filtered = await list(root, ["ls-files", "-z", "--", ":(exclude,attr:!filter)"]);
-  if (filtered.length === 0) return [];
-  const changed = new Set(await list(root, [...CHANGED, "HEAD"]));
-  return filtered.filter((file) => !changed.has(file));
-}
+const FILTERED = ":(exclude,attr:!filter)";
 
 /** The ignored files that Files to copy covers, such as .env.local, as this workspace has them now. */
 async function copyFilesToCopy(from: string, to: string, files: readonly string[]): Promise<void> {
@@ -193,7 +189,7 @@ export async function forkWorkspace(input: CreateWorkspaceInput, fork: Workspace
         keepContext: true,
         storedDrive: await driveFolders()?.open(source.id, source.path, { archive: true, removing: true }) || undefined,
         newFiles: files,
-        unchangedPaths: await unchangedFilteredFiles(source.path),
+        unchangedPaths: await unchangedFiles(source.path, FILTERED),
         onError: (error) => { failure = error; },
       });
       if (!snapshot) throw copyFailure(failure, source.path);

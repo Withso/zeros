@@ -1,12 +1,10 @@
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { closePastPageQuestions, logChildProcessGone, logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests, reviveMainWindow as revive } from "../main-window-lifecycle";
+import { beforeEach, describe, expect, it } from "vitest";
+import { closePastPageQuestions, keepSimpleGraphics, logChildProcessGone, logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests } from "../main-window-lifecycle";
 
 class Contents extends EventEmitter {
-  crashed = false; destroyed = false;
-  reload = vi.fn(() => { this.crashed = false; });
-  isCrashed() { return this.crashed; }
+  destroyed = false;
   isDestroyed() { return this.destroyed; }
 }
 class Win extends EventEmitter {
@@ -18,7 +16,6 @@ class Win extends EventEmitter {
 type Shaped = Parameters<typeof attach>[0];
 const logMainWindowLifecycle = (win: Win, origin: "launch" | "reopen", log: Parameters<typeof attach>[2]) =>
   attach(win as unknown as Shaped, origin, log);
-const reviveMainWindow = (win: Win, log: Parameters<typeof revive>[1]) => revive(win as unknown as Shaped, log);
 const recorder = () => {
   const lines: string[] = [];
   return { lines, log: { info: (line: string) => lines.push(`info ${line}`), warn: (line: string) => lines.push(`warn ${line}`) } };
@@ -63,20 +60,6 @@ it("never writes a URL or free text, and skips superseded and subframe loads", (
   ]);
 });
 
-it("reloads a kept window whose renderer is gone instead of returning it blank, and leaves a live one alone", () => {
-  const { lines, log } = recorder();
-  const win = new Win();
-  expect(reviveMainWindow(win, log)).toBe(win);
-  expect(win.webContents.reload).not.toHaveBeenCalled();
-  win.webContents.crashed = true;
-  expect(reviveMainWindow(win, log)).toBe(win);
-  expect(win.webContents.reload).toHaveBeenCalledOnce();
-  win.destroyed = true; win.webContents.crashed = true;
-  reviveMainWindow(win, log);
-  expect(win.webContents.reload).toHaveBeenCalledOnce();
-  expect(lines).toEqual(["warn [main-window] reloading after its renderer was gone"]);
-});
-
 it("logs a helper process that died by its type, service, reason and exit code only, and skips clean exits", () => {
   const { lines, log } = recorder();
   const app = new EventEmitter();
@@ -92,6 +75,41 @@ it("logs a helper process that died by its type, service, reason and exit code o
     "warn [child-process] gone type=Sandbox-helper service=unknown reason=unknown exitCode=unknown",
     "warn [child-process] gone type=unknown service=none reason=unknown exitCode=unknown",
   ]);
+});
+
+describe("the part that draws graphics", () => {
+  const open = () => {
+    const app = Object.assign(new EventEmitter(), {
+      status: "enabled",
+      switches: [] as string[],
+      getGPUFeatureStatus: () => ({ gpu_compositing: app.status }),
+      commandLine: { hasSwitch: (name: string) => app.switches.includes(name), appendSwitch: (name: string) => { app.switches.push(name); } },
+    });
+    const { lines, log } = recorder();
+    keepSimpleGraphics(app as never, log);
+    const crash = (type = "GPU", reason = "crashed") => app.emit("child-process-gone", {}, { type, reason });
+    return { app, lines, crash };
+  };
+
+  it("may still give way to its simple mode, and keeps trying once that is on", () => {
+    const { app, lines, crash } = open();
+    crash(); crash();
+    // Set now, the simple mode would never come.
+    expect(app.switches).toEqual([]);
+    app.status = "disabled_software";
+    expect(app.switches).toEqual([]);
+    crash(); crash();
+    expect(app.switches).toEqual(["disable-gpu-process-crash-limit"]);
+    expect(lines).toEqual(["warn [child-process] graphics stay in simple mode"]);
+  });
+
+  it("is left alone when another part ends or it ends normally", () => {
+    const { app, crash } = open();
+    app.status = "disabled_software";
+    crash("Utility"); crash("GPU", "clean-exit");
+    app.emit("child-process-gone", {}, undefined);
+    expect(app.switches).toEqual([]);
+  });
 });
 
 describe("a page that asks to stay", () => {
@@ -127,6 +145,14 @@ describe("the order of a quit", () => {
     const reopen = main.slice(main.indexOf("const ensureMainWindow"), main.indexOf('createMainWindow("reopen")'));
     expect(reopen.includes("engineStopped")).toBe(true);
     expect(/engineStopped = true;\s+shutdownSidecar\(\)/.test(quit)).toBe(true);
+  });
+
+  it("brings every main window back, by one path", () => {
+    const create = main.slice(main.indexOf("function createMainWindow"), main.indexOf("setupDeepLink();"));
+    expect(create.includes("recoverMainWindow(win,")).toBe(true);
+    expect(create.includes("quitting: quitUnderway")).toBe(true);
+    expect(main.includes("return reviveMainWindow(existing)")).toBe(true);
+    expect(main.match(/\.reload\(\)/g)).toHaveLength(1);
   });
 
   it("lets every main window close past its pages", () => {
