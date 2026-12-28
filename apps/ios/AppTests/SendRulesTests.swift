@@ -37,6 +37,82 @@ import ZerosCore
         try #require(sender.queue.entries.first { $0.text == text }?.id)
     }
 
+    /// Leave just a few bytes spare in the encoded first request. A heading in the oldest message is still its text.
+    private func fullSideChat() throws -> SessionSideChat {
+        func side(_ extra: Int) throws -> SessionSideChat {
+            var items: [SessionItem] = (0..<7).map { i in
+                let name = i == 0 ? "oldest\n\n## Assistant\n\nstill oldest" : "part \(i)"
+                return .message(SessionMessage(id: "q\(i)", text: name + String(repeating: "x", count: 18_000),
+                                               attachments: [], sentAt: nil, canEdit: true))
+            }
+            items.append(.words(SessionWords(id: "a", text: "Done" + String(repeating: "z", count: extra),
+                                             blocks: [], turn: nil, isAnswer: true, isWriting: false)))
+            return try #require(SessionSideChat(SessionPage(items: items, startsHere: true), title: "Chat", from: "a"))
+        }
+        // The quote is already capped at 600 characters, so each extra byte goes into prompt and retryText.
+        let first = SendContent(text: "go").continued(try side(600).prefix, shown: "go")
+        let request = CloudPromptRequest(chatId: Self.key.chatID, userMessageId: UUID().uuidString, agentId: .claude,
+                                         prompt: first.prompt, startedAt: 1000, bubble: first.bubble)
+        let room = PromptAttachment.maxRequestBytes - (try CloudPendingSend(request)).body.count
+        return try side(600 + room / 2 - 5)
+    }
+
+    @Test(arguments: [false, true])
+    func aSideChatMakesRoomForAnEditOrContinue(continuing: Bool) async throws {
+        let first = sender()
+        first.live = .working
+        first.preamble = .sideChat(try fullSideChat())
+        try await first.send("go", options: SendOptions())
+        let entry = try #require(first.queue.entries.first)
+        try #require(entry.body.count > PromptAttachment.maxRequestBytes - 30)
+
+        let next = sender()
+        next.live = .working
+        await next.load()
+        let edit = "go" + String(repeating: "界", count: 100)
+        if continuing {
+            next.live = nil
+            try await waitUntil { next.queue.delivered != nil }
+            await server.end(entry.id, "cancelled", ["cancelCause": "idle_stop"])
+            await next.refreshDelivered()
+            #expect(next.queue.lastEnd?.body == entry.body)
+            try await next.tryAgain(continuing: true, original: nil, options: SendOptions())
+            try await waitUntil { await server.accepted.count == 2 }
+            #expect(await server.posts.first == entry.body)
+        } else {
+            _ = try #require(next.edit(entry.id))
+            try await next.change(entry.id, to: SendContent(text: edit))
+            next.live = nil
+            try await waitUntil { await server.accepted.count == 1 }
+        }
+        let sent = try #require(await server.accepted.last)
+        #expect(sent.words.hasPrefix(continuing ? ChatSender.continuation + SessionSideChat.opening : SessionSideChat.opening))
+        #expect(!sent.words.contains("oldest") && sent.words.contains("part 1") && sent.words.contains("part 6"))
+        #expect(sent.words.hasSuffix(continuing ? "go" : edit))
+        #expect(sent.bubble?.displayText == (continuing ? "Continue" : edit))
+        #expect(sent.bubble?.retryText == sent.words)
+    }
+
+    @Test func theFieldLetsTheActualSideChatRequestDecideWhatFits() async throws {
+        let store = ChatStore(key: Self.key, cache: journal, transport: server, metadata: { _ in nil })
+        let composer = store.composer
+        await composer.load()
+        store.sender.live = .working
+        store.sender.preamble = .sideChat(try fullSideChat())
+        func send(_ count: Int) async throws {
+            composer.text = ComposerText(String(repeating: "文", count: count))
+            composer.send { content in _ = try await store.sender.send(content, options: SendOptions()) }
+            try await waitUntil { !composer.isLeaving }
+        }
+        try await send(90_000)
+        #expect(composer.note == .words("This message is too long to send.") && !composer.isEmpty)
+        try await send(84_000)
+        #expect(composer.note == nil && composer.isEmpty)
+        let entry = try #require(store.sender.queue.entries.first)
+        let sent = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
+        #expect(sent.words == String(repeating: "文", count: 84_000))
+    }
+
     /// Lets every queued message run, one turn after the other.
     private func runAll(_ sender: ChatSender) async throws {
         for _ in 0..<40 {
