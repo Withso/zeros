@@ -305,6 +305,10 @@ actor SessionSampleTransport: ShellTransport {
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         guard isSample(key) else { return try await base.stop(key, stop) }
         try await hold(.stop)
+        if let reply = sample.answers["prompts.stop"] {
+            let decoded = try JSONDecoder().decode(CloudPromptStopReply.self, from: JSONEncoder().encode(reply))
+            return stop.outcome(for: decoded)
+        }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         if key.chatID == SessionSample.chatID, sample.live == .working, sample.later.isEmpty, sent.isEmpty, cancelled == nil,
            let index = sample.messages.lastIndex(where: \.isYours) {

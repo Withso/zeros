@@ -83,6 +83,18 @@ import ZerosCore
         #expect(model.chat.change.cut == "yours")
     }
 
+    @Test(arguments: ["newer_turn", "unrecognized"])
+    func anUnsafeStopEndsTheEditWithoutCutting(_ result: String) async throws {
+        let model = try await open(["prompts.stop": ["chatId": .string(SessionSample.chatID), "epoch": "0", "result": .string(result)],
+                                    "turns.reset": Self.reset], live: .working)
+        model.change(message)
+        model.composer.text = ComposerText("my revision")
+        await #expect(throws: SendError.inProgress) { try await model.startAgain(from: "yours") }
+        #expect(!model.changesSent && model.composer.text.sent == "my revision")
+        #expect(model.chat.change.cut == nil && model.chat.change.taken == nil)
+        #expect(model.store.sender.stopNote == .newerTurn)
+    }
+
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {
         let model = try await open([:])
         model.change(message)
