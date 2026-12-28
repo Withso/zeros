@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. `files`: what each message came with, on one that takes files. */
-function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
+function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: string; goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
   const chats = new Map<string, Entry[]>();
   /** What somebody took back, in order. */
   const taken = new Map<string, { from: number; to: number; by?: object }[]>();
@@ -88,7 +88,8 @@ function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record
     stream += 1;
     sent = 0;
     bridge.apply({ kind: "sync", hostId: HOST, stream: STREAM(stream), seq: 0, mode, requests: [], snapshot: mode === "replayed" ? null : {
-      order: { bootId: BOOT, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+      order: { bootId: BOOT, sequence: 1 }, workspaces: [{ workspaceId: WS, title: "Project", branch: "main", status: "active",
+        repository: { repositoryId: "web", name: "web" }, chats: [{ chatId: CHAT, title: "Test", updatedAt: 1, agentId }] }], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
     } });
   };
   sync();
@@ -321,13 +322,62 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("keeps a placeholder title without inventing a command", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "a", title: "Running shell command", kind: "execute", status: "in_progress" } });
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  const row = (await host.show())[1];
+  expect(row).toMatchObject({ title: "Running shell command", rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(row).not.toHaveProperty("rawInput.command");
+});
+
+it("keeps the host's command and earlier failures after cancellation, live and on replay", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, tool("a", "pending")); host.say(1, tool("a", "failed"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "b", title: "Running pnpm test", kind: "execute", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1)).toMatchObject([{ status: "failed" }, { status: "completed",
+      rawInput: { command: "pnpm test" }, rawOutput: { _zerosToolCompletion: "stopped" }, content: [] }]);
+  }
+});
+
+it.each(["plain", "open code block"])("keeps the notice separate after 4 MiB of unkeyed text, live and reopened (%s)", async kind => {
+  const host = setup(), notice = "Nothing came from the agent for an hour, so this turn was stopped.";
+  host.record(1, prompt("List the results"));
+  await host.show();
+  const body = (kind === "plain" ? "" : "```txt\n").padEnd(4 * 1024 * 1024, "x");
+  for (let offset = 0; offset < body.length; offset += 8192)
+    host.say(1, { kind: "update", update: { sessionUpdate: "agent_message_chunk", text: body.slice(offset, offset + 8192) } });
+  host.say(1, chunk(`host-notice:${TURN(1)}`, notice));
+  host.say(1, { kind: "done", stopReason: "failed" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows[0]).toMatchObject({ turnSummary: { status: "failed" } });
+    expect(rows).toHaveLength(3);
+    expect(rows[1]!.text === body).toBe(true);
+    expect(rows[2]).toMatchObject({ role: "system", hostNotice: true, text: notice });
+  }
+});
+
+it("does not classify provider text or a different turn's id as a host notice", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, chunk(`host-notice:${TURN(2)}`, "Nothing came from the agent for an hour, so this turn was stopped."));
+  host.say(1, done);
+  expect((await host.show())[1]).toMatchObject({ role: "agent" });
+});
+
 it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {
   const host = setup(), summary = (rows: object[]) => (rows[0] as { turnSummary?: object }).turnSummary;
   host.record(1, prompt("go")); host.say(1, tool("a", "pending")); host.say(1, tool("b", "pending")); host.say(1, tool("b", "completed"));
   expect(summary(await host.show())).toBeUndefined();
   host.say(1, { kind: "done", stopReason: "cancelled" });
   for (const rows of [await host.show(), await host.afresh()]) {
-    expect(rows.map(row => row.status)).toEqual([undefined, "failed", "completed"]);
+    expect(rows.map(row => row.status)).toEqual([undefined, "completed", "completed"]);
+    expect(rows[1]).toMatchObject({ title: "Run", rawOutput: { _zerosToolCompletion: "stopped" } });
     expect(summary(rows)).toMatchObject({ status: "cancelled", stopReason: "cancelled", startedAt: rows[0]!.createdAt, endedAt: expect.any(Number) });
   }
   // A step in the background goes on after an ordinary end.
@@ -335,7 +385,8 @@ it("says how a turn ended and how long it took, and ends what Stop cut off", asy
   host.record(3, prompt("and again")); host.say(3, tool("d", "pending")); host.say(3, { kind: "done", stopReason: "interrupted" });
   const rows = await host.afresh();
   expect(rows.slice(3).map(row => [row.status, summary([row])])).toEqual([[undefined, expect.objectContaining({ status: "completed", stopReason: "end_turn" })], ["pending", undefined],
-    [undefined, expect.objectContaining({ status: "failed", stopReason: null })], ["failed", undefined]]);
+    [undefined, expect.objectContaining({ status: "cancelled", stopReason: "interrupted" })], ["completed", undefined]]);
+  expect(rows.at(-1)).toMatchObject({ rawOutput: { _zerosToolCompletion: "stopped" } });
 });
 
 it("reads the history when a turn ended without saying so", async () => {
@@ -751,4 +802,16 @@ it("shows older messages with their files too", async () => {
     found = rows.map(({ payload }) => JSON.parse(payload) as { text?: string }).find(row => row.text === "Look");
   }
   expect(found).toMatchObject({ attachments: [{ name: "plan.png" }] });
+});
+
+it.each(["claude", "codex", "cursor"])("limits interrupted command rows to Claude chats (%s)", async agentId => {
+  const host = setup({ agentId });
+  host.record(1, prompt("go"));
+  host.say(1, tool("cmd", "pending"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "file", title: "Read", kind: "read", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1).map(row => row.status)).toEqual([agentId === "claude" ? "completed" : "failed", "failed"]);
+  }
 });

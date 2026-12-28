@@ -2,13 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   bridge: { status: "connected" } as { status: string } | null,
-  read: vi.fn(), push: vi.fn(async () => {}), remove: vi.fn(async () => {}),
+  upsert: vi.fn(), read: vi.fn(), push: vi.fn(async () => {}), remove: vi.fn(async () => {}),
 }));
 vi.mock("../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => mocks.bridge }));
 vi.mock("../../platform/bridge/workspace-bridge", () => ({
   requestProjectList: mocks.read,
   bridgeProjectBulkUpsert: mocks.push,
-  bridgeProjectUpsert: mocks.push,
+  bridgeProjectUpsert: (...args: unknown[]) => mocks.upsert(...args),
   bridgeProjectRemove: mocks.remove,
 }));
 vi.mock("../cloud-workspace-catalog", () => ({ getCloudProjects: () => [] }));
@@ -26,11 +26,20 @@ beforeEach(() => {
     removeItem: (key: string) => { storage.delete(key); },
   });
   mocks.bridge = { status: "connected" };
-  mocks.read.mockReset(); mocks.push.mockClear(); mocks.remove.mockClear();
+  mocks.upsert.mockImplementation(mocks.push); mocks.read.mockReset(); mocks.push.mockClear(); mocks.remove.mockClear();
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("native project recovery after an empty renderer cache", () => {
+  it("remembers the registration of a linked project through removal", async () => {
+    mocks.upsert.mockResolvedValueOnce(local);
+    const project = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    expect(loadProjects()[0]).toMatchObject({ repoRoot: "/link", registeredRoot: local.repoRoot });
+    removeProject(project.id);
+    expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, local.repoRoot);
+  });
+
   it("shares concurrent native reads for the same bridge and cache generation", async () => {
     let resolve!: (rows: typeof local[]) => void;
     mocks.read.mockReturnValue(new Promise((done) => { resolve = done; }));

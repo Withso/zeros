@@ -8,6 +8,7 @@ import { closeState, setStateRootForTesting } from "../../git/state";
 import type { HostAgentEvent } from "../adapter";
 import { hostSessionGateway } from "../agent-gateway";
 import { HostAgentSessions, type HostSessionProvider } from "../agent-sessions";
+import { hostText } from "./host-text";
 
 const VERSIONS: Record<string, string> = { claude: "2.1.341", codex: "0.179.0", opencode: "2.4.4", antigravity: "1.5.23" };
 
@@ -38,6 +39,6 @@ it.skipIf(process.platform === "win32").each([["claude", "Claude"], ["codex", "C
   const turnId = randomUUID();
   expect(sessions.start({ chatId: "chat-1", turnId, provider, cwd: checkout, nativeWorkspaceId: "ws-1", prompt: "hello", authorize: () => true })).toBe(true);
   await vi.waitFor(() => expect(said.at(-1)).toMatchObject({ kind: "done", stopReason: "failed" }), { timeout: 30_000 });
-  expect(said.flatMap(event => event.kind === "text" ? [event.text] : [])).toEqual([`${name} stopped before it answered (code 5).`]);
+  expect(said.flatMap(hostText)).toEqual([`${name} stopped before it answered (code 5).`]);
   expect(JSON.stringify([said, log])).not.toContain("printed beside");
 }, 60_000);
