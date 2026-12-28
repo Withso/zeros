@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
@@ -71,4 +71,13 @@ it("only accepts resumable writes on negotiated sockets and expires them without
   expect(await write(probe)).toMatchObject({ result: { bytes: 4 } });
   await vi.advanceTimersByTimeAsync(1);
   expect(await write(probe)).toMatchObject({ result: { bytes: 0 } });
+});
+
+it("reclaims partials in unused repository state before the first new upload", async () => {
+  const { state, write } = await fixture();
+  const dir = join(state, "repositories", "2", "attachment-uploads");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "upload-00000000-0000-4000-8000-000000000000.part"), "old");
+  expect(await write()).toMatchObject({ result: { bytes: 3 } });
+  expect(await readdir(dir)).toEqual([]);
 });

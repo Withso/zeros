@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { operationEnvironment } from "../../sharing/operation-environment";
-import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
@@ -232,4 +232,57 @@ it("honors the wall clock deadline even when the expiry timer has not fired", as
     await send({ abort: true, totalBytes: undefined, resume: { sha256 } });
     await expect.poll(() => readdir(join(state, "attachment-uploads"))).toEqual([]);
   } finally { clock.mockRestore(); }
+});
+
+it("clears every abandoned partial before admission and leaves other files and links alone", async () => {
+  const { service, args, state } = await fixture();
+  const dir = join(state, "attachment-uploads");
+  await mkdir(dir);
+  for (let n = 0; n < 130; n++)
+    await writeFile(join(dir, `upload-00000000-0000-4000-8000-${String(n).padStart(12, "0")}.part`), "old");
+  await writeFile(join(dir, "other.part"), "keep");
+  const link = "upload-99999999-0000-4000-8000-000000000000.part";
+  await symlink("other.part", join(dir, link));
+  await service.handle("attachment.write", { ...args, base64: "AQ==" });
+  const files = await readdir(dir);
+  expect(files).toHaveLength(3);
+  expect(await readFile(join(dir, link), "utf8")).toBe("keep");
+});
+
+it("keeps the accepted prefix and original expiry when a later chunk cannot fit", async () => {
+  const { service, args, state } = await fixture(new AttachmentBudget(2));
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const send = (offset: number, chunk?: string) => service.handle("attachment.write", {
+    ...args, base64: undefined, offset, resume: { sha256, ...(chunk ? { chunk } : { probe: true }) },
+  });
+  await send(0, "AQI=");
+  await vi.advanceTimersByTimeAsync(23 * 60 * 60_000);
+  await expect(send(2, "Aw==")).rejects.toThrow(/space/);
+  expect(await send(0)).toMatchObject({ pending: true, bytes: 2 });
+  const dir = join(state, "attachment-uploads");
+  expect(await readFile(join(dir, (await readdir(dir))[0]))).toEqual(Buffer.from([1, 2]));
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+  expect(await send(0)).toMatchObject({ pending: true, bytes: 0 });
+});
+
+it("charges a failed eviction, tries the next oldest and retries deletion on later pressure", async () => {
+  const budget = new AttachmentBudget(4);
+  const a = await fixture(budget), b = await fixture(budget);
+  const send = ({ service, args }: typeof a, uploadId: string, probe = false) =>
+    service.handle("attachment.write", { ...args, uploadId, base64: undefined,
+      resume: { sha256, ...(probe ? { probe: true } : { chunk: "AQI=" }) } });
+  await send(a, "first");
+  await send(b, "second");
+  const dir = join(a.state, "attachment-uploads");
+  await rename(dir, dir + "-away");
+  await mkdir(dir);
+  await send(b, "third");
+  expect(await send(b, "second", true)).toMatchObject({ bytes: 0 });
+  expect(await readdir(dir + "-away")).toHaveLength(1);
+  await rm(dir, { recursive: true });
+  await rename(dir + "-away", dir);
+  await send(b, "fourth");
+  expect(await readdir(dir)).toEqual([]);
+  expect(await send(b, "third", true)).toMatchObject({ bytes: 2 });
+  expect(await send(b, "fourth", true)).toMatchObject({ bytes: 2 });
 });
