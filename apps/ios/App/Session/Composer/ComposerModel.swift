@@ -74,6 +74,7 @@ final class ComposerModel {
                 throw AttachmentRequestError(failure)
             }
         },
+        begin: { BackgroundUpload.begin($0, expire: $1) },
         updated: { [weak self] in await self?.take($0) })
     /// The message you were writing before you began to change a waiting one.
     @ObservationIgnored private var aside: (text: ComposerText, items: [ComposerItem])?
@@ -389,6 +390,8 @@ final class ComposerModel {
         moved.insert(item, at: min(max(0, index), moved.count))
         items = moved
     }
+
+    func foreground() async { await uploads.foreground() }
 
     func retry(_ id: String) { Task { await uploads.retry(id) } }
 

@@ -71,6 +71,10 @@ private actor FakeWorkspace {
         guard op == "attachment.write", case .string(let id)? = params["attachmentId"] else {
             throw AttachmentRequestError.refused(code: "VALIDATION_FAILED", message: "Invalid attachmentId.")
         }
+        // This workspace predates verified resume.
+        if params["resume"] != nil {
+            throw AttachmentRequestError.refused(code: "CLOUD_V2_UNSUPPORTED", message: "Reconnect to resume this upload.")
+        }
         let step: Step
         if params["resolve"] == .bool(true) {
             step = .resolve
@@ -259,6 +263,97 @@ struct AttachmentUploadsTests {
         var data = Data(capacity: count + block.count)
         while data.count < count { data.append(block) }
         return Data(data.prefix(count))
+    }
+
+    @MainActor private final class Transfer: AttachmentActivity {
+        var expire: (@Sendable () async -> Void)?
+        var reported: [Int] = []
+        var finished: [Bool] = []
+        var probes = 0
+        var offsets: [Int] = []
+        var received = 0
+
+        func progress(_ bytes: Int) { reported.append(bytes) }
+        func finish(_ success: Bool) { finished.append(success) }
+
+        func answer(_ params: [String: CloudJSONValue]) async throws -> CloudJSONValue {
+            guard case .object(let resume) = params["resume"], params["abort"] == nil else {
+                Issue.record("Expiration must leave the partial upload intact")
+                throw AttachmentRequestError.closed
+            }
+            if resume["probe"] == true {
+                probes += 1
+                return ["pending": true, "bytes": .integer(Int64(received))]
+            }
+            guard case .integer(let offset) = params["offset"], case .string(let encoded) = resume["chunk"],
+                  let piece = Data(base64Encoded: encoded) else { throw AttachmentRequestError.closed }
+            offsets.append(Int(offset))
+            received += piece.count
+            if received == mebibyte {
+                await expire?()
+                return ["pending": true, "bytes": .integer(Int64(received))]
+            }
+            return ["bytes": .integer(Int64(received)), "relativePath": "file.bin", "absolutePath": "/work/file.bin"]
+        }
+    }
+
+    @MainActor @Test func expirationLeavesThePartUntilThePhoneComesBack() async throws {
+        let bench = Bench(), transfer = Transfer()
+        let item = try await bench.item("file", bytes(mebibyte + 3))
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            bench.clock.advance()
+            return try await transfer.answer(params)
+        }, now: { bench.clock.now }, sleep: { _ in }, begin: { file, expire in
+            #expect(file.name == "file.bin")
+            #expect(transfer.expire == nil)
+            transfer.expire = expire
+            return transfer
+        }, updated: { await bench.heard.hear($0) })
+        await uploads.add([item])
+        await uploads.settled()
+        await uploads.connectionReturned()
+        await uploads.workspaceAwake()
+        await uploads.settled()
+        #expect(transfer.probes == 1)
+        #expect(transfer.offsets == [0])
+        #expect(transfer.finished == [false])
+        #expect(await bench.heard.last("file")?.state == .waiting)
+
+        await uploads.foreground()
+        await uploads.settled()
+        #expect(transfer.probes == 2)
+        #expect(transfer.offsets == [0, mebibyte])
+        #expect(transfer.received == item.size)
+        #expect(await bench.heard.last("file")?.state == .uploaded(path: "file.bin", absolutePath: "/work/file.bin"))
+    }
+
+    @MainActor @Test func onlyNewLargeFilesAskForSystemTimeAndShowConfirmedBytes() async throws {
+        let bench = Bench(), transfer = Transfer()
+        let item = try await bench.item("file", bytes(mebibyte + 3))
+        let uploads = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            bench.clock.advance()
+            return try await transfer.answer(params)
+        }, now: { bench.clock.now }, begin: { _, _ in transfer }, updated: { _ in })
+        await uploads.add([item])
+        await uploads.settled()
+        #expect(transfer.reported == [0, mebibyte, item.size])
+        #expect(transfer.finished == [true])
+
+        let declined = Transfer()
+        let ordinary = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            try await declined.answer(params)
+        }, begin: { _, _ in nil }, updated: { _ in })
+        await ordinary.add([item])
+        await ordinary.settled()
+        #expect(declined.received == item.size)
+
+        let restored = Transfer()
+        let drafts = AttachmentUploads(chat: bench.chat, files: bench.files, request: { _, params, _ in
+            try await restored.answer(params)
+        }, begin: { _, _ in Issue.record("Automatic recovery asked for system time"); return nil }, updated: { _ in })
+        await drafts.add([item], fromDraft: true)
+        await drafts.settled()
+        #expect(restored.received == item.size)
     }
 
     @Test func filesGoTwoAtATimeInTheOrderTheyWereAdded() async throws {

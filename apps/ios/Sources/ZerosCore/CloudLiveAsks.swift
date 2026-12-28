@@ -31,7 +31,7 @@ public enum CloudBridge {
     /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
     /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
-    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1"
+    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, attachment-resume-v1"
 
     /// `POST …/workspaces/:id/connect?wakePolicy=explicit` for one workspace, asking for a ticket without waking it.
     public static func connectRequest(workspace: URL, idempotencyKey: String) throws -> URLRequest {

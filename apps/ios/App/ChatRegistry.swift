@@ -562,7 +562,10 @@ final class ChatRegistry {
     func nudge() {
         for entry in entries.values {
             guard let sender = entry.store?.sender else { continue }
-            Task { await sender.connectivityReturned() }
+            Task {
+                await sender.composer?.foreground()
+                await sender.connectivityReturned()
+            }
         }
     }
 

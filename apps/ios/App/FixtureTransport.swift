@@ -356,6 +356,9 @@ actor FixtureTransport: ShellTransport {
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
+        if Self.resumeFile, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
+            chats[index]["historyCache"] = ["messageCount": 56, "revision": 1]
+        }
         if Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let index = chats.firstIndex(where: { $0["id"] as? String == "chat-6" }) {
             chats[index]["agentId"] = "codex"
             chats[index]["model"] = "gpt-5.5"
@@ -522,6 +525,13 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if Self.resumeFile, key.chatID == "chat-6" {
+                // A concise transcript keeps at most 20,000 characters of each message.
+                let payload = try JSONEncoder().encode(["role": index.isMultiple(of: 2) ? "user" : "agent",
+                                                        "text": String(repeating: "Notes ", count: 3_300)])
+                return ["index": index, "msgId": "notes-\(index)", "kind": "text", "createdAt": index,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if ["chat-1", "chat-5", "chat-6", "chat-7"].contains(key.chatID) || longTurn && (1...3).contains(index) {
                 if key.chatID == "chat-1", let row = try sideChatRow(index) { return row }
                 let offset = longTurn ? index - 1 : index
@@ -529,11 +539,6 @@ actor FixtureTransport: ShellTransport {
                 if Self.changeCount, key.chatID == "chat-1", index == 4 { return Self.editRow(index) }
                 if FixtureBridge.liveRows, key.chatID == "chat-7" {
                     return FixtureBridge.checks(finished: false)[index].merging(["index": index]) { $1 }
-                }
-                if Self.resumeFile, key.chatID == "chat-6", index == 1 {
-                    let payload = try JSONEncoder().encode(["role": "agent", "text": String(repeating: "Notes ", count: 180_000)])
-                    return ["index": index, "msgId": "review-2", "kind": "text", "createdAt": index,
-                            "payload": String(decoding: payload, as: UTF8.self)]
                 }
                 let item = sample[offset]
                 if Self.slow.contains("-fixture-chat-retry"), item.msgId == "plan-6" {
@@ -756,7 +761,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private func writePart(_ frame: [String: Any]) throws {
         guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
               let name = params["filename"] as? String, let total = params["totalBytes"] as? Int,
-              params["base64"] == nil, let resume = params["resume"] as? [String: Any],
+              total > AttachmentPolicy.pieceBytes, params["base64"] == nil, let resume = params["resume"] as? [String: Any],
               (resume["sha256"] as? String)?.count == 64 else { throw ShellError.missingFixture }
         let count = try Self.partial.withLock { partial -> Int? in
             if resume["probe"] as? Bool == true {
@@ -764,7 +769,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
                 return partial.bytes
             }
             guard partial.probed, params["offset"] as? Int == partial.bytes,
-                  let encoded = resume["chunk"] as? String, let data = Data(base64Encoded: encoded) else {
+                  let encoded = resume["chunk"] as? String, let data = Data(base64Encoded: encoded),
+                  data.count == min(total - partial.bytes, AttachmentPolicy.pieceBytes) else {
                 throw ShellError.missingFixture
             }
             partial.bytes += data.count

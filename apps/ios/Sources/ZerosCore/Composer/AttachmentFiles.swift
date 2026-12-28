@@ -37,6 +37,20 @@ public final class AttachmentFile: Sendable {
 
     deinit { close(descriptor) }
 
+    /// Read from the same descriptor as the upload, a piece at a time, off the uploads actor.
+    func sha256() async throws -> String {
+        var hash = SHA256()
+        var offset = 0
+        while offset < size {
+            try Task.checkCancellation()
+            let data = try read(at: offset, count: min(AttachmentPolicy.pieceBytes, size - offset))
+            guard !data.isEmpty else { throw AttachmentFilesError.failed }
+            hash.update(data: data)
+            offset += data.count
+        }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     /// `count` bytes from `offset`; fewer only where the file ends.
     public func read(at offset: Int, count: Int) throws -> Data {
         guard count > 0 else { return Data() }

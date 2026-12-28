@@ -39,7 +39,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
                 // Some requests also name the features specific to their route.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
-                case (_, "connect"): ", workspace-repositories-v1, attachment-resume-v1"
+                case (_, "connect"): String(CloudBridge.connectFeatures.dropFirst("workspace-title-code-points".count))
                 case ("POST", "github"): ", partial-checks-v1"
                 case ("POST", "history"): ", interaction-result-v1"
                 case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1"
@@ -342,6 +342,12 @@ struct LiveTransportTests {
         let (_, native, transport, stores) = try await login()
         let key = stores.key.workspace(ws)
         let path = list + "/" + ws + "/connect"
+        let ticket = CloudBridgeTicket(url: "wss://relay.example.invalid/x", protocols: ["zeros.cloud.v2", "ticket"], expiresAt: "")
+        let socket = WebSocketBridge.request(url: try #require(URL(string: ticket.url)), protocols: ticket.offeredProtocols)
+        #expect(socket.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "zeros.cloud.v2, ticket, zeros.cloud.v2.explicit-wake")
+        let features = socket.value(forHTTPHeaderField: "X-Zeros-Client-Features")
+        #expect(features == CloudBridge.connectFeatures)
+        #expect(features?.components(separatedBy: ", ").contains("attachment-resume-v1") == true)
         let ask: @Sendable (URLRequest) throws -> Void = { request in
             #expect(request.httpMethod == "POST")
             #expect(request.url?.query == "wakePolicy=explicit")

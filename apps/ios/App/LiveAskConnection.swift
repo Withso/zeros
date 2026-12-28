@@ -379,8 +379,16 @@ final class LiveAskConnection {
 nonisolated final class WebSocketBridge: BridgeSocket, @unchecked Sendable {
     private let task: URLSessionWebSocketTask
 
+    /// The relay negotiates worker features on the upgrade itself.
+    static func request(url: URL, protocols: [String]) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        request.setValue(CloudBridge.connectFeatures, forHTTPHeaderField: "X-Zeros-Client-Features")
+        return request
+    }
+
     init(url: URL, protocols: [String], session: URLSession = .shared) {
-        task = session.webSocketTask(with: url, protocols: protocols)
+        task = session.webSocketTask(with: Self.request(url: url, protocols: protocols))
         // The largest frame the workspace sends.
         task.maximumMessageSize = 16 << 20
         task.resume()
