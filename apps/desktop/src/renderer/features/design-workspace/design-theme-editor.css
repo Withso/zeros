@@ -340,6 +340,7 @@
   background: var(--bg2);
   padding: 8px;
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 13px;
   box-shadow: none;
 }
@@ -499,6 +500,7 @@
   overflow: hidden;
   color: var(--fg1);
   font-family: var(--font-mono);
+  font-variant-ligatures: none;
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;

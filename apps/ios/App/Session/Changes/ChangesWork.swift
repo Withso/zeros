@@ -96,6 +96,61 @@ final class ChangesWork {
         }
     }
 
+    struct Branch: Equatable {
+        let repository: String
+        let name: String
+        let base: String
+        let head: String?
+    }
+
+    func runningBranch(_ repository: String?, for user: String) -> Branch? {
+        guard let row = document(), row.state == .known(.running), row.archivedAt == nil,
+              row.access(for: user).allowsExecution else { return nil }
+        if let repository {
+            guard let own = row.repositories?.first(where: { $0.repository == repository }) else { return nil }
+            return Branch(repository: repository, name: own.github?.branch ?? own.branch,
+                          base: own.github?.baseBranch ?? own.baseBranch, head: own.github?.headSha)
+        }
+        return Branch(repository: row.repository, name: row.github?.branch ?? row.branch,
+                      base: row.github?.baseBranch ?? row.baseBranch, head: row.github?.headSha)
+    }
+
+    /// A squash can leave the old diff behind. Conversely, updating from the target can add descendants
+    /// of the merged head with no new files to submit. Require both kinds of evidence in this checkout.
+    func submission(after head: String?, in repository: String?, base: String) async -> AgentTask.Checkout? {
+        var common: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]
+        if let repository { common["repository"] = .string(repository) }
+        guard let counts = try? await ask("git.changeCounts", common),
+              let uncommitted = counts.objectValue?["uncommitted"]?.integer else { return nil }
+        var diff = common
+        diff["base"] = .string(base)
+        diff["summaryLimit"] = 0
+        if uncommitted == 0 {
+            guard let head, !head.isEmpty, document()?.state == .known(.running) else { return nil }
+            let log = try? await ask("git.log", common.merging(["limit": 100]) { $1 })
+            guard case .array(let commits) = log?.objectValue?["commits"],
+                  case .string(let tip) = commits.first?.objectValue?["sha"],
+                  commits.contains(where: { $0.objectValue?["parents"]?.arrayValue?.contains(.string(head)) == true }),
+                  document()?.state == .known(.running) else { return nil }
+            // An explicit ref excludes commits already on the target, even when Changes falls back to
+            // the branch's creation point. Compare the remaining commits from their merge base.
+            let target: CloudJSONValue = .string("origin/" + base)
+            let ahead = try? await ask("git.log", common.merging(["base": target, "ref": .string(tip), "limit": 1]) { $1 })
+            guard ahead?.objectValue?["commits"]?.arrayValue?.isEmpty == false else { return nil }
+            diff["mode"] = "refs"
+            diff["base"] = target
+            diff["head"] = .string(tip)
+        } else {
+            diff["mode"] = "worktree-vs-base"
+        }
+        guard document()?.state == .known(.running), let status = try? await ask("git.status", common) else { return nil }
+        let checkout = AgentTask.Checkout(status: status, counts: counts)
+        if uncommitted > 0, status.objectValue?["untracked"]?.arrayValue?.isEmpty == false { return checkout }
+        guard document()?.state == .known(.running), let answer = try? await ask("git.diff", diff),
+              answer.objectValue?["files"]?.arrayValue?.isEmpty == false else { return nil }
+        return checkout
+    }
+
     /// What git says of the open checkout now, for the agent's task. While the workspace sleeps nothing is known.
     func checkout(_ repository: String?) async -> AgentTask.Checkout {
         var params: [String: CloudJSONValue] = ["workspaceId": .string(workspaceID)]

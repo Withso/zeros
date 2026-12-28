@@ -188,7 +188,8 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
             return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
           }
           if (command === "detect_open_apps")
-            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null }];
+            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null },
+              ...Array.from({ length: 10 }, (_, i) => ({ id: "added:" + i, name: "Editor " + i, kind: "ide", added: true, iconDataUrl: null }))];
           window.__itemLaunches.push([command, args]);
         },
       };
@@ -207,6 +208,10 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         expect(await copyPath.evaluate(el => el.offsetTop)).toBe(copyOffset);
         await trigger.focus();
         await page.keyboard.press("ArrowRight");
+        await expect(page.getByRole("menuitem", { name: "Editor 9" })).toBeVisible();
+        await expect(page.locator("[data-app-shortcut]")).toHaveCount(9);
+        await expect(page.getByRole("menuitem", { name: "Editor 9" }).locator('[data-slot="kbd"]')).toHaveCount(0);
+        await expect(page.getByText("Add app…")).toHaveCount(0);
         await expect(page.getByRole("menuitem", { name: new RegExp(label) }).locator('[data-slot="kbd"]')).toHaveText(key);
         await page.keyboard.press(key);
         await expect(page.getByRole("menu")).toHaveCount(0);

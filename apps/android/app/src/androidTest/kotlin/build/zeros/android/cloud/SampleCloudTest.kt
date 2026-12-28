@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.core.CloudFailure
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
@@ -18,11 +19,14 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.After
@@ -79,6 +83,118 @@ class SampleCloudTest {
         screen.launch { link.stayOpen(chat.id, chat.agentId) }
         app.waitUntil { link.state.value == LinkState.Open }
         return link
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aWindowIncludesTheTurnAndAChangeSendsOnlyWhatChanged() {
+        val connection = link()
+
+        fun read(after: JsonObject? = null): JsonObject {
+            val request =
+                screen.async {
+                    val params =
+                        buildJsonObject {
+                            put("chatId", chat.id)
+                            put("limit", 1)
+                            if (after != null) {
+                                put("epoch", after.getValue("epoch"))
+                                put("after", after.getValue("sequence"))
+                            }
+                        }
+                    connection.request(if (after == null) "messages.window" else "messages.changes", params)
+                }
+            app.waitUntil { request.isCompleted }
+            return request.getCompleted().jsonObject
+        }
+
+        fun JsonObject.rows() = getValue("messages").jsonArray.map { it.jsonObject.text("msgId") }
+
+        cloud.say(chat, SampleMessages.person("Question", "ask"))
+        cloud.stream(chat, SampleMessages.agent("A", "answer"))
+        val window = read()
+        assertEquals(listOf("ask", "answer"), window.rows())
+        val feed = window.getValue("messageFeed").jsonObject
+        cloud.stream(workspace.chats.last(), SampleMessages.agent("Elsewhere"))
+        assertEquals(JsonPrimitive(true), read(feed)["unchanged"])
+        cloud.stream(chat, SampleMessages.agent("A word", "answer"))
+        val delta = read(feed)
+        assertEquals(listOf("ask", "answer").map(::JsonPrimitive), delta.getValue("ids").jsonArray)
+        assertEquals(listOf("answer"), delta.rows())
+        cloud.sleep(workspace)
+        app.waitUntil { connection.state.value != LinkState.Open }
+        cloud.wake(workspace)
+        app.waitUntil { connection.state.value == LinkState.Open }
+        assertEquals(JsonPrimitive(true), read(feed)["reset"])
+        assertEquals(listOf("ask", "answer"), read().rows())
+        workspace.historyReplacement = false
+        val legacy = read()
+        assertTrue("historyState" !in legacy)
+        assertTrue("historyState" !in read(legacy.getValue("messageFeed").jsonObject))
+        val refused =
+            screen.async {
+                runCatching {
+                    connection.request(
+                        "messages.truncateFrom",
+                        buildJsonObject {
+                            put("chatId", chat.id)
+                            put("fromMsgId", "ask")
+                        },
+                    )
+                }.exceptionOrNull()
+            }
+        app.waitUntil { refused.isCompleted }
+        assertEquals("CLOUD_V2_UNSUPPORTED", (refused.getCompleted() as CloudFailure).code)
+        assertEquals(listOf("ask", "answer"), read().rows())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aCutAnnouncesTheChangedChatAndTranscriptTogether() {
+        val connection = link()
+        cloud.say(chat, SampleMessages.person("Question", "cut"))
+        val revision = chat.revision
+        cloud.holdReplacement = true
+        val notice =
+            screen.async {
+                connection.frames.first {
+                    it.type == "DB_CHANGED" &&
+                        JsonPrimitive("conversationContext") in it.fields.getValue("kinds").jsonArray
+                }
+            }
+        val request =
+            screen.async {
+                connection.request(
+                    "messages.truncateFrom",
+                    buildJsonObject {
+                        put("chatId", chat.id)
+                        put("fromMsgId", "cut")
+                    },
+                )
+            }
+        app.waitUntil { request.isCompleted && notice.isCompleted }
+        assertEquals(JsonPrimitive(1), request.getCompleted().jsonObject["removed"])
+        val fields = notice.getCompleted().fields
+        assertEquals(
+            listOf("chats", "messages", "conversationContext").map(::JsonPrimitive),
+            fields.getValue("kinds").jsonArray,
+        )
+        val updated =
+            fields
+                .getValue("chats")
+                .jsonArray
+                .single()
+                .jsonObject
+        assertEquals(chat.id, updated.text("id"))
+        assertEquals(listOf(JsonPrimitive(chat.id)), fields.getValue("chatIds").jsonArray)
+        assertEquals(workspace.feed.epoch, fields.getValue("chatFeed").jsonObject.text("epoch"))
+        assertTrue("historyCache" !in updated)
+        assertEquals(kotlinx.serialization.json.JsonNull, updated["sessionId"])
+        assertEquals(JsonPrimitive(1), fields.getValue("chatFeed").jsonObject["sequence"])
+        assertEquals(revision, chat.revision)
+        assertEquals(JsonPrimitive(0), chat.since(revision).getValue("historyState").jsonObject["revision"])
+        cloud.say(chat)
+        assertEquals(JsonPrimitive(true), chat.since(revision)["resync"])
     }
 
     @Test

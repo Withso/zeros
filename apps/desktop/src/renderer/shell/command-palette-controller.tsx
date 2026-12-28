@@ -32,6 +32,7 @@ import {
   useActiveOrganization,
   useTeams,
 } from "../features/team/team-store";
+import { openAppFailure } from "./open-app-actions";
 import { canOpenPathLocally, revealInFinder } from "../platform/app";
 import { remoteTargetForValue } from "@zeros/protocol/remote-host";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
@@ -547,10 +548,8 @@ function CommandPaletteSession({
   const openIn = async (app: DetectedOpenApp, path: string) => {
     try {
       await openPathWithApp(app.id, path);
-    } catch {
-      toast.error(`Couldn't open in ${app.name}`);
-      // Most likely a stale detection (app uninstalled): re-probe.
-      void refreshDetectedOpenApps();
+    } catch (error) {
+      openAppFailure(app, "folder", error);
     }
   };
   const unarchive = (workspace: Workspace) =>

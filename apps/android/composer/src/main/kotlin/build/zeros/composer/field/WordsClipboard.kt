@@ -14,6 +14,7 @@ import build.zeros.composer.WrittenWords
 import build.zeros.core.composer.CopiedWords
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Words
+import build.zeros.core.composer.plain
 import build.zeros.core.composer.written
 
 /**
@@ -47,7 +48,7 @@ internal class WordsClipboard(
         val copied = Words(text, words.pills.filterKeys(text::contains))
         if (copied.pills.isEmpty()) return entry
         val more = Intent().putExtra(COPIED, CopiedWords(home, copied).encoded())
-        val item = ClipData.Item(copied.written, more, null)
+        val item = ClipData.Item(copied.plain, more, null)
         return ClipData(ClipDescription(null, arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)), item).toClipEntry()
     }
 
@@ -58,10 +59,16 @@ internal class WordsClipboard(
             item.intent
                 ?.getStringExtra(COPIED)
                 ?.let(CopiedWords::decoded)
+                // Older copies quoted a path as code.
+                ?.takeIf { it.words.plain == text.toString() || it.words.written == text.toString() }
                 ?.at(home)
                 // Another app can't write a pill.
                 ?: Words("$text")
-        if (copied.pills.isEmpty() && copied.text.none { it in Words.Marks }) return entry
+        if (copied.pills.isEmpty() && copied.text == text.toString() &&
+            copied.text.none { it in Words.Marks }
+        ) {
+            return entry
+        }
         val marked = EditedWords(Words(pills = words.pills), 0).insert(copied).words
         words.pills = marked.pills
         return ClipData.newPlainText(null, marked.text).toClipEntry()

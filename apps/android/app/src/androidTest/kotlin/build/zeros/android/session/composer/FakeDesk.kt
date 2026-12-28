@@ -237,7 +237,10 @@ internal class RecordedSession : ComposerSession {
         done += "open $content"
     }
 
-    override fun open(pill: Pill) {
+    override fun open(
+        pill: Pill,
+        wasWriting: Boolean,
+    ) {
         done += "open $pill"
     }
 

@@ -308,6 +308,35 @@ export function designLayoutTransform(details: DesignRuntimeNodeDetails) {
   );
 }
 
+/** Local painted bounds include a child's own rotation, scale and pivot. An
+ * ancestor transform never changes the size of this container's layout box. */
+export function designLayoutChildBounds(node: DesignRuntimeNodeDetails) {
+  const transform = designLayoutTransform(node);
+  const [a, b, c, d] = designTransformLinear(transform);
+  const width = borderSize(node, "x"),
+    height = borderSize(node, "y");
+  const origin = style(node, "transform-origin")
+    .split(/\s+/)
+    .map(Number.parseFloat);
+  const ox = Number.isFinite(origin[0]) ? origin[0]! : width / 2;
+  const oy = Number.isFinite(origin[1]) ? origin[1]! : height / 2;
+  const points = [
+    [0, 0],
+    [width, 0],
+    [0, height],
+    [width, height],
+  ].map(([x, y]) => ({
+    x: node.layout!.x + ox + a * (x! - ox) + c * (y! - oy) + transform.x,
+    y: node.layout!.y + oy + b * (x! - ox) + d * (y! - oy) + transform.y,
+  }));
+  return {
+    left: Math.min(...points.map((p) => p.x)),
+    top: Math.min(...points.map((p) => p.y)),
+    right: Math.max(...points.map((p) => p.x)),
+    bottom: Math.max(...points.map((p) => p.y)),
+  };
+}
+
 const poseNumber = (value: number) =>
   String(Math.round(value * 100_000_000) / 100_000_000 || 0);
 
@@ -821,13 +850,16 @@ export function designLayoutActionStyles(
   result[keys.start] = "auto";
   result[keys.end] = "auto";
   if (action.type === "align") {
-    const offset =
+    const bounds = designLayoutChildBounds(details);
+    const first = axis === "x" ? bounds.left : bounds.top;
+    const last = axis === "x" ? bounds.right : bounds.bottom;
+    const delta =
       action.value === "start"
-        ? 0
+        ? -first
         : action.value === "end"
-          ? parentSize - size
-          : (parentSize - size) / 2;
-    result[keys.start] = px(offset - marginStart);
+          ? parentSize - last
+          : (parentSize - first - last) / 2;
+    result[keys.start] = px(layout[axis] + delta - marginStart);
     result[`--zeros-layout-${axis}`] = "start";
     return result;
   }

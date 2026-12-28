@@ -224,6 +224,20 @@ export async function runDesignStyleCardSmoke({ page, check }) {
   check("a wide frame has it in the window, and the selected layer stays free",
     over.right <= view.right && (over.x >= chosen.right || over.right <= chosen.x || over.y >= chosen.bottom || over.bottom <= chosen.y), JSON.stringify([over, chosen, view, wide]));
   await shot("5-wide");
+
+  for (const [label, value] of [["Color", "3399AA80"], ["Color opacity", "80"]]) {
+    await surface(page, "select", HEADING);
+    const field = card.getByRole("textbox", { name: label, exact: true });
+    await field.fill(value);
+    await field.press("Enter");
+    // The very next shortcut must work before the saved color paints.
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(async () => (await surface(page, "read")).selectedNodeId).toBe("home-hero");
+    await expect(canvas).toBeFocused();
+  }
+  await expect(page.frameLocator('[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"]')
+    .locator('[data-oid="home-heading"]')).toHaveCSS("color", "rgba(51, 153, 170, 0.8)");
+  check("after a color or its opacity, Shift+Enter selects the parent at once", true);
   await page.keyboard.press("s");
 
   await surface(page, "select", { frame: null });
