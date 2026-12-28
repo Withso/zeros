@@ -215,8 +215,44 @@ describe("cloud v2 Boat compute", () => {
       .mockResolvedValueOnce({ snapshot: { status: "saving" } })
       .mockResolvedValueOnce({ snapshot: { status: "ready" } });
     await new BoatCloudV2Compute(boat, "default", async () => {}).saveSnapshot("bx_abc12345", "zeros-alpha-org-v1");
-    expect(boat.request).toHaveBeenNthCalledWith(1, "/named-snapshots", expect.objectContaining({ method: "POST", body: { sandboxId: "bx_abc12345", name: "zeros-alpha-org-v1" } }));
-    expect(boat.request).toHaveBeenNthCalledWith(3, "/named-snapshots/zeros-alpha-org-v1", { method: "GET" });
+    expect(boat.request).toHaveBeenNthCalledWith(1, "/saved-snapshots", expect.objectContaining({ method: "POST", body: { sandboxId: "bx_abc12345", name: "zeros-alpha-org-v1" } }));
+    expect(boat.request).toHaveBeenNthCalledWith(3, "/saved-snapshots/zeros-alpha-org-v1", { method: "GET" });
+  });
+
+  it.each([202, 409])("polls a save after HTTP %i without submitting it again", async status => {
+    const name = "zeros-alpha-org-v1", sourceSandboxId = "bx_abc12345";
+    const answer = (state: string) => ({ ok: true, snapshot: { name, status: state, sourceSandboxId } });
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(status === 202 ? answer("saving") :
+        { ok: false, type: "sandbox.error", status, code: "save_in_progress" }, { status }))
+      .mockResolvedValueOnce(Response.json(answer("saving")))
+      .mockResolvedValueOnce(Response.json(answer("ready")));
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher }),
+      "default", async () => {});
+    await compute.saveSnapshot(sourceSandboxId, name);
+    expect(fetcher.mock.calls.map(([url, init]) => [init?.method, new URL(String(url)).pathname])).toEqual([
+      ["POST", "/api/v1/saved-snapshots"], ["GET", `/api/v1/saved-snapshots/${name}`], ["GET", `/api/v1/saved-snapshots/${name}`],
+    ]);
+  });
+
+  it("refuses an in-progress save made from a different builder", async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: false, code: "save_in_progress" }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, snapshot: { status: "ready", name: "zeros-alpha-org-v1", sourceSandboxId: "bx_other123" } }));
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: "synthetic-unused-key", timeoutMs: 1000, fetch: fetcher }));
+    await expect(compute.saveSnapshot("bx_abc12345", "zeros-alpha-org-v1")).rejects.toMatchObject({ code: "computer_snapshot_failed" });
+  });
+
+  it("uses the saved name for readiness checks and deletion confirmation", async () => {
+    const boat = client(), compute = new BoatCloudV2Compute(boat), name = "zeros-alpha-org-v1";
+    for (const status of ["saving", "failed", "ready"]) {
+      boat.request.mockResolvedValue({ snapshot: { name, status } });
+      expect(await compute.snapshotExists(name)).toBe(status === "ready");
+      expect(await compute.snapshotState(name)).toBe(status === "ready" ? "present" : "unknown");
+    }
+    await compute.deleteSnapshot(name);
+    expect(boat.request.mock.calls.slice(0, 6)).toEqual(Array(6).fill([`/saved-snapshots/${name}`, { method: "GET" }]));
+    expect(boat.request).toHaveBeenLastCalledWith(`/saved-snapshots/${name}`, { method: "DELETE", confirmDelete: name });
   });
 
   it("always submits the current disk, never an earlier save that reused the name", async () => {
@@ -226,7 +262,7 @@ describe("cloud v2 Boat compute", () => {
       return { snapshot: { status: "ready" } };
     });
     await expect(new BoatCloudV2Compute(boat).saveSnapshot("bx_newbuild", "zeros-alpha-org-v1")).rejects.toMatchObject({ code: "snapshot_name_exists" });
-    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/named-snapshots", { method: "POST", body: { sandboxId: "bx_newbuild", name: "zeros-alpha-org-v1" } });
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/saved-snapshots", { method: "POST", body: { sandboxId: "bx_newbuild", name: "zeros-alpha-org-v1" } });
   });
 
   it("reads a named snapshot three ways: ready is present, only a 404 is absent, any other status is unknown", async () => {
@@ -243,7 +279,7 @@ describe("cloud v2 Boat compute", () => {
     await expect(compute.snapshotState("zeros-alpha-base-1a2b3c4d5e6f")).rejects.toThrow();
   });
 
-  it("lists named snapshots with Boat's allowance, as Alpha answers", async () => {
+  it("lists saved snapshots with Boat's allowance", async () => {
     const boat = client();
     boat.request.mockResolvedValueOnce({
       snapshots: [{ name: "zeros-alpha-base-1a2b3c4d5e6f", status: "ready", sourceSandboxId: "bx_abc12345", snapshotId: "snap_1", type: "named",
@@ -254,7 +290,7 @@ describe("cloud v2 Boat compute", () => {
       snapshots: [{ name: "zeros-alpha-base-1a2b3c4d5e6f", status: "ready", createdAt: "2026-11-01T00:00:00.000Z" }],
       allowance: { included: 10, used: 12, extra: 2, pricePerExtraMonthlyDollars: 1.68 },
     });
-    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/named-snapshots", { method: "GET" });
+    expect(boat.request).toHaveBeenCalledExactlyOnceWith("/saved-snapshots", { method: "GET" });
     // An allowance Boat leaves out or changes shape reads as unknown; the list itself must parse.
     boat.request.mockResolvedValueOnce({ snapshots: [], allowance: { included: "ten" } });
     expect((await new BoatCloudV2Compute(boat).listNamedSnapshots()).allowance).toBeNull();
