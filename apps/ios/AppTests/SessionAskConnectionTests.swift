@@ -155,6 +155,30 @@ import ZerosCore
         next.answerAgain(.approval(b))
         try await sessionWait { worker.answers.filter { $0.ask == "b" }.count == 2 }
         #expect(worker.answers.last?.option == "no")
+        worker.take("b")
+        try await sessionWait { !next.asks.contains(.approval(b)) }
+        #expect(chats.allowances.manual(b, in: key) == nil)
+    }
+
+    @Test func aChatClosingForgetsOnlyItsOwnAnswers() async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let approval = try await approval(connection, .approval("a"))
+        let rule = try #require(ChatAllowances.Rule(approval, agent: "claude"))
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        let workspace = scope.key.workspace("one")
+        let chat = ChatCacheKey(workspace: workspace, chatID: "chat")
+        let other = ChatCacheKey(workspace: workspace, chatID: "other")
+        let choices = scope.chats.allowances
+        for key in [chat, other] {
+            choices.remember(rule, in: key)
+            choices.keep("no", for: approval, in: key)
+        }
+        scope.workspaces.chatEnded(chat)
+        #expect(!choices.contains(rule, in: chat) && choices.manual(approval, in: chat) == nil)
+        #expect(choices.contains(rule, in: other) && choices.manual(approval, in: other) == "no")
     }
 
     @Test func ownershipMustStillHoldWhenTheAnswerLeaves() async throws {

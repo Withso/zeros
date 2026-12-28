@@ -71,7 +71,12 @@ final class LiveAskConnection {
     /// What the agent waits on in this chat, oldest first.
     var asks: [LiveAsk] { session?.asks ?? [] }
 
-    func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? { session?.answers[ask.id] }
+    func state(of ask: LiveAsk) -> LiveAskSession.AnswerState? {
+        if let state = session?.answers[ask.id] { return state }
+        if case .approval(let approval) = ask, let chat, asks.contains(ask),
+           allowances.manual(approval, in: chat) != nil { return .unconfirmed }
+        return nil
+    }
 
     /// The cards to show: not one an earlier choice is answering now, nor one that ended before your answer.
     var waiting: [LiveAsk] {
@@ -196,6 +201,9 @@ final class LiveAskConnection {
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
             if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
+                if let key = self.chat, case .approval(let approval) = asks.first(where: { $0.id == askID }) {
+                    allowances.keep(nil, for: approval, in: key)
+                }
                 last[askID] = nil
                 quiet.remove(askID)
             }
@@ -206,7 +214,19 @@ final class LiveAskConnection {
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
             if case .ask(let ask) = frame { forgetDrafts(before: ask) }
-            if case .ask(.approval(let approval)) = frame { allowQuietly(approval) }
+            if case .ask(.approval(let approval)) = frame, let chat, asks.contains(.approval(approval)) {
+                let id = LiveAsk.approval(approval).id
+                if let option = allowances.manual(approval, in: chat) {
+                    quiet.remove(id)
+                    last[id] = approval.options.contains { $0.id == option } ? .approve(approval, optionId: option) : nil
+                } else {
+                    if case .approve(let prior, _) = last[id], prior.executionId != approval.executionId {
+                        last[id] = nil
+                        quiet.remove(id)
+                    }
+                    allowQuietly(approval)
+                }
+            }
             // The worker can replay the asks before naming the acting user.
             if previousActor != session?.actingUserId, session?.actingUserId != nil {
                 for case .approval(let approval) in asks where state(of: .approval(approval)) == nil { allowQuietly(approval) }
@@ -216,6 +236,9 @@ final class LiveAskConnection {
 
     private func tellEndings() {
         for ending in session?.takeEndings() ?? [] {
+            if case .approval(let approval) = ending.ask, let chat {
+                allowances.keep(nil, for: approval, in: chat)
+            }
             if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
             ended(ending)
             over.insert(ending.ask.id)
@@ -260,6 +283,7 @@ final class LiveAskConnection {
         let ask = LiveAsk.approval(approval)
         // One you answered yourself keeps your answer, also when it didn't arrive: a No is never turned into a yes.
         guard last[ask.id] == nil || quiet.contains(ask.id), let (chat, rule, option) = choice(for: approval),
+              allowances.manual(approval, in: chat) == nil,
               allowances.contains(rule, in: chat) else { return }
         quiet.insert(ask.id)
         post(.approve(approval, optionId: option.id), allowing: chat)
@@ -279,6 +303,9 @@ final class LiveAskConnection {
               let outgoing = session?.send(frame, requestId: requestId) else { return }
         if let askID = frame.askID {
             last[askID] = frame
+            if case .approve(let approval, let option) = frame, let chat, !quiet.contains(askID) {
+                allowances.keep(option, for: approval, in: chat)
+            }
             if case let .answer(question, answers) = frame, !question.blocking {
                 followUps[askID] = question.followUp(answers)
             } else {
