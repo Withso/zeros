@@ -256,7 +256,7 @@ export class CloudWorker {
   private history?: HistoryMirror;
   private promptInbox?: PromptInbox;
   private workspace?: WorkspaceService;
-  private readonly attachmentBudget = new AttachmentBudget();
+  private readonly attachmentBudget: AttachmentBudget;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
   /** Created-PR reports per repository (lowercase name): the newest one's context, and whether one is being delivered. */
@@ -341,6 +341,7 @@ export class CloudWorker {
   private unsubscribers: Array<() => void> = [];
 
   constructor(private readonly options: WorkerOptions) {
+    this.attachmentBudget = new AttachmentBudget(undefined, options.directory);
     this.instanceId = options.runtimeResume?.instanceId ?? randomUUID();
     this.tokens = new GithubTokens((frame, timeoutMs) => this.send(frame, timeoutMs));
     this.githubCredentials = new GithubCredentialRecovery(this.tokens, { fetch: options.githubFetch, supportsRecovery: () => this.githubUserTokensEnabled });

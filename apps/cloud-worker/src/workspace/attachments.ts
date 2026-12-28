@@ -48,40 +48,73 @@ function active(upload: Upload): boolean {
   return upload.busy || Date.now() - upload.lastChunkAt < IDLE_MS;
 }
 
+// Walk only private worker state. Pin each directory while using it and never
+// follow a link into a checkout. A failed sweep is retried before admission.
+async function withDirectory(path: string, visit: (directory: string) => Promise<void>): Promise<void> {
+  const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") return;
+      throw error;
+    });
+  if (!handle) return;
+  try { await visit(descriptorPath(handle)); }
+  finally { await handle.close(); }
+}
+
+async function clearAbandoned(state: string): Promise<void> {
+  const clear = (root: string) => withDirectory(join(root, "attachment-uploads"), async directory => {
+    for await (const entry of await opendir(directory)) {
+      if (entry.isFile() && /^upload-[a-f0-9-]{36}\.part$/.test(entry.name))
+        await rm(join(directory, entry.name), { force: true });
+    }
+  });
+  await clear(state);
+  // The workspace can have fewer repositories after a restart.
+  await withDirectory(join(state, "repositories"), async repositories => {
+    for await (const entry of await opendir(repositories)) {
+      if (entry.isDirectory() && /^\d+$/.test(entry.name))
+        await withDirectory(join(repositories, entry.name), clear);
+    }
+  });
+}
+
 // All checkouts on one worker share the same disk. Serialize admission and the
 // bounded chunk write only. Checksums and publication can proceed independently.
 export class AttachmentBudget {
   private readonly partials = new Map<Upload, () => Promise<void>>();
   private tail = Promise.resolve();
+  private readonly cleaned = new Set<string>();
 
-  constructor(private readonly maxBytes = 1_000_000_000) {}
+  constructor(private readonly maxBytes = 1_000_000_000, private readonly workerDirectory?: string) {}
 
   release(upload: Upload): void { this.partials.delete(upload); }
 
-  append(upload: Upload, chunk: Buffer, remove: () => Promise<void>): Promise<void> {
+  append(upload: Upload, size: number, remove: () => Promise<void>, write: () => Promise<FileHandle>): Promise<FileHandle> {
     const task = this.tail.then(async () => {
+      const state = this.workerDirectory ?? dirname(dirname(upload.path));
+      if (!this.cleaned.has(state)) {
+        await clearAbandoned(state);
+        this.cleaned.add(state);
+      }
+      if (upload.offset + size > this.maxBytes) throw invalid("Not enough space for this upload.");
+      const attempted = new Set<Upload>();
       for (;;) {
         const disk = await statfs(dirname(upload.path));
-        let bytes = chunk.length;
+        let bytes = size;
         for (const part of this.partials.keys()) bytes += part.offset;
         if (bytes <= this.maxBytes && (this.partials.has(upload) || this.partials.size < 32) &&
-            disk.bavail * disk.bsize >= DISK_RESERVE + chunk.length) break;
-        const oldest = [...this.partials].find(([part]) => !part.busy);
+            disk.bavail * disk.bsize >= DISK_RESERVE + size) break;
+        const oldest = [...this.partials].find(([part]) => !part.busy && !attempted.has(part));
         if (!oldest) throw invalid("Not enough space for this upload.");
+        // A failed unlink stays charged. Try other idle files this time.
+        attempted.add(oldest[0]);
         await oldest[1]();
-        if (this.partials.has(oldest[0])) throw invalid("Could not free attachment space.");
       }
       this.partials.delete(upload);
       this.partials.set(upload, remove);
-      let written = 0;
-      while (written < chunk.length) {
-        const { bytesWritten } = await upload.file!.write(chunk, written, chunk.length - written, upload.offset + written);
-        if (!bytesWritten) throw invalid("The attachment could not be saved.");
-        written += bytesWritten;
-      }
-      upload.offset += written;
+      return write();
     });
-    this.tail = task.catch(() => {});
+    this.tail = task.then(() => {}, () => {});
     return task;
   }
 }
@@ -115,16 +148,6 @@ export class AttachmentTransfers {
       const info = await lstat(this.directory), root = await realpath(this.scope.root), directory = await realpath(this.directory);
       if (!info.isDirectory() || info.isSymbolicLink() || directory === root || directory.startsWith(root + sep) || (await stat(root)).dev !== info.dev) throw invalid("Attachment temporary storage is unavailable outside this checkout.");
       this.storageIdentity = { dev: info.dev, ino: info.ino, root: directory };
-      // Reclaim only our stale regular partial files. A new worker never scans
-      // the user's checkout or follows a symlink during interrupted cleanup.
-      const entries = await opendir(this.directory);
-      let visited = 0;
-      for await (const entry of entries) {
-        if (++visited > 128) break;
-        if (!/^upload-[a-f0-9-]{36}\.part$/.test(entry.name) || !entry.isFile()) continue;
-        const path = join(this.directory, entry.name), file = await lstat(path).catch(() => null);
-        if (file?.isFile() && Date.now() - file.mtimeMs > RESUME_MS) await rm(path, { force: true });
-      }
     })();
     const preparing = this.storage;
     try { await preparing; }
@@ -137,7 +160,7 @@ export class AttachmentTransfers {
     if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || await realpath(this.directory) !== identity.root) throw invalid("Attachment temporary storage changed.");
   }
   private remove(id: string, upload: Upload): Promise<void> {
-    return upload.removing ??= this.unlink(id, upload);
+    return upload.removing ??= this.unlink(id, upload).finally(() => { delete upload.removing; });
   }
   private async unlink(id: string, upload: Upload): Promise<void> {
     if (this.uploads.get(id) === upload) this.uploads.delete(id);
@@ -255,6 +278,7 @@ export class AttachmentTransfers {
     if (base64.length > Math.ceil(ATTACHMENT_CHUNK_BYTES / 3) * 4 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || (!base64 && offset !== 0)) throw invalid("Invalid attachment chunk.");
     if ((!upload || !active(upload)) && [...this.uploads.values()].filter(active).length >= 4)
       throw invalid("Too many attachment uploads. Wait for another to finish.");
+    let keep = !!upload;
     if (!upload) {
       upload = { lastChunkAt: 0, sha256: resume?.sha256, owner, attachmentId, filename, mimeType, total,
         offset: 0, path: join(this.directory, `upload-${randomUUID()}.part`), busy: true };
@@ -267,23 +291,31 @@ export class AttachmentTransfers {
         const chunk = Buffer.from(base64, "base64");
         if (chunk.length > ATTACHMENT_CHUNK_BYTES || offset + chunk.length > total || chunk.toString("base64") !== base64) throw invalid("Invalid attachment chunk size.");
         await this.prepareStorage();
-        current.file ??= await open(current.path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-        if (await realpath(descriptorPath(current.file)) !== current.path) throw invalid("Attachment temporary file moved.");
-        await this.budget.append(current, chunk, () => this.remove(id, current));
+        const file = await this.budget.append(current, chunk.length, () => this.remove(id, current), async () => {
+          keep = false;
+          current.file ??= await open(current.path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+          if (await realpath(descriptorPath(current.file)) !== current.path) throw invalid("Attachment temporary file moved.");
+          while (current.offset < offset + chunk.length) {
+            const written = current.offset - offset;
+            const { bytesWritten } = await current.file.write(chunk, written, chunk.length - written, current.offset);
+            if (!bytesWritten) throw invalid("The attachment could not be saved.");
+            current.offset += bytesWritten;
+          }
+          return current.file;
+        });
         if (current.offset !== total) {
           current.lastChunkAt = Date.now();
-          current.timer = setTimeout(() => { void this.remove(id, current); }, retention(current));
-          current.timer.unref();
+          keep = true;
           return { absolutePath: "", relativePath: "", mimeType, bytes: current.offset, pending: true };
         }
-        await current.file.sync();
-        if (current.sha256) await verify(current.file, total, current.sha256);
+        await file.sync();
+        if (current.sha256) await verify(file, total, current.sha256);
         const relativePath = contextAttachmentPath(attachmentId, safeAttachmentFilename(filename));
         const { parent } = await this.checked.writeParent(relativePath);
         try {
           await this.assertRecordLocation(parent, dirname(relativePath));
           await this.prepareStorage();
-          const info = await current.file.stat(), named = await lstat(current.path);
+          const info = await file.stat(), named = await lstat(current.path);
           if (info.size !== total || info.ino !== named.ino || info.dev !== named.dev || !named.isFile()) throw invalid("Attachment temporary file changed.");
           await this.assertRecordLocation(parent, dirname(relativePath));
           // link is atomic and fails on an existing destination; it cannot
@@ -304,11 +336,15 @@ export class AttachmentTransfers {
           this.changed();
           return { absolutePath: this.scope.path(relativePath), relativePath, mimeType, bytes: total };
         } finally { await parent.close(); }
-      } catch (error) {
-        await this.remove(id, current); throw error;
       } finally {
         current.busy = false;
-        if (current.offset === total) await this.remove(id, current);
+        // Refusal before admission leaves the previous offset and deadline intact.
+        const remaining = retention(current) - (Date.now() - current.lastChunkAt);
+        if (!keep || remaining <= 0) await this.remove(id, current);
+        else {
+          current.timer = setTimeout(() => { void this.remove(id, current); }, remaining);
+          current.timer.unref();
+        }
       }
     })();
     current.done = task;
