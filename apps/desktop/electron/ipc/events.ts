@@ -50,6 +50,8 @@
 //     browser-frame-permission-settled { id }
 //   browser-frame-permission-blocked { origin, kinds, reason, frameNames } (denied, say why)
 //   browser-frame-popup { frameNames, url } (a Browser iframe's page tried to open a window)
+//   browser-frame-leave { frameName, action, url?, fromPage? } (a Browser iframe's page may have unsaved changes and held back this
+//     action) and browser-frame-leave-settled { frameName } (it is leaving)
 //   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
