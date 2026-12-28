@@ -23,6 +23,12 @@ describe("what each session's version is shown", () => {
       .toEqual({ kind: "text", ...base, text: REMOTE_REFUSAL_FALLBACK_TEXT });
   });
 
+  it("separates the host notice when an older app joins live or recorded text", () => {
+    const update = { ...reply, messageId: "host-notice:t", text: "Stopped." };
+    expect(eventForSession({ kind: "update", ...base, update }, true, false)).toEqual({ kind: "text", ...base, text: "\n\nStopped." });
+    expect(entryForSession({ kind: "update", ...at, seq: 2, update }, true, false)).toEqual({ kind: "text", ...at, seq: 2, text: "\n\nStopped." });
+  });
+
   it("shows the choices of a request only to an app that knows them, for a person who may take more than once there", () => {
     const { workspaceId } = base, asked = { kind: "permission", ...base, requestId: "r", resolverEpoch: 1, expiresAt: 1, title: "Run command: npm test" } as const;
     const event: RemoteHostEvent = { ...asked, options: [{ optionId: "once", name: "Yes", kind: "allow_once" as const }] };

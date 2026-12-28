@@ -1,3 +1,4 @@
+import { remoteTurnNoticeText } from "../../../../shared/remote-turn-notice";
 import type { z } from "zod";
 import { AGENT_HANDOVER_OVER_ACTION, AGENT_HANDOVER_OVER_LABEL, agentHandoverOver, readAgentHandoverOver } from "@zeros/protocol/agent-handover-result";
 import { applyUpdate, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
@@ -30,6 +31,7 @@ type TurnEvent = { workspaceId: string; chatId: string; turnId: string; kind: st
 export type RemoteChatEvent = Omit<TurnEvent, "turnId"> & { turnId?: string | null; state?: string; text?: string; update?: RemoteAgentUpdate; sender?: RemoteSender };
 /** A prompt as its computer recorded it, with who wrote it where that computer keeps it. */
 export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
+export type RemoteHostNotice = AgentTextMessage & { hostNotice?: true };
 /** The line that says who took back what somebody else had written. */
 export type RemoteWentBack = AgentTextMessage & { wentBack?: true };
 
@@ -295,6 +297,11 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   if (entry.kind === "done") return opened ? endTurn(messages, opened, entry, claude) : messages;
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
+  const notice = remoteTurnNoticeText(entry.turnId, update);
+  if (notice !== null) {
+    const line: RemoteHostNotice = { ...row, kind: "text", role: "system", hostNotice: true, text: notice };
+    return [...messages, line];
+  }
   return applyUpdate(messages, { turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
     if (message === messages[index]) return message;
     return index < messages.length ? { ...message, updatedAt: at } : { ...message, ...row };
