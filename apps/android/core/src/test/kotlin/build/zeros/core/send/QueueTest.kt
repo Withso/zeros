@@ -695,8 +695,11 @@ class QueueTest {
             phone.workspace.value = before?.copy(archivedAt = "2026-01-02T00:00:00.000Z")
             phone.wait(10.minutes)
             assertEquals(emptyList(), phone.server.asked)
-            assertEquals(listOf("hello: Workspace"), phone.card)
+            assertEquals(listOf("hello: Archived"), phone.card)
             phone.workspace.value = before
+            phone.wait(1.seconds)
+            assertEquals(emptyList(), phone.server.asked)
+            phone.tap { resume() }
             phone.wait(1.seconds)
             assertEquals(listOf("hello"), phone.server.texts)
         }

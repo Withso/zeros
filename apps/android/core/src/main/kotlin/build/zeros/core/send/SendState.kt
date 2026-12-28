@@ -158,6 +158,7 @@ internal data class SendFacts(
     val live: LiveState? = null,
     /** Null when the workspace isn't known. */
     val isAwake: Boolean? = null,
+    val isArchived: Boolean = false,
     /** The workspace failed, or sleeps although a message waits in it. */
     val hasNotStarted: Boolean = false,
     val hold: Hold? = null,
@@ -178,7 +179,12 @@ internal fun SendQueue.places(facts: SendFacts): Pair<List<QueueRow>, List<Outgo
     val rows = mutableListOf<QueueRow>()
     val outgoing = mutableListOf<OutgoingMessage>()
     for (message in messages) {
-        val reason = reason(message, message.id == next, facts)
+        val reason =
+            when {
+                message.state == State.Delivered && (message.hasBegun || message.id in facts.inChat) -> null
+                facts.isArchived -> WaitReason.Problem(SendProblem.Archived, null)
+                else -> reason(message, message.id == next, facts)
+            }
         when {
             reason != null -> {
                 rows += QueueRow(message, reason, isOnServer = message.state == State.Delivered)
@@ -220,7 +226,6 @@ private fun SendQueue.reason(
         State.Delivered -> {
             val wasAwake = message.receipt?.isAwake == true
             when {
-                message.hasBegun || message.id in facts.inChat -> null
                 facts.hasNotStarted -> WaitReason.Problem(SendProblem.WorkspaceDidNotStart, null)
                 facts.isAwake ?: wasAwake -> null
                 facts.live == LiveState.Working || facts.live == LiveState.Waiting -> null
@@ -229,7 +234,7 @@ private fun SendQueue.reason(
         }
 
         State.Sending -> {
-            WaitReason.Workspace.takeIf { facts.isAwake == false }
+            if (facts.hold == Hold.Update) WaitReason.Update else WaitReason.Workspace.takeIf { facts.isAwake == false }
         }
 
         State.Unsure -> {

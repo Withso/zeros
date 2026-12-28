@@ -57,9 +57,14 @@ internal class SampleRefusal(
         reply(
             status,
             buildJsonObject {
-                putJsonObject("error") {
-                    put("code", code)
+                if (code == "maintenance") {
+                    put("error", code)
                     put("message", message)
+                } else {
+                    putJsonObject("error") {
+                        put("code", code)
+                        put("message", message)
+                    }
                 }
             },
         )

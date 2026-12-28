@@ -236,7 +236,7 @@ class ChatSendersTest {
                 assertEquals(emptyList(), phone.prompts.asked, "$isRestarted")
                 assertEquals(listOf("one", "two"), phone.sender.texts(), "$isRestarted")
                 assertEquals(
-                    setOf(WaitReason.Workspace),
+                    setOf(WaitReason.Problem(SendProblem.Archived, null)),
                     phone.sender.state.value.rows
                         .map { it.reason }
                         .toSet(),
@@ -245,6 +245,9 @@ class ChatSendersTest {
             }
             phone.workspaces[0] = WORKSPACE
             phone.home.notice(LiveNotice.WorkspaceChanged(HomePhone.ORGANIZATION, ID))
+            wait(1.minutes)
+            assertEquals(emptyList(), phone.prompts.asked)
+            tap(phone) { resume() }
             wait(1.minutes)
             assertEquals(listOf("one"), phone.prompts.texts)
         }

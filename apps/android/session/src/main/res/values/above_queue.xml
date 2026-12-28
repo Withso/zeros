@@ -34,6 +34,7 @@
     <string name="above_queue_no_agent">%1$s isn’t set up</string>
     <string name="above_queue_other_agent">This chat has another agent</string>
     <string name="above_queue_chat_deleted">This chat was deleted</string>
+    <string name="above_queue_archived">Workspace archived</string>
     <string name="above_queue_no_access">You have no access</string>
 
     <!-- What to do about it. -->

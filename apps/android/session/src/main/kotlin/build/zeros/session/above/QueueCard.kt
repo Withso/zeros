@@ -313,7 +313,7 @@ internal val WaitReason.help: QueueHelp?
 private val SendProblem.help: QueueHelp?
     get() =
         when (this) {
-            SendProblem.NotReceived, SendProblem.NotDelivered, SendProblem.WorkspaceDidNotStart, SendProblem.NoAccess,
+            SendProblem.NotReceived, SendProblem.NotDelivered, SendProblem.WorkspaceDidNotStart,
             SendProblem.FilesFailed, SendProblem.Refused,
             -> QueueHelp.TryAgain
 
@@ -324,7 +324,9 @@ private val SendProblem.help: QueueHelp?
             SendProblem.TooLarge -> QueueHelp.Edit
 
             // Somebody else has to do something first, or nobody can.
-            SendProblem.CreatorNotSetUp, SendProblem.CreatorMissing, SendProblem.SessionDeleted -> null
+            SendProblem.CreatorNotSetUp, SendProblem.CreatorMissing, SendProblem.SessionDeleted,
+            SendProblem.Archived, SendProblem.NoAccess,
+            -> null
         }
 
 internal fun QueueActions.help(
@@ -366,7 +368,8 @@ internal fun QueueActions.choices(
             problem == SendProblem.CreatorMissing
     // The answer to a plan is no text to be changed, and a chat that is gone takes nothing more.
     val canEdit =
-        isInHand && id != editing && message.planReview == null && problem != SendProblem.SessionDeleted
+        isInHand && id != editing && message.planReview == null && problem != SendProblem.SessionDeleted &&
+            problem != SendProblem.Archived
     return listOfNotNull(
         AboveChoice(stringResource(R.string.above_queue_send_now), R.drawable.ic_above_send_now) { sendNow(id) }
             .takeIf { row.canSendNow },
@@ -504,6 +507,10 @@ private fun WaitReason.Problem.words(
 
         SendProblem.SessionDeleted -> {
             stringResource(R.string.above_queue_chat_deleted)
+        }
+
+        SendProblem.Archived -> {
+            stringResource(R.string.above_queue_archived)
         }
 
         SendProblem.NoAccess -> {

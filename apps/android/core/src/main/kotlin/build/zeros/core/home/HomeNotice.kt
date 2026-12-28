@@ -1,14 +1,23 @@
 package build.zeros.core.home
 
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
 /** How the app hears of changes. */
 public enum class Connection {
     Live,
 
     /** The phone has a network, but the live connection has been gone for more than a few seconds. */
     Reconnecting,
+    Updating,
 
     /** The phone has no network. */
     Offline,
+    ;
+
+    public companion object {
+        public val PATIENCE: Duration = 5.seconds
+    }
 }
 
 /** The small pill above Home's list, which says one thing at a time: the first that is true, in this order. */
@@ -36,7 +45,7 @@ public enum class HomeNotice {
             val hasList = state.content != HomeContent.Loading && state.content != HomeContent.Unavailable
             return when {
                 hasList && connection == Connection.Offline -> Offline
-                hasList && connection == Connection.Reconnecting -> Reconnecting
+                hasList && (connection == Connection.Reconnecting || connection == Connection.Updating) -> Reconnecting
                 hasList && state.isMissed -> NotUpToDate
                 isViewOnly && state.content != HomeContent.Unavailable -> ViewOnly
                 else -> null

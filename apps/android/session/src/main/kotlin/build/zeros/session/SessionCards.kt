@@ -51,6 +51,7 @@ import build.zeros.session.above.AboveNotice
 import build.zeros.session.above.AboveState
 import build.zeros.session.above.AskPage
 import build.zeros.session.above.NoticeActions
+import build.zeros.session.above.QueueActions
 import build.zeros.session.above.TroubleNames
 import build.zeros.session.chat.AnswerActions
 import build.zeros.session.chat.AnswerText
@@ -65,20 +66,64 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.seconds
 
+/** The queue still belongs to the session when archiving takes the field away. */
+@Stable
+internal open class SessionQueue(
+    protected val session: OpenSession,
+    protected val chat: OpenedChat,
+) : QueueActions,
+    NoticeActions {
+    protected val desk: ChatDesk = session.desk
+    val above: AboveState = session.above
+
+    override fun edit(id: String) {
+        session.cards?.editQueued(id, chooseAgent = false)
+    }
+
+    override fun chooseAgent(id: String) {
+        session.cards?.editQueued(id, chooseAgent = true)
+    }
+
+    override fun sendNow(id: String): Unit = tell { sendNow(id) }
+
+    override fun copy(text: String): Unit = chat.copy(text)
+
+    override fun delete(id: String): Unit = tell { delete(id) }
+
+    override fun move(
+        id: String,
+        before: String?,
+    ): Unit = tell { move(id, before) }
+
+    override fun resume(): Unit = tell { resume() }
+
+    override fun retry(id: String): Unit = tell { retry(id) }
+
+    override fun check(id: String): Unit = tell { check() }
+
+    override fun undoDelete(): Unit = tell { undoDelete() }
+
+    override fun forgetDeleted(): Unit = tell { forgetDeleted() }
+
+    override fun stopAgain(): Unit = desk.stop()
+
+    override fun dismiss(notice: AskNotice): Unit = desk.dismiss(notice)
+
+    /** It goes on when the screen goes. */
+    protected fun tell(what: suspend ChatSender.() -> Unit): Unit = session.tell(what)
+}
+
 /** What stands above the message field of the session on screen, and what each of its buttons does. */
 @Stable
 internal class SessionCards(
-    private val session: OpenSession,
+    session: OpenSession,
     private val composer: Composer,
-    private val chat: OpenedChat,
+    chat: OpenedChat,
     private val focus: FocusManager,
     /** Ends with the screen. */
     private val work: CoroutineScope,
-) : AboveActions,
-    NoticeActions {
-    private val desk: ChatDesk = session.desk
-    val above: AboveState = session.above
-
+) : SessionQueue(session, chat),
+    AboveActions {
     /** What the person wrote for the agent. While a message is changed, the words in the field belong to that one. */
     val words: String
         get() = if (above.changing != null || composer.look.value.isChanging) "" else composer.state.words.words.written
@@ -131,10 +176,11 @@ internal class SessionCards(
 
     // The messages that wait
 
-    override fun sendNow(id: String): Unit = tell { sendNow(id) }
-
-    override fun edit(id: String) {
-        work.launch { change(id) }
+    fun editQueued(
+        id: String,
+        chooseAgent: Boolean,
+    ) {
+        work.launch { if (change(id) && chooseAgent) composer.showAgents() }
     }
 
     private suspend fun change(id: String): Boolean {
@@ -173,33 +219,6 @@ internal class SessionCards(
         )
     }
 
-    override fun copy(text: String): Unit = chat.copy(text)
-
-    override fun delete(id: String): Unit = tell { delete(id) }
-
-    override fun move(
-        id: String,
-        before: String?,
-    ): Unit = tell { move(id, before) }
-
-    override fun resume(): Unit = tell { resume() }
-
-    override fun retry(id: String): Unit = tell { retry(id) }
-
-    override fun check(id: String): Unit = tell { check() }
-
-    override fun chooseAgent(id: String) {
-        work.launch { if (change(id)) composer.showAgents() }
-    }
-
-    override fun undoDelete(): Unit = tell { undoDelete() }
-
-    override fun forgetDeleted(): Unit = tell { forgetDeleted() }
-
-    override fun stopAgain(): Unit = desk.stop()
-
-    override fun dismiss(notice: AskNotice): Unit = desk.dismiss(notice)
-
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
     fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft)
 
@@ -227,9 +246,6 @@ internal class SessionCards(
         // Not before, because that ends the change of another one.
         above.changing = id
     }
-
-    /** It goes on when the screen goes. */
-    private fun tell(what: suspend ChatSender.() -> Unit): Unit = session.tell(what)
 
     // What only the screen can do
 

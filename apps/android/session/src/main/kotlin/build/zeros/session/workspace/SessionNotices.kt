@@ -193,6 +193,7 @@ private val SessionNotice.Lasting.word: Int
     get() =
         when (this) {
             SessionNotice.Lasting.Offline -> R.string.workspace_offline
+            SessionNotice.Lasting.Updating -> R.string.above_notice_updating
             SessionNotice.Lasting.Reconnecting -> R.string.workspace_reconnecting
             SessionNotice.Lasting.NotUpToDate -> R.string.workspace_not_up_to_date
             SessionNotice.Lasting.Archived -> R.string.workspace_details_state_archived

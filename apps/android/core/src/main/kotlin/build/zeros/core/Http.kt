@@ -59,6 +59,12 @@ public class StreamRefused(
     public val response: HttpResponse,
 ) : Exception("$response")
 
+internal fun isServerUpdate(code: String?): Boolean = code == "maintenance" || code == "controlled_migration_pending"
+
 public class SocketClosed(
     public val code: Int,
-) : Exception("closed $code")
+    reason: String = "",
+) : Exception("closed $code") {
+    public val restarting: Boolean =
+        (code == 1012 && reason == "restarting") || (code == 1013 && reason == "relay_restarting")
+}
