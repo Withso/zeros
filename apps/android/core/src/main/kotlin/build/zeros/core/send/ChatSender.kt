@@ -7,6 +7,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
+import build.zeros.core.composer.Drafts
 import build.zeros.core.known
 import build.zeros.core.link.LinkProtocol
 import build.zeros.core.live.LiveState
@@ -112,6 +114,7 @@ public class ChatSender internal constructor(
     /** The person is closing the session. */
     private var isHeld = false
     private var discarded = false
+    private var discardedDraft: Draft? = null
 
     /** What wasn't in the queue, or on its way, when that was cleared. It doesn't wait here again. */
     private var cleared = emptySet<String>()
@@ -370,6 +373,7 @@ public class ChatSender internal constructor(
     public suspend fun hold(
         isHeld: Boolean,
         delete: Boolean = false,
+        drafts: Drafts? = null,
     ): Boolean =
         here {
             if (isHeld) {
@@ -377,7 +381,7 @@ public class ChatSender internal constructor(
                 preparing?.job?.cancel()
             }
             if (delete || discarded) {
-                if (!change(discard = isHeld) { it }) {
+                if (!discard(isHeld, drafts)) {
                     if (isHeld) this.isHeld = false
                     look()
                     return@here false
@@ -388,6 +392,20 @@ public class ChatSender internal constructor(
             look()
             true
         } ?: false
+
+    private suspend fun discard(
+        deleting: Boolean,
+        drafts: Drafts?,
+    ): Boolean {
+        if (drafts == null) return change(discard = deleting) { it }
+        val rest = if (deleting) Draft() else discardedDraft ?: Draft()
+        val previous =
+            drafts.exchange(chat, rest) { text ->
+                here { change(submitted = SubmittedDraft(text), discard = deleting) { it } } == true
+            } ?: return false
+        discardedDraft = previous.takeIf { deleting }
+        return true
+    }
 
     /** Deletes for good what waits here, because its session is closed. What is written after that goes as always. */
     public suspend fun clear(): Cleared =
@@ -407,6 +425,7 @@ public class ChatSender internal constructor(
             if (!isSaved) cleared = before
             isHeld = wasHeld && !isSaved
             if (isSaved) {
+                discardedDraft = null
                 deleted?.let { onGone(it.message) }
                 deleted = null
             }

@@ -901,13 +901,65 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals("plan", prompts.single().body.text("permissionMode"))
     }
 
-    private fun closeWithUndo() {
+    @Test
+    fun deletingAChatDuringAnEditSurvivesRestart() {
+        closeWithUndo(edit = true)
+        app.resetPhone()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        compose.onNodeWithText(workspace.name).performClick()
+        waitFor(hasText("All chats"))
+        if (compose.onAllNodesWithText("New chat").fetchSemanticsNodes().isEmpty()) return
+        compose.onAllNodesWithText("New chat").onFirst().performClick()
+        waitUntilGone(hasText("All chats"))
+        compose.onNode(hasSetTextAction() and hasText("My abandoned edit")).assertDoesNotExist()
+    }
+
+    @Test
+    fun undoRestoresTheSavedEditWithItsQueueEntry() {
+        closeWithUndo(edit = true)
+        assertTrue(
+            runBlocking {
+                app.store
+                    .drafts(owner)
+                    .values
+                    .none { "My abandoned edit" in it }
+            },
+        )
+        compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
+        waitFor(hasText("Editing queued message"))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("My abandoned edit")
+        assertTrue(prompts.isEmpty())
+        assertEquals(1, runBlocking { app.sends.messages(owner).size })
+    }
+
+    private fun closeWithUndo(edit: Boolean = false) {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
         send("Delete me")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
+        if (edit) {
+            press("More for this message")
+            press("Edit")
+            waitFor(hasText("Editing queued message"))
+            field.performTextReplacement("My abandoned edit")
+            app.closeKeyboard()
+            app.waitUntil {
+                runBlocking {
+                    app.store
+                        .drafts(owner)
+                        .values
+                        .any { "My abandoned edit" in it }
+                }
+            }
+        }
         press("More")
         press("Close chat")
         press("Delete and close")

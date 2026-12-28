@@ -22,6 +22,7 @@ import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Writer
 import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Drafts
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -221,6 +222,13 @@ public class OrganizationHome internal constructor(
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
 
+    private var drafts: Drafts? = null
+
+    /** The message fields are created lazily on the main thread. */
+    public fun attachDrafts(fields: Drafts) {
+        scope.launch { drafts = fields }
+    }
+
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
 
@@ -232,7 +240,7 @@ public class OrganizationHome internal constructor(
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,
-        ) = chat.sender.hold(isHeld, delete = isHeld)
+        ) = chat.sender.hold(isHeld, delete = isHeld, drafts = drafts)
 
         override suspend fun clear(chat: ChatAddress) = chat.sender.clear()
 
