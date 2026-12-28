@@ -4121,10 +4121,12 @@ async function recoverFromLatestTurnSnapshot(
   return false;
 }
 
+const CONTEXT_ROOT = "archive.context-root.v1";
 const contextOwner = (ws: Workspace) => ({
   sourceRoot: ws.path,
   channelRoot: path.dirname(worktreesRoot()),
-  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
+  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id,
+    getWorkspaceMeta(ws.id, CONTEXT_ROOT) ?? ws.repoRoot]),
 });
 
 /** For a host: nobody there can open the visible copy from an app. */
@@ -4338,6 +4340,13 @@ function publishMovedRepository(oldRoot: string, root: string, rows: Workspace[]
     for (const ws of rows) {
       if (update.run(root, project.repoSlug || ws.repoSlug, ws.id, ws.repoRoot).changes !== 1)
         throw new Error("Workspace changed during repository repair");
+      // Keep the first archive key across moves, in the same commit as the row.
+      // The optional copy must never hold up checkout recovery.
+      try {
+        if (!getWorkspaceMeta(ws.id, CONTEXT_ROOT)) setWorkspaceMeta(ws.id, CONTEXT_ROOT, ws.repoRoot);
+      } catch {
+        console.warn("[archive] could not retain the context lookup key");
+      }
     }
     const nested = listKnownRepoRoots().filter(p => p.startsWith(oldRoot + path.sep));
     rebindChatsFolder(oldRoot, root, undefined, folder =>

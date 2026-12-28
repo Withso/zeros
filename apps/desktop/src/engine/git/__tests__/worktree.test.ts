@@ -103,6 +103,7 @@ import { withWorkspaceGitMutation } from "../mutation-lock";
 import {
   pruneOrphanArchiveSnapshots,
   reconnectRepository,
+  restoreWorkspaceContext,
   repositoryRemovalWorkspaces,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
@@ -318,6 +319,27 @@ describe("worktree lifecycle (integration)", () => {
     await rename(empty, moved);
     expect(await reconnectRepository(a.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
     expect(getWorkspace(a.workspaceId)).toMatchObject({ repoRoot: moved, present: true });
+  });
+
+  it("brings archived notes back after the repository moves and the engine restarts", async () => {
+    const live = await createWorkspace({ repoRoot });
+    const saved = await createWorkspace({ repoRoot });
+    await mkdir(path.join(saved.path, ".context"));
+    await writeFile(path.join(saved.path, ".context", "notes.md"), "keep me");
+    await archiveWorkspace({ workspaceId: saved.workspaceId, stashUncommitted: true });
+    const visible = path.join(stateRoot, "archived-contexts",
+      contextArchive.archivedContextSegment(getWorkspace(saved.workspaceId).repoSlug), path.basename(saved.path));
+    // A note only in the archive proves the lookup worked independently of Git's snapshot.
+    await writeFile(path.join(visible, "later.md"), "also keep me");
+    const moved = path.join(workdir, "moved");
+    await rename(repoRoot, moved);
+    expect(await reconnectRepository(live.workspaceId, moved, () => false)).toMatchObject({ status: "repaired" });
+    closeState();
+    const restored = await restoreWorkspace(saved.workspaceId);
+    await restoreWorkspaceContext(saved.workspaceId);
+    expect(await readFile(path.join(restored.path, ".context", "notes.md"), "utf8")).toBe("keep me");
+    expect(await readFile(path.join(restored.path, ".context", "later.md"), "utf8")).toBe("also keep me");
+    expect(existsSync(visible)).toBe(false);
   });
 
   it("reconnects a moved repository after Git succeeds and SQLite fails, even after startup", async () => {
