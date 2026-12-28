@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
+import { operationEnvironment } from "../../sharing/operation-environment";
 import { mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ATTACHMENT_CHUNK_BYTES } from "@zeros/protocol/attachment-policy";
 import { WorkspaceService } from "../service";
 import { repositoryFixture } from "./repository-fixture";
@@ -76,4 +78,84 @@ it("refuses redirected attachment storage that the cloud checkpoint cannot retai
   expect(await readdir(join(state, "attachment-uploads"))).toEqual([]);
   await writeFile(join(redirected, "attachments/a/clip.mp4"), "saved");
   await expect(service.handle("attachment.write", { ...args, resolve: true })).rejects.toThrow(/symbolic links/);
+});
+
+const sha256 = createHash("sha256").update(Buffer.from([1, 2, 3])).digest("hex");
+it("resumes the same person's partial after reconnect without letting another writer or legacy abort touch it", async () => {
+  const { service, args, root } = await fixture();
+  const send = (userId: string, fields: Record<string, unknown>) =>
+    operationEnvironment.run({ git: {}, zeros: {}, requester: { userId } }, () =>
+      service.handle("attachment.write", { ...args, base64: undefined, ...fields }));
+  const probe = { resume: { sha256, probe: true } };
+  expect(await send("a", probe)).toMatchObject({ pending: true, bytes: 0 });
+  await send("a", { resume: { sha256, chunk: "AQI=" } });
+  await expect(send("b", probe)).rejects.toThrow();
+  await expect(send("b", { abort: true, base64: "" })).rejects.toThrow();
+  await expect(send("a", { resume: { sha256: "a".repeat(64), probe: true } })).rejects.toThrow();
+  await expect(send("a", { ...probe, totalBytes: 4 })).rejects.toThrow();
+  expect(await send("a", probe)).toMatchObject({ pending: true, bytes: 2 });
+  expect(await send("a", { offset: 2, resume: { sha256, chunk: "Aw==" } })).toMatchObject({ bytes: 3 });
+  expect(await readFile(join(root, ".context/attachments/a/clip.mp4"))).toEqual(Buffer.from([1, 2, 3]));
+});
+
+it("checks the bytes on disk before publishing and cleans a failed transfer", async () => {
+  const { service, args, root, state } = await fixture();
+  const send = (offset: number, chunk: string) => service.handle("attachment.write", { ...args, base64: undefined, offset, resume: { sha256, chunk } });
+  await send(0, "AQI=");
+  const dir = join(state, "attachment-uploads");
+  await writeFile(join(dir, (await readdir(dir))[0]), "xx");
+  await expect(send(2, "Aw==")).rejects.toThrow(/checksum/i);
+  expect(await readdir(dir)).toEqual([]);
+  expect(await readdir(root)).not.toContain(".context");
+});
+
+it("refuses malformed or mixed requests and keeps the existing transfer cap and abort cleanup", async () => {
+  const { service, args, state } = await fixture();
+  const send = (fields: Record<string, unknown>) =>
+    service.handle("attachment.write", { ...args, base64: undefined, resume: { sha256, chunk: "AQ==" }, ...fields });
+  for (const invalid of [{ base64: "AQ==" }, { totalBytes: 500_000_001 }, { resume: { sha256: "bad", probe: true } },
+    { resume: { sha256, probe: true, chunk: "AQ==" } }, { resume: { sha256, chunk: "" } }])
+    await expect(send(invalid)).rejects.toThrow();
+  for (const uploadId of ["one", "two", "three", "four"]) await send({ uploadId });
+  await expect(send({ uploadId: "five" })).rejects.toThrow(/Too many/);
+  await send({ uploadId: "one", resume: { sha256 }, abort: true });
+  expect(await readdir(join(state, "attachment-uploads"))).toHaveLength(3);
+  expect(await send({ uploadId: "five" })).toMatchObject({ bytes: 1 });
+});
+
+it("recovers a lost final reply only for the same owner, upload and verified bytes", async () => {
+  const { service, args, root } = await fixture();
+  const send = (userId: string, fields: Record<string, unknown>) =>
+    operationEnvironment.run({ git: {}, zeros: {}, requester: { userId } }, () =>
+      service.handle("attachment.write", { ...args, base64: undefined, ...fields }));
+  const probe = { resume: { sha256, probe: true } };
+  const last = { offset: 2, resume: { sha256, chunk: "Aw==" } };
+  await send("a", { resume: { sha256, chunk: "AQI=" } });
+  const completed = await send("a", last);
+  expect(await send("a", probe)).toEqual(completed);
+  expect(await send("a", last)).toEqual(completed);
+  await expect(send("b", probe)).rejects.toThrow();
+  await expect(send("b", last)).rejects.toThrow();
+  await expect(send("a", { ...probe, attachmentId: "another" })).rejects.toThrow();
+  await expect(send("a", { ...last, resume: { sha256, chunk: "BA==" } })).rejects.toThrow();
+  const path = join(root, ".context/attachments/a/clip.mp4");
+  await writeFile(path, Buffer.from([1, 2, 4]));
+  await expect(send("a", probe)).rejects.toThrow();
+  await expect(send("a", last)).rejects.toThrow();
+  expect(await readFile(path)).toEqual(Buffer.from([1, 2, 4]));
+});
+
+it("bounds completed receipts by count and time without removing saved files", async () => {
+  const { service, args, root } = await fixture();
+  const send = (n: number, probe = false) => service.handle("attachment.write", {
+    ...args, attachmentId: "item-" + n, uploadId: "id-" + n, base64: undefined,
+    resume: { sha256, ...(probe ? { probe: true } : { chunk: "AQID" }) },
+  });
+  for (let i = 0; i <= 64; i++) await send(i);
+  expect(await send(0, true)).toMatchObject({ pending: true, bytes: 0 });
+  expect(await send(64, true)).toMatchObject({ bytes: 3 });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_001);
+  try { expect(await send(64, true)).toMatchObject({ pending: true, bytes: 0 }); }
+  finally { clock.mockRestore(); }
+  expect(await readFile(join(root, ".context/attachments/item-64/clip.mp4"))).toEqual(Buffer.from([1, 2, 3]));
 });

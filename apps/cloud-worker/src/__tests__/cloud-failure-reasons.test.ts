@@ -322,3 +322,65 @@ it.each(["claude", "codex"] as const)("persists cancelled %s questions and MCP i
   expect(notices.every(notice => notice.message.includes("Local workspace"))).toBe(true);
   expect(JSON.stringify(notices)).not.toContain(privateDetail);
 });
+
+it("keeps Claude warnings and reset-only observations out of the bridge and the saved chat", async () => {
+  const sdk = harness(), driver = new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} });
+  const f = await setup(undefined, undefined, () => driver);
+  const reportPlanUsage = vi.fn();
+  Object.assign(f.relay, { reportPlanUsage });
+  await f.relay.receive({ ...f.configuration, loginRevision: "4", agents: { claude: { oauthToken: "offline-placeholder" } } });
+  const opened = await f.open("claude");
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const sent = f.request("AGENT_PROMPT", { agentId: "claude", sessionId: opened.session.sessionId, userMessageId: "warning",
+    prompt: [{ type: "text", text: "Synthetic warning" }] });
+  await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThan(0));
+  const query = sdk.queries[0]!, { uuid } = await query.read(), reset = Math.floor(Date.now() / 1000) + 3600;
+  for (const info of [
+    { status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.9, resetsAt: reset },
+    { status: "rejected", rateLimitType: "seven_day", resetsAt: reset },
+    { status: "allowed", rateLimitType: "five_hour", utilization: 0.5, message: "resets tomorrow at noon" },
+    { status: "allowed", rateLimitType: "overage", utilization: 0.6 },
+  ]) query.push({ type: "rate_limit_event", rate_limit_info: info });
+  query.push(result(uuid));
+  await sent;
+  expect(reportPlanUsage.mock.calls.map(([entry]) => entry)).toEqual([
+    { id: "five-hour", usedPercent: 90, resetsAt: reset * 1000 },
+    { id: "weekly", usedPercent: null, resetsAt: reset * 1000 },
+    { id: "five-hour", usedPercent: 50, resetsAt: null },
+  ].map(window => ({ loginRevision: "4", provider: "claude", plan: null, observedAt: expect.any(Number), windows: [window] })));
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY);
+  expect(JSON.stringify([f.relay.frames, store.snapshot("chat")])).not.toMatch(/planUsage|usedPercent|cycleId|utilization/);
+});
+
+it.each([false, true])("reports the current Claude revision after a no-MCP configuration change (background work %s)", async background => {
+  const f = await setup(driver => {
+    driver.prompt = async () => {
+      driver.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
+        windows: [{ id: "five-hour", usedPercent: 90, resetsAt: null }] });
+      return { stopReason: "end_turn" };
+    };
+  });
+  const revisions: string[] = [];
+  Object.assign(f.relay, { reportPlanUsage: ({ loginRevision }: { loginRevision: string }) => revisions.push(loginRevision) });
+  const configure = (loginRevision: string) => f.relay.receive({ ...f.configuration, loginRevision,
+    agents: { claude: { oauthToken: "offline-placeholder" } } });
+  await configure("4");
+  const opened = await f.open("claude");
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const turn = (userMessageId: string) => f.request("AGENT_PROMPT", { agentId: "claude", sessionId: opened.session.sessionId,
+    userMessageId, prompt: [{ type: "text", text: "Synthetic warning" }] });
+  expect((await turn("before")).type).toBe("AGENT_PROMPT_COMPLETE");
+  if (background) Object.assign(f.drivers[0]!, { backgroundWork: true });
+  await configure("5");
+  expect((await turn("after")).type).toBe("AGENT_PROMPT_COMPLETE");
+  expect(revisions).toEqual(["4", "5"]);
+  if (background) {
+    expect(f.drivers).toHaveLength(1);
+    expect(f.drivers[0]!.disposed).toBe(false);
+    await f.relay.receive({ ...f.configuration, loginRevision: "6", agents: { claude: { oauthToken: "different-offline-placeholder" } } });
+    f.drivers[0]!.opened!.onPlanUsage!({ provider: "claude", plan: null, observedAt: Date.now(),
+      windows: [{ id: "five-hour", usedPercent: 95, resetsAt: null }] });
+    expect(revisions).not.toContain("6");
+  }
+});

@@ -1,3 +1,4 @@
+import type { CloudV2TargetedStopReply } from "./prompt-contract.js";
 import type { BotCompletion } from "./bot-conversations.js";
 import { createHash } from "node:crypto";
 import { assertPromptWake, PROMPT_WAKE_FEATURE, STOP_COUNT_SQL } from "./prompt-wake.js";
@@ -45,6 +46,7 @@ export type CloudApiPrompt = {
 /** `digest`: of the whole document, so that its number stands for exactly this work. `computerId`: where the agent that sent it works. */
 export type HandedOver = { id: string; digest: string; computerId: string; planOnly: boolean; handOn: AgentHandOn };
 
+type StopReply = { chatId: string; epoch: string; result?: CloudV2TargetedStopReply["result"] };
 const PENDING = "('queued','inboxed','dispatching','accepted')";
 export const CLOUD_V2_PROMPT_LIMITS = { pending: 128, bytes: 32 * 1024 * 1024, chats: 10_000, leaseMs: 30_000, readBytes: 14 * 1024 * 1024 };
 type Limits = typeof CLOUD_V2_PROMPT_LIMITS;
@@ -55,7 +57,7 @@ type Row = { user_message_id: string; chat_id: string; creator_user_id: string; 
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
   cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean;
-  cancel_cause?: CloudV2PromptCancelCause | null; begun?: boolean; model_overloaded?: boolean | null };
+  cancel_cause?: CloudV2PromptCancelCause | null; stopped_by_user_id?: string | null; begun?: boolean; model_overloaded?: boolean | null };
 type WorkerSnapshot = Workspace & { expiredBot: boolean; org_id: string; bot_parent: { id: string; chatId: string } | null; handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
@@ -63,6 +65,7 @@ const conflict = () => new HttpError(409, "prompt_conflict", "This message id wa
 const terminal = (state: CloudV2PromptState) => !["queued", "inboxed", "dispatching", "accepted"].includes(state);
 const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state: row.state, payload: row.payload, cancelRequested: row.cancel_requested,
   ...(row.start_failed ? { startFailed: true as const } : {}), ...(row.cancel_cause ? { cancelCause: row.cancel_cause } : {}),
+  ...(row.stopped_by_user_id !== undefined ? { stoppedByUserId: row.stopped_by_user_id } : {}),
   ...(row.begun ? { begun: true as const } : {}), ...(row.model_overloaded ? { modelOverloaded: true as const } : {}) });
 export type CloudV2PromptOutcomeInput = { userMessageId: string; dispatchId?: string | undefined; deliveryId?: string | undefined;
   state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted"; modelOverloaded?: true };
@@ -367,6 +370,20 @@ export class CloudV2PromptOutbox {
     return result;
   }
 
+  /** Call after the reader's last access check, outside the page snapshot. A cached
+   * member list on a device must never identify a person who has since left. */
+  async confirmStoppers(id: string, items: CloudV2PromptStatus[]) {
+    const ids = [...new Set(items.flatMap(item => item.stoppedByUserId ? [item.stoppedByUserId] : []))];
+    if (!ids.length) return;
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ user_id: string }>(`
+      SELECT m.user_id FROM cloud_v2_workspaces w JOIN organization_members m ON m.org_id=w.org_id
+      JOIN users u ON u.id=m.user_id WHERE w.id=$1 AND m.user_id=ANY($2::uuid[])
+        AND u.auth_status='active' AND u.deleted_at IS NULL AND NOT ${memberOnHoldSql("m.org_id", "m.user_id")}`, [id, ids]));
+    const current = new Set(rows.map(row => row.user_id));
+    for (const item of items) if (item.stoppedByUserId && !current.has(item.stoppedByUserId)) item.stoppedByUserId = null;
+  }
+
+  /** The team route confirms stopper membership after sharing.read rechecks the viewer. */
   async listForViewer(id: string, chatId: string, after: string, limit: number, includePayload: boolean, authorize: (tx: Tx) => Promise<void>, cache?: ReceiptCache,
     fields: PromptStatusFields = {}) {
     return withSystemTx(this.pool,async tx => {
@@ -397,7 +414,9 @@ export class CloudV2PromptOutbox {
         SELECT user_message_id,sequence,CASE WHEN $6::boolean THEN payload_bytes ELSE 0 END AS payload_bytes FROM cloud_v2_prompt_outbox
         WHERE workspace_id=$1 AND chat_id=$2 AND sequence>$3 ${cache ? "AND creator_user_id=$7" : ""} ORDER BY sequence LIMIT $4),
         bounded AS (SELECT user_message_id,sum(payload_bytes) OVER (ORDER BY sequence) AS bytes FROM candidates)
-        SELECT p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
+        SELECT
+          ${fields.features?.has(prompts.CLOUD_PROMPT_STOPPER_FEATURE) ? `CASE WHEN p.state='cancelled' AND p.cancel_cause='user' AND NOT p.start_failed THEN p.stopped_by_user_id END AS stopped_by_user_id,` : ""}
+          p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
           ${fields.startFailed ? "p.state='cancelled' AND p.start_failed" : "false"} AS start_failed,
           ${fields.cancelCause ? "CASE WHEN p.state='cancelled' THEN p.cancel_cause END" : "NULL::text"} AS cancel_cause,
           ${fields.begun ? "p.state='failed' AND p.begun_at IS NOT NULL" : "false"} AS begun,
@@ -418,14 +437,54 @@ export class CloudV2PromptOutbox {
   /** `by`: an agent's own stop leaves the chat open to agents, and isn't shown as the person's. */
   async stop(id: string, userId: string, chatId: string, throughEpoch: string, authority?: AuthedUser, by: "person" | "agent" = "person",
     /** Runs under the workspace's lock: no message can come between it and the stop. */
-    first?: (tx: Tx) => Promise<void>): Promise<{ chatId: string; epoch: string }> {
-    return withSystemTx(this.pool, async tx => {
+    first?: (tx: Tx) => Promise<void>, target?: { expectedSequence: string; expectedUserMessageId: string }
+  ): Promise<StopReply> {
+    let alreadyStopped = false;
+    const reply = await withSystemTx<StopReply>(this.pool, async tx => {
       await this.owned(tx, id, userId, true);
+      if (target) {
+        // Pull only lets a steer overtake a running message. A later completed receipt therefore
+        // still belongs to that turn, even after compaction removes its payload. A retained turn
+        // context also keeps its completed opening and any follow-ups stoppable until retirement.
+        const current = (await tx.query<{ epoch: string; next_sequence: string; user_message_id: string | null;
+          target_epoch: string | null; sequence: string | null }>(`SELECT c.epoch::text,c.next_sequence::text,
+          target.user_message_id,target.epoch::text AS target_epoch,
+          (SELECT p.sequence::text FROM cloud_v2_prompt_outbox p
+           WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.epoch=c.epoch
+             AND NOT p.cancel_requested AND (p.state IN ${PENDING} OR p.state='completed')
+             AND p.sequence>=coalesce((
+               SELECT q.sequence FROM cloud_v2_prompt_outbox q
+               WHERE q.workspace_id=c.workspace_id AND q.chat_id=c.chat_id AND q.epoch=c.epoch
+                 AND q.state IN ${PENDING} AND NOT q.cancel_requested
+               ORDER BY q.sequence DESC LIMIT 1),opening.sequence)
+           ORDER BY p.sequence DESC LIMIT 1) AS sequence
+          FROM cloud_v2_prompt_chats c
+          LEFT JOIN cloud_v2_prompt_outbox target ON target.workspace_id=c.workspace_id AND target.chat_id=c.chat_id AND target.sequence=$3
+          LEFT JOIN cloud_v2_execution_contexts e ON e.id=c.active_context_id AND e.workspace_id=c.workspace_id AND e.chat_id=c.chat_id
+            AND e.chat_epoch=c.epoch AND e.kind='turn' AND e.state='active'
+          LEFT JOIN cloud_v2_prompt_outbox opening ON opening.workspace_id=c.workspace_id AND opening.user_message_id=e.user_message_id
+            AND opening.execution_context_id=e.id AND opening.epoch=c.epoch AND opening.state='completed'
+          WHERE c.workspace_id=$1 AND c.chat_id=$2`, [id, chatId, target.expectedSequence])).rows[0];
+        const epoch = current?.epoch ?? "0";
+        // A deleted and restored chat can reuse both the epoch and the sequence.
+        const replaced = current?.user_message_id != null && target.expectedUserMessageId !== current.user_message_id;
+        if (replaced || (current?.sequence && BigInt(current.sequence) > BigInt(target.expectedSequence)))
+          return { chatId, epoch, result: "newer_turn" };
+        // An earlier Stop won. Let stopChat record a person's Stop only on the same receipt,
+        // with no intervening send. Its old-epoch path never advances the epoch again.
+        alreadyStopped = BigInt(throughEpoch) < BigInt(epoch) && current?.target_epoch === throughEpoch &&
+          current.next_sequence === target.expectedSequence;
+        if (!alreadyStopped && (throughEpoch !== epoch || current?.sequence !== target.expectedSequence))
+          return { chatId, epoch, result: "already_finished" };
+      }
       await first?.(tx);
       if (authority?.authentication && !await securityStreamAuthority(tx, authority))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
-      return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null);
+      return this.stopChat(tx, id, chatId, throughEpoch, by === "person" ? "user" : null,
+        by === "person" && authority?.id === userId ? userId : null);
     });
+    if (!target || reply.result) return reply;
+    return { ...reply, result: alreadyStopped ? "already_finished" : "stopped" };
   }
 
   /** `byPerson`: the person's Stop reached the machine; it also stops chats by itself. */
@@ -437,7 +496,8 @@ export class CloudV2PromptOutbox {
   }
 
   /** cause: recorded on what this Stop cancels first. A person's also closes the chat to agents. */
-  async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null): Promise<{ chatId: string; epoch: string }> {
+  async stopChat(tx: Tx, id: string, chatId: string, throughEpoch: string, cause: "user" | null = null,
+    stoppedByUserId: string | null = null): Promise<{ chatId: string; epoch: string }> {
       const chat = await this.ensureChat(tx, id, chatId);
       if (BigInt(throughEpoch) > BigInt(chat.epoch)) throw new HttpError(409, "prompt_epoch_changed", "Conversation delivery changed");
       if (throughEpoch !== chat.epoch) {
@@ -452,7 +512,8 @@ export class CloudV2PromptOutbox {
         state=CASE WHEN state IN ('queued','inboxed') THEN 'cancelled' ELSE state END,
         terminal_at=CASE WHEN state IN ('queued','inboxed') THEN clock_timestamp() ELSE terminal_at END,
         cancel_cause=CASE WHEN cancel_requested THEN cancel_cause ELSE $3::text END,
-        updated_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2 AND state IN ${PENDING}`, [id, chatId, cause]);
+        stopped_by_user_id=CASE WHEN cancel_requested THEN stopped_by_user_id ELSE $4::uuid END,
+        updated_at=clock_timestamp() WHERE workspace_id=$1 AND chat_id=$2 AND state IN ${PENDING}`, [id, chatId, cause, stoppedByUserId]);
       // Nor does the chat go on later by itself, when work that it handed elsewhere is over.
       await tx.query("UPDATE agent_handovers SET returns=false WHERE workspace_id=$1 AND chat_id=$2 AND returns AND told_at IS NULL", [id, chatId]);
       await this.execution?.ended(tx, id, chatId);

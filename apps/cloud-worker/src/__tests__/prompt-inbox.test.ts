@@ -306,6 +306,23 @@ it("does not call the provider when Stop wins the dispatch fence", async () => {
   expect(f.driver.prompts).toHaveLength(0);
 });
 
+it("lets a new epoch pass an unacknowledged older message on disk and survive its late Stop", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-epoch-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), old = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox(old);
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "1", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+  expect((await reopened.prepareOutboxDispatch("chat", next.requestId))?.state).toBe("running");
+  await reopened.stopOutbox("chat", "1");
+  const entries = reopened.outboxEntries("chat").map(item => item.entry);
+  expect(entries[0]).toMatchObject({ state: "cancelled", cancelRequested: true });
+  expect(entries[1]!.state).toBe("running");
+  expect(entries[1]!.cancelRequested).not.toBe(true);
+});
+
 it("applies Stop to older epochs only and does not cancel the next explicit send", async () => {
   const relay = new PullRelay(), old = delivery(); relay.enqueue({ prompts: [old], stops: [] });
   const f = await setup({ relay });

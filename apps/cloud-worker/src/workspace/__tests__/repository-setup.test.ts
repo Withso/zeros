@@ -52,3 +52,17 @@ it("does not run setup on an ordinary wake of an existing checkout", async () =>
   expect(await readFile(join(f.checkout, "setup-choice"), "utf8").catch(() => null)).toBeNull();
   await expect(f.status()).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it("takes a fresh committed setup script and drops the previous log on an explicit rerun", async () => {
+  const f = await fixture("scripts/setup.sh");
+  f.setup.start(true);
+  await f.setup.done();
+  const prior = await f.status();
+  await writeFile(join(f.checkout, "scripts/setup.sh"), "echo fresh\nprintf second > setup-choice\n");
+  await execute("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", "second"], { cwd: f.checkout });
+  await f.setup.rerun(Date.parse(prior.startedAt));
+  await f.setup.done();
+  expect(await readFile(join(f.checkout, "setup-choice"), "utf8")).toBe("second");
+  expect((await f.status()).source.commit).not.toBe(prior.source.commit);
+  expect(await f.setup.info()).toMatchObject({ state: "passed", log: "fresh\r\n" });
+});

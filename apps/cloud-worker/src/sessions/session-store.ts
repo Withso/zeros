@@ -1,6 +1,6 @@
 import { rowStub, rowPart, type RowStub } from "@zeros/protocol/transcript-parts";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, interactionRecord, interactionSettled, type InteractionRecord, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
@@ -87,6 +87,7 @@ export interface ResetUndo {
   postSnapshot: string | null;
   paths: string[];
   rows: CloudV2MessageRow[];
+  interactionResults?: Record<string, InteractionRecord>;
   turns: StoredTurn[];
   cutRevision?: number;
   continuation?: number;
@@ -112,6 +113,8 @@ export interface SessionData {
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
   pendingInteractions?: SavedInteraction[];
+  /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */
+  interactionResults?: Record<string, InteractionRecord>;
   parkedPlan?: Extract<SavedInteraction, { kind: "permission" }>;
   resets?: ResetUndo[];
   historyRevision?: number;
@@ -293,6 +296,20 @@ function recordNotification(draft: SessionData, notification: SessionNotificatio
   upsertRows(draft.rows, rows);
 }
 
+function recordInteraction(draft: SessionData, notification: SessionNotification, result?: InteractionRecord): void {
+  recordNotification(draft, notification);
+  const update = notification.update;
+  if (update.sessionUpdate !== "tool_call_update" && update.sessionUpdate !== "tool_call") return;
+  for (let i = draft.messages.length - 1; i >= 0; --i) {
+    const item = draft.messages[i]!;
+    if (item.kind !== "tool" || item.toolCallId !== update.toolCallId) continue;
+    const key = "msg:" + item.id;
+    if (result) (draft.interactionResults ??= {})[key] = result;
+    else if (draft.interactionResults) delete draft.interactionResults[key];
+    return;
+  }
+}
+
 function isResumablePlan(value: SavedInteraction): value is Extract<SavedInteraction, { kind: "permission" }> {
   if (value.kind !== "permission") return false;
   const { toolCall, requiresExplicitApproval, options } = value.request;
@@ -313,7 +330,7 @@ function parkPlan(draft: SessionData, value: SavedInteraction): SessionNotificat
   // Older workers dismiss native resolvers on startup. Keep parked reviews
   // outside that list so a rollback can preserve them without executing them.
   draft.parkedPlan = value;
-  recordNotification(draft, notification);
+  recordInteraction(draft, notification, { result: { reason: "parked" } });
   return notification;
 }
 
@@ -321,7 +338,7 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
   const waiting = draft.parkedPlan;
   if (!waiting) return;
   const notification = interactionSettled(waiting, cancelledInteraction(waiting), reason);
-  recordNotification(draft, notification);
+  recordInteraction(draft, notification, { result: { reason: reason === INPUT_STOPPED ? "stopped" : "turn-ended" } });
   delete draft.parkedPlan;
   return notification;
 }
@@ -329,6 +346,12 @@ function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): Sessio
 function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
   if (BigInt(epoch) <= BigInt(draft.deliveryEpoch ?? "0")) return;
   draft.deliveryEpoch = epoch;
+  // A new delivery can prove a Stop before its notice arrives (or after a restart lost the ack).
+  // Retire stale queue heads now. Agents.stopOutbox still interrupts any older running turn.
+  for (const entry of draft.inbox) if (entry.state === "queued" && entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
+    entry.state = "cancelled";
+    entry.cancelRequested = true;
+  }
   dismissParkedPlan(draft);
 }
 
@@ -387,7 +410,7 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
     if (interactions.length) value.pendingInteractions = [];
     for (const interaction of interactions) {
       if (value.chat.agentId === "claude" && isResumablePlan(interaction)) parkPlan(value, interaction);
-      else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction, true), INPUT_STOPPED));
+      else recordInteraction(value, interactionSettled(interaction, cancelledInteraction(interaction, true), INPUT_STOPPED), { result: { reason: "stopped" } });
     }
 
     if (interrupted) {
@@ -554,6 +577,9 @@ export class SessionStore {
     return undefined;
   }
 
+  interactionResult(chatId: string, msgId: string): InteractionRecord | undefined {
+    return this.sessions.get(chatId)?.interactionResults?.["msg:" + msgId];
+  }
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */
   running(chatId: string): boolean { return !!this.sessions.get(chatId)?.inbox.some(entry => entry.state === "running"); }
@@ -636,6 +662,11 @@ export class SessionStore {
     }
     draft.turns = draft.turns?.filter(turn => !ids.has(turn.turnId));
     for (const entry of [...draft.inbox, ...draft.steers]) if (ids.has(entry.userMessageId)) entry.historyRemoved = true;
+    if (draft.interactionResults) for (const id of ids) {
+      const key = "msg:" + id, result = draft.interactionResults[key];
+      if (reset && result) (reset.interactionResults ??= {})[key] = result;
+      delete draft.interactionResults[key];
+    }
     this.replaceTranscript(draft, draft.rows.slice(0, index));
     if (reset) { reset.cutRevision = draft.historyRevision; reset.continuation = draft.continuation ?? 0; }
     return removed.length;
@@ -656,6 +687,7 @@ export class SessionStore {
       const restore = !!reset?.rows.length && reset.cutRevision === draft.historyRevision && reset.continuation === (draft.continuation ?? 0);
       if (restore) {
         this.replaceTranscript(draft, [...draft.rows, ...reset.rows]);
+        if (reset.interactionResults) Object.assign(draft.interactionResults ??= {}, reset.interactionResults);
         draft.turns = [...(draft.turns ?? []), ...reset.turns];
         const ids = new Set(reset.rows.map(row => row.msgId));
         for (const entry of [...draft.inbox, ...draft.steers]) if (ids.has(entry.userMessageId)) delete entry.historyRemoved;
@@ -973,7 +1005,7 @@ export class SessionStore {
     // Tombstones also cover an unknown id, so a delayed renderer upsert cannot
     // resurrect a conversation after a deletion races its initial creation.
     await this.change(chatId, (draft) => {
-      draft.chat = null; draft.rows = []; draft.messages = []; draft.inbox = []; draft.steers = []; draft.turns = []; draft.pendingInteractions = []; draft.resets = [];
+      draft.chat = null; draft.rows = []; draft.messages = []; draft.inbox = []; draft.steers = []; draft.turns = []; draft.pendingInteractions = []; delete draft.interactionResults; draft.resets = [];
       delete draft.parkedPlan;
       draft.nativeSessionId = undefined; draft.executionId = undefined; draft.paused = true;
     }, null, true);
@@ -1107,17 +1139,17 @@ export class SessionStore {
       if (draft.executionId !== value.request.executionId) throw new WorkspaceError("session-expired", "This execution has ended.");
       if (value.kind === "permission") dismissParkedPlan(draft);
       (draft.pendingInteractions ??= []).push(value);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, value.kind === "permission" ? { permission: { state: "waiting" } } : undefined);
     });
   }
 
-  async finishInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification): Promise<void> {
+  async finishInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification, result: InteractionRecord): Promise<void> {
     await this.update(chatId, draft => {
       if (draft.executionId !== value.request.executionId ||
           !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind))
         throw new WorkspaceError("session-expired", "This request is no longer pending.");
       draft.pendingInteractions = (draft.pendingInteractions ?? []).filter(item => item.id !== value.id);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, result);
     });
   }
 
@@ -1182,7 +1214,7 @@ export class SessionStore {
       draft.chat!.permissionMode = approved ? "danger" : "plan";
       draft.chat!.lastModeId = mode;
       recordUser(draft, entry);
-      recordNotification(draft, notification);
+      recordInteraction(draft, notification, interactionRecord(waiting, response, { reason: "answered" }));
       delete draft.parkedPlan;
       return notification;
     }, undefined, false, () => {
