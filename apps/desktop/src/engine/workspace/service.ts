@@ -421,6 +421,7 @@ import {
   windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
+  searchChats,
   searchMessages,
   clearChatMessages,
   truncateChatMessagesFrom,
@@ -4612,6 +4613,11 @@ export class WorkspaceService {
         const scope = chatId ?? folder;
         const read = () => {
           if (remote && !scope) return { hits: [] };
+          // The palette names every chat it can open and shows one row for each.
+          if (!scope && Array.isArray(params.chatIds)) {
+            const chatIds = params.chatIds.filter((id): id is string => typeof id === "string");
+            return { hits: searchChats(reqStr(params, "query"), limit, chatIds) };
+          }
           let hits = searchMessages(reqStr(params, "query"), limit, { chatId, folder });
           if (remote) hits = hits.filter((h) => !this.remoteChatRestricted(h.chatId));
           return { hits };
