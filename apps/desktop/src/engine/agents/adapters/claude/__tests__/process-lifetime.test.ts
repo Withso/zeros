@@ -325,6 +325,52 @@ describe("Claude process-owned work across turn boundaries", () => {
     ).toMatchObject({ status: "completed" });
   });
 
+  it("joins a delayed shell start to its retained membership and closes the row on disappearance alone", () => {
+    const { t, start, system, updates, background, membership } = session();
+    t.feed({ type: "assistant", message: { id: "launch", role: "assistant", content: [
+      { type: "tool_use", id: "bash", name: "Bash", input: { command: "npm run dev" } },
+    ] } });
+    system("background_tasks_changed", { tasks: [{ task_id: "server", task_type: "local_bash" }] });
+    t.endActivity({ keepCommands: true });
+    start("server", { task_type: "local_bash", tool_use_id: "bash" });
+    expect(background().tasks).toMatchObject([{ taskId: "server", command: "npm run dev" }]);
+    const records = () => updates.map(n => n.update).filter(u =>
+      (u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "tool_call") && u.kind === "background_task");
+    expect(records()).toMatchObject([{ status: "in_progress" }]);
+    membership([]);
+    expect(records().at(-1)).toMatchObject({ rawOutput: { status: "stopped" } });
+    expect(t.hasProcessWork).toBe(false);
+    system("task_notification", { task_id: "server", status: "completed" });
+    expect(records().at(-1)).toMatchObject({ rawOutput: { status: "completed" } });
+    expect(background().tasks).toEqual([]);
+  });
+
+  it("keeps only running commands when a reply stops, until the next authoritative level", () => {
+    const { t, start, system, updates, background, membership } = session();
+    start("server", { task_type: "local_bash" });
+    start("child", { task_type: "local_agent" });
+    start("other", { task_type: "shell" });
+    start("watch", { task_type: "local_bash", ambient: true });
+    system("task_notification", { task_id: "other", status: "completed" });
+    t.endActivity({ keepCommands: true });
+    const stopped = updates.map(n => n.update).filter(u =>
+      u.sessionUpdate === "tool_call_update" && u.kind === "background_task" && u.status === "failed");
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]).toMatchObject({ rawOutput: { status: "stopped" } });
+    const stale = [{ task_id: "server" }, { task_id: "child" }, { task_id: "other" }, { task_id: "late" }];
+    membership(stale);
+    system("session_state_changed", { state: "running" });
+    expect(background()).toMatchObject({ tasks: [{ taskId: "server" }], waiting: false, activity: null });
+    expect(t.hasProcessWork).toBe(true);
+    membership([]);
+    membership(stale);
+    expect(background().tasks).toEqual([]);
+    expect(t.hasProcessWork).toBe(false);
+    t.beginTurn();
+    membership(stale.slice(0, 3));
+    expect(background().tasks).toEqual([]);
+  });
+
   it("keeps a stopped background row stopped when completion arrives late", () => {
     const { t, start, system, updates, background } = session();
     start("task");

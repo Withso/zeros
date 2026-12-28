@@ -2919,7 +2919,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.cancelRequested = true;
     state.cancelSeq += 1;
     state.pendingModelControlStop?.();
-    state.translator.endActivity();
+    const supportsQueueCancellation = state.queryCapabilities.has(
+      "interrupt_cancel_queued_v1",
+    );
+    // A successful interrupt keeps the query and its shell processes alive.
+    // If the receipt fails, detachIdleQuery ends the remaining commands too.
+    state.translator.endActivity({
+      keepCommands: !this.ctx.onHost && !!state.query && !!state.turn && supportsQueueCancellation,
+    });
     // Release any OPEN permission gate so a turn blocked inside canUseTool
     // unwinds immediately. interrupt() alone does NOT reliably cancel an
     // outstanding can_use_tool control request (the per-tool AbortSignal is
@@ -2948,9 +2955,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
     const query = state.query;
     const cancelSeq = state.cancelSeq;
-    const supportsQueueCancellation = state.queryCapabilities.has(
-      "interrupt_cancel_queued_v1",
-    );
     const operation = (async () => {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
