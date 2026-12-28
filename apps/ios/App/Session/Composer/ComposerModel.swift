@@ -36,6 +36,9 @@ final class ComposerModel {
     private(set) var flying: Set<String> = []
     /// You tapped Send, and the message goes once its files are in the workspace.
     var isLeaving: Bool { pending != nil }
+    var waiting: WaitingUpload? { pending?.upload }
+    @ObservationIgnored var record: @MainActor (WaitingUpload?) async throws -> Void = { _ in }
+    @ObservationIgnored private var recording: Task<Void, Never>?
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -67,10 +70,30 @@ final class ComposerModel {
         let id = UUID()
         let text: ComposerText
         let tiles: [String]
+        var upload: WaitingUpload?
         let deliver: @MainActor (SendContent) async throws -> Void
     }
 
-    private var pending: Pending? { didSet { if oldValue != nil, pending == nil { stayed() } } }
+    private var pending: Pending? {
+        didSet {
+            guard let oldValue, pending == nil else { return }
+            if oldValue.upload != nil, !ended { keep(nil) }
+            stayed()
+        }
+    }
+
+    private func keep(_ upload: WaitingUpload?) {
+        let previous = recording
+        recording = Task {
+            await previous?.value
+            do { try await record(upload) } catch {
+                guard let upload, waiting?.id == upload.id else { return }
+                pending = nil
+                note = .words(String(localized: "Couldn’t save this message. Try again."))
+            }
+        }
+    }
+
     @ObservationIgnored private var isDelivering = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     /// The saved message was read, so this one may be written over it.
@@ -154,13 +177,22 @@ final class ComposerModel {
     }
 
     private func save() async {
-        // Changing a waiting message is no draft: it is still in the queue, and what you wrote before comes back.
-        let draft = ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
+        // The queue saves the edit. Keep what was here before it and what was added after tapping Save.
+        let draft: ComposerDraft
+        if let aside, waiting != nil, let pending {
+            let next = following(aside, pending)
+            draft = ComposerDraft(text: next.text, items: next.items, changedAt: now())
+        } else {
+            draft = ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
+        }
         try? await files.save(draft, for: key)
     }
 
     /// Finishes once everything written so far is saved.
-    func settled() async { while let saving { await saving.value } }
+    func settled() async {
+        await recording?.value
+        while let saving { await saving.value }
+    }
 
     /// Access to the chat ended.
     func invalidate() {
@@ -223,6 +255,13 @@ final class ComposerModel {
             return
         }
         items[index] = item
+        // A picker may still have been copying the file at the tap.
+        if var upload = waiting, let index = upload.items.firstIndex(where: { $0.id == item.id }),
+           upload.items[index].file != item.file {
+            upload.items[index] = item
+            pending?.upload = upload
+            keep(upload)
+        }
         Task { await uploads.add([item]) }
         // The message may have waited for this one, and it can't go.
         proceed()
@@ -312,14 +351,34 @@ final class ComposerModel {
 
     // MARK: Sending
 
+    /// The queue remembers what was tapped. The draft can also contain words and files added afterwards.
+    func recover(_ upload: WaitingUpload, editing: Bool) async {
+        await load()
+        guard !ended else { return }
+        let recovered = (try? await files.restored(upload.items, in: key)) ?? []
+        guard !ended else { return }
+        if editing {
+            aside = (text, items)
+            set(upload.text)
+            items = recovered
+        } else {
+            if text.isBlank { set(upload.text) }
+            let known = Set(items.map(\.id))
+            items += recovered.filter { !known.contains($0.id) }
+        }
+        await uploads.add(recovered, fromDraft: true)
+    }
+
     /// Sends the message, or, while its files are still on their way, does so once they are there. A second tap takes
     /// that back.
-    func send(_ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
+    func send(upload: WaitingUpload? = nil, _ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
         guard !isLeaving else { return stopWaiting() }
         guard canSend, !ended else { return }
         note = nil
-        let message = Pending(text: text, tiles: items.filter { !$0.staysBehind }.map(\.id), deliver: deliver)
+        let selected = upload?.items ?? items.filter { !$0.staysBehind }
+        let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
         pending = message
+        if let upload { keep(upload) }
         proceed()
         if !isDelivering, isAsleep() {
             Task {
@@ -354,6 +413,11 @@ final class ComposerModel {
         guard selected.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else { return }
         isDelivering = true
         Task {
+            await recording?.value
+            guard !ended, pending?.id == message.id else {
+                isDelivering = false
+                return
+            }
             await finish((message.text, selected), with: message.deliver)
             isDelivering = false
             pending = nil
@@ -459,14 +523,15 @@ final class ComposerModel {
         items = []
     }
 
+    private func following(_ draft: (text: ComposerText, items: [ComposerItem]), _ message: Pending)
+        -> (text: ComposerText, items: [ComposerItem]) {
+        let later = text.behind(message.text) ?? text
+        return (ComposerText(draft.text.parts + later.parts), draft.items + items.filter { !message.tiles.contains($0.id) })
+    }
+
     func endEditing() {
         guard var aside else { return }
-        if isDelivering, let pending {
-            // A saved change returns to the previous draft, including anything entered after tapping Save.
-            let later = text.behind(pending.text) ?? text
-            aside.text = ComposerText(aside.text.parts + later.parts)
-            aside.items += items.filter { !pending.tiles.contains($0.id) }
-        }
+        if isDelivering, let pending { aside = following(aside, pending) }
         self.aside = nil
         stopWaiting()
         note = nil
@@ -487,6 +552,10 @@ final class ComposerModel {
                 Task { await fill(held) }
             }
         }
+    }
+
+    func returnWords(_ words: ComposerText) {
+        if text.behind(words) == nil { restore(words) }
     }
 
     private func restore(_ words: ComposerText) {

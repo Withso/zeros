@@ -158,7 +158,8 @@ extension SessionModel {
 
     /// A new chat in this workspace with the same settings, or with these.
     func newChat(with choice: AgentChoice?, bringing: Bool = false) {
-        guard let key = workspaces.startSession(in: workspace, from: store.key.chatID), let new = scope.chats.store(for: key) else { return }
+        guard let key = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: bringing && composer.isLeaving),
+              let new = scope.chats.store(for: key) else { return }
         new.picked = choice ?? store.picked ?? store.lastRun
         guard bringing, !composer.isLeaving else { return open(chat: key) }
         let old = composer
@@ -178,7 +179,7 @@ extension SessionModel {
     func send() {
         let composer = composer
         // Only the Stop button cancels a pending send. Return cannot pass it.
-        guard !composer.isLeaving, canSendMessage, var options = sendOptions else { return }
+        guard !composer.isLeaving, canSendMessage, let options = sendOptions else { return }
         field.showsPhotos = false
         if said?.id.hasPrefix("removed-") == true { dismissSaid() }
         if composer.items.isEmpty, SessionAnswering.take(composer.text.sent, in: self) { return composer.clear() }
@@ -187,32 +188,18 @@ extension SessionModel {
             return composer.clear()
         }
         field.isFull = false
-        let asked = editing == nil && !composer.items.isEmpty ? desk.answering : nil
-        let target = editing?.message, picked = store.picked != nil
-        options.preamble = .fixed(store.sender.preamble)
-        composer.send { [weak self, weak store, options] content in
-            // Uploads outlive the screen. Never redirect one if another device picked the chat's agent.
-            guard let store, store.savedAgent == nil || store.savedAgent == options.agent.rawValue else { throw SendError.notSaved }
-            let sender = store.sender
-            if let asked, let self, asked == self.desk.answering,
-               self.desk.take(content.text, files: store.composer.filesOnly, fileOptions: options) { return }
-            if case .queued(let id) = target {
-                try await sender.change(id, to: content, options: picked ? options : nil)
-            } else {
-                if case .sent(let id) = target {
-                    guard let self else { throw SendError.notSaved }
-                    try await sender.check(content, options: options)
-                    try await self.replace(id) { try await sender.send(content, options: options, first: true, replaced: $0) }
-                } else {
-                    try await sender.send(content, options: options)
-                }
-                if let self, let shared = self.shared { self.scope.shared?.sent(to: shared) }
-            }
-            if let target {
-                if let self, self.editing?.message == target { self.endEditing() }
-                else if self == nil { store.composer.endEditing() }
-            }
+        let target: WaitingUpload.Target
+        switch editing?.message {
+        case .queued(let id): target = .queued(id, picked: store.picked != nil)
+        case .sent(let id): target = .sent(id)
+        case nil:
+            if !composer.text.isBlank, let question = desk.answering { target = .answer(question) }
+            else { target = .message }
         }
+        store.screen = self
+        store.submit(WaitingUpload(target: target, text: composer.text, items: composer.items.filter { !$0.staysBehind },
+                                   agent: options.agent, model: options.model, effort: options.effort,
+                                   permissionMode: options.permissionMode, preamble: store.sender.preamble))
     }
 
     /// Leaves a waiting message as it was.
@@ -235,6 +222,53 @@ extension SessionModel {
         case .compact, .fast: return false
         }
         return true
+    }
+}
+
+extension ChatStore {
+    func resume(_ upload: WaitingUpload) async {
+        switch upload.target {
+        case .queued(let id, _): editing = SessionEditing(message: .queued(id: id))
+        case .sent(let id): editing = SessionEditing(message: .sent(id: id))
+        case .message, .answer: break
+        }
+        await composer.recover(upload, editing: editing != nil)
+        guard composer.canSend else {
+            try? await sender.keepUpload(nil)
+            return
+        }
+        submit(upload, resuming: true)
+    }
+
+    fileprivate func submit(_ upload: WaitingUpload, resuming: Bool = false) {
+        let waits = resuming || upload.items.contains { if case .uploaded = $0.state { false } else { true } }
+        composer.send(upload: waits ? upload : nil) { [weak self] content in
+            guard let self, savedAgent == nil || savedAgent == upload.agent.rawValue else { throw SendError.notSaved }
+            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+                                      permissionMode: upload.permissionMode)
+            options.preamble = .fixed(upload.preamble)
+            switch upload.target {
+            case .answer(let id):
+                guard let screen, screen.canWrite, screen.desk.answering == id,
+                      screen.desk.take(content.text, files: composer.filesOnly, fileOptions: options) else {
+                    composer.returnWords(upload.text)
+                    throw SendError.inProgress
+                }
+                return
+            case .queued(let id, let picked):
+                try await sender.change(id, to: content, options: picked ? options : nil)
+            case .sent(let id):
+                guard let screen else { throw SendError.notSaved }
+                try await sender.check(content, options: options)
+                try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
+            case .message:
+                try await sender.send(content, options: options, id: waits ? upload.id : nil)
+                if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
+                return
+            }
+            editing = nil
+            composer.endEditing()
+        }
     }
 }
 

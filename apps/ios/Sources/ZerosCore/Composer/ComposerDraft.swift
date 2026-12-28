@@ -106,6 +106,12 @@ extension AttachmentFiles: ComposerDraftJournal {
         var draft: ComposerDraft
     }
 
+    public func restored(_ items: [ComposerItem], in chat: ChatCacheKey) throws -> [ComposerItem] {
+        var draft = ComposerDraft(items: items, changedAt: Date())
+        draft.restored(files: try names(in: chat))
+        return draft.items
+    }
+
     public func draft(_ chat: ChatCacheKey) throws -> ComposerDraft? {
         let files = try names(in: chat)
         guard var draft = try savedDraft(in: folder(chat))?.draft else { return nil }

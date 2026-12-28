@@ -143,6 +143,9 @@ final class ChatSender {
 
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
+    /// Before the first server summary arrives, the first queued message already has the chat's agent.
+    private(set) var firstAgent: CloudAgentID?
+    @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
     private(set) var loaded = false
     private(set) var stop = StopState.idle
     private(set) var stopNote: StopNote?
@@ -289,6 +292,11 @@ final class ChatSender {
         guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
         saved.restored()
         queue = saved
+        if let body = saved.entries.first?.plainBody ?? saved.delivered?.body {
+            firstAgent = try? JSONDecoder().decode(CloudPromptRequest.self, from: body).agentId
+        }
+        // Hold the original before any suspension can let the queue drain.
+        if case .queued(let id, _) = saved.upload?.target { editing = id }
         loaded = true
         awaitingCheck = queue.entries.contains { $0.state == .unconfirmed }
         // The saved Stop is the one to check, taken before the save: a receipt read while that runs can settle it, and
@@ -297,12 +305,21 @@ final class ChatSender {
             stopTappedAt = queue.pendingStopAt
             stop = .unconfirmed(throughEpoch: pending)
         }
+        if let upload = saved.upload { await resumeUpload(upload) }
         try? await persist()
         await checkStop()
         awaitingCheck = false
         if queue.entries.contains(where: { $0.state == .unconfirmed }) { await check() }
         await refreshDelivered()
         await drain()
+    }
+
+    func keepUpload(_ upload: WaitingUpload?) async throws {
+        if !loaded { await load() }
+        guard loaded, valid else { throw SendError.notSaved }
+        guard queue.upload != upload else { return }
+        queue.upload = upload
+        try await persist()
     }
 
     /// Saves the message on the phone, then sends it when the chat is free.
@@ -333,6 +350,7 @@ final class ChatSender {
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
                                  replaced: replaced), first: first)
+        if queue.upload?.id == id { queue.upload = nil }
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -344,6 +362,7 @@ final class ChatSender {
             posting = Task { await drain() }
             return id
         }
+        if firstAgent == nil { firstAgent = options.agent }
         sends += 1
         if preamble == carried { preamble = nil }
         // Saved: the composer can clear now, while posting goes on without it.
@@ -709,6 +728,7 @@ final class ChatSender {
             body = try CloudPendingSend(Self.changed(old, to: content, options: options)).body
         } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
         guard queue.change(id, body: body, text: content.text, attachments: content.names) else { throw SendError.gone }
+        if case .queued(let target, _) = queue.upload?.target, target == id { queue.upload = nil }
         // One the server had taken needs an id of its own before it can go again.
         let current = renewed(id) ?? id
         do { try await persist() } catch {
