@@ -125,10 +125,16 @@ final class ComposerAddTests: XCTestCase {
         var app = launch("add-25")
         let paste = app.descendants(matching: .any)["Paste"].firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 20))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), "The unused picture is still copied")
         shoot("25-paste")
         paste.tap()
         XCTAssertTrue(said(app, "pasted 1"))
         XCTAssertTrue(paste.waitForNonExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertFalse(paste.exists)
 
         app = launch("add-25")
         let offered = app.descendants(matching: .any)["Paste"].firstMatch

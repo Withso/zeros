@@ -311,7 +311,7 @@ final class ComposerTextInput: UITextView {
             light.isHidden = true
             return
         }
-        light.image = style.image(of: pill.pill, width: frame.width, selected: true)
+        light.image = pill.picture(width: frame.width, selected: true)
         light.frame = frame
         light.isHidden = false
     }
@@ -368,7 +368,7 @@ final class ComposerTextInput: UITextView {
     /// The pill as it lifts off under your finger, on a ground of its own.
     fileprivate func preview(ofPillAt place: Int) -> UITargetedPreview? {
         guard window != nil, let pill = pill(at: place), let frame = frame(ofPillAt: place) else { return nil }
-        let picture = UIImageView(image: style.image(of: pill.pill, width: frame.width))
+        let picture = UIImageView(image: pill.picture(width: frame.width))
         let look = UIPreviewParameters()
         look.backgroundColor = style.color("bg2")
         look.visiblePath = style.pillEdge(picture.bounds)
