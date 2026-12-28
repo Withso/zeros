@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.time.Clock
@@ -112,14 +114,27 @@ public class AccountHome(
                 if (state == Connection.Reconnecting && updating) Connection.Updating else state
             }.stateIn(scope, SharingStarted.Eagerly, Connection.Live)
 
-    private var inside: CoroutineScope? = null
+    private class Active(
+        val home: OrganizationHome,
+        val scope: CoroutineScope,
+    ) {
+        var followed = emptyList<String>()
+    }
+
+    private var inside: Active? = null
+    private var delivery: Active? = null
+    private val deliveries = Mutex()
+
+    private val active get() = listOfNotNull(inside, delivery).distinct()
+
+    private fun follow() = live.follow(active.flatMap { it.followed }.distinct())
 
     init {
         scope.launch {
             val last = saved.read(account, SavedReadOwner.Account, ORGANIZATION)?.value
             session.state.filterIsInstance<SignInState.SignedIn>().collect { arrive(it.me.organizations, last) }
         }
-        scope.launch { live.turns.collect { home?.heard(it) } }
+        scope.launch { live.turns.collect { turns -> active.forEach { it.home.heard(turns) } } }
         // A server that is back may answer what it didn't before.
         scope.launch { connection.collect { if (it == Connection.Live) home?.catchUp() } }
         scope.launch {
@@ -135,6 +150,9 @@ public class AccountHome(
         organizations: List<Organization>,
         last: String?,
     ) {
+        delivery?.let { serving ->
+            if (organizations.none { it.id == serving.home.organizationId }) serving.scope.cancel()
+        }
         when (val place = place.value) {
             is AccountPlace.Inside -> {
                 val organization = organizations.find { it.id == place.organization.id }
@@ -160,15 +178,23 @@ public class AccountHome(
         scope.launch {
             val organization = organizations.value.find { it.id == organizationId } ?: return@launch
             if ((place.value as? AccountPlace.Inside)?.organization?.id == organizationId) return@launch
+            val previous = home?.organizationId
             enter(organization)
+            if (previous != null) scope.launch { savedSends.leaving(account, previous) }
             saves.save(SavedReadOwner.Account, ORGANIZATION, organizationId)
         }
     }
 
     private fun enter(organization: Organization) {
         leave()
+        val next = delivery?.takeIf { it.home.organizationId == organization.id } ?: open(organization)
+        inside = next
+        mutablePlace.value = AccountPlace.Inside(organization, next.home)
+        follow()
+    }
+
+    private fun open(organization: Organization): Active {
         val inside = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
-        this.inside = inside
         val home =
             OrganizationHome(
                 account = account,
@@ -196,15 +222,45 @@ public class AccountHome(
                 scope = inside,
                 clock = clock,
             )
-        inside.launch { home.followed.collect(live::follow) }
+        val opened = Active(home, inside)
+        inside.launch {
+            home.followed.collect {
+                opened.followed = it
+                follow()
+            }
+        }
         inside.launch { home.isRefused.collect { if (it) ask() } }
-        mutablePlace.value = AccountPlace.Inside(organization, home)
+        return opened
     }
 
     private fun leave() {
-        inside?.cancel()
+        if (inside !== delivery) inside?.scope?.cancel()
         inside = null
-        live.follow(emptyList())
+        follow()
+    }
+
+    /** The worker borrows the open home or holds one more. Selecting it hands over the same senders. */
+    public suspend fun deliver(
+        organizationId: String,
+        run: suspend (OrganizationHome) -> Unit,
+    ) {
+        withContext(scope.coroutineContext.minusKey(Job)) {
+            deliveries.withLock {
+                val organization = organizations.value.find { it.id == organizationId } ?: return@withLock
+                val serving = inside?.takeIf { it.home.organizationId == organizationId } ?: open(organization)
+                delivery = serving
+                follow()
+                val task = serving.scope.async { run(serving.home) }
+                try {
+                    task.await()
+                } finally {
+                    task.cancel()
+                    delivery = null
+                    if (serving !== inside) serving.scope.cancel()
+                    follow()
+                }
+            }
+        }
     }
 
     /** Reads what the person sees again. False when the server didn't answer. */
@@ -241,12 +297,14 @@ public class AccountHome(
             false
         }
 
-    /** Keeps Home up to date until it is cancelled. The app calls it while it is on screen. */
+    private val listening = Mutex()
+
+    /** The activity and background delivery take turns listening on the same account. */
     public suspend fun stayLive() {
         withContext(scope.coroutineContext.minusKey(Job)) {
             home?.catchUp()
             if (isWaiting) scope.launch { ask() }
-            live.run { home?.notice(it) }
+            listening.withLock { live.run { notice -> active.forEach { it.home.notice(notice) } } }
         }
     }
 

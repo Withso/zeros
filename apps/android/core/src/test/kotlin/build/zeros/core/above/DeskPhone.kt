@@ -19,6 +19,8 @@ import build.zeros.core.asks.WaitingAsk
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.exception
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.ChatList
+import build.zeros.core.chat.ChatSummary
 import build.zeros.core.chat.FakeSavedChats
 import build.zeros.core.chat.HistoryReply
 import build.zeros.core.chat.KeptChats
@@ -293,6 +295,12 @@ internal class DeskPhone(
         }
         if (path.endsWith("/history")) {
             val asked = FakeChat.request(request)
+            if (asked.op == "chats.list") {
+                val names = chats.keys.map { ChatSummary(it, null, null) }
+                val reply = HistoryReply(ChatList(names, emptyList()), HistoryReply.Owner(workspaceId, ORGANIZATION))
+                val body = WireJson.encodeToString(reply)
+                return HttpResponse(200, emptyMap(), body.encodeToByteArray())
+            }
             return chats
                 .getValue(
                     checkNotNull(asked.params.chatId),

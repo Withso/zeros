@@ -1,31 +1,100 @@
 package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.DeliveryWork
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.cloud.AccountStore
+import build.zeros.core.MeResponse
 import build.zeros.core.WireJson
-import build.zeros.core.WorkspaceState
+import build.zeros.core.auth.AccountKey
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 @RunWith(AndroidJUnit4::class)
 class RecoveryFlowTest : AboveFlow() {
+    private companion object {
+        const val AUTOMATIC_ID = "497cb5f9-257b-587c-9894-08ee2c5dcc50"
+    }
+
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
+
+    @Test
+    fun aLaterReceiptWithoutHistoryDisarmsContinueThen() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.runOnIdle { receipt("other", "Mac", "completed") }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(listOf("Mac"), prompts.map { it.text })
+        waitFor(hasText("Continue"))
+    }
+
+    @Test
+    fun aFailedCancellationKeepsTheButtonSelected() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        app.sends.isFull = true
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        waitFor(hasText("Phone is full, not saved"))
+        app.sends.isFull = false
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        waitUntilGone(hasText("Phone is full, not saved"))
+    }
+
+    @Test
+    fun anOverdueOfflinePlanCanStillBeCancelled() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.runOnIdle { app.cloud.isOnline = false }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Usage limit reached"))
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        press("Continue then")
+        waitFor(hasText("Continue"))
+        compose.runOnIdle { app.cloud.isOnline = true }
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(0, prompts.size)
+    }
 
     @Test
     fun aLongSideChatSurvivesTwoModelChangesAndARestart() = retrySideChat(140_000)
@@ -127,6 +196,16 @@ class RecoveryFlowTest : AboveFlow() {
         assertEquals("Continue", prompts.single().shown)
     }
 
+    private fun failedTurn(text: String): SampleMessage {
+        val turn = SampleMessages.person(text, "start", "failed")
+        return SampleMessage(turn.id, turn.kind) { at ->
+            val body = turn.payload(at)
+            val summary = body.getValue("turnSummary").jsonObject
+            val run = buildJsonObject { put("speed", "off") }
+            JsonObject(body + ("turnSummary" to JsonObject(summary + ("run" to run))))
+        }
+    }
+
     private fun limit(openChat: Boolean = true) {
         val failed = SampleMessages.failure("start", "rate-limited")
         val reset = System.currentTimeMillis() + 60_000L
@@ -134,19 +213,102 @@ class RecoveryFlowTest : AboveFlow() {
             SampleMessage(failed.id, failed.kind) {
                 JsonObject(failed.payload(it) + ("limitResetsAt" to JsonPrimitive(reset)))
             }
-        app.cloud.say(chat, SampleMessages.person("Resume later", "start", "failed"), limit)
+        app.cloud.say(chat, failedTurn("Resume later"), limit)
         if (openChat) open()
         waitFor(hasText("Usage limit reached"))
     }
 
     @Test
     fun theResetTimeComesBesideTheProvider() {
+        var scheduled = 0
+
+        fun restart() {
+            val disk = AccountStore(compose.activity)
+            runBlocking {
+                disk.open(
+                    AccountKey("alpha", SampleAccount.ID),
+                    WireJson.decodeFromJsonElement(MeResponse.serializer(), SampleAccount.me()),
+                )
+            }
+            app.disk = disk
+            app.queue = DeliveryWork(disk) { scheduled++ }
+            app.resetPhone()
+            waitFor(hasText(workspace.name))
+        }
+
+        chat.speed = "fast"
+        restart()
         limit()
-        compose.onNodeWithText("Continue").assertIsDisplayed()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        waitFor(hasText("Continue then"))
+        compose.onNodeWithText("Continue then").assertIsDisplayed()
         save("117")
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        save("117-planned")
+        assertEquals(0, prompts.size)
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        restart()
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Resume later", prompts.single().text)
+        assertEquals(AUTOMATIC_ID, prompts.single().id)
+        assertEquals(JsonPrimitive("fast"), prompts.single().body["speed"])
+        restart()
+        compose.mainClock.advanceTimeBy(65_000)
+        assertEquals(1, prompts.size)
+        assertEquals(0, scheduled)
+    }
+
+    @Test
+    fun theResetArrivesWhileReadingTheChat() {
+        var now = Instant.now()
+        app.clock =
+            object : Clock() {
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = this
+
+                override fun instant(): Instant = now
+            }
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        limit()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        compose.runOnIdle { now = now.plusSeconds(120) }
+        compose.mainClock.advanceTimeBy(65_000)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Resume later", prompts.single().text)
+    }
+
+    @Test
+    fun tappingAgainOrWritingCancelsThePlan() {
+        limit()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        press("Continue then")
+        write("Different")
+        app.closeKeyboard()
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Continue"))
+        field.assertTextContains("Different")
+        assertEquals(0, prompts.size)
+    }
+
+    @Test
+    fun onlyManualContinuationWithoutTheGuard() {
+        app.cloud.prompts.supportsWake = false
+        limit()
+        compose.onNodeWithText("Continue then").assertDoesNotExist()
         press("Continue")
         app.waitUntil { prompts.isNotEmpty() }
+        assertNotEquals(AUTOMATIC_ID, prompts.single().id)
         assertEquals("Resume later", prompts.single().text)
     }
 
@@ -174,12 +336,14 @@ class RecoveryFlowTest : AboveFlow() {
     @Test
     fun aReplacedTurnNeverGetsAnAutomaticRetry() {
         limit()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
+        press("Continue then")
         compose.runOnIdle {
             chat.takeOut("start")
             app.cloud.say(chat, SampleMessages.person("Replacement", "replacement", "completed"))
         }
         waitFor(hasText("Replacement"))
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(0, prompts.size)
@@ -188,18 +352,17 @@ class RecoveryFlowTest : AboveFlow() {
     @Test
     fun aResetCannotStartAStoppedWorkspace() {
         limit()
-        compose.onNodeWithText("Continue then").assertDoesNotExist()
-        compose.runOnIdle {
-            app.cloud.change(workspace, WorkspaceState.Stopped)
-        }
+        press("Continue then")
+        compose.runOnIdle { app.cloud.sleep(workspace) }
+        app.clock = Clock.offset(Clock.systemUTC(), Duration.ofMinutes(2))
+        app.resetPhone()
         compose.mainClock.advanceTimeBy(65_000)
         compose.waitForIdle()
         assertEquals(0, prompts.size)
         assertEquals(0, app.cloud.requests.count { it.path.endsWith("/start") })
     }
 
-    @Test
-    fun aFailedCompactionCanBeTriedAgain() {
+    private fun compact(succeeds: Boolean) {
         workspace.fields["following"] = JsonNull
         app.resetPhone()
         waitFor(hasText(workspace.name))
@@ -208,11 +371,11 @@ class RecoveryFlowTest : AboveFlow() {
             SampleMessage(failed.id, failed.kind) {
                 JsonObject(failed.payload(it) + ("code" to JsonPrimitive("contextWindowExceeded")))
             }
-        app.cloud.say(chat, SampleMessages.person("Make room", "start", "failed"), long)
+        app.cloud.say(chat, failedTurn("Make room"), long)
         open()
         waitFor(hasText("This chat is too long"))
         compose.onNodeWithText("Compact").assertIsDisplayed()
-        save("121")
+        if (!succeeds) save("121")
         val tool =
             SampleMessage("tool-room", "tool") { at ->
                 buildJsonObject {
@@ -222,13 +385,45 @@ class RecoveryFlowTest : AboveFlow() {
                     put("toolKind", "compaction")
                     putJsonObject("rawInput") { put("trigger", "manual") }
                     put("title", "Compacting")
-                    put("status", "failed")
+                    put("status", if (succeeds) "completed" else "failed")
                     put("createdAt", at)
-                    putJsonObject("rawOutput") { put("error", "Compaction failed") }
+                    if (!succeeds) putJsonObject("rawOutput") { put("error", "Compaction failed") }
                 }
             }
         app.cloud.answers["AGENT_COMPACT"] = { app.cloud.say(chat, tool) }
         press("Compact")
+    }
+
+    @Test
+    fun afterCompactUsesTheCurrentSpeed() {
+        chat.speed = "fast"
+        compact(succeeds = true)
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals(JsonPrimitive("fast"), prompts.single().body["speed"])
+        assertEquals(AUTOMATIC_ID, prompts.single().id)
+    }
+
+    @Test
+    fun theOtherPhonesReplyAfterCompactWinsWithoutAnError() {
+        var posts = 0
+        app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = { request ->
+            posts++
+            assertEquals(JsonPrimitive(AUTOMATIC_ID), request.body["userMessageId"])
+            val first = SampleMessages.person("From the other phone", AUTOMATIC_ID, "completed")
+            chat.store(listOf(first), Instant.now())
+            throw SampleRefusal(409, "prompt_conflict")
+        }
+        compact(succeeds = true)
+        waitFor(hasText("From the other phone"))
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.onNodeWithText("An earlier version arrived").assertDoesNotExist()
+        compose.onNodeWithText("Send anyway").assertDoesNotExist()
+        assertEquals(1, posts)
+    }
+
+    @Test
+    fun aFailedCompactionCanBeTriedAgain() {
+        compact(succeeds = false)
         waitFor(hasText("Couldn’t make room"))
         compose.onNodeWithText("Couldn’t make room").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertIsDisplayed()

@@ -89,6 +89,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -376,6 +377,7 @@ internal fun CardLine(
     @DrawableRes icon: Int? = null,
     iconColor: Color = if (red == RedPart.Note) ZerosColors.redText else ZerosColors.fg3,
     action: String? = null,
+    actionSelected: Boolean? = null,
     onAction: () -> Unit = {},
     onClose: (() -> Unit)? = null,
     /** In place of the cross, 36 wide. */
@@ -395,7 +397,7 @@ internal fun CardLine(
                 },
             bottom = 6.dp,
         )
-    val button = @Composable { if (action != null) LineButton(action, onAction) }
+    val button = @Composable { if (action != null) LineButton(action, onAction, chosen = actionSelected) }
     Column(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(space), Arrangement.Center) {
         Row(horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
@@ -480,11 +482,13 @@ internal fun LineButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     isEnabled: Boolean = true,
+    chosen: Boolean? = null,
 ) {
+    val button = if (chosen == null) modifier else modifier.semantics { selected = chosen }
     AboveButton(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp),
-        colors = buttonColors(ZerosColors.selectedBg, ZerosColors.fg1),
+        modifier = button.heightIn(min = 36.dp),
+        colors = if (chosen == true) mainColors() else buttonColors(ZerosColors.selectedBg, ZerosColors.fg1),
         isEnabled = isEnabled,
         space = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     ) { Text(text, textAlign = TextAlign.Center, style = ZerosType.smallLabel) }

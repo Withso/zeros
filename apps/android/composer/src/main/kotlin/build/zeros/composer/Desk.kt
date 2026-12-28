@@ -87,14 +87,29 @@ internal class Desk(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext.job
+                val needsWake = MutableStateFlow(false)
                 uploads.protect(tapped.tiles, owner)
                 val watching =
                     launch {
-                        untilItStops(session::startWorkspace)
+                        untilItStops {
+                            // Only the queue can start a workspace against the saved stop count.
+                            if (link.online == null) session.startWorkspace() else needsWake.value = true
+                        }
                         owner.cancel()
                     }
                 // Only the copies and uploads of the tiles present at Send may join the submission.
                 var keptStart = true
+
+                fun submit(ready: Draft) {
+                    val now = draft.of(message.changed)?.words ?: return
+                    val left =
+                        if (keptStart && now.startsWith(tapped.words)) {
+                            now.copy(text = now.text.drop(tapped.words.text.length))
+                        } else {
+                            now
+                        }
+                    onReady(ready, left)
+                }
                 val snapshots =
                     draft
                         .all(message.changed)
@@ -111,7 +126,21 @@ internal class Desk(
                                 }
                             tapped.copy(tiles = completed)
                         }
-                val ready = snapshots.first { it?.sendState != SendState.Waiting }
+                // A provider URI is temporary. Only hand off files once their phone copies are complete.
+                val ready =
+                    combine(
+                        snapshots,
+                        intake.coming,
+                        link.online ?: MutableStateFlow(true),
+                        needsWake,
+                    ) { current, copying, online, wake ->
+                        current to ((!online || wake) && current?.tiles?.none { it.id in copying } == true)
+                    }.first { (current, transfer) -> transfer || current?.sendState != SendState.Waiting }.first
+                if (ready?.sendState == SendState.Waiting && ready.tiles.none { it.state.isFaulty }) {
+                    watching.cancel()
+                    if (waiting.take(message, owner)) submit(ready)
+                    return@launch
+                }
                 if (ready?.sendState != SendState.Ready) return@launch owner.cancel()
                 // Keep tracking replacements of the typed prefix and removal of a tile during the read.
                 val editing =
@@ -122,15 +151,7 @@ internal class Desk(
                 if (!session.checkAfterUpload()) return@launch owner.cancel()
                 editing.cancel()
                 watching.cancel()
-                if (!waiting.take(message, owner)) return@launch
-                val now = draft.of(message.changed)?.words ?: return@launch
-                val left =
-                    if (keptStart && now.startsWith(tapped.words)) {
-                        now.copy(text = now.text.drop(tapped.words.text.length))
-                    } else {
-                        now
-                    }
-                onReady(ready, left)
+                if (waiting.take(message, owner)) submit(ready)
             }
         waiting.start(message, job)
     }

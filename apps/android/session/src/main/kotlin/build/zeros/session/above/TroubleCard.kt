@@ -69,6 +69,10 @@ public fun TroubleCard(
                 )
             }
 
+            trouble is Trouble.UsageLimit && trouble.canPlan -> {
+                stringResource(R.string.above_trouble_continue_then)
+            }
+
             trouble is Trouble.UsageLimit && trouble.until != null -> {
                 Action.Continue.word
             }
@@ -95,6 +99,7 @@ public fun TroubleCard(
                 note = words.note,
                 red = if (isTool) null else RedPart.Title,
                 action = label,
+                actionSelected = (trouble as? Trouble.UsageLimit)?.takeIf { it.canPlan }?.planned,
                 onAction = { action?.let(onAction) },
                 onClose = if (isTool) ({ onAction(Action.Dismiss) }) else null,
             )

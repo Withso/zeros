@@ -29,6 +29,8 @@ public interface ComposerSession {
     /** A closed or deleted chat can have changed without a notice while the files travelled. */
     public suspend fun checkAfterUpload(): Boolean = true
 
+    public fun writing() {}
+
     public fun stopAgent()
 
     /** The person wants the workspace now, for its files or for an upload. */

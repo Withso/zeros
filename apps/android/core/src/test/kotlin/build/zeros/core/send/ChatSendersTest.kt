@@ -393,6 +393,10 @@ class ChatSendersTest {
 
     private companion object {
         val ID = FakeHistory.CHAT.workspace.workspaceId
-        val WORKSPACE = HomePhone.workspace("a").copy(id = ID, state = ServerValue.Known(WorkspaceState.Running))
+        val WORKSPACE =
+            HomePhone
+                .workspace(
+                    "a",
+                ).copy(readOnly = false, id = ID, state = ServerValue.Known(WorkspaceState.Running))
     }
 }

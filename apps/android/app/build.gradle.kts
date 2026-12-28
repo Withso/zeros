@@ -87,6 +87,7 @@ dependencies {
     implementation(project(":session"))
     implementation(libs.activity.compose)
     implementation(libs.browser)
+    implementation(libs.work.runtime)
     implementation(libs.play.update)
     constraints {
         // Google Play's library brings one from 2018, which mixes up the answers of screens that the app opens.
