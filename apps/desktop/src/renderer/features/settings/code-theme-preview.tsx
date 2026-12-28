@@ -10,7 +10,7 @@ const LINES = SAMPLE.split("\n").length;
 // Use the shared highlighter without changing the background so the preview matches code surfaces.
 export function CodeThemePreview() {
   return (
-    <div className="flex font-mono text-xs leading-[1.6]">
+    <div className="flex font-code text-xs leading-[1.6]">
       <div
         aria-hidden
         className="text-fg3 shrink-0 pr-4 pl-2 text-right tabular-nums select-none"

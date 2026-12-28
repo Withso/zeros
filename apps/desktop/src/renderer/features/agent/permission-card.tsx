@@ -456,7 +456,7 @@ export const PermissionCard = memo(function PermissionCard({
         {argumentLines.length > 0 ? (
           <pre
             data-permission-arguments=""
-            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+            className="text-fg2 max-h-32 min-w-0 overflow-auto px-3.5 pt-2.5 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
           >
             {argumentLines.join("\n")}
           </pre>
@@ -521,7 +521,7 @@ export const PermissionCard = memo(function PermissionCard({
             </span>
           )}
           {detail && (
-            <span className="text-fg2 min-w-0 flex-1 select-text truncate font-mono text-3xxs leading-4">
+            <span className="text-fg2 min-w-0 flex-1 select-text truncate font-code text-3xxs leading-4">
               {detail}
             </span>
           )}
@@ -531,7 +531,7 @@ export const PermissionCard = memo(function PermissionCard({
       {diff ? (
         <pre
           data-permission-diff=""
-          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 whitespace-pre select-text"
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-code text-3xxs leading-4 whitespace-pre select-text"
         >
           {diff}
         </pre>
@@ -540,7 +540,7 @@ export const PermissionCard = memo(function PermissionCard({
       {request.text ? (
         <pre
           data-permission-text=""
-          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-mono text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
+          className="border-border1 bg-bg1 text-fg2 max-h-40 min-w-0 overflow-auto rounded-lg border px-2.5 py-2 font-code text-3xxs leading-4 break-words whitespace-pre-wrap select-text"
         >
           {request.text}
         </pre>

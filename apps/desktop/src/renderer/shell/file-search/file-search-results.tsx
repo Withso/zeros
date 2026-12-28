@@ -153,8 +153,8 @@ export function FileSearchResults({ id, rows, selected, dimmed, end, onSelect, o
                   </>
                 ) : (
                   <>
-                    <span className={cn("text-3xxs w-9 shrink-0 text-right font-mono tabular-nums", on ? "text-fg2" : "text-fg3")}>{row.hit.line}</span>
-                    <span className={cn("text-3xxs min-w-0 flex-1 truncate font-mono whitespace-pre", on ? "text-fg1" : "text-fg2")}>
+                    <span className={cn("text-3xxs w-9 shrink-0 text-right font-code tabular-nums", on ? "text-fg2" : "text-fg3")}>{row.hit.line}</span>
+                    <span className={cn("text-3xxs min-w-0 flex-1 truncate font-code whitespace-pre", on ? "text-fg1" : "text-fg2")}>
                       <LineText row={row} selected={on} />
                     </span>
                   </>

@@ -40,7 +40,8 @@ import { TerminalAddToChat } from "./terminal-add-to-chat";
 import { useTerminalFind } from "./terminal-find";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import {
-  TERMINAL_FONT_FAMILY,
+  terminalFontFamily,
+  useTerminalFont,
   enableUnicode11Widths,
   loadTerminalFonts,
   remeasureTerminalGlyphs,
@@ -306,7 +307,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     if (!hostRef.current) return;
     const host = hostRef.current;
     const term = new XTerm({
-      fontFamily: TERMINAL_FONT_FAMILY,
+      fontFamily: terminalFontFamily(),
       fontSize: TERMINAL_FONT_SIZE_PX,
       cursorBlink: true,
       cursorStyle: "bar",
@@ -1031,6 +1032,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       }
     });
   }, [sessionId, markExited, cwd]);
+
+  useTerminalFont(xtermRef, resizeSchedulerRef, visible);
 
   // Re-resolve when painted token values change or the code theme or surface
   // changes: bg/fg are app tokens and ANSI comes from the code theme. Keyed on

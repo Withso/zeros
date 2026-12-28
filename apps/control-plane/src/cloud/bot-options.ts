@@ -1,3 +1,4 @@
+import { wakeRuntimeFeature } from "./wake-runtime-feature.js";
 import type pg from "pg";
 import { cloudAgentPickerCatalog } from "../agent-credentials/agent-models.js";
 import { HttpError } from "../authz.js";
@@ -24,14 +25,7 @@ const claude56 = new Set(["claude-opus-5-6[1m]", "claude-sonnet-5-6[1m]"]);
 // archives, not a particular running worker, must support the saved choice.
 export function botClaude56Ready(runtime: { sha256: string; previousSha256?: string },
   features: (pin: string) => Promise<readonly string[] | undefined>) {
-  const pins = runtime.previousSha256 ? [runtime.sha256, runtime.previousSha256] : [runtime.sha256];
-  let pending: Promise<boolean | undefined> | undefined;
-  return () => pending ??= Promise.all(pins.map(pin => features(pin).catch(() => undefined))).then(records => {
-    if (records.some(record => record && !record.includes("bot-claude-56-v1"))) return false;
-    if (records.every(Boolean)) return true;
-    pending = undefined;
-    return undefined;
-  });
+  return wakeRuntimeFeature(runtime, features, "bot-claude-56-v1");
 }
 
 export function botAgentChoices({ agentLogins, agentModels }: Presentation, ready = false) {
