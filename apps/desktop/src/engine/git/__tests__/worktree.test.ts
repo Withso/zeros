@@ -102,6 +102,7 @@ import { DESIGN_MODE_TRANSITION_META_KEY } from "../design-mode";
 import { withWorkspaceGitMutation } from "../mutation-lock";
 import {
   pruneOrphanArchiveSnapshots,
+  repositoryRemovalWorkspaces,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
@@ -3295,6 +3296,70 @@ printf ran > '${sentinel}'
     });
   });
 
+  it("scopes repository removal to the real checkout before stopping or deleting a workspace", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    const other = path.join(workdir, "second");
+    const alias = path.join(workdir, "alias");
+    await execFileAsync("git", ["clone", "-q", path.join(workdir, "remote"), other]);
+    await symlink(repoRoot, alias);
+    const a = await createWorkspace({ repoRoot });
+    const b = await createWorkspace({ repoRoot: other });
+    expect(getWorkspace(a.workspaceId).repoSlug).toBe(getWorkspace(b.workspaceId).repoSlug);
+    const dirty = path.join(b.path, "keep.txt");
+    await writeFile(dirty, "private work");
+    const stop = vi.fn();
+    await expect(deleteWorkspace({
+      workspaceId: b.workspaceId, includeBranch: false, expectedRepoRoot: alias,
+    }, stop)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(stop).not.toHaveBeenCalled();
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: alias }))
+      .toMatchObject({ workspaces: [{ id: a.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: a.workspaceId, expectedRepoRoot: alias, includeBranch: false,
+    });
+    expect(existsSync(a.path)).toBe(false);
+    expect(await readFile(dirty, "utf8")).toBe("private work");
+    expect(getWorkspace(b.workspaceId).repoRoot).toBe(other);
+  });
+
+  it("keeps changes in an unrelated origin-less folder with the same name", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const roots = [path.join(workdir, "work/api"), path.join(workdir, "private/api")];
+    const workspaces = [];
+    for (const root of roots) {
+      await initRepo(root, path.join(path.dirname(root), "remote"));
+      await execFileAsync("git", ["-C", root, "remote", "remove", "origin"]);
+      await execFileAsync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", path.basename(path.dirname(root))]);
+      workspaces.push(await createWorkspace({ repoRoot: root, repoSlug: "api" }));
+    }
+    const [target, sibling] = workspaces;
+    const service = new WorkspaceService(roots[0]);
+    const dirty = path.join(sibling.path, "new.txt");
+    await writeFile(dirty, "still here");
+    expect(await service.handle("project.removalWorkspaces", { repoRoot: roots[0] }))
+      .toMatchObject({ workspaces: [{ id: target.workspaceId }] });
+    await service.handle("workspace.deleteFromRepository", {
+      workspaceId: target.workspaceId, expectedRepoRoot: roots[0], includeBranch: false,
+    });
+    expect(await service.handle("project.removalChanges", { repoRoot: roots[1], workspaceId: sibling.workspaceId }))
+      .toEqual({ uncommitted: 1 });
+    expect(await readFile(dirty, "utf8")).toBe("still here");
+  });
+
+  it("counts archived work at risk against its saved head without restoring it", async () => {
+    const { WorkspaceService } = await import("../../workspace/service");
+    const service = new WorkspaceService(repoRoot);
+    for (const dirty of [true, false]) {
+      const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+      if (dirty) await writeFile(path.join(folder, "new.txt"), "work");
+      await archiveWorkspace({ workspaceId, stashUncommitted: true });
+      expect(await service.handle("project.removalChanges", { repoRoot, workspaceId }))
+        .toEqual({ uncommitted: dirty ? 1 : 0 });
+      expect(existsSync(folder)).toBe(false);
+    }
+  });
+
   it("re-adding a removed repository lists only available or verifiably recoverable old workspaces", async () => {
     const { WorkspaceService } = await import("../../workspace/service");
     const service = new WorkspaceService(repoRoot);
@@ -5446,8 +5511,8 @@ printf ran > '${sentinel}'
     expect(a.path.startsWith(repoRoot)).toBe(false);
 
     // Remove every worktree, exactly as the renderer's removal loop does.
-    for (const ws of listWorkspaces({ repoSlug: slug })) {
-      await deleteWorkspace({ workspaceId: ws.id, includeBranch: false });
+    for (const ws of await repositoryRemovalWorkspaces(repoRoot)) {
+      await deleteWorkspace({ workspaceId: ws.id, includeBranch: false, expectedRepoRoot: repoRoot });
     }
 
     // Worktree folders + DB rows are gone.

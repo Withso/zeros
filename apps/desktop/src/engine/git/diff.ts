@@ -590,6 +590,21 @@ async function diffNameStatus(
   return parseNameStatusZ(stdout);
 }
 
+export async function removalChangeCount(ws: Workspace): Promise<number> {
+  if (ws.archivedAt == null && ws.present !== false) return (await changeCounts(ws.id)).uncommitted;
+  // Archive evicts the checkout. Only the saved tree relative to its original
+  // HEAD measures work at risk, even if the branch has since advanced.
+  if (!ws.archiveSnapshot) {
+    if (ws.stashRef) throw new Error("Archive unavailable");
+    return 0;
+  }
+  if (!ws.archivedHead || ![ws.archivedHead, ws.archiveSnapshot].every(sha => /^[0-9a-f]{40,64}$/.test(sha)))
+    throw new Error("Archive unavailable");
+  const paths = new Set<string>();
+  addVisibleChanges(paths, await diffNameStatus(ws.repoRoot, [ws.archivedHead, ws.archiveSnapshot, "--"]), () => true);
+  return paths.size;
+}
+
 /** Lightweight, path-free summary for the Changes badge and scope menu.
  *
  * `git status` remains the source for staged/unstaged/untracked/conflicted

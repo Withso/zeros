@@ -28,7 +28,7 @@ import { forgetSidebarRepositoryFilter } from "./sidebar-list-preferences";
 import { createComposerDrafts } from "./create-composer-drafts";
 import { getSetting, setSetting } from "../platform/settings";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
-import { isWorktreePath, findProjectForFolder } from "./workspace-resolution";
+import { isWorktreePath, folderIsOwnedByProject } from "./workspace-resolution";
 import type { InspectFolderResult } from "../platform/git";
 import { getCloudProjects } from "./cloud-workspace-catalog";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -513,20 +513,23 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
 export function removeProject(projectId: string): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
+  if (!target) return;
+  const next = projects.filter(p => p.id !== projectId && !isCloudWorkspace(p.repoRoot) && !isRemoteProject(p));
+  // An empty primary restores the backup on launch. Commit the backup first
+  // so a failed write leaves the old primary available for a retry.
+  const previousBackup = getSetting<Project[]>(BACKUP_KEY, []);
+  if (!setSetting(BACKUP_KEY, next)) throw new Error("Could not save the repository list.");
+  if (!setSetting(STORAGE_KEY, next)) {
+    setSetting(BACKUP_KEY, previousBackup);
+    throw new Error("Could not save the repository list.");
+  }
+  projectMutationRevision += 1;
   gitRevisions.delete(projectId);
   forgetRepoHistoryPreference(projectId);
   forgetSidebarRepositoryFilter(projectId);
-  createComposerDrafts.removeLocalProject(root => findProjectForFolder(root, projects)?.id === projectId);
+  createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  const next = projects.filter((p) => p.id !== projectId);
-  saveProjects(next);
-  // Removing the LAST project must ALSO clear the backup. saveProjects() leaves
-  // the backup untouched on an empty list (so an accidental wipe can recover),
-  // but an explicit removal is intentional — and without this, loadProjects()
-  // sees the empty primary, restores the just-removed repo from the stale
-  // backup, and it reappears ("the only repo left won't delete").
-  if (next.length === 0) setSetting(BACKUP_KEY, []);
-  if (target) pushRemove(target.repoRoot);
+  pushRemove(target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────

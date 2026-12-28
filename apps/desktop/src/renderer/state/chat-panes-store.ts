@@ -246,13 +246,14 @@ export const useChatPanesStore = create<ChatPanesStore>((set, get) => ({
 export function clearChatPaneFolders(
   folders: readonly string[],
   projectId?: string,
+  retainedRoots?: readonly string[],
 ): void {
   const removedRoots = [...new Set(folders.filter(Boolean))];
   if (removedRoots.length === 0) return;
   const projects = projectId ? loadProjects() : [];
   const folderWasRemoved = (folder: string) =>
     projectId
-      ? folderIsOwnedByProject(folder, projectId, projects, removedRoots)
+      ? folderIsOwnedByProject(folder, projectId, projects, removedRoots, retainedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
   const currentLayouts = useChatPanesStore.getState().byFolder;
   const paneIds = new Set<string>();

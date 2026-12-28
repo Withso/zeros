@@ -5010,6 +5010,27 @@ async function restoreWorkspaceInner(
   };
 }
 
+export async function repositoryRemovalWorkspaces(repoRoot: string): Promise<Workspace[]> {
+  if (!path.isAbsolute(repoRoot)) return [];
+  const root = await canonicalExistingPath(repoRoot);
+  const rows = listWorkspaces().filter(row =>
+    row.placement !== "cloud" && path.isAbsolute(row.repoRoot));
+  const matches = new Set<string>();
+  await Promise.all([...new Set(rows.map(row => row.repoRoot))].map(async candidate => {
+    if (await canonicalExistingPath(candidate) === root) matches.add(candidate);
+  }));
+  return rows.filter(row => matches.has(row.repoRoot));
+}
+
+export async function verifyRemovalOwner(workspaceId: string, repoRoot: string): Promise<Workspace> {
+  const ws = getWorkspace(workspaceId);
+  if (ws.placement === "cloud" || !path.isAbsolute(repoRoot) || !path.isAbsolute(ws.repoRoot) ||
+      await canonicalExistingPath(ws.repoRoot) !== await canonicalExistingPath(repoRoot)) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "The workspace belongs to another repository." });
+  }
+  return ws;
+}
+
 /** Delete a workspace. Removes the worktree folder; optionally removes
  *  the local branch. Never touches the remote branch.
  *
@@ -5033,6 +5054,7 @@ export function deleteWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "delete", async () => {
     const startedAt = Date.now();
     const reaperStartedAt = Date.now();
+    if (opts.expectedRepoRoot !== undefined) await verifyRemovalOwner(opts.workspaceId, opts.expectedRepoRoot);
     await beforeMutation?.();
     const reaperMs = Date.now() - reaperStartedAt;
     await deleteWorkspaceInner(opts, beforeCheckoutEviction);
@@ -5040,7 +5062,7 @@ export function deleteWorkspace(
       `[worktree] deleted ${opts.workspaceId} in ${Date.now() - startedAt}ms ` +
         `(reap=${reaperMs}ms, includeBranch=${opts.includeBranch})`,
     );
-  });
+  }, opts.expectedRepoRoot === undefined ? "delete" : `delete-from:${opts.expectedRepoRoot}`);
 }
 
 async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> {
@@ -5155,7 +5177,8 @@ async function deleteWorkspaceInner(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
 ): Promise<void> {
-  const ws = getWorkspace(opts.workspaceId);
+  const ws = opts.expectedRepoRoot === undefined ? getWorkspace(opts.workspaceId)
+    : await verifyRemovalOwner(opts.workspaceId, opts.expectedRepoRoot);
   const repoRoot = ws.repoRoot;
   let stagedWorktree: PreparedDirectoryEviction | null = null;
   let journal = getWorkspaceLifecycle(ws.id);

@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import {
   findProjectForFolder,
+  workspaceBelongsToProject,
+  workspaceProjectKey,
   findWorkspaceForFolder,
   folderIsOwnedByProject,
   folderIsOwnedByWorkspace,
@@ -650,6 +652,18 @@ describe("folderIsOwnedByProject", () => {
     project({ repoRoot: "/code/packages/child", repoSlug: "child" }),
   ];
 
+  it("uses the supplied worktrees even when two projects share the embedded slug", () => {
+    const projects = [
+      project({ id: "a", repoRoot: "/work/api", repoSlug: "api" }),
+      project({ id: "b", repoRoot: "/private/api", repoSlug: "api" }),
+    ];
+    const b = "/home/zeros/workspaces/api/boston";
+    const a = "/home/zeros/workspaces/api/atlanta";
+    expect(folderIsOwnedByProject(b + "/src", "a", projects, ["/work/api", a])).toBe(false);
+    expect(folderIsOwnedByProject(b + "/src", "b", projects, ["/private/api", b])).toBe(true);
+    expect(findProjectForFolder(b, projects)).toBeNull();
+  });
+
   it("protects a known nested repository during parent cleanup", () => {
     expect(
       folderIsOwnedByProject(
@@ -751,4 +765,16 @@ describe("folderIsOwnedByWorkspace", () => {
     expect(folderIsOwnedByWorkspace(workspace, workspace.path, projects)).toBe(true);
     expect(folderIsOwnedByWorkspace(workspace, "/elsewhere", projects)).toBe(false);
   });
+});
+
+
+it("groups live, pending and archived Local rows by checkout in project lists and the directory picker", () => {
+  const a = project({ id: "a", repoRoot: "/var/projects/api", repoSlug: "api" });
+  const b = project({ id: "b", repoRoot: "/elsewhere/api", repoSlug: "api" });
+  const row = { repoRoot: "/private/var/projects/api/", repoSlug: "api" };
+  expect(workspaceBelongsToProject(row, a)).toBe(true);
+  expect(workspaceBelongsToProject(row, b)).toBe(false);
+  expect(workspaceProjectKey(row)).toBe(workspaceProjectKey(a));
+  expect(workspaceProjectKey(row)).not.toBe(workspaceProjectKey(b));
+  expect(workspaceBelongsToProject({ ...row, repoRoot: "" }, a)).toBe(false);
 });

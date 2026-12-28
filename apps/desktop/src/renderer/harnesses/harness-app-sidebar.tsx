@@ -16,6 +16,7 @@ import type { Project } from "../state/projects-store";
 import type { ProcessMetricsSnapshot } from "../platform/process-metrics";
 
 const params = new URLSearchParams(location.search);
+const removal = params.get("removal");
 const hoverCards = params.has("hover-cards");
 const shortcutHarness = params.has("shortcuts");
 let shortcutCloudRows: () => readonly Workspace[] = () => [];
@@ -69,6 +70,13 @@ const projects: Project[] = [
   isGitRepository: true,
   addedAt: index + 1,
 }));
+if (removal) {
+  const original = projects[0];
+  projects.splice(0, projects.length,
+    { ...original, name: "zeros-old", repoRoot: "/Users/sam/Code/zeros-old" },
+    { ...original, id: "project-copy", name: "zeros", repoRoot: "/Users/sam/Code/zeros", addedAt: 2 },
+    projects[2]);
+}
 if (params.has("unopened-folder")) {
   projects.push({
     id: "project-empty-folder",
@@ -107,6 +115,18 @@ const rows: Workspace[] = [
   agentId: null,
   lastActiveAt: null,
 })).filter((row) => !params.has("no-workspaces") || row.repoSlug !== "zeros");
+if (removal) {
+  const names = removal === "empty" ? [] : removal === "single" ? ["boston"]
+    : removal === "many" ? ["atlanta", "boston", "cairo", "denver", "oslo", "vienna"] : ["atlanta", "boston"];
+  const workspaces = (project: Project, names: string[], minutes: number) => names.map((name, i) => ({
+    ...rows[0], id: "ws-" + name, repoRoot: project.repoRoot, repoSlug: project.repoSlug,
+    branch: "zeros/" + name, path: "/Users/sam/zeros/workspaces/zeros/" + name,
+    createdAt: Date.now() - (minutes + i * 8) * 60_000,
+  }));
+  rows.splice(0, rows.length, ...workspaces(projects[0], names, 4),
+    ...workspaces(projects[1], ["seville", "new-york"], 20),
+    ...workspaces(projects[2], ["paris-mumbai-city-docs"], 8));
+}
 if (params.has("long-list")) {
   rows.push(
     ...Array.from({ length: 30 }, (_, index) => ({
@@ -441,6 +461,19 @@ const fixtureBridge = {
       rows[index] = { ...rows[index], title };
       result = { ok: true, title };
     }
+    if (removal && message.op === "project.removalWorkspaces")
+      result = { workspaces: rows.filter(row => row.repoRoot === message.params?.repoRoot) };
+    if (removal && message.op === "project.removalChanges") {
+      const boston = message.params?.workspaceId === "ws-boston";
+      if (removal === "unknown" && boston) throw new Error("Unavailable");
+      if (removal === "slow" && boston) await new Promise(resolve => setTimeout(resolve, 6500));
+      result = { uncommitted: removal === "many" || removal === "single" ? 1 : boston && removal !== "clean" ? 2 : 0 };
+    }
+    if (removal && message.op === "workspace.deleteFromRepository") {
+      const index = rows.findIndex(row => row.id === message.params?.workspaceId && row.repoRoot === message.params?.expectedRepoRoot);
+      if (index < 0) throw new Error("Wrong checkout");
+      rows.splice(index, 1);
+    }
     if (message.op === "workspace.list") {
       if (deferDashboardArchives && message.params?.archived === true)
         await new Promise<void>((resolve, reject) => pendingDashboardArchives.push({ resolve, reject }));
@@ -575,6 +608,7 @@ if (textFiles) {
 }
 
 const { useWorkspaceStore } = await import("../state/store");
+if (removal) useWorkspaceStore.getState().dispatch({ type: "OPEN_REPO_PAGE", projectId: projects[0].id, view: "paths" });
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
 const { useBothSidesToggle } = await import("../shell/both-sides");

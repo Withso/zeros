@@ -294,6 +294,45 @@ export function repoRootForCwd<T extends { path: string; repoRoot: string }>(
   return byRoot?.repoRoot ?? null;
 }
 
+type WorkspaceOwner = Pick<Project, "repoRoot" | "repoSlug">;
+
+export function workspaceProjectKey(owner: WorkspaceOwner): string {
+  return owner.repoRoot?.startsWith("/") ? normalizePath(owner.repoRoot) : owner.repoSlug;
+}
+
+export function workspaceBelongsToProject(row: WorkspaceOwner, project: WorkspaceOwner): boolean {
+  return workspaceProjectKey(row) === workspaceProjectKey(project);
+}
+
+export function projectForWorkspace(row: WorkspaceOwner, projects: readonly Project[]): Project | null {
+  return projects.find(project => workspaceBelongsToProject(row, project)) ?? null;
+}
+
+// Worktree directory names and the legacy adopted-path map can both contain
+// the same slug for two checkouts. Prefer the live list's saved root.
+const liveRoots = new Map<string, WorkspaceOwner>();
+export function indexWorkspaceRoots(
+  slug: string,
+  rows: readonly (WorkspaceOwner & { path: string })[],
+  cachedSlugs: readonly string[],
+): void {
+  const retained = new Set(cachedSlugs);
+  for (const [path, owner] of liveRoots)
+    if (owner.repoSlug === slug || !retained.has(owner.repoSlug)) liveRoots.delete(path);
+  for (const row of rows) {
+    if (row.path?.startsWith("/") && row.repoRoot?.startsWith("/"))
+      liveRoots.set(normalizePath(row.path), { repoRoot: row.repoRoot, repoSlug: slug });
+  }
+}
+
+function liveOwner(folder: string) {
+  for (let path = folder; path.startsWith("/"); path = path.slice(0, path.lastIndexOf("/"))) {
+    const row = liveRoots.get(path);
+    if (row) return { path, row };
+  }
+  return null;
+}
+
 /** Resolve the project that owns the given folder.
  *
  *  Strategy:
@@ -319,29 +358,6 @@ export function findProjectForFolder(
   const f = normalizePath(folder);
   const exact = projects.find((p) => normalizePath(p.repoRoot) === f);
   if (exact) return exact;
-  // Managed worktree identities are more specific than a broad
-  // checkout prefix. A worktree may physically live below another registered
-  // repo root; its embedded owner must win before prefix matching.
-  // Adopted roots are compared with registered checkout roots below.
-  const slug = repoSlugFromWorktreePath(folder);
-  if (slug) {
-    // Old layout: directory === repoSlug. New layout: directory === sanitized
-    // basename(repoRoot), with repoSlug as the collision fallback. Prefer the
-    // exact slug because it is globally unique; only accept a basename match
-    // when it identifies one project.
-    const exactSlug = projects.find((p) => p.repoSlug === slug);
-    if (exactSlug) return exactSlug;
-    const basenameMatches = projects.filter(
-      (project) =>
-        managedDirectorySegment(
-          normalizePath(project.repoRoot).split("/").filter(Boolean).at(-1) ??
-            "",
-        ) === slug,
-    );
-    const managed =
-      basenameMatches.length === 1 ? (basenameMatches[0] ?? null) : null;
-    if (managed) return managed;
-  }
   // Nested repositories are legal. Pick the most-specific checkout root, not
   // whichever parent happened to appear first in the registry.
   let prefixed: Project | null = null;
@@ -353,12 +369,36 @@ export function findProjectForFolder(
     prefixed = project;
     prefixLength = length;
   }
+  const live = liveOwner(f);
+  if (live) return prefixLength > live.path.length ? prefixed : projectForWorkspace(live.row, projects);
+  // Managed worktree identities are more specific than a broad
+  // checkout prefix. A worktree may physically live below another registered
+  // repo root; its embedded owner must win before prefix matching.
+  // Adopted roots are compared with registered checkout roots below.
+  const slug = repoSlugFromWorktreePath(folder);
+  if (slug) {
+    // Old layout: directory === repoSlug. New layout: directory === sanitized
+    // basename(repoRoot), with repoSlug as the collision fallback. Prefer the
+    // slug only when it identifies one project.
+    const bySlug = projects.filter(p => p.repoSlug === slug);
+    if (bySlug.length) return bySlug.length === 1 ? bySlug[0] : null;
+    const basenameMatches = projects.filter(
+      (project) =>
+        managedDirectorySegment(
+          normalizePath(project.repoRoot).split("/").filter(Boolean).at(-1) ??
+            "",
+        ) === slug,
+    );
+    const managed =
+      basenameMatches.length === 1 ? (basenameMatches[0] ?? null) : null;
+    if (managed) return managed;
+  }
   // An adopted worktree beats a containing checkout, but a separately
   // registered repository inside that worktree owns its own descendants.
   const adopted = findAdoptedWorktree(folder);
   if (adopted && adopted.path.length > prefixLength) {
-    const owner = projects.find((p) => p.repoSlug === adopted.repoSlug);
-    if (owner) return owner;
+    const owners = projects.filter(p => p.repoSlug === adopted.repoSlug);
+    return owners.length === 1 ? owners[0] : null;
   }
   return prefixed;
 }
@@ -372,10 +412,19 @@ export function folderIsOwnedByProject(
   projectId: string,
   projects: Project[],
   fallbackRoots: readonly string[] = [],
+  retainedRoots: readonly string[] = [],
 ): boolean {
-  const owner = findProjectForFolder(folder, projects);
-  if (owner) return owner.id === projectId;
-  return fallbackRoots.some((root) => folderIsWithinRoot(folder, root));
+  if (retainedRoots.some(root => folderIsWithinRoot(folder, root))) return false;
+  if (!fallbackRoots.length) return findProjectForFolder(folder, projects)?.id === projectId;
+  // A destructive caller supplies the exact set it verified. A guessed owner
+  // from a directory segment must never add another path to that set.
+  const root = fallbackRoots.filter(candidate => folderIsWithinRoot(folder, candidate))
+    .map(normalizePath).sort((a, b) => b.length - a.length)[0];
+  if (!root) return false;
+  if (projects.some(other => other.id !== projectId &&
+    folderIsWithinRoot(other.repoRoot, root) && folderIsWithinRoot(folder, other.repoRoot))) return false;
+  const nested = liveOwner(normalizePath(folder)) ?? findAdoptedWorktree(folder);
+  return !nested || nested.path.length <= root.length;
 }
 
 /** Does `folder` belong to this workspace's semantic path owner? Descendant

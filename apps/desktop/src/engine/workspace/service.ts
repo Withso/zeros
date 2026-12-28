@@ -291,7 +291,10 @@ import {
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
+  repositoryRemovalWorkspaces,
+  verifyRemovalOwner,
 } from "../git/worktree";
+import { removalChangeCount } from "../git/diff";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
 import { searchFiles } from "../files/file-search";
@@ -3408,6 +3411,16 @@ export class WorkspaceService {
         return listHostDirectories(optStr(params, "path"), remote);
       }
 
+      case "project.removalWorkspaces": {
+        const repoRoot = reqStr(params, "repoRoot");
+        const workspaces = await repositoryRemovalWorkspaces(repoRoot);
+        const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
+        return { workspaces, aliases };
+      }
+      case "project.removalChanges": {
+        const ws = await verifyRemovalOwner(reqStr(params, "workspaceId"), reqStr(params, "repoRoot"));
+        return { uncommitted: await removalChangeCount(ws) };
+      }
       case "project.list": {
         // Projects come from the repos table — populated ONLY by explicit user
         // actions (desktop "open folder" → project.upsert write-through). We do
@@ -5872,16 +5885,19 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteFromRepository":
       case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
         const missingOnly = op === "workspace.deleteMissing";
+        const fromRepository = op === "workspace.deleteFromRepository";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
+            expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
           },
           async () => {
             // Same single-flight + ownership rule as archive.

@@ -119,6 +119,7 @@ import {
   useWorkspacesFor,
 } from "../state/use-projects";
 import { getCloudWorkspaceRows } from "../state/cloud-workspace-catalog";
+import { publishSidebarOrder } from "../state/sidebar-workspace-order";
 import { workspaceIsReadOnly } from "../state/workspace-history";
 import {
   findProjectForFolder,
@@ -777,6 +778,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
     return sidebarWorkspaceItems(withoutHiddenSections(buildSections(allExpanded), sectionLayout.hidden, keepWorkspaceId).flatMap(section => section.entries))
       .flatMap(item => item.kind === "workspace" ? [item.workspace] : []);
   }, [buildSections, keepWorkspaceId, navigableWorkspaces, realWorkspaces, sectionLayout.hidden]);
+  useLayoutEffect(() => publishSidebarOrder(historyWorkspaces), [historyWorkspaces]);
   const historyScope = useMemo<SidebarHistoryScope>(() => ({
     projects,
     workspaces: historyWorkspaces,

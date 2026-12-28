@@ -26,6 +26,7 @@ import type {
   WorkspaceFileListing,
 } from "./bridge/workspace-bridge";
 import {
+  workspaceOp,
   bridgeFileSearch,
   bridgeFileTree,
   bridgeWorkspaceFileListing,
@@ -1094,9 +1095,23 @@ export async function workspaceCreateFromBranchStatus(args: {
   );
 }
 
+export async function repositoryRemovalWorkspaces(repoRoot: string) {
+  return await workspaceOp(requireBridge("list workspaces"), "project.removalWorkspaces", { repoRoot }, 5000) as {
+    workspaces: Workspace[];
+    aliases?: string[];
+  };
+}
+
+export async function repositoryRemovalChanges(repoRoot: string, workspaceId: string) {
+  const result = await workspaceOp(requireBridge("check workspace changes"), "project.removalChanges",
+    { repoRoot, workspaceId }, 5000) as { uncommitted: number };
+  return result.uncommitted;
+}
+
 export async function workspaceDelete(args: {
   workspaceId: string;
   includeBranch: boolean;
+  expectedRepoRoot?: string;
   missingOnly?: boolean;
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);
