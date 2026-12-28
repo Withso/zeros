@@ -52,6 +52,12 @@
     <string name="workspace_pull_log_missed">Couldn’t load the log</string>
 
     <string name="workspace_pull_reviews">Reviews</string>
+    <string name="workspace_pull_comments">Comments</string>
+    <string name="workspace_pull_added">Added to chat</string>
+    <plurals name="workspace_pull_replies">
+        <item quantity="one">%1$s reply</item>
+        <item quantity="other">%1$s replies</item>
+    </plurals>
     <string name="workspace_pull_review_asked">Asked</string>
     <string name="workspace_pull_review_approved">Approved</string>
     <string name="workspace_pull_review_changes">Changes requested</string>

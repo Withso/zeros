@@ -189,8 +189,9 @@ internal class SampleChat(
     private val startedAt: Instant,
     messages: List<SampleMessage>,
     val agentId: String = "claude",
+    private val sideOf: String? = null,
 ) {
-    val senders = mutableMapOf<String, String>()
+    val senders = mutableMapOf<String, String?>()
     private val current = mutableListOf<SampleRow>()
     private var rows = listOf<SampleRow>()
     private var sequence = 0L
@@ -331,6 +332,10 @@ internal class SampleChat(
             put("createdAt", startedAt.toEpochMilli())
             put("updatedAt", updatedAt.toEpochMilli())
             put("archived", isArchived)
+            if (sideOf != null) {
+                put("sourceChatId", sideOf)
+                put("kind", "side")
+            }
             putJsonObject("historyCache") {
                 put("revision", revision)
                 put("messageCount", rows.size)

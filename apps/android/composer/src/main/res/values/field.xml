@@ -37,6 +37,7 @@
     <string name="composer_tile_chat">Chat</string>
     <string name="composer_tile_quoted">“%1$s”</string>
     <string name="composer_tile_quote">Quote from this chat</string>
+    <string name="composer_tile_other_quote">Quote from another chat</string>
     <string name="composer_tile_said">%1$s: %2$s</string>
     <string name="composer_tile_comment">Comment</string>
     <string name="composer_tile_line">%1$s, line %2$d</string>

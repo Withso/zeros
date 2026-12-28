@@ -4,6 +4,8 @@ import build.zeros.core.Placement
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.Draft
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import java.io.IOException
@@ -13,7 +15,12 @@ public class SavedSendQueue(
     /** Everything but the messages. */
     public val head: String,
     public val messages: Map<String, String>,
-)
+    private val draft: String? = null,
+) {
+    /** The draft can have saved the revision even when the queue failed to persist the edit hold. */
+    internal val editedId: String?
+        get() = draft?.let { decoded(Draft.serializer(), it)?.revision }?.takeUnless { it.isInSession }?.id
+}
 
 /** What differs from the copy before. */
 public class SendQueueChange(
@@ -21,7 +28,25 @@ public class SendQueueChange(
     public val head: String?,
     public val messages: Map<String, String>,
     public val gone: Set<String>,
+    /** Removing the queue row and inserting its new draft must commit together. */
+    public val moved: NewDraft? = null,
+    /** A normal Send replaces the source field, including an empty remainder. */
+    public val submitted: SubmittedDraft? = null,
 )
+
+public class SubmittedDraft(
+    public val rest: String?,
+)
+
+public class NewDraft(
+    public val chatId: String,
+    public val onStored: () -> Unit = {},
+    read: () -> String?,
+) {
+    public constructor(chatId: String, text: String) : this(chatId, read = { text })
+
+    public val text: String? by lazy(read)
+}
 
 /**
  * Keeps every message from before it leaves until its turn is over. Unlike the other things an account saves, this one
@@ -70,6 +95,8 @@ private class Head(
     val readFrom: Long,
     val goesOn: Boolean? = null,
     val editing: String? = null,
+    val handoff: Handoff? = null,
+    val localRetry: LocalRetry? = null,
     val finishedIds: Set<String> = emptySet(),
 )
 
@@ -98,6 +125,8 @@ internal fun SavedSendQueue.queue(): SendQueue {
         readFrom = head.readFrom,
         goesOn = head.goesOn,
         editing = head.editing,
+        handoff = head.handoff,
+        localRetry = head.localRetry,
         finishedIds = head.finishedIds,
         unreadable = messages.keys - readable.keys,
     )
@@ -125,14 +154,20 @@ private fun <T> decoded(
     }
 
 /** What has to be written after [last]. */
-internal fun SendQueue.changeFrom(last: SendQueue): SendQueueChange {
+internal fun SendQueue.changeFrom(
+    last: SendQueue,
+    moved: NewDraft? = null,
+    submitted: SubmittedDraft? = null,
+): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, finishedIds)
+    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry, finishedIds)
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =
             messages.filter { it != before[it.id] }.associate { it.id to WireJson.encodeToString(it) },
         gone = before.keys - messages.mapTo(mutableSetOf()) { it.id },
+        moved = moved,
+        submitted = submitted,
     )
 }

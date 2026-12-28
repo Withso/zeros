@@ -1,6 +1,7 @@
 package build.zeros.composer
 
 import android.net.Uri
+import build.zeros.composer.intake.Found
 import build.zeros.composer.intake.Intake
 import build.zeros.composer.intake.Received
 import build.zeros.composer.intake.Source
@@ -15,8 +16,10 @@ import build.zeros.core.composer.move
 import build.zeros.core.composer.pastedTile
 import build.zeros.core.composer.putBack
 import build.zeros.core.composer.remove
+import build.zeros.core.composer.withComment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -28,17 +31,19 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalTime
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
 /** Brings things into the tiles of a draft and takes them out. A copy goes on in [work] when the chat is left. */
 internal class Attaching(
-    private val draft: OpenDraft,
+    private var draft: OpenDraft,
     private val intake: Intake,
     private val work: CoroutineScope,
     /** For each chat, because something can be shared with it before its field opens. */
     private val allLeftOut: MutableStateFlow<Map<ChatAddress, Int>>,
+    private val imports: MutableMap<Job, ChatAddress>,
 ) {
     private val mutableNotice = MutableStateFlow<ComposerNotice?>(null)
     private val mutablePhotos = MutableStateFlow<Map<String, Uri>>(emptyMap())
@@ -65,9 +70,20 @@ internal class Attaching(
     /** Taken out of the message that is being changed. It may still stay as it was. */
     private val takenOut = mutableSetOf<String>()
 
+    /** The other app may still be looking up a source before its tile has an id. */
+    fun moved(next: ChatAddress) {
+        draft = draft.at(next)
+    }
+
+    private fun Job.importing(): Job {
+        imports[this] = draft.chat
+        invokeOnCompletion { imports.remove(this) }
+        return this
+    }
+
     fun add(sources: List<Source>) {
         val held = intake.hold(sources)
-        work.launch { bring(sources) }.invokeOnCompletion { held.close() }
+        work.launch { bring(sources) }.importing().invokeOnCompletion { held.close() }
     }
 
     fun take(
@@ -83,14 +99,29 @@ internal class Attaching(
                     if (tile == null) onWords(text) else attach(listOf(tile))
                 }
                 bring(held.files)
-            }
+            }.importing()
             // Also when the account is gone before this begins.
             .invokeOnCompletion { held.close() }
     }
 
-    fun attach(contents: Iterable<TileContent>) {
-        attach(contents.filter { new -> draft.now.tiles.none { it.content == new } }.map { Tile(newId(), it) })
+    /** Adding an edited conversation replaces its earlier snapshot in place, even in a full field. */
+    fun attach(comment: TileContent.Comment): Boolean {
+        val tile = Tile(newId(), comment)
+        val leftOut = draft.now.withComment(tile).leftOut
+        allLeftOut.update { it + (draft.chat to leftOut) }
+        draft.change { it.withComment(tile).draft }
+        return leftOut == 0
     }
+
+    fun attach(contents: Iterable<TileContent>): Boolean =
+        attach(
+            contents
+                .filter { new ->
+                    draft.now.tiles.none {
+                        it.content == new
+                    }
+                }.map { Tile(newId(), it) },
+        ).isEmpty()
 
     /** The ids of those that didn't fit any more. */
     private fun attach(tiles: List<Tile>): List<String> {
@@ -104,15 +135,47 @@ internal class Attaching(
     private suspend fun bring(sources: List<Source>) {
         val fitting =
             order.withLock {
-                val found = intake.look(sources)
+                val found = sources.map(intake::reserve)
                 val leftOut = attach(found.map { it.tile }).toSet()
                 found.filter { it.tile.id in leftOut }.forEach { intake.leaveOut(it) }
                 mutablePhotos.value += found.filter { it.source.isInPanel }.associate { it.tile.id to it.source.uri }
                 found.filter { it.tile.id !in leftOut }
             }
         coroutineScope {
-            for (one in fitting) launch { intake.bring(one, ::arrive) }
+            for (one in fitting) launch { load(one) }
         }
+    }
+
+    // The provider may ignore cancellation. Its worker must not keep the field waiting for a reply.
+    private suspend fun load(pending: Found) {
+        var tile = pending.tile
+        val worker =
+            work.async {
+                val found = intake.inspect(pending)
+                tile = found.tile
+                arrive(tile)
+                intake.bring(found, ::arrive)
+            }
+        if (withTimeoutOrNull(IMPORT_LIMIT) { worker.await() } != null) return
+        worker.cancel()
+        if (tile.id in intake.coming.value) {
+            arrive(tile.copy(state = TileState.NotFound, retryImport = true))
+            intake.interrupt(pending)
+            work.launch { intake.cancelCopy(tile.id) }
+        }
+    }
+
+    fun retry(id: String) {
+        val source = intake.retry(id) ?: return
+        val held = intake.hold(listOf(source))
+        val pending = intake.reserve(source)
+        draft.replace(id, listOf(pending.tile))
+        work
+            .launch {
+                intake.forget(id)
+                load(pending)
+            }.importing()
+            .invokeOnCompletion { held.close() }
     }
 
     /** One that was taken away in the meantime can still come back, and then as it is now. */
@@ -221,6 +284,7 @@ internal class Attaching(
     private fun newId() = "${UUID.randomUUID()}"
 
     private companion object {
+        val IMPORT_LIMIT = 120.seconds
         val UNDO = 10.seconds
         val READ = 4.seconds
     }

@@ -45,7 +45,7 @@ public class SessionFields(
     ): OpenSession {
         enter(home)
         sessions[chat]?.takeIf { it.isCurrent }?.let { return it }
-        return OpenSession(home, chat, composers, work, lasting = scope).also { sessions[chat] = it }
+        return OpenSession(home, chat, this, work, lasting = scope).also { sessions[chat] = it }
     }
 
     /** Has the agent of a session do a [job]. False when it couldn't be taken. It is asked for from any thread. */
@@ -76,6 +76,7 @@ public class SessionFields(
         work = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
         sessions.clear()
         this.home = home
+        home.attachDrafts(composers.drafts)
         follow(home)
     }
 

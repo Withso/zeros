@@ -19,6 +19,7 @@ import build.zeros.core.auth.AuthFailure
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.SavedChats
 import build.zeros.core.chat.Transcript
+import build.zeros.core.composer.DraftMove
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.send.SavedSendQueue
 import build.zeros.core.send.SavedSends
@@ -214,14 +215,22 @@ public class AccountStore(
             all.orEmpty().filterKeys { account.canSee(SavedReadOwner.Workspace(it.workspace)) }
         }
 
-    override suspend fun save(
+    override suspend fun moveDraft(
         account: AccountKey,
-        chat: ChatAddress,
-        draft: String?,
-    ): Unit =
+        move: DraftMove,
+    ): Boolean =
         inTurn {
-            if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn
-            ignoringFailure { database(account).drafts().save(chat, draft) }
+            if (!account.canSee(SavedReadOwner.Workspace(move.destination.workspace))) return@inTurn false
+            ignoringFailure { database(account).drafts().move(move) } != null
+        }.also { if (it) move.onStored(move) }
+
+    override suspend fun saveDrafts(
+        account: AccountKey,
+        changes: Map<ChatAddress, String?>,
+    ): Boolean =
+        inTurn {
+            if (changes.keys.any { !account.canSee(SavedReadOwner.Workspace(it.workspace)) }) return@inTurn false
+            ignoringFailure { database(account).drafts().save(changes) } != null
         }
 
     /** An account that can't see it gets no null, because that would say that nothing waits, now or later. */
@@ -242,7 +251,7 @@ public class AccountStore(
         inTurn {
             if (!account.canSee(SavedReadOwner.Workspace(chat.workspace))) return@inTurn false
             ignoringFailure { database(account).sends().save(chat.name, change) } != null
-        }
+        }.also { if (it) change.moved?.onStored?.invoke() }
 
     override suspend fun chatsWithSends(
         account: AccountKey,

@@ -6,6 +6,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -26,13 +27,19 @@ import build.zeros.core.composer.AttachmentPolicy
 import build.zeros.core.composer.ComposerLink
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
+import build.zeros.core.composer.EditedWords
+import build.zeros.core.composer.Pill
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
+import build.zeros.core.composer.TileContent
+import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import java.io.File
@@ -75,6 +82,16 @@ public class Composers(
     )
 
     private val open = mutableMapOf<WorkspaceAddress, Open>()
+    private val imports = mutableMapOf<Job, ChatAddress>()
+
+    /** Even a direct share received before the field opened belongs to this draft. */
+    public suspend fun awaitImports(chat: ChatAddress) {
+        while (true) {
+            val job = imports.entries.firstOrNull { it.value == chat.lowercase() }?.key ?: return
+            job.join()
+        }
+    }
+
     private val leftOut = MutableStateFlow<Map<ChatAddress, Int>>(emptyMap())
 
     /** The fields on the screen. While a finger swipes back, there can be two. */
@@ -86,18 +103,35 @@ public class Composers(
     /** Of messages that were being changed when Android built the screen again. The field it opens next goes on. */
     private val rebuilt = mutableMapOf<ChatAddress, OpenDraft>()
 
-    /**
-     * The person picked this chat for something, or was writing in it when Android built the screen again. So its field
-     * opens with the cursor in it.
-     */
+    /** Keep only the selection and reference, never a reader tied to the old screen. */
+    private class Paused(
+        val edited: EditedWords,
+        val reference: Pill?,
+        val wasWriting: Boolean,
+    )
+
+    private val paused = mutableMapOf<ChatAddress, Paused>()
+
+    /** The person picked this chat for a share, so its field opens with the cursor in it. */
     private var picked: ChatAddress? = null
 
     init {
+        scope.coroutineContext.job.invokeOnCompletion { intake.releaseImports() }
         scope.launch {
             drafts.restored()
             val waiting = waiting() ?: return@launch
             intake.forgetAllBut((drafts.all.value.values + waiting).ids)
         }
+    }
+
+    /** Like a share, this goes to the named draft even if another field is now on screen. */
+    public fun attach(
+        chat: ChatAddress,
+        comment: TileContent.Comment,
+    ): Boolean {
+        val address = chat.lowercase()
+        val field = shown.lastOrNull { it.chat == address && it.draft.changing.value == null }
+        return field?.attach(comment, focus = false) ?: attaching(OpenDraft(address, drafts)).attach(comment)
     }
 
     /**
@@ -139,11 +173,30 @@ public class Composers(
         }
     }
 
+    public fun pick(chat: ChatAddress) {
+        picked = chat.lowercase()
+    }
+
+    /** What a workspace button can start, even with the field off screen. Null until this connection has an answer. */
+    public fun agentsFor(
+        chat: ChatAddress,
+        link: WorkspaceLink,
+    ): AgentLook? {
+        val desk = open[chat.lowercase().workspace]?.desk?.takeIf { it.link.link === link } ?: return null
+        val offered = desk.agents.state.value
+        val options = offered.options ?: return null
+        val pinned = drafts[chat].choice
+        return AgentLook(
+            offered,
+            options.choice(pinned ?: choices.chats.value[chat.lowercase()] ?: choices.last.value, pinned?.agent),
+        )
+    }
+
     /** What a new chat runs with, when it was chosen before the chat was there. */
     public fun begin(
-        chatId: String,
+        chat: ChatAddress,
         choice: AgentChoice,
-    ): Unit = choices.choose(chatId, choice)
+    ): Unit = choices.choose(chat.lowercase(), choice)
 
     /** The field of a chat. It has to be started before it does anything, see [rememberComposer]. */
     internal fun open(
@@ -156,6 +209,13 @@ public class Composers(
         val desk = desk(chat.workspace, link, place)
         val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
         val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
+        val before = paused.remove(chat)?.takeIf { it.edited.words == draft.now.words }
+        if (before != null) composer.state.words.show(before.edited)
+        if (before?.reference != null) {
+            composer.open(before.reference, before.wasWriting)
+        } else if (chat == picked || before?.wasWriting == true) {
+            composer.state.write()
+        }
         bigUploads.name(chat, session.news)
         return composer
     }
@@ -171,9 +231,7 @@ public class Composers(
     internal fun start(composer: Composer) {
         shown += composer
         composer.start()
-        if (composer.chat != picked) return
-        picked = null
-        composer.state.write()
+        if (composer.chat == picked) picked = null
     }
 
     internal fun leave(
@@ -183,12 +241,24 @@ public class Composers(
     ) {
         shown -= composer
         composer.leave(isRebuilt)
-        if (isRebuilt && composer.state.wasWriting) {
-            picked = composer.chat
+        if (isRebuilt) {
+            val state = composer.state
+            val reference = state.over as? Over.Reference
+            val before = Paused(state.words.edited, reference?.pill, reference?.wasWriting ?: state.wasWriting)
+            val chat = composer.chat
+            paused[chat] = before
             scope.launch {
                 delay(BUILT_WITHIN)
-                if (picked == composer.chat) picked = null
+                paused.remove(chat, before)
             }
+        }
+        if (composer.draft.moving.value != null) {
+            rebuilt[composer.chat] = composer.draft
+            scope.launch {
+                composer.draft.moving.first { it == null }
+                if (composer.draft.changing.value == null) rebuilt.remove(composer.chat, composer.draft)
+            }
+            return
         }
         if (composer.draft.changing.value == null) return
         rebuilt[composer.chat] = composer.draft
@@ -200,7 +270,7 @@ public class Composers(
         }
     }
 
-    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut)
+    private fun attaching(draft: OpenDraft) = Attaching(draft, intake, scope, leftOut, imports)
 
     private fun desk(
         address: WorkspaceAddress,
@@ -233,7 +303,18 @@ internal val MessageRules = IntakeRules(AttachmentPolicy.MAX_BYTES, AttachmentPo
 
 /** Of all their tiles. */
 private val Collection<Draft>.ids: Set<String>
-    get() = flatMapTo(mutableSetOf()) { draft -> draft.tiles.map { it.id } }
+    get() =
+        flatMapTo(
+            mutableSetOf(),
+        ) { draft ->
+            (
+                draft.tiles +
+                    draft.revision
+                        ?.message
+                        ?.tiles
+                        .orEmpty()
+            ).map { it.id }
+        }
 
 private fun ChatAddress.lowercase() =
     copy(
@@ -256,7 +337,10 @@ public fun rememberComposer(
     val composer = remember(composers, chat, link.link) { composers.open(chat, link, place, session) }
     LaunchedEffect(composer, place) { composers.learn(chat, place) }
     val activity = LocalActivity.current
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
+    key(composer) {
+        LifecycleEventEffect(Lifecycle.Event.ON_START) { composer.loadAgents() }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { composer.state.pause() }
+    }
     DisposableEffect(composer) {
         composers.start(composer)
         onDispose { composers.leave(composer, isRebuilt = activity?.isChangingConfigurations == true) }

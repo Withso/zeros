@@ -147,7 +147,7 @@ private fun ComposerState.tap(
 ) {
     if (tile == null) return
     when {
-        tile.state == TileState.Failed -> actions.retry(id)
+        tile.retryImport || tile.state == TileState.Failed -> actions.retry(id)
         tile.state.isFaulty -> actions.explain(tile)
         else -> openTile(tile, actions)
     }

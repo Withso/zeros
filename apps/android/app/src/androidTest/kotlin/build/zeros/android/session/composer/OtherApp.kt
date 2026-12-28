@@ -101,6 +101,8 @@ internal class OtherApp(
 
     override fun onCreate(): Boolean = true
 
+    var beforeQuery: () -> Unit = {}
+
     override fun query(
         uri: Uri,
         projection: Array<out String>?,
@@ -108,6 +110,7 @@ internal class OtherApp(
         selectionArgs: Array<out String>?,
         sortOrder: String?,
     ): Cursor? {
+        beforeQuery()
         val entry = entry(uri)
         if (entry.name == null && entry.size == null) return null
         return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE))

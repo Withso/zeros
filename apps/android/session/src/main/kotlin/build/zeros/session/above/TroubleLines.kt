@@ -23,6 +23,8 @@ public enum class AboveNotice(
     /** The question, the approval or the plan went without an answer from this phone. */
     AnsweredElsewhere(R.string.above_notice_answered),
     TooLate(R.string.above_notice_too_late),
+    ChatGone(R.string.chat_gone),
+    QuoteMissing(R.string.above_notice_quote_missing),
 
     /** The Stop never reached the server. */
     NotStopped(R.string.above_notice_not_stopped),

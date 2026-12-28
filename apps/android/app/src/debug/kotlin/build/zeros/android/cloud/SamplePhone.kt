@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import build.zeros.android.share.ShareIn
 import build.zeros.android.share.ShareOver
+import build.zeros.cloud.AccountStore
 import build.zeros.composer.Composers
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.auth.AuthConfig
@@ -16,6 +17,7 @@ import build.zeros.core.auth.SignInState
 import build.zeros.core.auth.SignOutScope
 import build.zeros.core.composer.Drafts
 import build.zeros.core.home.AccountHome
+import build.zeros.core.send.SavedSends
 import build.zeros.core.send.asDraft
 import build.zeros.core.send.unsent
 import build.zeros.home.AccountScreen
@@ -37,14 +39,18 @@ internal class SamplePhone(
     context: Context,
     /** Without it, the app is as it will be until messages may leave the phone. */
     canSend: Boolean = true,
+    private val store: SampleStore = SampleStore(),
+    val sends: SampleSends = SampleSends(store),
+    clearFiles: Boolean = true,
+    disk: AccountStore? = null,
+    savedQueue: SavedSends? = disk,
     resolver: ContentResolver = context.contentResolver,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
-    private val store = SampleStore()
-    val sends = SampleSends()
     private val account = AccountKey(config.environment, SampleAccount.ID)
     private val session = AuthSession(config, cloud, store, store, scope, io)
 
+    private val queue = savedQueue ?: sends
     val home =
         AccountHome(
             account = account,
@@ -54,7 +60,7 @@ internal class SamplePhone(
             accountPictures = { null },
             saved = store,
             savedChats = store,
-            savedSends = sends,
+            savedSends = queue,
             sends = canSend,
             isOnline = cloud.online,
             scope = scope,
@@ -67,11 +73,16 @@ internal class SamplePhone(
             context = context,
             resolver = resolver,
             account = account,
-            folder = context.noBackupFilesDir.resolve("accounts/sample").apply { deleteRecursively() },
-            savedDrafts = store,
-            savedReads = store,
+            folder =
+                context.noBackupFilesDir.resolve("accounts/sample").apply {
+                    if (disk == null && clearFiles) {
+                        deleteRecursively()
+                    }
+                },
+            savedDrafts = disk ?: store,
+            savedReads = disk ?: store,
             scope = scope,
-            waiting = { sends.unsent(account)?.map { it.asDraft } },
+            waiting = { queue.unsent(account)?.map { it.asDraft } },
         )
     val fields = SessionFields(composers, home.place, scope)
 

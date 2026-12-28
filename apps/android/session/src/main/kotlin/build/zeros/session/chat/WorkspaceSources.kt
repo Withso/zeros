@@ -37,10 +37,12 @@ internal class WorkspaceSources(
     }
 
     override suspend fun bytes(address: String): ByteArray? {
-        address.toHttpUrlOrNull()?.let { return web.load(it) }
+        address.toHttpUrlOrNull()?.let { return web.load(it, followRedirects = true) }
         val answer = withContext(Dispatchers.Default) { files?.bytes(address) }
         return (answer as? FileAnswer.Bytes)?.bytes
     }
+
+    override suspend fun portrait(address: String): ByteArray? = address.toHttpUrlOrNull()?.let { web.load(it) }
 
     override fun file(path: String): Flow<FileState> =
         files?.follow(path)?.map { it.state }?.flowOn(Dispatchers.Default) ?: flowOf(FileState.Unreadable)

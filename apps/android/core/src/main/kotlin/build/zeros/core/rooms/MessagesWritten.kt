@@ -5,6 +5,7 @@ import build.zeros.core.WireJson
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Message
+import build.zeros.core.transcripts.withoutHandoff
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -45,7 +46,7 @@ public data class WrittenMessages(
 public fun Chat.written(work: CoroutineContext = Dispatchers.Default): Flow<WrittenMessages> =
     flow {
         val reader = WrittenReader()
-        state.collect { emit(reader.read(it)) }
+        visible.collect { emit(reader.read(it)) }
     }.distinctUntilChanged()
         .flowOn(work)
 
@@ -86,6 +87,7 @@ internal val Message.written: WrittenMessage?
         val text =
             (payload.displayText ?: payload.text)
                 .orEmpty()
+                .let { if (payload.retryText == null && payload.displayText == null) it.withoutHandoff() else it }
                 .take(LONGEST)
                 .replace(SPACE, " ")
                 .trim()
@@ -104,6 +106,7 @@ private class WrittenPayload(
     val role: String?,
     val text: String?,
     val displayText: String?,
+    val retryText: String? = null,
     val attachments: List<Attachment>?,
     val resumeBoundary: Boolean?,
     val autoAction: String?,

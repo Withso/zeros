@@ -19,6 +19,7 @@ internal class FakeSavedSends : SavedSends {
     )
 
     val saved = mutableMapOf<ChatAddress, Saved>()
+    val drafts = mutableMapOf<ChatAddress, String>()
     var isFull = false
     var isUnreadable = false
 
@@ -55,6 +56,13 @@ internal class FakeSavedSends : SavedSends {
         val messages = saved[chat]?.messages.orEmpty() - change.gone + change.messages
         val head = change.head
         if (head == null) saved -= chat else saved[chat] = Saved(head, messages)
+        change.submitted?.let { submitted ->
+            if (submitted.rest == null) drafts -= chat else drafts[chat] = submitted.rest
+        }
+        change.moved?.let { moved ->
+            drafts[chat.copy(chatId = moved.chatId)] = checkNotNull(moved.text)
+            moved.onStored()
+        }
         afterSave()
         yield()
         delay(time())

@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
 
 /** What one message says. The composer makes it, and gets it back as it was when the message is changed. */
@@ -16,6 +17,9 @@ public data class MessageContent(
     val draft: String? = null,
     /** Its files have to be in the workspace before it can go. [MessageFiles] brings them there. */
     val waitsForFiles: Boolean = false,
+    val handoff: Handoff? = null,
+    val expectedRevision: Long? = null,
+    val isContinuation: Boolean = false,
 ) {
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }
@@ -61,6 +65,7 @@ public enum class SendProblem {
 
     /** What it said before it was changed had arrived after all. */
     EarlierVersionArrived,
+    HistoryChanged,
     Refused,
 }
 

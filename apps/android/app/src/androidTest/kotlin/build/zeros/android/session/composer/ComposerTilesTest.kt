@@ -78,6 +78,16 @@ class ComposerTilesTest {
     }
 
     @Test
+    fun aMovedQuoteNamesAnotherChatAndOpensTheOriginalMessage() {
+        val quote = ComposerSamples.quote
+        val source = (quote.content as TileContent.Quote).copy(chatId = "source")
+        attach(quote.copy(content = source))
+        rule.onNodeWithText("Quote from another chat", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("“with the same timing”", useUnmergedTree = true).performClick()
+        assertEquals(listOf("open $source"), done())
+    }
+
+    @Test
     fun aCommentHasItsAuthorAndItsLine() {
         attach(ComposerSamples.comment, words = "can you fix this one?")
         rule.onNodeWithText("Maya: use the shared timing", useUnmergedTree = true).assertIsDisplayed()

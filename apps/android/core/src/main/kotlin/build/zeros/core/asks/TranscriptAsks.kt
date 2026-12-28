@@ -27,14 +27,17 @@ internal class TranscriptAsks(
     var changes: Map<String, List<FileChange>> = emptyMap()
         private set
 
-    fun read(messages: List<Message>) {
+    fun read(
+        messages: List<Message>,
+        openingId: String? = null,
+    ) {
         val last = rows
         val newest = mutableListOf<Row>()
-        turn = null
+        turn = openingId
         for (message in messages.asReversed()) {
             val row = last[message.id]?.takeIf { it.message == message } ?: Row(message)
             if (row.isFromPerson) {
-                turn = message.id
+                turn = row.joins ?: message.id
                 break
             }
             newest += row
@@ -48,6 +51,7 @@ internal class TranscriptAsks(
     private inner class Row(
         val message: Message,
     ) {
+        val joins: String?
         val isFromPerson: Boolean
         val plan: Plan?
         val command: OnlyOnMac?
@@ -58,6 +62,7 @@ internal class TranscriptAsks(
         init {
             val payload = message.fields
             val isTool = message.kind == "tool"
+            joins = payload.words("steeredTurnId")
             isFromPerson = message.kind == "text" && payload.isFromPerson
             plan = if (isTool) parked(payload) else codexPlan(message, payload)
             command = if (isTool) command(message, payload) else null

@@ -1,6 +1,7 @@
 package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
+import build.zeros.core.chat.senderOf
 import build.zeros.core.turns.Entry.Call.Status
 import build.zeros.core.turns.Turning.Change
 
@@ -86,10 +87,10 @@ internal class FeedReader(
                     }
 
                     entry.isReadable -> {
-                        val fallback = page.state.unknownWriter.takeUnless { row.id in page.state.sentIds }
+                        val state = page.state
                         val author =
                             entry.from?.ifBlank { null }?.let { Author(it) }
-                                ?: page.state.authors.getOrDefault(row.id, fallback)
+                                ?: state.authors.senderOf(row.id, state.sentIds, null, state.unknownWriter)
                         put(
                             Asked(
                                 id = row.id,
@@ -98,6 +99,7 @@ internal class FeedReader(
                                 attachments = entry.attachments,
                                 author = author,
                                 canChange = entry.canChange && author == null,
+                                handoff = entry.handoff,
                             ),
                         )
                     }

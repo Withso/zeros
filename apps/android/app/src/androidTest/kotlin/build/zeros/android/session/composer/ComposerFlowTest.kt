@@ -68,6 +68,7 @@ import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.Heard
 import build.zeros.core.WireJson
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.composer.CommentSource
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -274,6 +275,37 @@ class ComposerFlowTest {
     }
 
     @Test
+    fun aWaitingSendKeepsTheAgentModelAndModeOfItsTap() {
+        desk.workspace.isTaking.value = false
+        attach("guide.md")
+        type("Keep these settings")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        onMain { composer.choosePlan(true) }
+        val atSend = checkNotNull(composer.look.value.agent.choice)
+        assertTrue(atSend.isPlan)
+        tap("Send")
+        type(" and a later thought")
+        onMain {
+            composer.choose(atSend.copy(agent = "codex", model = "gpt", permissionMode = "bypass"))
+        }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        assertEquals(
+            "Keep these settings",
+            desk.session.sent
+                .single()
+                .first.words.text,
+        )
+        assertEquals(" and a later thought", composer.state.words.words.text)
+        assertEquals(
+            atSend,
+            desk.session.sent
+                .single()
+                .second,
+        )
+    }
+
+    @Test
     fun whatArrivesIsTheCopy() {
         val photo = photo()
         onMain {
@@ -296,6 +328,43 @@ class ComposerFlowTest {
             assertEquals(file.name, copy.size.toLong(), file.size)
             assertArrayEquals(file.name, copy, desk.workspace.files[file.name])
         }
+    }
+
+    @Test
+    fun aCopyFinishesInTheNewChatAndIsReleasedOnlyAfterItsMessage() {
+        val next = desk.address("next")
+        desk.other.gate = CountDownLatch(1)
+        onMain { composer.add(listOf(desk.other.offer(photo(), "live.heic", "image/heic"))) }
+        waitFor { tiles.size == 1 }
+        val id = tiles.single().id
+        onMain {
+            desk.session.news.value = SessionNews(agent = "claude")
+            val agent = checkNotNull(composer.look.value.agent.choice)
+            composer.choose(agent.copy(agent = "codex", model = "gpt"))
+        }
+        waitFor { next in desk.composers.drafts.all.value }
+        onMain {
+            chat = next
+        }
+        desk.other.gate.countDown()
+        waitFor { tiles.singleOrNull()?.state is TileState.Ready }
+        val tile = tiles.single()
+        val file = tile.content as TileContent.File
+        assertEquals(id, tile.id)
+        assertEquals("live.jpg", file.name)
+        assertEquals(Draft(), desk.composers.drafts[desk.chat])
+        val copy = File(file.place)
+        assertArrayEquals(copy.readBytes(), desk.workspace.files[file.name])
+        onMain { composer.send() }
+        waitFor { desk.session.sent.size == 1 }
+        onMain {
+            desk.composers.letGo(
+                desk.session.sent
+                    .single()
+                    .first,
+            )
+        }
+        waitFor { !copy.exists() }
     }
 
     @Test
@@ -574,7 +643,14 @@ class ComposerFlowTest {
     fun aWaitingMessageIsChanged() {
         type("My own words")
         val saved = mutableListOf<Draft>()
-        onMain { composer.edit(MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _ -> saved += draft })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, _ ->
+                    saved += draft
+                    true
+                }),
+            )
+        }
         assertTrue(composer.look.value.isChanging)
         rule.onNodeWithText("Run it").assertIsDisplayed()
         type(" again")
@@ -593,7 +669,8 @@ class ComposerFlowTest {
     fun changingIsLeft() {
         type("My own words")
         var stopped = 0
-        val message = MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _ -> }, onStop = { stopped++ })
+        val message =
+            MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _, _ -> true }, onStop = { stopped++ })
         onMain { composer.edit(message) }
         type(" twice")
         onMain { composer.stopChanging() }
@@ -609,7 +686,14 @@ class ComposerFlowTest {
         waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
         onMain { composer.send() }
         val saved = mutableListOf<Draft>()
-        onMain { composer.edit(MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _ -> saved += draft })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", Draft(Words("Run it")), onSave = { draft, _, _ ->
+                    saved += draft
+                    true
+                }),
+            )
+        }
         assertEquals("the one that is changed doesn't wait", SendLook.On, composer.look.value.send)
         desk.workspace.isTaking.value = true
         waitFor { desk.session.sent.isNotEmpty() }
@@ -630,7 +714,10 @@ class ComposerFlowTest {
             MessageToChange(
                 "m1",
                 Draft(Words("Run it")),
-                onSave = { draft, _ -> done += draft.words.text },
+                onSave = { draft, _, _ ->
+                    done += draft.words.text
+                    true
+                },
                 onStop = { done += "stopped" },
             )
         onMain { composer.edit(message) }
@@ -657,7 +744,10 @@ class ComposerFlowTest {
             MessageToChange(
                 "m1",
                 Draft(Words("Read this")),
-                onSave = { draft, _ -> done += "${draft.words.text} with ${draft.tiles.size}" },
+                onSave = { draft, _, _ ->
+                    done += "${draft.words.text} with ${draft.tiles.size}"
+                    true
+                },
                 onStop = { done += "stopped" },
             )
         onMain { composer.edit(message) }
@@ -689,7 +779,8 @@ class ComposerFlowTest {
     @Test
     fun aChangeThatNobodyGoesOnWithStops() {
         var stopped = 0
-        val message = MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _ -> }, onStop = { stopped++ })
+        val message =
+            MessageToChange("m1", Draft(Words("Run it")), onSave = { _, _, _ -> true }, onStop = { stopped++ })
         onMain { composer.edit(message) }
         turning.isTurned = true
         chat = desk.address("other")
@@ -707,7 +798,11 @@ class ComposerFlowTest {
         waitFor { tiles.singleOrNull()?.state is TileState.Ready }
         val spec = tiles.single()
         onMain { composer.send() }
-        onMain { composer.edit(MessageToChange("m1", Draft(tiles = listOf(spec)), onSave = { _, _ -> })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", Draft(tiles = listOf(spec)), onSave = { _, _, _ -> true }),
+            )
+        }
         onMain { composer.remove(spec.id) }
         assertEquals(ComposerNotice.Removed, composer.look.value.notice)
         onMain { composer.stopChanging() }
@@ -719,7 +814,11 @@ class ComposerFlowTest {
         rule.waitForIdle()
         assertTrue(File((spec.content as TileContent.File).place).exists())
 
-        onMain { composer.edit(MessageToChange("m1", Draft(Words("Read"), listOf(spec)), onSave = { _, _ -> })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", Draft(Words("Read"), listOf(spec)), onSave = { _, _, _ -> true }),
+            )
+        }
         onMain { composer.remove(spec.id) }
         onMain { composer.send() }
         waitFor { !File((spec.content as TileContent.File).place).exists() }
@@ -862,7 +961,7 @@ class ComposerFlowTest {
     @Test
     fun aNewChatRunsWithWhatWasChosenForIt() {
         val codex = checkNotNull(composer.look.value.agent.choice).copy(agent = "codex", model = "gpt", effort = null)
-        onMain { desk.composers.begin("new", codex) }
+        onMain { desk.composers.begin(desk.address("new"), codex) }
         onMain { chat = desk.address("new") }
         assertEquals(
             "codex",
@@ -890,9 +989,13 @@ class ComposerFlowTest {
         rule.onNodeWithText("One more thing").assertIsDisplayed()
         // Also not in the place of another one of the session, because it waits like all others.
         val other = Draft(Words("Something else"))
-        onMain { composer.edit(MessageToChange("m1", other, isInSession = true, onSave = { _, _ -> })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", other, isInSession = true, onSave = { _, _, _ -> true }),
+            )
+        }
         assertEquals(SendLook.Off, composer.look.value.send)
-        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _ -> })) }
+        onMain { composer.edit(MessageToChange("m2", other, onSave = { _, _, _ -> true })) }
         waitFor { composer.look.value.send == SendLook.On }
         onMain { composer.stopChanging() }
         onMain { desk.session.news.value = SessionNews() }
@@ -922,6 +1025,78 @@ class ComposerFlowTest {
     }
 
     /** The app starts again with a [kept] draft, which takes a moment to be read. */
+    @Test
+    fun reviewSlowRestore() {
+        val saved = ComposerSamples.comment.content as TileContent.Comment
+        val drafts = startAgain(Draft(Words("keep"), listOf(Tile("earlier", saved))))
+        onMain { assertTrue(desk.composers.attach(desk.chat, saved)) }
+        onMain { drafts.isRead.value = true }
+        waitFor { composer.state.words.words.text == "keep" }
+        assertEquals(
+            1,
+            desk.composers.drafts[desk.chat]
+                .tiles.size,
+        )
+    }
+
+    @Test
+    fun reviewSentBeforeAdding() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        type("Read this first")
+        waitFor { tiles.singleOrNull()?.state is TileState.Uploading }
+        tap("Send")
+        assertEquals(SendLook.Waits, composer.look.value.send)
+        onMain { desk.composers.attach(desk.chat, ComposerSamples.comment.content as TileContent.Comment) }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        assertEquals(
+            1,
+            desk.session.sent
+                .single()
+                .first.tiles.size,
+        )
+        waitFor { tiles.singleOrNull()?.content is TileContent.Comment }
+    }
+
+    @Test
+    fun reviewUpdatedDuringUpload() {
+        desk.workspace.isTaking.value = false
+        attach("spec.md")
+        val initial = ComposerSamples.comment.content as TileContent.Comment
+        val edited = initial.copy(text = "Edited")
+        onMain { desk.composers.attach(desk.chat, initial) }
+        waitFor { tiles.any { it.state is TileState.Uploading } }
+        tap("Send")
+        onMain { desk.composers.attach(desk.chat, edited) }
+        desk.workspace.isTaking.value = true
+        waitFor { desk.session.sent.isNotEmpty() }
+        val sent =
+            desk.session.sent
+                .single()
+                .first.tiles
+        assertEquals(initial, sent.single { it.content is TileContent.Comment }.content)
+        waitFor { tiles.singleOrNull()?.content == edited }
+    }
+
+    @Test
+    fun reviewSameRepositoryWithDifferentCase() {
+        val tile = ComposerSamples.comment.content as TileContent.Comment
+        val source = CommentSource("org/Repo", 42, "first")
+        onMain { desk.composers.attach(desk.chat, tile.copy(source = source)) }
+        onMain {
+            desk.composers.attach(
+                desk.chat,
+                tile.copy(source = source.copy(repository = "org/repo", document = "second")),
+            )
+        }
+        assertEquals(
+            1,
+            desk.composers.drafts[desk.chat]
+                .tiles.size,
+        )
+    }
+
     private fun startAgain(kept: Draft): FakeDrafts {
         val drafts = FakeDrafts(mapOf(desk.chat to WireJson.encodeToString(kept)))
         drafts.isRead.value = false
@@ -968,7 +1143,11 @@ class ComposerFlowTest {
                 .single()
                 .first
         // One of them is in the field once more.
-        onMain { composer.edit(MessageToChange("m1", Draft(tiles = listOf(notes)), onSave = { _, _ -> })) }
+        onMain {
+            composer.edit(
+                MessageToChange("m1", Draft(tiles = listOf(notes)), onSave = { _, _, _ -> true }),
+            )
+        }
         assertTrue(copies.all { it.exists() })
         onMain { desk.composers.letGo(sent) }
         waitFor { !copies.first().exists() }
