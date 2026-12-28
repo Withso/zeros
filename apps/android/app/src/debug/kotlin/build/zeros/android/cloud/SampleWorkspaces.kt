@@ -304,7 +304,9 @@ internal class SampleChat(
         sequence: Int,
     ): Boolean {
         if (current.none { it.message.id == id }) return false
-        if (expected["revision"] != history["revision"] || expected.text("lastMsgId") != current.last().message.id ||
+        val anchor = current.indexOfFirst { it.message.id == expected.text("lastMsgId") }
+        if (expected["revision"] != history["revision"] || anchor < 0 ||
+            current.drop(anchor + 1).any { it.isFromPerson } ||
             (expected["userRevision"] ?: JsonPrimitive(0)) != JsonPrimitive(userRevision) ||
             (expected["sequence"] ?: JsonPrimitive("0")) != JsonPrimitive(sequence.toString())
         ) {

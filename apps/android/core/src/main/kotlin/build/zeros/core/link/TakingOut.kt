@@ -1,7 +1,9 @@
 package build.zeros.core.link
 
 import build.zeros.core.CloudFailure
+import build.zeros.core.WireJson
 import build.zeros.core.chat.CutHistory
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -10,13 +12,19 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import kotlin.time.Duration.Companion.seconds
 
+/** A large text row can arrive as a stub. Only the worker knows who wrote it. */
+internal class CutRow(
+    val id: String,
+    val byPerson: Boolean?,
+)
+
 internal class CutRequest(
     val frozen: CutHistory?,
-    val prepare: suspend (tail: List<String>) -> CutHistory?,
+    val prepare: suspend (tail: List<CutRow>) -> CutHistory?,
 )
 
 /** Ask on the very socket that will make the cut, including when this edit waited through a restart. */
-private suspend fun LinkSocket.cutWindow(chatId: String): List<String>? {
+private suspend fun LinkSocket.cutWindow(chatId: String): List<CutRow>? {
     val window =
         buildJsonObject {
             put("op", LinkProtocol.WINDOW)
@@ -33,10 +41,20 @@ private suspend fun LinkSocket.cutWindow(chatId: String): List<String>? {
         if (reply["cutRevision"] != JsonPrimitive(true)) return null
         (reply["messages"] as? JsonArray)
             ?.map { row ->
-                (row as? JsonObject)?.text("msgId") ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
+                val id = (row as? JsonObject)?.text("msgId") ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
+                CutRow(id, if (row.text("kind") == "text") row.userText() else false)
             }.orEmpty()
     } catch (failure: CloudFailure) {
         if (failure.code != "CLOUD_V2_UNSUPPORTED") throw failure
+        null
+    }
+}
+
+private fun JsonObject.userText(): Boolean? {
+    val payload = text("payload") ?: return null
+    return try {
+        (WireJson.parseToJsonElement(payload) as? JsonObject)?.text("role")?.let { it == "user" }
+    } catch (_: SerializationException) {
         null
     }
 }
