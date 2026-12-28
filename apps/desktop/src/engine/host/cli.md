@@ -307,7 +307,9 @@ zeros host init --profile <new-absolute-folder>
 zeros host start --profile <absolute-folder>
 ```
 
-While a host serves on external power, it keeps the computer from sleeping; the display may still turn off. On battery the computer sleeps as usual. On Linux this uses a logind inhibitor. In a desktop session, choosing Suspend can then ask for an administrator until the host stops. Outside a login session, such as over SSH, logind allows blocking only idle sleep. If the computer cannot be kept awake, the host prints one line and keeps serving.
+While the computer is plugged in, the host asks to prevent only sleep. The screen may turn off and lock as usual. On battery, the computer can sleep as usual.
+
+On Linux, logind may refuse the sleep request when nobody is signed in. The host waits up to 10 seconds for confirmation. If the request fails, the host keeps serving, warns once and retries every 30 seconds while plugged in. While the sleep block is active, choosing Suspend may require administrator approval.
 
 A host stops within about two seconds when its profile folder is unmounted, moved or replaced, without changing anything at that path. Restore the folder, then start the host again.
 
