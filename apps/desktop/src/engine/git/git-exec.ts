@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gitReadSettings } from "@zeros/protocol/git-read-settings";
 import { redactSensitive } from "@zeros/protocol/scrub";
 import { GitError, type GitErrorCode } from "./errors";
 import {
@@ -1255,6 +1256,7 @@ function neutralConfigValue(key: string): string | null {
   if (/^trailer\..+\.(?:cmd|command)$/.test(lower)) return "false";
   if (/^tar\..+\.command$/.test(lower)) return "false";
   if (/^pager\./.test(lower)) return "cat";
+  if (/^color\.[^.]+$/.test(lower)) return "false";
   if (/^gpg(?:\..+)?\.program$/.test(lower)) return "false";
   if (lower === "gpg.ssh.defaultkeycommand") return "false";
   if (/^submodule\..+\.update$/.test(lower)) return "checkout";
@@ -2124,6 +2126,7 @@ export async function runGit(
       ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
       // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.
       ...(opts.onProgress ? ["-c", "fetch.unpackLimit=1"] : []),
+      ...configArgs(gitReadSettings([parsedCommand.command, ...parsedCommand.commandArgs], nullDevice)),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,

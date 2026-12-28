@@ -985,7 +985,7 @@ export async function turnPatch(
   try {
     const { stdout } = await runGit(
       cwd,
-      ["diff", "--no-color", "-U3", pre, post, "--", ...paths],
+      ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", pre, post, "--", ...paths],
       { maxBufferBytes: 64 * 1024 * 1024 },
     );
     return stdout;
