@@ -9,6 +9,17 @@ struct AgentChoiceTests {
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(contentsOf: url))
     }
 
+    @Test func aModelWithoutFastExplicitlyChoosesNormalWhenTheServerKnowsSpeed() throws {
+        let list = try JSONDecoder().decode(CloudAgentOptions.self, from: Data("""
+        {"workspaceId":"w","agents":[{"id":"claude","name":"Claude","available":true,"models":[
+          {"id":"haiku","label":"Haiku","effortLevels":[],"supportsFast":false}]}],
+         "permissionModes":[{"id":"bypass","label":"Full access"}],"defaultPermissionMode":"bypass"}
+        """.utf8))
+        let choice = AgentChoice(agent: "claude", model: "haiku", permissionMode: "bypass")
+        #expect(list.requested(choice, keeping: "claude")?.speed == .off)
+        #expect(try options().choice(preferring: nil)?.speed == nil)
+    }
+
     @Test func aChatKeepsItsAgentModelAndEffortWhileTheWorkspaceStillOffersThem() throws {
         let preferred = AgentChoice(agent: "cursor", model: "grok-4.7", effort: "high", permissionMode: "plan")
         #expect(try options().choice(preferring: preferred) == preferred)

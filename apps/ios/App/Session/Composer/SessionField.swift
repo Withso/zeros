@@ -136,7 +136,7 @@ extension SessionModel {
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
     var sendOptions: SendOptions? {
         if var choice = editing?.choice {
-            if choice.speed == nil, agentOptions?.model(choice)?.supportsFast == true { choice.speed = .off }
+            if choice.speed == nil, agentOptions?.model(choice)?.supportsFast != nil { choice.speed = .off }
             return store.sending(choice)
         }
         return store.sendOptions(optionsRead?.value)

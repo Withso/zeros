@@ -38,8 +38,35 @@ struct AgentOptionsTests {
             store.picked = AgentChoice(agent: "claude", model: "claude-haiku-4-5", permissionMode: "bypass")
             #expect(store.sendOptions(.options(options))?.speed == .off)
         }
-        let older = store(try chat(#","agentId":"claude","model":"claude-haiku-4-5""#))
-        #expect(older.sendOptions(.options(options))?.speed == nil)
+        let older = store(try chat(#","agentId":"claude","model":"sonnet""#))
+        #expect(older.sendOptions(.options(try Self.options()))?.speed == nil)
+    }
+
+    @Test func aSecondOfflineMessageCannotInheritFastFromTheFirst() async throws {
+        let server = SessionTestServer()
+        await server.goAway(true)
+        await server.failReads(true)
+        let store = ChatStore(key: SessionTestServer.key, cache: GRDBChatCache.inMemory(), transport: server, metadata: { _ in nil })
+        let list = try FixtureTransport.fieldOptions(store.key.workspace.workspaceID, scenario: "fast")
+        let opus = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        let menu = try #require(ComposerAgentMenu(list, wanted: opus, savedAgent: nil))
+        store.picked = menu.pick(.fast(true))
+        try await store.sender.send("First", options: #require(store.sendOptions(.options(list))))
+        await store.sender.posting?.value
+        #expect(store.sender.queue.delivered == nil && store.sender.queue.entries.first?.state == .waiting)
+
+        let fast = try #require(ComposerAgentMenu(list, wanted: store.picked, savedAgent: store.savedAgent))
+        store.picked = fast.pick(.model("claude-haiku-4-5"))
+        let normal = try #require(ComposerAgentMenu(list, wanted: store.picked, savedAgent: store.savedAgent))
+        #expect(normal.fast == nil)
+        // The saved Off setting alone cannot prove the model offers a Fast button.
+        let offline = try #require(ComposerAgentMenu(nil, wanted: normal.now, savedAgent: store.savedAgent))
+        #expect(offline.fast == nil)
+        try await store.sender.send("Second", options: #require(store.sendOptions(.options(list))))
+        await store.sender.posting?.value
+        let requests = try store.sender.queue.entries.map { try JSONDecoder().decode(CloudPromptRequest.self, from: $0.plainBody) }
+        #expect(requests.map(\.model) == ["claude-opus-5-5", "claude-haiku-4-5"])
+        #expect(requests.map(\.speed) == [.fast, .off])
     }
 
     @Test func aNewChatNeedsAChoiceEvenWithOnlyOneAvailableAgent() throws {
