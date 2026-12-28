@@ -46,6 +46,7 @@ import {
   nativeInvoke,
   nativeListen,
 } from "../../platform/runtime";
+import { savedAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useDismissStartupLoader } from "../../shared/ui/startup-loader";
@@ -90,6 +91,9 @@ export interface AuthContextValue {
    *  instead of hanging on the "continue in your browser" hint. Null when there
    *  is no pending error. */
   oauthError: string | null;
+  /** The person was signed in and isn't any more, because the file with the
+   *  saved sign-ins was damaged. Until they start a sign-in. */
+  savedSignInLost?: boolean;
   /** Dismiss the current oauthError (e.g. the user starts a different sign-in). */
   clearOAuthError: () => void;
   /** Abort a pending browser sign-in so a callback arriving AFTER the user
@@ -154,11 +158,14 @@ function AuthProviderInner({ children, onStoredIdentity }: {
   const [storedUser, setStoredUser] = useState<AuthUser | null>(null);
   const [accounts, setAccounts] = useState<SignedInAccount[]>([]);
   const accountsReadRef = useRef(0);
-  const refreshAccounts = useCallback(async () => {
+  const readAccounts = useCallback(async () => {
     const read = ++accountsReadRef.current;
     const next = await listSignedInAccounts().catch(() => null);
-    if (next && read === accountsReadRef.current) setAccounts(next);
+    if (next && read === accountsReadRef.current) setAccounts(next.accounts);
+    return next;
   }, []);
+  const refreshAccounts = useCallback(async () => { await readAccounts(); }, [readAccounts]);
+  const [savedSignInLost, setSavedSignInLost] = useState(false);
   // The engine binds remote devices to the owner account; another account
   // taking over must end that binding first, exactly as sign-out does.
   const previousAccountRef = useRef<string | null>(null);
@@ -195,12 +202,19 @@ function AuthProviderInner({ children, onStoredIdentity }: {
         }
       }
       previousAccountRef.current = account;
+      // A damaged file can't say whether anyone was signed in. This device's
+      // presentation can: a sign-out clears its owner, and so does the call below.
+      const wasSignedIn = savedAccountPresentationOwner() !== null;
       // Bind/restore caches before releasing the shell for this identity.
       onStoredIdentity?.(user);
       setStoredUser(user);
       // Just signed in: its token is still on the way. Signed out is said again only if none comes.
       if (user) setStatus(current => current === "unauthenticated" ? "loading" : current);
-      void refreshAccounts();
+      const listed = readAccounts();
+      if (user) setSavedSignInLost(false);
+      else if (wasSignedIn) void listed.then(next => {
+        if (active && next?.savedSignInLost && getStoredAuthUser() === null) setSavedSignInLost(true);
+      });
     };
     const offIdentity = onStoredIdentityChange(applyIdentity);
     const known = getStoredAuthUser();
@@ -302,11 +316,12 @@ function AuthProviderInner({ children, onStoredIdentity }: {
       offSecurityRevoked?.();
       window.removeEventListener("online", onOnline);
     };
-  }, [onStoredIdentity, refreshAccounts]);
+  }, [onStoredIdentity, readAccounts]);
 
   const startBrowserSignIn = useCallback(async (options?: { addAccount?: boolean }): Promise<AuthResult> => {
     // Clear any stale error from a prior attempt before starting fresh.
     setOAuthError(null);
+    setSavedSignInLost(false);
     try {
       // Opens the hosted Zeros sign-in page and keeps state + verifier in
       // Electron main, outside renderer JS.
@@ -425,6 +440,7 @@ function AuthProviderInner({ children, onStoredIdentity }: {
     switchAccount,
     signOutAccount,
     oauthError,
+    savedSignInLost,
     clearOAuthError: () => setOAuthError(null),
     cancelPendingOAuth,
     signOut,
