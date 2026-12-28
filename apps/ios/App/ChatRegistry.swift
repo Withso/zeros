@@ -115,6 +115,10 @@ final class ChatStore {
 
     func open(older: Bool = false) async {
         guard let summary = metadata else { return }
+        // A refresh can retain the same tail. Only another older-page read can answer this request.
+        while older, transcript.loading, !requestedOlder, !Task.isCancelled {
+            await transcript.waitForCurrentRead()
+        }
         await transcript.load {
             self.requestedOlder = older
             let base = try await self.cache.read(self.key)

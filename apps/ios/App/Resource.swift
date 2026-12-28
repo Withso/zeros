@@ -28,6 +28,8 @@ final class Resource<Value: Sendable> {
         if valid { value = nil }
     }
 
+    func waitForCurrentRead() async { await flight?.value }
+
     func load(_ fetch: @escaping @MainActor () async throws -> Value) async {
         await start(fetch)?.value
     }
