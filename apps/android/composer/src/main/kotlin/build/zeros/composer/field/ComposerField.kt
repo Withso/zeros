@@ -1,13 +1,17 @@
 package build.zeros.composer.field
 
+import android.net.Uri
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
@@ -41,6 +45,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -48,6 +53,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -77,6 +84,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import build.zeros.design.R as DesignR
 
@@ -122,7 +130,7 @@ private fun Field(
         return
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
-    CloseWithTheKeyboard(state)
+    CloseWithTheKeyboard(state, look.photos)
     CloseBeforeTheChat(state, look.list != null, actions)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
@@ -207,7 +215,10 @@ private fun Field(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CloseWithTheKeyboard(state: ComposerState) {
+private fun CloseWithTheKeyboard(
+    state: ComposerState,
+    photos: List<Uri>,
+) {
     // Where the keyboard goes, so the field moves with it and not after it.
     val insets = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
@@ -219,7 +230,6 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
             snapshotFlow { state.isFocused }.collect { if (it) focusedAt = SystemClock.uptimeMillis() }
         }
         snapshotFlow { insets.getBottom(density) > 0 }.drop(1).collectLatest { isThere ->
-            if (isThere && state.hasPhotos) state.over = null
             if (isThere || !state.isFocused || state.hasPhotos) return@collectLatest
             // Android can still take away the keyboard of before while the one for this cursor comes.
             if (SystemClock.uptimeMillis() - focusedAt < KEYBOARD_COMES) {
@@ -229,13 +239,20 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
             if (state.isFocused && !state.hasPhotos) focus.clearFocus()
         }
     }
-    LaunchedEffect(state) {
+    LaunchedEffect(state, keyboard) {
         snapshotFlow { state.hasPhotos }.dropWhile { !it }.collect { hasPhotos ->
             if (hasPhotos) {
                 keyboard?.hide()
             } else if (state.isFocused) {
                 keyboard?.show()
             }
+        }
+    }
+    if (state.hasPhotos) {
+        // Android can restart input after each selection change. Hide it once per change to avoid a loop.
+        LaunchedEffect(photos) {
+            snapshotFlow { insets.getBottom(density) > 0 }.dropWhile { it }.first { it }
+            if (state.hasPhotos) keyboard?.hide()
         }
     }
 }
@@ -304,6 +321,7 @@ private fun WordsPlace(
             fieldModifier =
                 Modifier
                     .focusRequester(state.focus)
+                    .then(if (state.hasPhotos) Modifier.leavePhotosOnTap(state) else Modifier)
                     .onFocusChanged { state.isFocused = it.isFocused }
                     .zerosMenuGetsBack { state.isCovered },
         )
@@ -317,6 +335,20 @@ private fun WordsPlace(
         }
     }
 }
+
+/** Observe the tap without taking cursor placement or selection away from the text field. */
+private fun Modifier.leavePhotosOnTap(state: ComposerState): Modifier =
+    pointerInput(state) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (waitForUpOrCancellation(PointerEventPass.Initial) != null) state.write()
+        }
+    }.semantics {
+        onClick {
+            state.write()
+            true
+        }
+    }
 
 /** One line of the words with an end, which the field itself can't draw. A touch on it opens the field. */
 @Composable

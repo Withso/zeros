@@ -119,6 +119,7 @@ class ComposerSheetsTest {
 
         sheets.tools(ChatTools.State(waitsForAgent = true))
         rule.onNodeWithText("Send a message to see the tools").assertIsDisplayed()
+        sheets.screen.save("composer-073-waiting")
 
         sheets.tools(ChatTools.State(emptyList()))
         rule.onNodeWithText("No tools yet. Add them in Zeros on the Mac.").assertIsDisplayed()

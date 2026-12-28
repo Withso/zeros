@@ -43,22 +43,41 @@ describe("McpToolApprovals", () => {
     await expect(cancelled).resolves.toBe("expired");
   });
 
-  it("ends the wait when the agent cancels the call, the chat stops, or nobody answers", async () => {
+  it("waits two hours for a connected tool and ends only on an answer or cancellation", async () => {
     vi.useFakeTimers();
-    const { approvals, settled } = harness(1_000);
+    const { approvals, settled, requested } = harness(1_000);
     const abort = new AbortController();
     const aborted = approvals.request(ask(abort.signal));
     abort.abort();
     await expect(aborted).resolves.toBe("expired");
+    const changes = vi.fn();
+    const stop = approvals.watch("exec-3", changes);
     const stopped = approvals.request(ask(undefined, "exec-2"));
     const other = approvals.request(ask(undefined, "exec-3"));
     approvals.cancelExecution("exec-2");
     await expect(stopped).resolves.toBe("expired");
     expect(approvals.pendingCount()).toBe(1);
-    vi.advanceTimersByTime(1_000);
-    await expect(other).resolves.toBe("expired");
+    vi.advanceTimersByTime(2 * 60 * 60_000);
+    expect(approvals.pendingCount()).toBe(1);
+    approvals.respond(requested[2]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } });
+    await expect(other).resolves.toBe("allow_once");
+    stop();
+    expect(changes.mock.calls).toEqual([[false], [true], [false]]);
     expect(settled).toHaveLength(3);
     expect(approvals.pendingCount()).toBe(0);
+  });
+
+  it("treats Cursor ending a connected tool at one hour as no answer", async () => {
+    vi.useFakeTimers();
+    const { approvals, requested, settled } = harness();
+    const abort = new AbortController();
+    const pending = approvals.request({ ...ask(abort.signal), caller: { agentId: "cursor", executionId: "exec-1" } });
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(approvals.pendingCount()).toBe(1);
+    abort.abort();
+    await expect(pending).resolves.toBe("expired");
+    expect(settled).toEqual([requested[0]!.permissionId]);
+    expect(approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } })).toBe(false);
   });
 
   it("does not ask for a call already cancelled", async () => {
