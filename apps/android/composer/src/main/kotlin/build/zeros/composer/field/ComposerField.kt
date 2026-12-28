@@ -66,6 +66,8 @@ import build.zeros.composer.ComposerState
 import build.zeros.composer.Over
 import build.zeros.composer.R
 import build.zeros.composer.SendLook
+import build.zeros.composer.above.LocalWorkspaceSleep
+import build.zeros.composer.above.usesWorkspace
 import build.zeros.composer.voice.Dictation
 import build.zeros.composer.voice.DictationState
 import build.zeros.composer.voice.VoiceBar
@@ -170,6 +172,7 @@ private fun Field(
                 .clip(shape)
                 .background(ZerosColors.bg2)
                 .border(1.dp, ZerosColors.composerBorder, shape)
+                .usesWorkspace(LocalWorkspaceSleep.current)
                 .zerosMenuClears(state.plusMenu)
                 .zerosMenuClears(state.agentMenu)
                 .zerosMenuClears(state.modeMenu)
@@ -290,6 +293,7 @@ private fun WordsPlace(
     onLines: (Int) -> Unit,
 ) {
     val density = LocalDensity.current
+    val sleep = LocalWorkspaceSleep.current
     // A field that goes with its focus tells nobody.
     DisposableEffect(state) { onDispose { state.isFocused = false } }
     var held by remember { mutableStateOf(Rect.Zero) }
@@ -300,6 +304,7 @@ private fun WordsPlace(
                 state.over = Over.OnPill(it.index)
             },
             onTap = { state.write() },
+            onEdit = { sleep?.use() },
             onKey = { realKey(it, look, actions) },
             onReceive = actions::take,
         )

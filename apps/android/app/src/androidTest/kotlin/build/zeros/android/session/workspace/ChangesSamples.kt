@@ -57,6 +57,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import java.io.IOException
+import java.time.Clock
 import build.zeros.design.R as DesignR
 
 /** In two parts, because this build reads none of its files. */
@@ -187,6 +188,7 @@ internal object ChangesSamples {
                 link = MutableStateFlow(LinkState.Asleep),
                 client = CloudClient("https://api.example.com") { throw IOException() },
                 scope = scope,
+                clock = Clock.systemUTC(),
             )
         }
     }
