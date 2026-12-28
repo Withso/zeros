@@ -33,7 +33,8 @@ internal class PermissionReader(
                 agent == ServerValue.Known(AgentId.Claude) && name == "Bash" &&
                     !isExplicit && request.flag("allowLocalPolicies") != false &&
                     request.child("mcpTool") == null && outside() == null && network() == null
-            }?.let { input.toString() }?.takeUnless { MASK.containsMatchIn(it) }
+            }?.let { input.toString() }
+            ?.takeUnless { MASK.containsMatchIn(it) }
 
     private val choices = request.children("options").mapNotNull(::choice).distinctBy { it.optionId }
 
@@ -132,8 +133,9 @@ internal class PermissionReader(
 
                 Approval.Kind.Once, Approval.Kind.Deny, null -> false
             }
-        val rememberedHere = chatCommand != null && lasts && id == "allow_always" &&
-            kind == ServerValue.Known(Approval.Kind.Always)
+        val rememberedHere =
+            chatCommand != null && lasts && id == "allow_always" &&
+                kind == ServerValue.Known(Approval.Kind.Always)
         return Approval.Choice(id, option.words("name"), kind, lasts, rememberedHere)
     }
 

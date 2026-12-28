@@ -21,7 +21,9 @@ import kotlinx.coroutines.flow.flowOf
 
 /** What a person has open and half done above the message field of one session. It lives as long as that is kept. */
 @Stable
-public class AboveState(giveBack: (String) -> Unit = {}) {
+public class AboveState(
+    giveBack: (String) -> Unit = {},
+) {
     public val menu: AboveMenu = AboveMenu()
     public val drafts: AskDrafts = AskDrafts(giveBack)
 

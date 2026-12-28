@@ -102,7 +102,10 @@ public class AskSession(
     private var privateChat = false
     private var ownMessages: Set<String>? = null
 
-    internal fun ownership(privateChat: Boolean, mine: Set<String>) {
+    internal fun ownership(
+        privateChat: Boolean,
+        mine: Set<String>,
+    ) {
         this.privateChat = privateChat
         ownMessages = mine
         entries.values.toList().forEach(::answerRemembered)
@@ -125,8 +128,9 @@ public class AskSession(
         }
 
     private val Entry.isMine: Boolean
-        get() = viewerId != null && mayAnswer && ask.id in heard && link.state.value == LinkState.Open &&
-            (actor == viewerId || owner == viewerId || privateChat)
+        get() =
+            viewerId != null && mayAnswer && ask.id in heard && link.state.value == LinkState.Open &&
+                (actor == viewerId || owner == viewerId || privateChat)
 
     private val Answer?.usesRule: Boolean get() = (this as? Answer.Choose)?.choice?.rememberedHere == true
 
@@ -217,8 +221,10 @@ public class AskSession(
     public fun retry(askId: String) {
         scope.launch {
             val entry =
-                entries[askId]?.takeIf { it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
-                        it.delivery is Delivery.NotDelivered && !it.isSettled }
+                entries[askId]?.takeIf {
+                    it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
+                        it.delivery is Delivery.NotDelivered && !it.isSettled
+                }
                     ?: return@launch
             val answer = entry.answer ?: return@launch
             val followUp = entry.followUp
@@ -268,7 +274,10 @@ public class AskSession(
     internal fun takeOver(undelivered: List<Entry>): Unit = undelivered.forEach { left[it.ask.id] = it }
 
     /** The newest messages of the session, whenever they change. Some asks are nowhere else. */
-    public fun read(messages: List<Message>, opening: String? = null) {
+    public fun read(
+        messages: List<Message>,
+        opening: String? = null,
+    ) {
         scope.launch {
             transcript.read(messages, opening)
             transcript.changes.forEach(::remember)
@@ -303,7 +312,11 @@ public class AskSession(
                     if (reason == "answered") {
                         entry.won = result.words("replyId")?.let { it in entry.replies }
                     }
-                    if (entry.won == true) take(entry, confirmed = true) else settle(entry, Ending.fromResult(reason) ?: said.ending)
+                    if (entry.won == true) {
+                        take(entry, confirmed = true)
+                    } else {
+                        settle(entry, Ending.fromResult(reason) ?: said.ending)
+                    }
                 }
             }
 
@@ -551,9 +564,10 @@ public class AskSession(
         entry.isInFlight = true
         val failure =
             try {
-                val receipt = link.reply(route.type, route.fields(response), currentConnection = entry.answer.usesRule) {
-                    entry.replies += it
-                } as? JsonObject
+                val receipt =
+                    link.reply(route.type, route.fields(response), currentConnection = entry.answer.usesRule) {
+                        entry.replies += it
+                    } as? JsonObject
                 CloudFailure(CloudFailure.Reason.Refused).takeIf { receipt?.flag("accepted") == false }
             } catch (failure: CloudFailure) {
                 failure
@@ -611,7 +625,10 @@ public class AskSession(
     }
 
     /** The server has the answer. */
-    private fun take(entry: Entry, confirmed: Boolean = false) {
+    private fun take(
+        entry: Entry,
+        confirmed: Boolean = false,
+    ) {
         if (confirmed && entry.isMine && entry.answer.usesRule) {
             (entry.ask as? Approval)?.chatCommand?.let(commands::add)
         }

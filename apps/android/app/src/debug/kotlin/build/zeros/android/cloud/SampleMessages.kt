@@ -199,7 +199,10 @@ internal object SampleMessages {
                             } else {
                                 val isAnswered = outcome.text("outcome") == "answered"
                                 put("outcome", if (isAnswered) "answered" else "skipped")
-                                putAnswers(questions, (outcome["answers"] as? JsonArray).orEmpty().map { it.jsonObject })
+                                putAnswers(
+                                    questions,
+                                    (outcome["answers"] as? JsonArray).orEmpty().map { it.jsonObject },
+                                )
                             }
                         }
                     }

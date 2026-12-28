@@ -81,7 +81,12 @@ class AskSessionTest {
             assertIs<Delivery.NotDelivered>(next.front.delivery)
             next.retry()
             next.pass()
-            assertTrue("reject_once" in next.link.sent.single().response())
+            assertTrue(
+                "reject_once" in
+                    next.link.sent
+                        .single()
+                        .response(),
+            )
         }
 
     @Test
@@ -94,11 +99,15 @@ class AskSessionTest {
             phone.link.opens()
             phone.pass()
             phone.answer(phone.front.choice("allow_always"))
-            phone.link.tell(json("""
+            phone.link.tell(
+                json(
+                    """
                 {"type":"AGENT_SESSION_UPDATE","chatId":"$CHAT","executionId":"exec-1",
                 "notification":{"sessionId":"exec-1","update":{"sessionUpdate":"turn_state",
                 "state":"running","actingUserId":"other","turnId":"other","startedAt":1}}}
-            """))
+            """,
+                ),
+            )
             phone.pass()
             assertTrue(phone.waiting.isEmpty())
             assertTrue(commands.isEmpty())

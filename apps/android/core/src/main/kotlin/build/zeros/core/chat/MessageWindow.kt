@@ -28,7 +28,11 @@ internal class WindowRow(
     val payload: String,
     val createdAt: Long,
     val payloadLength: Long?,
+    val permission: JsonObject? = null,
+    val result: JsonObject? = null,
 ) {
+    fun message(index: Int) = Message(index, id, kind, payload, createdAt, permission, result)
+
     fun asOpening() = TurnOpening(id, kind, payload, createdAt)
 }
 

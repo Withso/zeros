@@ -834,14 +834,17 @@ internal class SampleCloud(
                 put("agentId", chat.agentId)
                 put("chatId", chat.id)
                 put(key, ask.getValue(key))
-                if (winning != null) putJsonObject("result") {
-                    put("reason","answered")
-                    put("replyId",winning)
+                if (winning != null) {
+                    putJsonObject("result") {
+                        put("reason", "answered")
+                        put("replyId", winning)
+                    }
                 }
                 if (isQuestion) {
                     put("outcome", outcome)
                 } else {
-                    putSession(chat)
+                    put("sessionId", request?.text("sessionId") ?: "session-${chat.id}")
+                    put("executionId", request?.text("executionId") ?: "execution-${chat.id}")
                 }
             }
         }

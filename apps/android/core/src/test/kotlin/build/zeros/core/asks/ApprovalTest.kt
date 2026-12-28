@@ -43,7 +43,7 @@ class ApprovalTest {
     fun aMaskedInputCannotCreateAnApprovalKey() {
         for (marker in listOf("[redacted]", "[REDACTED]", "<redacted>", "[omitted]", "[truncated]")) {
             val input = """{"command":"pnpm test","env":{"value":"$marker"}}"""
-            val approval = approval(Frames.claude("Bash",input))
+            val approval = approval(Frames.claude("Bash", input))
             assertNull(approval.chatCommand)
             assertTrue(approval.lasting.none { it.optionId == "allow_always" })
         }

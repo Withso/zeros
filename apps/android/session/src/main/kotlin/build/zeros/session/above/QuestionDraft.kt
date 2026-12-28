@@ -19,7 +19,9 @@ import build.zeros.core.asks.WaitingAsk
  * session is kept, not only as long as it is on the screen. A part of it can be a secret, so it is never saved.
  */
 @Stable
-public class AskDrafts(private val giveBack: (String) -> Unit = {}) {
+public class AskDrafts(
+    private val giveBack: (String) -> Unit = {},
+) {
     private val questions = HashMap<String, QuestionDraft>()
     private val forms = HashMap<String, FormDraft>()
 
@@ -56,9 +58,11 @@ public class QuestionDraft(
     internal fun submitted() = written.clear()
 
     internal fun unsent(): String? =
-        items.filter { !it.isSecret && it.id in written }
+        items
+            .filter { !it.isSecret && it.id in written }
             .mapNotNull { picks[it.id]?.words?.takeIf(String::isNotBlank) }
-            .joinToString("\n").ifEmpty { null }
+            .joinToString("\n")
+            .ifEmpty { null }
 
     /** Where a secret is written. It stands nowhere else until it is sent. */
     private val secrets =

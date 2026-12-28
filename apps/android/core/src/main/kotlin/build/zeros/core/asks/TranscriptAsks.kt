@@ -27,7 +27,10 @@ internal class TranscriptAsks(
     var changes: Map<String, List<FileChange>> = emptyMap()
         private set
 
-    fun read(messages: List<Message>, opening: String? = null) {
+    fun read(
+        messages: List<Message>,
+        opening: String? = null,
+    ) {
         val last = rows
         val newest = mutableListOf<Row>()
         turn = opening

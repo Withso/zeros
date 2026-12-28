@@ -2,11 +2,11 @@ package build.zeros.android.session.above
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
-import build.zeros.android.cloud.SampleAccount
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.text
@@ -41,13 +41,14 @@ class InteractionFlowTest : AboveFlow() {
         """,
     )
 
-    private fun owner(actor: String) = frame(
-        """
+    private fun owner(actor: String) =
+        frame(
+            """
         {"type":"AGENT_SESSION_UPDATE","executionId":"session","notification":{
         "sessionId":"session","update":{"sessionUpdate":"turn_state","turnId":"request",
         "state":"running","startedAt":1,"actingUserId":"$actor"}}}
         """,
-    )
+        )
 
     @Test
     fun anUnknownOwnerCannotGrantAChatRule() {
@@ -60,14 +61,16 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aFinishedPlanBelongsToItsWriterAndLeavesTheMessageFieldFree() {
-        val plan = SampleMessage("plan", "text") { at ->
-            WireJson.parseToJsonElement(
-                """
+        val plan =
+            SampleMessage("plan", "text") { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
                 {"id":"plan","kind":"text","role":"agent","codexPlanReady":true,"createdAt":$at,
                 "text":"# Keep the existing rows"}
                 """,
-            ).jsonObject
-        }
+                    ).jsonObject
+            }
         chat.senders["theirs"] = "other"
         app.cloud.say(chat, SampleMessages.person("Plan this", "theirs", "completed"), plan)
         open()
@@ -125,19 +128,22 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aRemoteDecisionFoldsACodexTextPlan() {
-        val plan = SampleMessage(
-            "plan", "text",
-            permission = WireJson.parseToJsonElement("""{"state":"allowed"}""").jsonObject,
-            result = WireJson.parseToJsonElement("""{"reason":"answered","replyId":"reply"}""").jsonObject,
-        ) { at ->
-            WireJson.parseToJsonElement(
-                """
+        val plan =
+            SampleMessage(
+                "plan",
+                "text",
+                permission = WireJson.parseToJsonElement("""{"state":"allowed"}""").jsonObject,
+                result = WireJson.parseToJsonElement("""{"reason":"answered","replyId":"reply"}""").jsonObject,
+            ) { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
                 {"id":"plan","kind":"text","role":"agent","codexPlanReady":true,"createdAt":$at,
                 "text":"# Keep the existing rows"}
                 """,
-            ).jsonObject
-        }
-        app.cloud.say(chat, SampleMessages.person("Plan this"), plan, SampleMessages.person("Go ahead","reply"))
+                    ).jsonObject
+            }
+        app.cloud.say(chat, SampleMessages.person("Plan this"), plan, SampleMessages.person("Go ahead", "reply"))
         open()
         waitFor(hasText("Go ahead"))
         compose.onNodeWithText("Plan approved").assertIsDisplayed()
@@ -147,15 +153,17 @@ class InteractionFlowTest : AboveFlow() {
 
     @Test
     fun aParkedPlanHasNoDecisionButtonsDuringAnotherWritersTurn() {
-        val plan = SampleMessage("parked","tool") { at ->
-            WireJson.parseToJsonElement(
-                """
+        val plan =
+            SampleMessage("parked", "tool") { at ->
+                WireJson
+                    .parseToJsonElement(
+                        """
                 {"id":"parked","kind":"tool","toolKind":"switch_mode","toolCallId":"review",
                 "status":"pending","title":"ExitPlanMode","createdAt":$at,
                 "rawInput":{"plan":"# Keep the rows"},"rawOutput":{"zerosPlanReview":"review"}}
                 """,
-            ).jsonObject
-        }
+                    ).jsonObject
+            }
         app.cloud.say(chat, SampleMessages.person("Plan this"), plan)
         open()
         waitFor(hasText("Plan ready for review"))

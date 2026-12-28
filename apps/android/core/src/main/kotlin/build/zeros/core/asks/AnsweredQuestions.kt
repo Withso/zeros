@@ -90,15 +90,25 @@ public object AnsweredQuestions {
                 // A server replyId identifies the winning envelope. Only a local result names a follow-up message.
                 val reason = message.result?.text("reason")
                 if (reason != null && reason != "answered") return null
-                val outcome = when (message.permission?.text("state")) {
-                    "allowed" -> Answered.Outcome.Yes
-                    "denied" -> Answered.Outcome.No
-                    "waiting" -> return null
-                    else -> {
-                        if (result == null || (result.replyId != null && result.replyId != reply?.id)) return null
-                        if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
+                val outcome =
+                    when (message.permission?.text("state")) {
+                        "allowed" -> {
+                            Answered.Outcome.Yes
+                        }
+
+                        "denied" -> {
+                            Answered.Outcome.No
+                        }
+
+                        "waiting" -> {
+                            return null
+                        }
+
+                        else -> {
+                            if (result == null || (result.replyId != null && result.replyId != reply?.id)) return null
+                            if (result.approved) Answered.Outcome.Yes else Answered.Outcome.No
+                        }
                     }
-                }
                 val text = row.text("text").orEmpty()
                 Answered.PlanReview(outcome, headline(text), text)
             }

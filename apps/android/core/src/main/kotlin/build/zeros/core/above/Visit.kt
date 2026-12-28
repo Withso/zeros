@@ -114,7 +114,12 @@ internal class Visit(
         coroutineScope {
             launch {
                 combine(signs.workspace, chat.mine, ::Pair).collect { (workspace, mine) ->
-                    asks.ownership(privateChat = workspace?.creatorUserId == viewerId && workspace.following == null && workspace.canExecute == null, mine)
+                    asks.ownership(
+                        privateChat =
+                            workspace?.creatorUserId == viewerId && workspace.following == null &&
+                                workspace.canExecute == null,
+                        mine,
+                    )
                 }
             }
             var isCurrent = false
