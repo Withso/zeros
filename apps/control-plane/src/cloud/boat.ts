@@ -21,6 +21,25 @@ export type BoatMachine =
   | { kind: "workspace" | "backup-copy" | "recovery"; workspaceId: string; organizationId: string }
   | { kind: "ready-copy" | "ready-copy-test" | "computer-build"; organizationId: string }
   | { kind: "base-build" };
+const DeletionId = z.string().regex(/^bdop_[a-f0-9]{32}$/);
+const Deletion = z.object({
+  id: DeletionId, kind: z.literal("sandbox"), targetId: z.string().regex(SANDBOX_ID),
+  status: z.enum(["pending", "processing", "blocked", "completed"]),
+  stage: z.enum(["removing", "waiting_for_uploads", "retrying", "completed"]).optional().catch(undefined),
+  requestedAt: z.string().datetime({ offset: true }), completedAt: z.string().datetime({ offset: true }).nullable(),
+  expectedBy: z.string().datetime({ offset: true }).nullish(),
+}).refine(value => value.status === "completed" || value.completedAt === null);
+export type BoatDeletion = z.infer<typeof Deletion>;
+type RecordDeletion = (operation: BoatDeletion, machine: BoatMachine) => Promise<void>;
+
+/** A successful DELETE removes the machine from Boat's lists immediately.
+ * Track the later disk purge independently, even after the workspace goes. */
+export async function deleteBoatMachine(compute: Pick<CloudV2Compute, "delete" | "recordDeletion">, sandboxId: string, machine: BoatMachine): Promise<void> {
+  // Use the role at deletion. A recovered machine may now be a workspace machine.
+  const operation = await compute.delete(sandboxId);
+  if (operation) await compute.recordDeletion?.(operation, machine);
+}
+
 export type BoatCreateInput = BoatMachine & { key: string; requestedAt?: string; from?: string; name: string; env: Record<string, string> };
 export type BoatForkInput = BoatMachine & { key: string; name?: string; ttlSeconds: number };
 
@@ -57,7 +76,8 @@ export interface CloudV2Compute {
   extendLease(sandboxId: string, ttlSeconds: number): Promise<void>;
   stop(sandboxId: string): Promise<void>;
   /** Succeeds when the sandbox is already gone. */
-  delete(sandboxId: string): Promise<void>;
+  delete(sandboxId: string): Promise<BoatDeletion | void>;
+  recordDeletion?: RecordDeletion;
   exec(sandboxId: string, command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CloudV2CommandResult>;
   /** Runs past the per-command limit: starts a detached job, then polls it. */
   execLong(sandboxId: string, command: string, timeoutSeconds: number, input?: string, signal?: AbortSignal): Promise<CloudV2CommandResult>;
@@ -132,7 +152,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     private readonly settings: { channel: string; previewScope?: string; cleanMachines?: boolean;
-      unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
+      recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {}
 
   // Boat retries must reuse the same VM without sharing a receipt across preview leases.
@@ -260,12 +280,37 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     await this.client.request(`/sandboxes/${this.id(sandboxId)}/stop`, { method: "POST" });
   }
 
-  async delete(sandboxId: string): Promise<void> {
+  async delete(sandboxId: string): Promise<BoatDeletion | void> {
+    let reply: unknown;
     try {
-      await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "DELETE", confirmDelete: sandboxId });
+      reply = await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "DELETE", confirmDelete: sandboxId });
     } catch (error) {
       if (!notFound(error)) throw error;
+      return;
     }
+    // Older replies and the preview gateway have no usable operation endpoint.
+    if (this.settings.previewScope || !reply || typeof reply !== "object" || !("operation" in reply)) return;
+    const parsed = Deletion.safeParse(reply.operation);
+    if (parsed.success && parsed.data.targetId === sandboxId) return parsed.data;
+    (this.settings.warn ?? console.warn)("[cloud-v2] invalid Boat deletion receipt");
+  }
+
+  async recordDeletion(operation: BoatDeletion, machine: BoatMachine): Promise<void> {
+    try { await this.settings.recordDeletion?.(operation, machine); }
+    catch {
+      (this.settings.warn ?? console.warn)(`[cloud-v2] could not record Boat deletion operation=${operation.id} kind=${machine.kind}`);
+    }
+  }
+
+  async deletionOperation(id: string, sandboxId: string): Promise<BoatDeletion | null> {
+    if (this.settings.previewScope || !DeletionId.safeParse(id).success) throw new Error("Invalid Boat deletion operation");
+    let reply: unknown;
+    try { reply = await this.client.request(`/deletion-operations/${id}`, { method: "GET", timeoutMs: 8_000 }); }
+    catch (error) { if (notFound(error)) return null; throw error; }
+    const parsed = z.object({ operation: Deletion }).safeParse(reply);
+    if (!parsed.success || parsed.data.operation.id !== id || parsed.data.operation.targetId !== sandboxId)
+      throw new Error("Invalid Boat deletion status");
+    return parsed.data.operation;
   }
 
   async exec(sandboxId: string, command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CloudV2CommandResult> {

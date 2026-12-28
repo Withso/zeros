@@ -5,7 +5,7 @@
 // sandbox definition, so it can be rotated on any retry.
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
+import { deleteBoatMachine, CLOUD_V2_LEASE_SECONDS, workspaceMachine, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
 import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
@@ -1132,10 +1132,10 @@ export class CloudV2Lifecycle {
         if (workspace.checkpointRetryFork) await this.removeFork(workspace, workspace.checkpointRetryFork);
         const kept = await store.keptMachinesForDeletion(workspace.id);
         for (const machine of kept) {
-          await compute.delete(machine);
+          await deleteBoatMachine(compute, machine, workspaceMachine(workspace, "workspace"));
           await store.keptMachineRemoved(workspace.id, machine);
         }
-        if (sandboxId && !kept.includes(sandboxId)) await compute.delete(sandboxId);
+        if (sandboxId && !kept.includes(sandboxId)) await deleteBoatMachine(compute, sandboxId, workspaceMachine(workspace, "workspace"));
         // Every checkpoint object, including any a crashed upload left behind.
         await this.deps.checkpoints?.storage.prune(workspace.id);
         // An upload whose outcome is unknown may still land; prune again once it
@@ -1826,7 +1826,7 @@ export class CloudV2Lifecycle {
         `[cloud-v2] backup fork leaked (provider_not_found) workspace=${workspace.id.slice(0, 8)} source=${fork.source}`);
       else this.deps.logger?.warn("[cloud-v2] checkpoint fork unrecoverable (provider_not_found)");
     }
-    if (sandboxId) await compute.delete(sandboxId);
+    if (sandboxId) await deleteBoatMachine(compute, sandboxId, workspaceMachine(workspace, "backup-copy"));
     await store.checkpointForkGone(workspace.id, fork.attempt);
   }
 
