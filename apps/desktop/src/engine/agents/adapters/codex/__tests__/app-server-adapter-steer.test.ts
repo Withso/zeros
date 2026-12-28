@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapterContext, ContentBlock } from "../../../types";
 
 const rt = vi.hoisted(() => ({
+  version: "0.146.0",
   handlers: new Map<string, Set<(params: unknown) => void>>(),
   requests: [] as Array<{
     method: string;
@@ -30,7 +31,7 @@ vi.mock("../app-server", () => ({
         platformFamily: "unix",
         platformOs: "linux",
       },
-      cliVersion: "0.146.0",
+      cliVersion: rt.version,
       binarySource: { source: "path", path: "codex" },
       child: { pid: 1234, killed: false },
       startThread: async () => ({
@@ -97,8 +98,10 @@ const tick = async (count = 8): Promise<void> => {
 
 function makeAdapter(
   onSessionUpdate: AgentAdapterContext["emit"]["onSessionUpdate"] = vi.fn(),
+  onHost = false,
 ): CodexAppServerAdapter {
   const ctx: AgentAdapterContext = {
+    ...(onHost ? { onHost: true as const, personAnswersPermissions: true as const } : {}),
     projectRoot: "/tmp/proj",
     mcpServers: [],
     sessionDirRoot: "/tmp/sessions",
@@ -189,6 +192,7 @@ describe("CodexAppServerAdapter.steer", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    rt.version = "0.146.0";
     rt.handlers.clear();
     rt.requests = [];
     rt.interruptCalls = [];
@@ -198,6 +202,56 @@ describe("CodexAppServerAdapter.steer", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each([
+    ...["read", "stop", "end", "read during Stop", "dispose", "shutdown"].map(action => ({ action, place: "Local" })),
+    ...["read", "stop"].map(action => ({ action, place: "Remote" })),
+  ])(
+    "$place waits for the matching native user item and settles each send once ($action)", async ({ action, place }) => {
+      rt.version = "0.180.0";
+      const adapter = makeAdapter(vi.fn(), place === "Remote");
+      const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
+      const prompt = adapter.prompt({ sessionId, prompt: text("initial") });
+      await tick();
+      const outcomes: string[] = [];
+      const send = () => adapter.steer({ sessionId, prompt: text("same words") }).then(result => outcomes.push(result));
+      const first = send(), second = send();
+      await tick();
+      const ids = () => rt.requests.filter(r => r.method === "turn/steer").map(r => r.params.clientUserMessageId);
+      expect(ids()).toEqual([expect.any(String)]);
+      const fire = (method: string, params: unknown) => rt.handlers.get(method)?.forEach(handler => handler(params));
+      const owner = { threadId: "thread-steer", turnId: "turn-active" };
+      const item = { type: "userMessage", id: "native", clientId: ids()[0], content: [] };
+      fire("item/completed", { ...owner, threadId: "child", item });
+      fire("item/completed", { ...owner, turnId: "older", item });
+      fire("item/started", { ...owner, item: { ...item, clientId: null } });
+      await tick();
+      expect(outcomes).toEqual([]);
+      const stopped = action === "stop" || action === "read during Stop";
+      if (stopped) await adapter.cancel({ sessionId });
+      const read = action === "read" || action === "read during Stop";
+      if (read) {
+        fire("item/started", { ...owner, item });
+        fire("item/completed", { ...owner, item });
+        await tick();
+        expect(outcomes[0]).toBe("delivered");
+        expect(ids()).toHaveLength(stopped ? 1 : 2);
+        if (!stopped) {
+          expect(ids()[1]).not.toBe(ids()[0]);
+          fire("item/completed", { ...owner, item: { ...item, clientId: ids()[1] } });
+        }
+      }
+      if (action === "dispose") await adapter.disposeSession(sessionId);
+      if (action === "shutdown") await adapter.dispose();
+      const status = stopped ? "interrupted" : "completed";
+      fire("turn/completed", { threadId: owner.threadId, turn: { id: owner.turnId, status, items: [] } });
+      fire("item/completed", { ...owner, item: { ...item, clientId: ids()[1] } });
+      rt.resolveTurn?.({ turnId: owner.turnId, status: stopped ? "cancelled" : status, raw: {} });
+      await Promise.all([first, second, prompt]);
+      expect(outcomes).toEqual(action === "dispose" || action === "shutdown" ? ["interrupted", "queued"] : [read ? "delivered" : "queued", action === "read" ? "delivered" : "queued"]);
+      await adapter.dispose();
+    },
+  );
 
   it("injects into the active turn without interrupting or starting another", async () => {
     const adapter = makeAdapter();
