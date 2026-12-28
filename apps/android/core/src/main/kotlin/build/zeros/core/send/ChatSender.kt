@@ -197,6 +197,8 @@ public class ChatSender internal constructor(
 
     // What the person does
 
+    internal suspend fun localRetry(id: String): LocalRetry? = here { queue.localRetry?.takeIf { it.id == id } }
+
     /** Saves a message, and returns as soon as that is done. It goes when it is its turn. */
     public suspend fun send(
         content: MessageContent,
@@ -208,6 +210,7 @@ public class ChatSender internal constructor(
         replaces: String? = null,
         unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
+        isRetry: Boolean = false,
     ): SendResult =
         here {
             val message =
@@ -233,7 +236,7 @@ public class ChatSender internal constructor(
             if (stop == StopState.Failed) stop = StopState.Idle
             val saved =
                 change(submitted = submitted) {
-                    val next = it.with(message, place)
+                    val next = it.with(message, place, isRetry)
                     if (unavailable) {
                         next.notSent(
                             checkNotNull(next[id]),
@@ -766,7 +769,11 @@ public class ChatSender internal constructor(
                 if (!isNext) return@change it
                 val sending = it.sending(message.id, body)
                 val retry = encoded.localRetry ?: return@change sending
-                sending.copy(localRetry = LocalRetry(message.id, retry))
+                val words =
+                    message.content.bubble
+                        ?.retryText
+                        ?.takeUnless { it == message.content.text }
+                sending.copy(localRetry = LocalRetry(message.id, retry, words, message.content.isContinuation))
             }
         if (!isSaved) {
             trying.end()
@@ -1310,7 +1317,18 @@ public class ChatSender internal constructor(
     // The request
 
     private val QueuedMessage.isTooLarge: Boolean
-        get() = !content.waitsForFiles && WireJson.encodeToString(request()).encodeToByteArray().size > MOST_BYTES
+        get() {
+            if (content.waitsForFiles) return false
+            // The optional retry copy can be omitted when the final body is fitted.
+            val request = request()
+            val required =
+                if (content.handoff == null) {
+                    request
+                } else {
+                    request.copy(bubble = request.bubble?.copy(retryText = null))
+                }
+            return WireJson.encodeToString(required).encodeToByteArray().size > MOST_BYTES
+        }
 
     private fun QueuedMessage.request(): PromptBody {
         val isAnswer = planReview != null

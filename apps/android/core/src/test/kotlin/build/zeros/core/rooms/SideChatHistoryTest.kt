@@ -6,6 +6,7 @@ import build.zeros.core.chat.Transcript
 import build.zeros.core.send.asDraft
 import build.zeros.core.transcripts.TranscriptEntry
 import build.zeros.core.transcripts.TranscriptRows
+import build.zeros.core.trouble.TurnRecord
 import build.zeros.core.turns.ChatReader
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -59,6 +60,26 @@ class SideChatHistoryTest {
         val content = assertNotNull(previous.content)
         assertEquals("Visible", content.text)
         assertEquals("Visible", content.asDraft.words.text)
+    }
+
+    @Test
+    fun `a continuation from the Mac keeps its original request private on another retry`() {
+        val retry = TurnRecord.CONTINUATION + SIDE_PREFIX + "Inspect /folder/file"
+        val previous = SentBefore(message("Continue", retry))
+        val content = assertNotNull(previous.content)
+        assertEquals("Continue", previous.text)
+        assertEquals("Continue", content.asDraft.words.text)
+        assertEquals("Inspect /folder/file", content.bubble?.retryText)
+        assertEquals(SIDE_PREFIX, content.handoff?.prefix)
+        assertEquals(true, content.isContinuation)
+    }
+
+    @Test
+    fun `identical display and retry copies keep a pasted handoff visible`() {
+        val words = SIDE_PREFIX + "Example"
+        val content = assertNotNull(SentBefore(message(words, words)).content)
+        assertEquals(words, content.asDraft.words.text)
+        assertEquals(null, content.handoff)
     }
 
     @Test

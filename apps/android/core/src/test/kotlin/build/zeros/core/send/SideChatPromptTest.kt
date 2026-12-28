@@ -2,6 +2,7 @@ package build.zeros.core.send
 
 import build.zeros.core.AgentId
 import build.zeros.core.WireJson
+import build.zeros.core.chat.FakeHistory
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -12,6 +13,7 @@ import build.zeros.core.send.SendPhone.Companion.OPTIONS
 import build.zeros.core.transcripts.Handoff
 import build.zeros.core.transcripts.INTRODUCTION
 import build.zeros.core.transcripts.withoutHandoff
+import build.zeros.core.trouble.TurnRecord
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -97,6 +99,87 @@ class SideChatPromptTest {
         val result = content.body().encodedWithHandoff(content, plain.encodeToByteArray().size)
         assertEquals(plain, result.body)
         assertTrue(result.missing)
+    }
+
+    @Test
+    fun `a retry cannot pass its history to a neighbour moved ahead of it`() {
+        val again = QueuedMessage("retry", MessageContent("Again", handoff = handoff), OPTIONS, 12)
+        val other = QueuedMessage("other", MessageContent("Next"), OPTIONS, 13)
+        val queue =
+            SendQueue()
+                .with(again, SendPlace.Last, isRetry = true)
+                .with(other, SendPlace.Last)
+                .moved(other.id, again.id)
+        assertEquals(other, queue.next(isBusy = false))
+        assertNull(queue.handoff)
+        assertEquals(handoff, queue[again.id]?.content?.handoff)
+    }
+
+    @Test
+    fun `an attempt that may have arrived reuses its exact stored bytes after restart`() =
+        runTest {
+            val phone = SendPhone(this)
+            val content = MessageContent("Again", handoff = handoff)
+            val body = content.body().encodedWithHandoff(content, limit).body
+            val message =
+                QueuedMessage(
+                    "message",
+                    content,
+                    OPTIONS,
+                    12,
+                    state = QueuedMessage.State.NotSent,
+                    problem = SendProblem.NotReceived,
+                    body = body,
+                )
+            val saved = SendQueue(messages = listOf(message)).changeFrom(SendQueue())
+            phone.saved.saved[FakeHistory.CHAT] = FakeSavedSends.Saved(assertNotNull(saved.head), saved.messages)
+            phone.start()
+            phone.tap { retry(message.id) }
+            assertEquals(
+                body,
+                phone.server.items
+                    .single()
+                    .body,
+            )
+        }
+
+    @Test
+    fun `a new attempt can give up its optional retry text before admission to the queue`() =
+        runTest {
+            val phone = SendPhone(this)
+            phone.isOnline.value = false
+            val question = "word ".repeat(18_000).trim()
+            val content = MessageContent(question, bubble = PromptBubble(question, question), handoff = handoff)
+            assertTrue(phone.tap { send(content, OPTIONS, isRetry = true) } is SendResult.Saved)
+            val queued =
+                phone.state.rows
+                    .single()
+                    .message.content
+            val request = queued.body().encodedWithHandoff(queued, limit)
+            assertTrue(request.body.encodeToByteArray().size <= limit)
+            assertNotNull(request.localRetry)
+        }
+
+    @Test
+    fun `a second cut preserves the end of an already shortened answer and counts the continuation`() {
+        val answer = "💡".repeat(74_000) + "Conclusion"
+        val first = MessageContent("Again", handoff = Handoff(start + "## Assistant\n\n" + answer + end))
+        val shortened = assertNotNull(first.body().encodedWithHandoff(first, limit).localRetry)
+        val next =
+            first.copy(
+                text = "Continue",
+                handoff = shortened,
+                isContinuation = true,
+                bubble = PromptBubble("Again", "Continue"),
+            )
+        val body = next.body().encodedWithHandoff(next, limit).body
+        assertTrue(body.encodeToByteArray().size <= limit)
+        val decoded = WireJson.decodeFromString<PromptBody>(body)
+        val prompt = (decoded.prompt.first() as PromptPart.Text).text
+        assertTrue(prompt.startsWith(TurnRecord.CONTINUATION))
+        assertTrue("Conclusion" in prompt)
+        assertTrue(prompt.endsWith(end + "Again"))
+        assertEquals("Continue", decoded.bubble?.displayText)
     }
 
     @Test

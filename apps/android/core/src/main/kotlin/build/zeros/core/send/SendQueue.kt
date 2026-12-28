@@ -17,7 +17,11 @@ internal data class PendingStop(
 internal data class LocalRetry(
     val id: String,
     val handoff: Handoff,
-)
+    val words: String? = null,
+    val isContinuation: Boolean = false,
+) {
+    override fun toString(): String = "LocalRetry"
+}
 
 /** Where a message goes in the queue. */
 public enum class SendPlace {
@@ -86,20 +90,22 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
+        isRetry: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
+        // A retry belongs to its own turn, even when another message goes first.
+        val pending = message.content.handoff?.takeUnless { isRetry }
         val placed =
             message.copy(
                 isFirst = place == SendPlace.First,
                 joinsTurn = place == SendPlace.ThisTurn,
-                content = message.content.copy(handoff = null),
+                content = if (isRetry) message.content else message.content.copy(handoff = null),
             )
         val queue =
             copy(
                 messages = messages + placed,
-                handoff =
-                    handoff ?: message.content.handoff?.copy(choice = message.options.choice),
+                handoff = handoff ?: pending?.copy(choice = message.options.choice),
             )
         // A new message means "go on". An answer says nothing about what else waits.
         return if (place == SendPlace.Last) queue.resumed() else queue

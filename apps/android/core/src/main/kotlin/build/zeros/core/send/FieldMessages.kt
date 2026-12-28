@@ -75,7 +75,8 @@ public val MessageContent.asDraft: Draft
         } catch (_: IllegalArgumentException) {
             // Another part of the app keeps something else there.
             null
-        } ?: (bubble?.retryText ?: text).let { Draft(Words(it.withoutHandoff()), handoff = handoff ?: it.handoff()) }
+        } ?: bubble?.displayText?.let { Draft(Words(it), handoff = handoff) }
+            ?: Draft(Words(text.withoutHandoff()), handoff = handoff ?: text.handoff())
 
 /** A message that comes back into the field, with [rest], which was written since, behind it. */
 public fun Draft.followedBy(rest: Draft): Draft {

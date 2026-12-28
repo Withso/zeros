@@ -36,6 +36,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleScenes
@@ -50,6 +51,7 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -401,6 +403,128 @@ class AnswerFlowTest : AboveFlow() {
                 .jsonObject
                 .text("retryText"),
         )
+    }
+
+    @Test
+    fun aLongBranchFitsAgainAfterEditingAndRetryingOnThisPhone() {
+        val answer = "💡".repeat(2_100)
+        repeat(18) { app.cloud.say(chat, SampleMessages.person("Earlier $it"), SampleMessages.agent(answer)) }
+        app.cloud.say(chat, SampleMessages.person("Next"), SampleMessages.agent("Keep this conclusion"))
+        open()
+        branch("Keep this conclusion")
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Original")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Changed")
+        press("Save")
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        val first = prompts.single()
+        val before = first.body.toString()
+        assertTrue(before.encodeToByteArray().size <= 256 * 1024)
+        assertTrue("Keep this conclusion" in first.text)
+        assertEquals("Changed", first.shown)
+        compose.runOnIdle {
+            first.state = "failed"
+            app.cloud.say(
+                first.chat,
+                SampleMessages.person(
+                    first.shown,
+                    first.id,
+                    "failed",
+                    retryText =
+                        first.body
+                            .getValue("bubble")
+                            .jsonObject
+                            .text("retryText"),
+                ),
+                SampleMessages.failure(first.id, null),
+            )
+            app.cloud.status(first.chat, LiveState.Idle)
+        }
+        press("Try again")
+        app.waitUntil { prompts.size == 2 }
+        val retry = prompts.last()
+        assertTrue(
+            retry.body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+        assertEquals("Changed", retry.shown)
+        assertTrue("Keep this conclusion" in retry.text)
+        assertTrue(first.id != retry.id)
+        assertTrue(before == first.body.toString())
+    }
+
+    @Test
+    fun retryFromAnotherPhoneKeepsPrivateWordsOutOfTheField() {
+        interruptedSideChat("Inspect @file", prefix + "Inspect /folder/file", cutOff = false)
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Try again")
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("Inspect @file")
+        field.performTextReplacement("Inspect again")
+        press("Save")
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Inspect again", prompts.single().shown)
+        assertEquals(prefix + "Inspect again", prompts.single().text)
+    }
+
+    private fun interruptedSideChat(
+        shown: String,
+        retry: String,
+        cutOff: Boolean,
+    ) {
+        val turn = if (cutOff) "completed" else "failed"
+        val message = SampleMessages.person(shown, turn = turn, retryText = retry)
+        if (cutOff) {
+            val stopped =
+                SampleMessage(message.id, message.kind) { at ->
+                    val row = message.payload(at)
+                    val summary = row.getValue("turnSummary").jsonObject + ("stopReason" to JsonPrimitive("max_tokens"))
+                    JsonObject(row + ("turnSummary" to JsonObject(summary)))
+                }
+            app.cloud.say(chat, stopped, SampleMessages.agent("Part one"))
+        } else {
+            app.cloud.say(chat, message, SampleMessages.failure(message.id, null))
+        }
+        open()
+        waitFor(hasText(if (cutOff) "Continue" else "The agent stopped"))
+    }
+
+    @Test
+    fun continuingALongSideChatFromAnotherPhoneFitsAndShowsOnlyContinue() = repeatLongSideChat(true)
+
+    @Test
+    fun retryingALongSideChatFromAnotherPhoneFitsAndShowsOnlyTheQuestion() = repeatLongSideChat(false)
+
+    private fun repeatLongSideChat(cutOff: Boolean) {
+        val history = "## User\n\n" + "💡".repeat(70_000) + "\n\n## Assistant\n\nThe conclusion"
+        val words = "Inspect @file"
+        interruptedSideChat(words, prefix.replace("Earlier words", history) + "Inspect /folder/file", cutOff)
+        press(if (cutOff) "Continue" else "Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        val result = prompts.single()
+        assertTrue(
+            result.body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+        assertEquals(if (cutOff) "Continue" else words, result.shown)
+        assertTrue("The conclusion" in result.text)
+        assertTrue(result.text.endsWith("Inspect /folder/file"))
+        assertEquals(cutOff, result.text.startsWith("Continue the interrupted request"))
+        compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
     }
 
     @Test

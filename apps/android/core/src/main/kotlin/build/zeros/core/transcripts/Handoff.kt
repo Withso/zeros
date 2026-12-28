@@ -48,5 +48,14 @@ internal fun String.handoff(display: String? = null): Handoff? {
     return Handoff(substring(0, end + Handoff.END.length))
 }
 
+/** A private retry can expand mentions or carry the original request behind a Continue label. */
+internal fun String.retryHandoff(display: String): Handoff? {
+    if (this == display) return null
+    handoff(display)?.let { return it }
+    if (!startsWith(START) || !substringBefore('\n').endsWith(SIDE)) return null
+    val end = indexOf(Handoff.END)
+    return if (end < 0) null else Handoff(substring(0, end + Handoff.END.length))
+}
+
 internal fun String.withoutHandoff(display: String? = null): String =
     handoff(display)?.let { substring(it.prefix.length) } ?: this
