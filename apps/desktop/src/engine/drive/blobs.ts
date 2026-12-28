@@ -47,23 +47,27 @@ function regular(info: Stats) {
 }
 
 async function checkedRead(root: string, relative: string) {
-  let path = root;
+  let parent = root;
   if (!(await lstat(root)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
   const parts = relative.split("/");
   for (const part of parts.slice(0, -1)) {
-    path = join(path, part);
-    if (!(await lstat(path)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
+    parent = join(parent, part);
+    if (!(await lstat(parent)).isDirectory()) throw new Refusal("name", "Choose a folder without links.");
   }
-  path = join(path, parts.at(-1)!);
-  const before = await lstat(path);
-  regular(before);
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const path = join(parent, parts.at(-1)!);
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error) => {
+    if (error.code === "ELOOP" || error.code === "ENXIO")
+      throw new Refusal("name", "Choose a regular file without links.");
+    throw error;
+  });
   try {
     const info = await file.stat();
     regular(info);
+    const current = await lstat(path);
+    regular(current);
     if (
-      info.dev !== before.dev ||
-      info.ino !== before.ino ||
+      info.dev !== current.dev ||
+      info.ino !== current.ino ||
       (await realpath(path)).normalize("NFC") !== join(await realpath(root), relative).normalize("NFC")
     )
       throw new DriveError("The file moved. Try again.");
