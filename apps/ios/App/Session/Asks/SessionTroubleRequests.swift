@@ -80,7 +80,12 @@ extension LiveTransport {
             .appending(component: "extensions")
         let list = URLRequest(url: tools.appending(queryItems: [URLQueryItem(name: "kind", value: "mcp")]))
         let listed: SessionToolList = try await read(.tools, list, owner.account)
-        guard let tool = listed.extensions.first(where: { $0.id.lowercased() == server.lowercased() }) else {
+        // The worker's driverMcpKey ends in the extension UUID without hyphens.
+        let key = server.lowercased()
+        guard let tool = listed.extensions.first(where: {
+            let id = $0.id.lowercased()
+            return key == id || UUID(uuidString: id) != nil && key.hasSuffix("_" + id.replacingOccurrences(of: "-", with: ""))
+        }) else {
             throw CloudRefusal(status: 404, code: "not_found")
         }
         let start = SessionToolSignInRequest(config: tool.config, extensionId: tool.id, expectedRevision: tool.revision)

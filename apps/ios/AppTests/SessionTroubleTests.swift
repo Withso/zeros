@@ -508,6 +508,8 @@ import ZerosCore
         let body = try JSONDecoder().decode(CloudJSONValue.self, from: #require(sent.last?.httpBody))
         #expect(body == .object(["config": try JSONDecoder().decode(CloudJSONValue.self, from: Data(config.utf8)),
                                  "extensionId": .string(Self.server), "expectedRevision": .integer(7)]))
+        let driverKey = "Linear_" + Self.server.replacingOccurrences(of: "-", with: "")
+        #expect(try await transport.toolSignIn(owner, server: driverKey) == page)
         await server.answer("\(tools)/mcp/oauth/start", #"{"authorizationUrl":"http://linear.example.invalid/sign-in"}"#)
         await #expect(throws: CloudReadFailure.unavailable) { try await transport.toolSignIn(owner, server: Self.server) }
         // One that was removed since asks for nothing more.

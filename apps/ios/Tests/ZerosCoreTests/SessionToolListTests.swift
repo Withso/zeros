@@ -28,13 +28,29 @@ struct SessionToolListTests {
             {"name":"no id","status":"connected"}]}]}
         """#))
         #expect(list.tools.map { "\($0.name): \($0.state.word)" } == [
-            "beta: Connected", "zeta: Connected", "Alpha: Connected", "later: Not verified", "soon: Connecting",
             "broken: Couldn't connect", "expired: Needs you to sign in", "gone: Couldn't connect",
-            "Linear · Acme: Needs you to sign in", "cursor's: Not verified", "new word: Not verified",
+            "Linear · Acme: Needs you to sign in", "beta: Connected", "cursor's: Not verified", "later: Not verified",
+            "new word: Not verified", "soon: Connecting", "zeta: Connected", "Alpha: Connected",
             "left-out: Off", "off: Off",
         ])
         #expect(list.count == 11 && !list.isComplete && list.note == "Not all have answered.")
-        #expect(list.tools[1].toolCount == 12 && list.tools[8].detail == "Sign in on the web.")
+        #expect(list.tools[9].toolCount == 12 && list.tools[3].detail == "Sign in on the web.")
+    }
+
+    @Test func theServerNeverClaimsALiveConnection() throws {
+        let answer = try JSONDecoder().decode(CloudChatTools.self, from: Data(#"""
+        {"tools":[
+          {"id":"a","name":"A","enabled":true,"state":"stale","lastState":"connected","observedAt":123},
+          {"id":"b","name":"B","enabled":false,"state":"needs-auth"},
+          {"id":"c","name":"C","enabled":true,"state":"off"},
+          {"id":"d","name":"D","enabled":true,"state":"needs-auth"},
+          {"id":"e","name":"E","enabled":true,"state":"unknown"},
+          {"id":"f","name":"F","enabled":true,"state":"connected"}]}
+        """#.utf8))
+        let list = SessionToolList(server: answer)
+        #expect(list.tools.map(\.name) == ["D", "A", "E", "F", "B", "C"])
+        #expect(list.tools.map(\.state) == [.needsSignIn, .notVerified, .notVerified, .notVerified, .off, .off])
+        #expect(list.tools.allSatisfy { $0.detail == nil && $0.toolCount == nil })
     }
 
     @Test func anOlderAnswerIsAPlainList() throws {
@@ -43,7 +59,7 @@ struct SessionToolListTests {
           {"id":"a","name":"github","status":"connected","environmentId":"env-1"},
           {"id":"b","name":"github","status":"error"},{"id":"c","name":"Docs","status":"connected"}]}
         """#))
-        #expect(list.tools.map(\.name) == ["Docs", "github (env-1)", "github (Thread)"])
+        #expect(list.tools.map(\.name) == ["github (Thread)", "Docs", "github (env-1)"])
         #expect(list.isComplete && list.note == nil)
     }
 

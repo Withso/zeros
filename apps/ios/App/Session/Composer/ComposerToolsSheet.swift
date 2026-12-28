@@ -20,6 +20,7 @@ struct ComposerToolsSheet: View {
     let tools: [ComposerTool]
     /// The workspace's own sentence about the list.
     var note: String?
+    var sleeping: SessionModel?
     // Without one of these its switch or button isn't there.
     var toggle: ((ComposerTool, Bool) -> Void)?
     var signIn: ((ComposerTool) -> Void)?
@@ -29,6 +30,9 @@ struct ComposerToolsSheet: View {
     var body: some View {
         ComposerMenuSheet(title: "Tools") {
             VStack(alignment: .leading, spacing: 12) {
+                if let sleeping {
+                    ComposerAsleepLine(model: sleeping).padding(.vertical, 6).composerCard()
+                }
                 if !tools.isEmpty {
                     ComposerSheetCard { ForEach(tools) { row($0) } }
                 }
