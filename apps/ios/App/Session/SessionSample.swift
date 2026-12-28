@@ -163,6 +163,7 @@ actor SessionSampleTransport: ShellTransport {
     private var sent: [CloudPromptReceipt] = []
     private(set) var promptReads: [String] = []
     private(set) var stopCount = 0
+    private(set) var lastSentText: String?
     private var sends = 0
     private var epoch = 0
     private lazy var rows = sample.rows
@@ -285,7 +286,7 @@ actor SessionSampleTransport: ShellTransport {
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
-            return ["receipt": receipt, "state": "queued", "payload": nil, "cancelRequested": false]
+            return ["receipt": receipt, "state": sample.answers["prompts.state"] ?? "queued", "payload": nil, "cancelRequested": false]
         }
         return try answer(["epoch": .string(String(epoch)), "items": .array(items), "nextAfter": nil,
                            "queueRevision": .integer(Int64(sent.count))])
@@ -303,6 +304,7 @@ actor SessionSampleTransport: ShellTransport {
             "epoch": .string(String(epoch)), "acceptedAt": sample.answers["acceptedAt"] ?? "2026-01-01T00:00:00.000Z",
             "workspaceState": "running",
         ]) else { return .lost }
+        lastSentText = PromptAttachment.recover(prompt).text
         sent.append(receipt)
         return .accepted(receipt)
     }
@@ -411,6 +413,8 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
+            if op == "messages.windowOlder", case .object(let params) = frame["params"],
+               case .string(let before) = params["beforeMsgId"] { path = " " + before }
             if op == "messages.window", sample.answers[op] == nil {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": ["messages": []]])
                 return

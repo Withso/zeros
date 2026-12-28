@@ -240,8 +240,8 @@ final class SessionFlowTests: SessionAsksCase {
         return app
     }
 
-    @MainActor func testANewerTurnLeavesTheEditInTheField() throws {
-        let app = try open("Planning session", in: Self.own, "-fixture-stop-newer")
+    @MainActor private func editWhileWorking(_ scenario: String) throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
         say("Check the notebook", app)
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         let original = message(app, "What changed in the notebook?")
@@ -252,6 +252,18 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         app.typeText(" again")
         press(app.buttons["composer-send"])
+        return app
+    }
+
+    @MainActor func testAnEditGoesThroughWhileTheAnswerGrows() throws {
+        let app = try editWhileWorking("writing")
+        XCTAssertTrue(message(app, "again").waitForExistence(timeout: 10))
+        XCTAssertFalse(words(app, "Editing your message").exists)
+    }
+
+    @MainActor func testANewerTurnLeavesTheEditInTheField() throws {
+        let app = try editWhileWorking("newer")
+        let original = message(app, "What changed in the notebook?")
         XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
         XCTAssertFalse(words(app, "Editing your message").exists)
         XCTAssertTrue(original.exists)

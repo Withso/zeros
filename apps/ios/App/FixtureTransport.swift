@@ -342,7 +342,7 @@ actor FixtureTransport: ShellTransport {
             chats.append(["id": "icons", "title": "Icon sizes", "archived": true, "updatedAt": Int(today.timeIntervalSince1970 * 1000)])
         }
         openingChats(&chats)
-        if Self.stopScenario == .newer, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-1" }) {
+        if Self.stopScenario == .newer || Self.stopScenario == .writing, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-1" }) {
             chats[index]["historyCache"] = ["messageCount": 2, "revision": 1]
         }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
@@ -624,6 +624,15 @@ actor FixtureTransport: ShellTransport {
         if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
         if Self.asleep && started {
             return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
+        }
+        if Self.stopScenario == .writing {
+            let rows: [CloudJSONValue] = try decode("FixtureTranscript")
+            return SessionSampleBridge(SessionSample(answers: [
+                "messages.window": ["cutRevision": true, "historyState": ["revision": 1],
+                                    "userRevision": 0, "messages": .array(rows)],
+                "expectedHistory": ["revision": 1, "lastMsgId": "plan-6", "userRevision": 0, "sequence": "1"],
+                "turns.reset": ["resetId": "reset-1", "applied": [], "conflicts": [], "skipped": []],
+            ]))
         }
         return FixtureBridge(answered: answeredAsks)
     }
