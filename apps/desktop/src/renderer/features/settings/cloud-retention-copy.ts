@@ -4,9 +4,7 @@ import type { CloudWorkspaceRetention } from "../../platform/cloud-workspace-con
 
 /** The server's numbers (pinned to its source by test): archived after this many days with no activity... */
 export const CLOUD_RETENTION_INACTIVE_DAYS = 30;
-/** ...its machine gone within about this many days of the archive (its one 10-day wake, then Boat's 14)... */
-export const CLOUD_RETENTION_MACHINE_DAYS = 24;
-/** ...and its backup deleted this many days after it. */
+/** ...and its backup deleted this many days after the archive. */
 export const CLOUD_RETENTION_BACKUP_DAYS = 60;
 
 /** The rule, for General (organization and Personal), shown only where the server runs retention. Every
@@ -14,8 +12,7 @@ export const CLOUD_RETENTION_BACKUP_DAYS = 60;
 export const CLOUD_RETENTION_RULE_LABELS: readonly string[] = [`After ${CLOUD_RETENTION_INACTIVE_DAYS} days idle`, "After archiving", "Keep"];
 export const CLOUD_RETENTION_RULE: readonly string[] = [
   "Unused cloud workspaces are archived.",
-  `Machine removed within about ${CLOUD_RETENTION_MACHINE_DAYS} days; backup removed after ${CLOUD_RETENTION_BACKUP_DAYS} days. `
-    + "Until then, unarchiving restores everything. Afterward, rebuild from GitHub; unpushed work is lost.",
+  `For ${CLOUD_RETENTION_BACKUP_DAYS} days, unarchiving restores everything. Afterward, rebuild from GitHub; unpushed work is lost.`,
   "Keep a workspace from its menu to stop inactivity archiving.",
 ];
 

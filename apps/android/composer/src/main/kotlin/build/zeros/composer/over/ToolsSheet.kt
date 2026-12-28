@@ -47,7 +47,7 @@ public fun ToolsSheet(
     onSwitch: (ConnectedTool, Boolean) -> Unit,
     onTryAgain: () -> Unit,
     onClose: () -> Unit,
-    /** Without it "Sign in again" only says what is wrong. */
+    /** Without it "Needs you to sign in" only says what is wrong. */
     onSignIn: ((ConnectedTool) -> Unit)? = null,
 ) {
     ZerosSmallSheet(
@@ -58,12 +58,10 @@ public fun ToolsSheet(
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(top = 3.dp)) {
             val tools = shown.tools.orEmpty()
             val sleep = sleepingWorkspace()
-            if (sleep != null) {
-                SleepingLine(sleep)
-                for (tool in tools) ToolRow(tool.copy(canSwitch = false), onSwitch, null)
-                return@Column
+            if (sleep != null) SleepingLine(sleep)
+            for (tool in tools) {
+                ToolRow(if (sleep == null) tool else tool.copy(canSwitch = false), onSwitch, onSignIn)
             }
-            for (tool in tools) ToolRow(tool, onSwitch, onSignIn)
             when {
                 shown.hasFailed -> {
                     Line(
@@ -75,7 +73,7 @@ public fun ToolsSheet(
                 }
 
                 tools.isNotEmpty() -> {
-                    Note(tools.any { it.canSwitch })
+                    Note(sleep == null && tools.any { it.canSwitch })
                 }
 
                 shown.waitsForAgent -> {
@@ -100,7 +98,7 @@ private fun ToolRow(
     onSwitch: (ConnectedTool, Boolean) -> Unit,
     onSignIn: ((ConnectedTool) -> Unit)?,
 ) {
-    val signIn = onSignIn?.takeIf { tool.state == ConnectedTool.State.SignIn }
+    val signIn = onSignIn?.takeIf { tool.state == ConnectedTool.State.SignIn && tool.canSignIn }
     when {
         // The row signs in, so the switch in it stands for itself.
         signIn != null -> {
@@ -159,7 +157,7 @@ private fun ConnectedTool.status(): String? {
             ConnectedTool.State.BuiltIn -> R.string.composer_tools_built_in
             ConnectedTool.State.Connecting -> R.string.composer_tools_connecting
             ConnectedTool.State.StartsLater -> R.string.composer_tools_later
-            ConnectedTool.State.SignIn -> R.string.composer_tools_sign_in_again
+            ConnectedTool.State.SignIn -> R.string.composer_tools_needs_sign_in
             ConnectedTool.State.Failed -> R.string.composer_tools_unreachable
             ConnectedTool.State.NotVerified -> R.string.composer_tools_not_verified
             ConnectedTool.State.Off -> R.string.composer_tools_off

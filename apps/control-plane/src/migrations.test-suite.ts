@@ -2813,6 +2813,54 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
       status: "deleting",
     });
   });
+
+  it("preserves account Pro, seats and Personal Cloud across organization plans", async () => {
+    const index = LADDER.findIndex(file => file.endsWith("_organization_plans.sql"));
+    expect(index).toBeGreaterThan(0);
+    await applyThrough(index);
+    const people = Array.from({ length: 7 }, () => randomUUID());
+    const owner = people[0]!, org = randomUUID();
+    await pool.query("INSERT INTO users(id,email) SELECT id,id::text||'@example.test' FROM unnest($1::uuid[]) u(id)", [people]);
+    await pool.query(`INSERT INTO organizations(slug,name,created_by,is_personal,cloud_workspaces_allowed)
+      SELECT 'personal-'||id::text,'Personal',id,true,false FROM unnest($1::uuid[]) u(id)`, [people]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role)
+      SELECT id,created_by,'owner' FROM organizations WHERE is_personal`);
+    await pool.query(`INSERT INTO account_entitlements(user_id,plan,status,cloud_workspaces_allowed,source,valid_until)
+      VALUES($1,'pro','active',true,'operator',now()+interval '1 day')`, [owner]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org, owner]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
+      SELECT $1,id,CASE WHEN n=1 THEN 'owner' ELSE 'member' END::organization_role,now()-interval '1 day'+n*interval '1 hour'
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [org, people]);
+
+    // This schema predates the current server. Exercise only the SQL available at this boundary.
+    const snapshot = async () => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN READ ONLY; SET LOCAL app.system='on'; SET LOCAL app.cloud_personal='1'");
+        return {
+          organizations: (await client.query("SELECT to_jsonb(o) AS data, cloud_organization_enabled(o) AS cloud FROM organizations o ORDER BY id")).rows,
+          members: (await client.query("SELECT to_jsonb(m) AS data, account_pro_active(user_id) AS pro FROM organization_members m ORDER BY org_id,user_id")).rows,
+          entitlements: (await client.query("SELECT to_jsonb(e) AS data FROM account_entitlements e ORDER BY user_id")).rows,
+          periods: (await client.query("SELECT * FROM organization_member_seat_periods ORDER BY org_id,user_id")).rows,
+          seats: (await client.query(`SELECT o.id,s.user_id,s.seat FROM organizations o
+            CROSS JOIN LATERAL organization_member_seats(o.id,10,5) s ORDER BY o.id,s.user_id`)).rows,
+        };
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    };
+    const before = await snapshot();
+    const shared = new Map(before.seats.filter(row => row.id === org).map(row => [row.user_id, row.seat]));
+    expect(people.map(id => shared.get(id))).toEqual(["pro", "free", "free", "free", "free", "free", "hold"]);
+    expect(before.periods).toHaveLength(14);
+    expect(before.entitlements).toHaveLength(1);
+    expect(before.members.filter(row => row.pro).map(row => row.data.user_id)).toEqual([owner, owner]);
+    expect(before.organizations.filter(row => row.cloud).map(row => row.data.created_by)).toEqual([owner, owner]);
+    await applyAndRecord(LADDER[index]!);
+    expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+  });
 });
 
 // ── Per-migration data-preservation ──────────────────────

@@ -172,7 +172,12 @@ describe("the routing choke point for a workspace of several repositories", () =
   });
 
   it("classifies every exported file function", () => {
-    expect(Object.keys(files).filter(name => typeof (files as Record<string, unknown>)[name] === "function").sort()).toEqual(Object.keys(fileCalls).sort());
+    expect(Object.keys(files).filter(name => typeof (files as Record<string, unknown>)[name] === "function").sort()).toEqual([...Object.keys(fileCalls), "workspaceLfsFileState"].sort());
+  });
+
+  it("asks the cloud for no Git LFS file", async () => {
+    await expect(files.workspaceLfsFileState(web, "home/logo.png", false)).resolves.toBeNull();
+    expect(sent()).toEqual([]);
   });
 
   it.each(Object.keys(fileCalls))("%s in the second repository asks that repository for its own path", async name => {

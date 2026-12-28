@@ -8,10 +8,13 @@ import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.link.request
 import build.zeros.core.link.text
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -43,7 +46,7 @@ public class ChatTools(
         val tools: List<ConnectedTool>? = null,
         val isLoading: Boolean = false,
         val hasFailed: Boolean = false,
-        /** Only an agent that runs can name its tools. */
+        internal val denied: Boolean = false,
         val waitsForAgent: Boolean = false,
     )
 
@@ -74,11 +77,23 @@ public class ChatTools(
     }
 
     /** Reads until it is cancelled, because tools connect and people sign in while the list is open. */
-    public suspend fun stayCurrent(): Nothing {
-        load()
-        while (true) {
-            delay(PAUSE)
-            if (!state.value.isLoading) read()
+    public suspend fun stayCurrent(show: (State, Boolean) -> Unit = { _, _ -> }) {
+        try {
+            link.state.collectLatest { connection ->
+                if (connection != LinkState.Open) {
+                    session = null
+                    show(State(waitsForAgent = true), true)
+                    return@collectLatest
+                }
+                while (true) {
+                    read()
+                    currentCoroutineContext().ensureActive()
+                    show(state.value.copy(tools = state.value.tools?.ordered()), false)
+                    delay(PAUSE)
+                }
+            }
+        } finally {
+            mutableState.value = State()
         }
     }
 
@@ -134,6 +149,7 @@ public class ChatTools(
         val before = switched
         try {
             val answer = toolsAnswer(answer())
+            currentCoroutineContext().ensureActive()
             // It may be from before the switch, and the next one isn't.
             if (switched != before) return
             val tools = answer.tools.map(::switchable)

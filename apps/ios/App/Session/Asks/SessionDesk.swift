@@ -744,7 +744,8 @@ final class SessionDesk {
         case .signIn(let server):
             perform {
                 let owner = OrganizationKey(account: self.key.account, organizationID: self.key.organizationID)
-                self.hooks.open(try await self.requests.toolSignIn(owner, server: server))
+                let repositories = self.workspaces.document(self.key)?.toolRepositories ?? []
+                self.hooks.open(try await self.requests.toolSignIn(owner, server: server, repositories: repositories))
             }
         case .gotIt:
             perform {

@@ -62,6 +62,7 @@ import {
   ENGINE_STARTUP_TIMEOUT_MS,
   ENGINE_WATCHDOG_INTERVAL_MS,
   createEngineHealthActivityTracker,
+  type EngineAgents,
   engineStartupWaitDecision,
   parseOwnedEngineManifest,
   retireStoppedProfile,
@@ -1904,6 +1905,13 @@ export function pushMcpVaultToEngine(): void {
 
 export function currentPort(): number | null {
   return state.port;
+}
+
+/** The running engine's own word on its agents at work; null when no engine runs or it has said nothing yet. */
+export function engineAgents(): EngineAgents | null {
+  const child = state.child;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return null;
+  return state.healthActivity?.agents() ?? null;
 }
 
 export function currentRoot(): string | null {

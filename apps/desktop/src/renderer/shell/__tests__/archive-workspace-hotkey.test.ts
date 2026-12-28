@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("../../shared/ui/primitives/elements", async (original) => ({ ...(await original<object>()), toast: mocks.toast }));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({ trackGitOp: vi.fn() }));
-vi.mock("../../platform/git", async (original) => ({ ...(await original<object>()), workspaceArchive: vi.fn(() => new Promise(() => {})) }));
+vi.mock("../../platform/git", async (original) => ({ ...(await original<object>()), workspaceArchiveCheck: vi.fn(async () => {}), workspaceArchive: vi.fn(() => new Promise(() => {})) }));
 vi.mock("../../platform/bridge/remote-host-bridge", async (original) => ({
   ...(await original<object>()),
   activeRemoteHostBridge: () => ({ mayChange: mocks.mayChange, archiveWorkspace: mocks.archiveThere, activity: () => null, rows: { subscribe: () => () => {}, view: () => [] } }),
@@ -22,7 +22,7 @@ vi.mock("../../state/projects-store", async (original) => ({ ...(await original<
 
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { cloudV2Document, CloudV2WorkspaceSchema } from "../../platform/cloud-v2";
-import { workspaceArchive, type Workspace } from "../../platform/git";
+import { workspaceArchive, workspaceArchiveCheck, type Workspace } from "../../platform/git";
 import { clearCloudWorkspaceCatalog, restoreCloudWorkspaceCatalog } from "../../state/cloud-workspace-catalog";
 import { beginWorkspaceArchive, beginWorkspaceModeSwitch, finishWorkspaceModeSwitch, revertWorkspaceArchivePresentation, usePendingWorkspacesStore } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/store";
@@ -91,12 +91,30 @@ describe("⇧⌘A", () => {
     ["an organization's older Local workspace", fresh({ placement: "local", organizationId: ORG })],
     ["a Design workspace", fresh({ kind: "design" })],
     ["a cloud workspace", cloudRow],
-  ])("archives %s and says so with Undo", (_name, workspace) => {
+  ])("archives %s and says so with Undo", async (_name, workspace) => {
     if (workspace === cloudRow) seedCloud();
     open(workspace);
-    expect(press().defaultPrevented).toBe(true);
+    vi.mocked(workspaceArchive).mockResolvedValueOnce({ archivedAt: 1, stashRef: null, archiveSnapshot: null });
+    await act(async () => {
+      expect(press().defaultPrevented).toBe(true);
+      if (workspace !== cloudRow) expect(mocks.toast).not.toHaveBeenCalled();
+    });
     expect(archived()).toEqual([workspace.id]);
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringMatching(/^Archived "/), expect.objectContaining({ action: expect.objectContaining({ label: "Undo" }) }));
+  });
+
+  it("keeps the workspace open and waits for the archive check before offering Undo", async () => {
+    const workspace = fresh();
+    open(workspace);
+    let finish!: () => void;
+    vi.mocked(workspaceArchiveCheck).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    press();
+    expect(archived()).toEqual([]);
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(workspace.path);
+    await act(async () => finish());
+    expect(archived()).toEqual([workspace.id]);
+    expect(mocks.toast).toHaveBeenCalledOnce();
   });
 
   it("archives a workspace on another computer only while that computer takes it", () => {
@@ -113,14 +131,16 @@ describe("⇧⌘A", () => {
     expect(mocks.archiveThere).toHaveBeenCalledOnce();
   });
 
-  it("takes one workspace for one press, however long the key is held", () => {
+  it("takes one workspace for one press, however long the key is held", async () => {
     const [first, next] = [fresh(), fresh()];
     open(first, next);
-    press();
-    act(() => useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: next.path, repoRoot: "/repo", chatId: null }));
-    for (let repeats = 0; repeats < 20; repeats++) expect(press({ repeat: true }).defaultPrevented).toBe(true);
+    await act(async () => {
+      press();
+      useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: next.path, repoRoot: "/repo", chatId: null });
+      for (let repeats = 0; repeats < 20; repeats++) expect(press({ repeat: true }).defaultPrevented).toBe(true);
+    });
     expect(archived()).toEqual([first.id]);
-    press();
+    await act(async () => { press(); });
     expect(archived()).toEqual([first.id, next.id]);
   });
 
@@ -134,13 +154,13 @@ describe("⇧⌘A", () => {
     expect(archived()).toEqual([]);
   });
 
-  it("works from a text field, and on a layout with other letters", () => {
+  it("works from a text field, and on a layout with other letters", async () => {
     const [first, second] = [fresh(), fresh()];
     open(first);
-    press({}, host.querySelector("textarea")!);
+    await act(async () => { press({}, host.querySelector("textarea")!); });
     expect(archived()).toEqual([first.id]);
     open(second);
-    press({ key: "Ф" });
+    await act(async () => { press({ key: "Ф" }); });
     expect(archived()).toEqual([first.id, second.id]);
   });
 
@@ -176,7 +196,7 @@ describe("⇧⌘A", () => {
     }
   });
 
-  it("does nothing while the workspace is being archived or switches between Code and Design, and works after an undo", () => {
+  it("does nothing while the workspace is being archived or switches between Code and Design, and works after an undo", async () => {
     const [undone, switching] = [fresh(), fresh()];
     open(undone);
     beginWorkspaceArchive(undone.id, undone);
@@ -187,11 +207,11 @@ describe("⇧⌘A", () => {
     const token = beginWorkspaceModeSwitch(switching.id, "design");
     expect(press().defaultPrevented).toBe(false);
     finishWorkspaceModeSwitch(switching.id, token);
-    press();
+    await act(async () => { press(); });
     expect(archived()).toEqual([switching.id]);
   });
 
-  it.each(["dialog", "alertdialog", "menu", "listbox"])("stands down while a %s is open, wherever the focus is", (role) => {
+  it.each(["dialog", "alertdialog", "menu", "listbox"])("stands down while a %s is open, wherever the focus is", async (role) => {
     const workspace = fresh();
     open(workspace);
     const overlay = document.body.appendChild(document.createElement("div"));
@@ -201,7 +221,7 @@ describe("⇧⌘A", () => {
     overlay.dataset.state = "open";
     expect(press().defaultPrevented).toBe(false);
     overlay.remove();
-    press();
+    await act(async () => { press(); });
     expect(archived()).toEqual([workspace.id]);
   });
 
@@ -214,13 +234,13 @@ describe("⇧⌘A", () => {
     expect(archived()).toEqual([]);
   });
 
-  it("works while a page out of sight keeps its drawer open", () => {
+  it("works while a page out of sight keeps its drawer open", async () => {
     const workspace = fresh();
     open(workspace);
     const page = document.body.appendChild(document.createElement("div"));
     page.setAttribute("inert", "");
     page.innerHTML = '<div role="dialog" data-state="open"></div>';
-    press();
+    await act(async () => { press(); });
     expect(archived()).toEqual([workspace.id]);
   });
 });

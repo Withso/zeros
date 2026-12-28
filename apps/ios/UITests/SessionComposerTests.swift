@@ -126,6 +126,7 @@ final class SessionComposerTests: SessionUploadCase {
         let app = open(5)
         let size = app.buttons["composer-size"]
         XCTAssertTrue(size.waitForExistence(timeout: 5))
+        waitUntilStill(composer(app))
         let small = composer(app).frame
         size.tap()
         waitFor("the field is as high as the chat") { composer(app).frame.height > small.height + 80 }

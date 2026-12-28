@@ -57,7 +57,7 @@ export function installAccountPresentationIdentity(user: AuthUser | null): void 
     state.pendingChatHydrationFolder,
     selectActiveFolder(state),
     // A draft can outlive its chat row; it still names the workspace it belongs to.
-    ...[...Object.keys(state.chatComposerDrafts), ...Object.keys(state.editComposerDrafts).map(editDraftChatId)].map(chatId => {
+    ...[...Object.keys(state.chatComposerDrafts), ...Object.keys(state.editComposerDrafts).map(editDraftChatId), ...Object.keys(state.queuedEdits)].map(chatId => {
       const scope = parseCloudScopedId(chatId);
       return scope ? cloudWorkspaceKey(scope) : null;
     }),

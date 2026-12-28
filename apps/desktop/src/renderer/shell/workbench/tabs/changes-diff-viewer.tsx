@@ -101,6 +101,7 @@ import {
   renderedDiffLineHeight,
   changesDiffLoadingState,
   changesLoadingCacheKey,
+  showsChangesImages,
   initialChangesDiff,
   loadingDiffContents,
   loadChangesDiffData,
@@ -136,6 +137,7 @@ import {
   setChangesDiffLoadingState,
 } from "./changes-diff-options";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
+import { useDiffSelection } from "@/renderer/features/code-review/use-diff-selection";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
@@ -313,6 +315,19 @@ type ConflictLineAnchor = {
 };
 const conflictCards = new WeakMap<FileContents, ConflictCard>();
 const emptyConflictViewportReservations = new Map<string, number>();
+
+/** A card without a diff: a conflict's own lines, one still being read, or a
+ *  picture, a preview or a message. */
+function shownContents(file: FileContents): "lines" | "loading" | "other" {
+  if (conflictCards.has(file)) return "lines";
+  return file.cacheKey?.startsWith(`${CHANGES_LOADING_CACHE_KEY}:`) ? "loading" : "other";
+}
+
+function copyFailed(error: unknown): void {
+  toast.error("Couldn't copy the diff", {
+    description: error instanceof Error ? error.message : String(error),
+  });
+}
 
 function composedElements(root: ParentNode, selector: string): HTMLElement[] {
   const roots: ParentNode[] = [root];
@@ -1508,10 +1523,31 @@ export function ChangesDiffViewer({
     },
     [byPath, queryForFile, refreshKey, cwd, publish],
   );
+  const loadSelected = useCallback(
+    async (path: string) => {
+      const file = byPath.get(path);
+      if (!file || file.binary || showsChangesImages(file)) return null;
+      const query = queryForFile(file);
+      const key = changesDiffDataKey(query, file, refreshKey, "patch");
+      const value = peekChangesDiffData(key) ?? (await loadChangesDiffData(key, query, file, cwd, "patch"));
+      return value.fileDiff ?? value.conflictFile ?? null;
+    },
+    [byPath, queryForFile, refreshKey, cwd],
+  );
+  const selectionRedrawn = useDiffSelection({
+    active,
+    view,
+    scroller,
+    items,
+    layout: diffStyle,
+    shows: shownContents,
+    load: loadSelected,
+    onCopyFailed: copyFailed,
+  });
   const reviewOptions = useRetainedReviewOptions(inlineReview.options, active);
   const options = useMemo(() => {
     const shared = sharedDiffOptions;
-    const onPostRender = createChangesDiffPostRenderHandler({
+    const finishPostRender = createChangesDiffPostRenderHandler({
       cwd,
       byPath,
       measureConflictViewport,
@@ -1526,6 +1562,10 @@ export function ChangesDiffViewer({
       setLoadingState: setChangesDiffLoadingState,
       syncRowsStyle: syncConflictRowsStyle,
     });
+    const onPostRender: typeof finishPostRender = (...args) => {
+      finishPostRender(...args);
+      selectionRedrawn();
+    };
     return {
       ...shared,
       ...changesReviewOptions(reviewOptions),
@@ -1543,6 +1583,7 @@ export function ChangesDiffViewer({
     loadDiffFiles,
     measureConflictViewport,
     onConflictItemRendered,
+    selectionRedrawn,
     sharedDiffOptions,
   ]);
   useLayoutEffect(() => {
@@ -2214,12 +2255,7 @@ function ChangesDiffHeader({
             )
               .then((copyText) => navigator.clipboard.writeText(copyText))
               .then(() => setCopied(true))
-              .catch((error) =>
-                toast.error("Couldn't copy the diff", {
-                  description:
-                    error instanceof Error ? error.message : String(error),
-                }),
-              );
+              .catch(copyFailed);
           }}
         >
           {copied ? <Check /> : <Copy />}

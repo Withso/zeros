@@ -137,6 +137,9 @@ if(a.includes('fetch')) { const i=a.indexOf(${JSON.stringify(`https://github.com
 const r=cp.spawnSync('/usr/bin/git',a,{stdio:'inherit',env:process.env});process.exit(r.status??1);`, { mode: 0o755 });
     const ready = { exitCode: 0, stdout: "", timedOut: false };
     const scripts: Array<{ status: number | null; stdout: string }> = [];
+    f.cp.lifecycle!["deps"].sleep = async () => {};
+    vi.spyOn(f.cp.compute, "inspect").mockResolvedValue({ name: null, state: "deleted", stoppedAt: null });
+    vi.spyOn(f.cp.compute, "stop").mockResolvedValue();
     vi.spyOn(f.cp.compute, "create").mockResolvedValue({ sandboxId: "bx_environment_restore" });
     vi.spyOn(f.cp.compute, "resume").mockImplementation(async () => { if (scenario.restore) throw new CloudProviderError("provider_not_found", "Fixture missing VM", false); });
     vi.spyOn(f.cp.compute, "hostPort").mockResolvedValue({ url: "https://fixture.example.test", token: "synthetic-port-value" });

@@ -8,6 +8,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-footer";
 import { turnFailureForCard } from "../turn-failure";
 import { settledFirstPromptForTitle } from "../chat-title";
+import type { AgentSessionState } from "../use-agent-session";
 const cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 function journal(): PromptJournalRecord {
   const record = emptyPromptJournal({ backend: "https://api.example.test", accountId: "account", organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat" });
@@ -15,6 +16,39 @@ function journal(): PromptJournalRecord {
     chatId: "chat", userMessageId: id, agentId: "codex", prompt: [{ type: "text", text: id }], startedAt: order + 1,
   } })); return record;
 }
+it("keeps a pending Codex steer in Waiting for agent across reload until read", () => {
+  const record = journal();
+  const [head, steer] = record.entries;
+  head.state = "accepted";
+  head.payload.mode = steer.payload.mode = "steer";
+  for (const state of ["queued", "inboxed", "dispatching"] as const) {
+    steer.state = state;
+    const view = cloudPromptView(record, "busy");
+    expect(view.rows[0].queued).toBeUndefined();
+    expect(view.rows[1]).toMatchObject({ queued: true, queuedEditable: false, queuedDelivery: "sending" });
+    expect(view.waiting).toBe(false);
+    expect(view.activeId).toBe("one");
+  }
+  steer.state = "completed";
+  expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
+});
+
+it.each(["codex", "claude"] as const)("retains a stopped %s outbox correction exactly as a cancelled waiting prompt", agent => {
+  const record = journal();
+  for (const entry of record.entries) {
+    entry.payload.agentId = agent;
+    entry.state = "cancelled";
+    entry.cancelRequested = true;
+  }
+  record.entries[1].payload.mode = "steer";
+  const view = cloudPromptView(record, "ready");
+  const slot = { ...BLANK, cwd, agentId: agent };
+  const visible = projectCloudPromptSession({ ...slot, ...cloudPromptSessionPatch(slot, view) });
+  expect(visible.messages.map(row => row.id)).toEqual(["one", "two"]);
+  expect(visible.queuePaused).toBe(false);
+  expect(view.presentations?.two).toMatchObject({ status: "cancelled", stopReason: "cancelled" });
+});
+
 it("shows instant ordinary bubbles while running even with no bridge or driver, and queues only while the VM is unavailable", () => {
   const slot = { ...BLANK, cwd, agentId: "codex", status: "reconnecting" as const }, record = journal();
   for (const vmState of ["ready", "busy", "provisioning", "waking", "stopped"]) {
@@ -261,4 +295,14 @@ it("names a new cloud chat once the control plane accepts its first prompt, whil
     record.entries[0]!.state = state;
     expect(cloudPromptAccepted(cloudPromptView(record, "provisioning"), "one")).toBe(false);
   }
+});
+it("leaves a stopped queue marked as stopped while its messages still wait in the app", () => {
+  const waiting = { id: "waiting", kind: "text" as const, role: "user" as const, text: "waiting", createdAt: 1, queued: true };
+  const view = cloudPromptView(journal(), "ready");
+  const after = (messages: AgentSessionState["messages"]) => {
+    const slot: AgentSessionState = { ...BLANK, cwd, agentId: "codex", status: "ready", queuePaused: true, queuePauseReason: "stop", messages };
+    const { queuePaused, queuePauseReason } = { ...slot, ...cloudPromptSessionPatch(slot, view) };
+    return [queuePaused, queuePauseReason];
+  };
+  expect([after([waiting]), after([])]).toEqual([[true, "stop"], [false, undefined]]);
 });
