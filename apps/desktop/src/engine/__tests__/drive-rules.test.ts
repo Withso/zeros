@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { expect, it, vi } from "vitest";
 import { mergeLines } from "../drive/merge";
 import { checkContent, checkPath, pathKey } from "../drive/names";
 
@@ -58,9 +60,72 @@ it.each([
 it.each(["sk-estimator-doc-link", "sk-parallel-item-very-long-name", "sk-short1"])("allows markup %s", (text) => {
   expect(() => checkContent(Buffer.from(text))).not.toThrow();
 });
-it.each(["glpat-", "hf_", "npm_", "pscale_", "z0d_", "zws_", "zeros-cloud-token.", "Bearer ", "pk_" + "live_", "sk-"])(
-  "filters provider credentials starting with %s",
-  (prefix) => {
-    expect(() => checkContent(Buffer.from(prefix + "1".repeat(64)))).toThrow();
-  },
-);
+it.each([
+  "Basic settings are on the first page",
+  "The basic structure is done",
+  "Bearer authentication is used",
+  "Authorization: handled in auth.ts",
+  "token: see 1Password",
+  "password: in the vault",
+  "Secret: ask Ana",
+  "token = getToken()",
+  "API_KEY=<your key>",
+  "npm_config_registry_url is set",
+  "use hf_hub_download_to_dir here",
+  "token: abcdefghijklmnopqrst",
+  "token: 12345678901234567890",
+  "token: /home/1abcdefghijklmnopqrs/path",
+  "password: abcdefghijklmnopqrst1.example",
+  "npm_" + "a".repeat(36),
+])("allows documentation %s", (text) => expect(() => checkContent(Buffer.from(text))).not.toThrow());
+
+it.each([
+  ["glpat-", 20],
+  ["hf_", 34],
+  ["npm_", 36],
+  ["pscale_" + "tkn_", 43],
+  ["pscale_" + "pw_", 43],
+  ["pscale_" + "oauth_", 43],
+  ["z0d_", 43],
+  ["zws_", 43],
+  ["zeros-cloud-token.", 63],
+  ["Bearer ", 20],
+  ["Basic ", 20],
+  ["token: ", 20],
+  ["password=", 20],
+  ['"api_key":"', 20],
+  ["pk_" + "live_", 24],
+  ["sk-", 20],
+] as const)("filters provider credentials starting with %s", (prefix, length) => {
+  expect(() => checkContent(Buffer.from(prefix + "a".repeat(length - 1) + "1"))).toThrow();
+});
+
+it("accepts the repository's tracked Markdown", () => {
+  const paths = execFileSync("git", ["ls-files", "-z", "*.md"], { encoding: "utf8" }).split("\0").filter(Boolean);
+  expect(paths.length).toBeGreaterThan(0);
+  expect(
+    paths.filter((path) => {
+      try {
+        checkContent(readFileSync(path));
+        return false;
+      } catch {
+        return true;
+      }
+    }),
+  ).toEqual([]);
+});
+
+it("combines additions to 2,000 lines independently of wall time", () => {
+  let tick = 0;
+  const now = () => (tick += 1000);
+  const text = Array.from({ length: 2000 }, (_, i) => i + "\n").join("");
+  const clock = vi.spyOn(Date, "now").mockImplementation(now);
+  const timer = vi.spyOn(performance, "now").mockImplementation(now);
+  try {
+    const out = mergeLines(Buffer.from(text), Buffer.from(text + "one\n"), Buffer.from(text + "two\n"));
+    expect(out && Buffer.from(out).toString()).toBe(text + "one\ntwo\n");
+  } finally {
+    clock.mockRestore();
+    timer.mockRestore();
+  }
+});

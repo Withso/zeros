@@ -450,5 +450,5 @@ it("keeps large edits beside one another and checks tokens across scan blocks", 
   await save("A\nb", initial.id);
   await save("a\n" + "B".repeat(1_000_000), initial.id);
   expect(store.list(drive)).toHaveLength(2);
-  await expect(save(" ".repeat(262140) + "npm_" + "x".repeat(36))).rejects.toThrow(/access token/);
+  await expect(save(" ".repeat(262140) + "npm_" + "x".repeat(35) + "1")).rejects.toThrow(/access token/);
 });

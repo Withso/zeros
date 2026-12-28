@@ -85,12 +85,16 @@ export function beside(path: string, author: string, time: number, taken: (path:
 // so adjacent scan blocks can overlap without losing a key at a boundary.
 const keys = [
   /-----BEGIN (?:[A-Z0-9 ]{1,64} )?PRIVATE KEY-----/,
-  /\b(?:gh[pousr]_[\w-]{16}|ghs_[\w-]{4,128}\.[\w-]{8}|github_pat_\w{20}|zghrb_v1\.[\w-]{1,128}\.[\w-]+)/,
+  /\b(?:gh[pousr]_[\w-]{16}|ghs_[\w-]{4,128}\.[\w-]{8}|github_pat_\w{20}|zghrb_v1\.[\w-]{1,128}\.[\w-]{1,128})/,
   /\b(?:(?:z0d|zws|zwh|zwb|zwp|zsh|zgw|zgp|zgn|zwa)_[\w-]{43}|zeros-cloud-token\.[\w-]{63})/,
   /\b(?:sk-(?=[\w-]{0,255}\d)[\w-]{20}|xox[a-z]-[a-zA-Z0-9-]{10}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:pk|sk|rk)_(?:live|test)_[a-zA-Z0-9]{16})/,
-  /\b(?:npm_|glpat-|hf_|pscale_)[\w-]{16}/,
-  /\b(?:Bearer|Basic)\s{1,16}[A-Za-z0-9._~+/=-]{8}|\beyJ[\w-]{8,256}\.[\w-]{8,128}\.[\w-]{4}/i,
-  /\b(?:password|passwd|secret|token|access_token|refresh_token|refresh_?binding|id_token|api_?key|authorization|client_secret|private_key|session_key)(?:\\?")?\s{0,16}[=:]\s{0,16}(?:\\?")?[^\s&"',;\\]+/i,
+  /\bnpm_(?=[a-zA-Z0-9]{0,35}\d)[a-zA-Z0-9]{36}\b/,
+  /\bhf_(?=[a-zA-Z0-9]{0,33}\d)[a-zA-Z0-9]{34}\b/,
+  /\bglpat-(?=[\w-]{0,19}\d)[\w-]{20}(?![\w-])/,
+  /\bpscale_(?:tkn|pw|oauth)_(?=[\w-]{0,42}\d)[\w-]{43}(?![\w-])/,
+  /\b(?:Bearer|Basic)\s{1,16}(?=[A-Za-z0-9._~+/=-]{0,255}\d)(?=[A-Za-z0-9._~+/=-]{0,255}[a-z])[A-Za-z0-9._~+/=-]{20,256}/i,
+  /\beyJ[\w-]{8,256}\.[\w-]{8,128}\.[\w-]{4}/,
+  /\b(?:password|passwd|secret|token|access_token|refresh_token|refresh_?binding|id_token|api_?key|authorization|client_secret|private_key|session_key)(?:\\?")?\s{0,16}[=:]\s{0,16}(?:\\?")?(?!\/)(?=[A-Za-z0-9+/=_]{0,255}\d)(?=[A-Za-z0-9+/=_]{0,255}[a-z])[A-Za-z0-9+/=_]{20,256}(?=$|[\s"',;&]|\\")/i,
 ];
 
 export function checkContent(bytes: Uint8Array): void {

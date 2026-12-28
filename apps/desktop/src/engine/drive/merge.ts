@@ -9,10 +9,20 @@ interface Edit {
 }
 
 function edits(base: string[], next: string[]): Edit[] | null {
-  const changes = diffArrays(base, next, { maxEditLength: 4096, timeout: 8 });
+  let start = 0;
+  while (start < base.length && base[start] === next[start]) start++;
+  let end = base.length,
+    other = next.length;
+  while (end > start && other > start && base[end - 1] === next[other - 1]) {
+    end--;
+    other--;
+  }
+  if (end === start && other === start) return [];
+  // Bound the two quadratic comparisons by edit distance, never wall time.
+  const changes = diffArrays(base.slice(start, end), next.slice(start, other), { maxEditLength: 256 });
   if (!changes) return null;
   const result: Edit[] = [];
-  let at = 0;
+  let at = start;
   for (const change of changes) {
     if (change.added) {
       const previous = result.at(-1);
