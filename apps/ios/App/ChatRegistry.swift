@@ -70,7 +70,9 @@ final class ChatStore {
         self.now = now
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
         asks = LiveAskConnection(transport: transport, now: now, uuid: uuid)
-        sender.stopOpening = { [weak self] in SessionStopLines.latest(self?.transcript.value?.read.snapshot) }
+        sender.stopOpening = { [weak self] in
+            SessionStopLines.latest(self?.transcript.value?.read.snapshot ?? self?.openingRows)
+        }
         sender.accepted = { [weak self] in
             guard let self else { return }
             summaryLookup = Task { await self.accepted() }
@@ -344,6 +346,7 @@ final class ChatRegistry {
             guard let sender = entry.store?.sender else { continue }
             if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
             if sender.live != live[key] { sender.live = live[key] }
+            if known.contains(key.workspace), live[key] == nil { sender.confirmedIdle() }
         }
     }
 
