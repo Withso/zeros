@@ -8,12 +8,15 @@ import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Details
 import build.zeros.core.turns.Group
+import build.zeros.core.turns.Now
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.Step
 import build.zeros.core.turns.TurnEnd
 import build.zeros.core.turns.Turning
+import build.zeros.core.turns.Working
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ShownChatTest {
@@ -34,6 +37,27 @@ class ShownChatTest {
     private fun paragraphs(count: Int) = Array(count) { words("paragraph $it") }
 
     private val ShownLine.blocks: List<Block> get() = (part?.said ?: item as Said).blocks
+
+    @Test
+    fun `the list reuses other lines and follows a growing last part`() {
+        val first = said(words("earlier"), id = "earlier")
+        val mark = Working("mark", Now.Writing, null)
+
+        fun page(count: Int) =
+            ChatPage(
+                listOf(first, said(*paragraphs(count)).copy(isBeingWritten = true), mark),
+                startedAt = null,
+            )
+        val original = ShownChat(page(5))
+        val more = ShownChat(page(6), original)
+        assertSame(original.lines.first(), more.lines.first())
+        assertSame(original.lines.last(), more.lines.last())
+        for (count in listOf(6, 100)) {
+            val shown = ShownChat(page(count), more)
+            assertEquals(ShownChat(page(count)).lines, shown.lines)
+            shown.lines.forEachIndexed { index, line -> assertEquals(index, shown.place(line.key)) }
+        }
+    }
 
     @Test
     fun `an answer of the usual length is one line`() {

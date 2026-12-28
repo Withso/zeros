@@ -278,6 +278,15 @@ it("preserves optional attachment groups through both durable prompt contracts w
   }
 });
 
+it("keeps prompt speed optional and closed across worker and server", () => {
+  const prompt = { chatId: "chat", userMessageId: "message", agentId: "codex", prompt: [{ type: "text", text: "Go" }], startedAt: 1 };
+  for (const schemas of [sharedPrompts, controlPrompts]) {
+    expect(schemas.CLOUD_PROMPT_SPEED_FEATURE).toBe("prompt-speed-v1");
+    for (const speed of ["off", "fast"]) expect(schemas.CloudV2PromptSchema.parse({ ...prompt, speed })).toEqual({ ...prompt, speed });
+    for (const speed of ["ultrafast", "other", true, null]) expect(schemas.CloudV2PromptSchema.safeParse({ ...prompt, speed }).success).toBe(false);
+  }
+});
+
 it("keeps optional interaction negotiation and frozen prompt modes identical and closed", () => {
   for (const contract of [shared, control]) {
     for (const agentInteractions of [undefined, 1]) expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, agentInteractions }).success).toBe(true);

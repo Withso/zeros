@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ exec: vi.fn() }));
+vi.mock("electron", () => ({ dialog: {} }));
 vi.mock("node:child_process", () => ({ execFile: mocks.exec, spawn: vi.fn() }));
 vi.mock("node:fs", () => ({
   existsSync: () => true,
@@ -7,6 +8,8 @@ vi.mock("node:fs", () => ({
   statSync: vi.fn(),
 }));
 vi.mock("node:fs/promises", () => ({
+  access: async () => {},
+  readdir: async () => [],
   mkdtemp: async () => "/tmp/private-icon",
   readFile: async () => Buffer.from("png-fixture"),
   rm: async () => {},

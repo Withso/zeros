@@ -34,7 +34,13 @@ struct SessionSkeleton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading")
         .accessibilityIdentifier("session-skeleton")
-        .onChange(of: shown, initial: true) { _, shown in if shown { Self.standing += 1 } }
+        .onChange(of: shown, initial: true) { _, shown in
+            guard shown else { return }
+            Self.standing += 1
+            #if DEBUG
+            if FixtureTransport.openingNews { OpeningReplies.shared.showedLines = true }
+            #endif
+        }
         .onDisappear {
             guard shown else { return }
             Self.standing -= 1

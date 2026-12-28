@@ -57,6 +57,9 @@ struct WorkspaceShell: View {
 
     var body: some View {
         places
+        #if DEBUG
+        .overlay(alignment: .topTrailing) { OpeningControl(online: scope.chats.online) }
+        #endif
         .sheet(item: $sheet) { item in
             switch item {
             case .status(let key): if let row = scope.workspaces.document(key) { WorkspaceStatus(row: row) { sheet = nil } }
@@ -100,6 +103,9 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             await scope.shared?.send()
             #if DEBUG
+            if FixtureTransport.openingNews {
+                scope.chats.setLive([FixtureTransport.writableID: ["chat-7": .waiting]], workspaceID: { $0 })
+            }
             if FixtureTransport.lists {
                 // Two agents at work and one asking you something, as the account stream would say.
                 var working = Dictionary(uniqueKeysWithValues: FixtureTransport.listWorkingIDs.map {
@@ -126,7 +132,7 @@ struct WorkspaceShell: View {
             // The phone's own network would bring an offline sample back at once.
             if SessionSample.chosen?.online == false { return }
             #endif
-            for await online in networkPathUpdates() {
+            for await online in paths() {
                 let back = online && !scope.chats.online
                 scope.chats.connectivity(online: online)
                 guard back else { continue }
@@ -274,6 +280,16 @@ extension WorkspaceShell {
         guard old.contains(waiting), !new.contains(waiting) else { return }
         scope.newWorkspace.pendingShown = false
         scope.newWorkspace.leftPending()
+    }
+
+    private func paths() -> AsyncStream<Bool> {
+        #if DEBUG
+        if FixtureTransport.openingReconnect {
+            FixtureTransport.openingPath.continuation.yield(false)
+            return FixtureTransport.openingPath.stream
+        }
+        #endif
+        return networkPathUpdates()
     }
 
     private var streamTargets: [AccountStreamTarget] {

@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
+import { CursorModelCatalog } from "../model-selection";
 import { CursorHost } from "../host";
 import type { NativeAgent, NativeSDK } from "../native-types";
 
@@ -27,6 +28,12 @@ function fixture(list: () => Promise<Model[]>) {
   const discover = vi.fn(list);
   return { host: new CursorHost(sdk, async () => {}, "fixture-cursor", discover), calls, discover };
 }
+
+it("refuses a frozen Fast choice when the live Cursor model only offers normal speed", () => {
+  const models = new CursorModelCatalog([{ id: "grok-4.7", parameters: [{ id: "speed", values: [{ value: "normal" }] }] }]);
+  expect(() => models.selection("grok-4.7", undefined, true, undefined, "fast")).toThrow(/Fast.*try again/i);
+  expect(models.selection("grok-4.7", undefined, true)).toEqual({ id: "grok-4.7" });
+});
 
 function localSelection(catalog: Model[], model: string, effort: string | undefined, fast: boolean, context?: string): unknown {
   const ids = new Set<string>(), records = new Map<string, Model>(), aliases = new Map<string, string>();

@@ -25,8 +25,15 @@
    here.
    ============================================================ */
 
+:root[data-code-font] {
+  --code-stack: var(--code-family), var(--font-mono);
+  --code-synthesis: none;
+}
+
 /* ── Dark theme ── */
 :root {
+  --code-stack: var(--font-mono);
+
   /* Composer Tools text actions: the accent-text word gains ten lightness
      points on hover in Dark and loses ten in Light (override below), so hover
      always adds contrast. */

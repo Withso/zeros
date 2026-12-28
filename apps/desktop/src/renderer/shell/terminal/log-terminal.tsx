@@ -6,6 +6,7 @@ import { cn } from "../../shared/ui/cn";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { isUsableTerminalDimensions } from "./terminal-dimensions";
 import { createTerminalResizeScheduler } from "./terminal-resize-scheduler";
+import { terminalFontFamily, useTerminalFont, loadTerminalFonts, remeasureTerminalGlyphs } from "./terminal-glyphs";
 import { useTerminalFind } from "./terminal-find";
 
 /** Resolve a CSS token to a concrete color (xterm can't read CSS vars). Returns
@@ -69,8 +70,7 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
     const host = hostRef.current;
     if (!host) return;
     const term = new XTerm({
-      fontFamily:
-        'ui-monospace, "Geist Mono", "SF Mono", Menlo, Consolas, monospace',
+      fontFamily: terminalFontFamily(),
       fontSize: 12,
       // Same rationale as terminal-session-view: scrollback is resident
       // memory per mounted terminal; setup logs rarely need more than a
@@ -110,6 +110,13 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
     // A fit reflows the whole scrollback, so it waits for the size to settle, as the shells do.
     const scheduler = createTerminalResizeScheduler(doFit);
     resizeSchedulerRef.current = scheduler;
+    if (document.fonts) {
+      void loadTerminalFonts(document.fonts, 12).then(arrived => {
+        if (xtermRef.current !== term || !visibleRef.current) return;
+        if (arrived) remeasureTerminalGlyphs(term);
+        scheduler.flush();
+      });
+    }
     const ro = new ResizeObserver(() => {
       if (visibleRef.current) scheduler.request();
     });
@@ -125,6 +132,8 @@ export const LogTerminal = forwardRef<LogTerminalHandle, { visible: boolean; sho
       rendered.current = "";
     };
   }, []);
+
+  useTerminalFont(xtermRef, resizeSchedulerRef, visible);
 
   // Marks the scheduler dirty when a collapsed panel is dragged open, so there
   // is one exact fit even if ResizeObserver coalesces the change away.
