@@ -242,7 +242,7 @@ d("cloud v2 Cloud Computer builds", () => {
     const first = await computers.enqueue(org, admin, recipe);
     await builder.tick();
     // Builds start from Boat's stock image and cache the current runtime first.
-    expect(boat.create).toHaveBeenCalledWith({ key: first.id, name: `zeros-alpha-build-${first.id.slice(0, 8)}`, env: {} });
+    expect(boat.create).toHaveBeenCalledWith({ kind: "computer-build", organizationId: org, requestedAt: expect.any(String), key: first.id, name: `zeros-alpha-build-${first.id.slice(0, 8)}`, env: {} });
     expect(vi.mocked(boat.exec).mock.calls[0]![1]).toContain(`/opt/zeros/runtime/${"b".repeat(64)}`);
     let overview = await computers.overview(org);
     expect(overview.snapshotName).toBe(cloudV2SnapshotName("alpha", org, 1));
@@ -482,7 +482,7 @@ d("cloud v2 Cloud Computer builds", () => {
     const second = await computers.enqueue(org, admin, { repositories: [{ repository: "withso/zeros" }, { repository: "withso/new" }] });
     expect(second.baseSnapshot).toBe(cloudV2SnapshotName("alpha", org, 1));
     await builder.tick();
-    expect(boat.create).toHaveBeenLastCalledWith({ key: second.id,
+    expect(boat.create).toHaveBeenLastCalledWith({ kind: "computer-build", organizationId: org, requestedAt: expect.any(String), key: second.id,
       name: `zeros-alpha-build-${second.id.slice(0, 8)}`, env: {} });
     expect(vi.mocked(boat.exec).mock.calls.some(([, command]) => command.includes("rm -rf -- "))).toBe(false);
     expect((await computers.overview(org)).builds[0]).toMatchObject({ id: second.id, state: "succeeded" });
@@ -740,7 +740,7 @@ d("cloud v2 Cloud Computer builds", () => {
     const third = await computers.enqueue(org, admin, recipe);
     expect(third.baseSnapshot).toBe(cloudV2SnapshotName("alpha", org, 1));
     await builder.tick();
-    expect(boat.create).toHaveBeenLastCalledWith({ key: third.id, name: `zeros-alpha-build-${third.id.slice(0, 8)}`, env: {} });
+    expect(boat.create).toHaveBeenLastCalledWith({ kind: "computer-build", organizationId: org, requestedAt: expect.any(String), key: third.id, name: `zeros-alpha-build-${third.id.slice(0, 8)}`, env: {} });
     overview = await computers.overview(org);
     expect(overview).toMatchObject({ activeBuildId: third.id, snapshotName: cloudV2SnapshotName("alpha", org, 3) });
   });

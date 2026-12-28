@@ -1469,7 +1469,8 @@ export class SessionStore {
       const entry = draft.inbox.find(value => value.requestId === requestId);
       if (!entry?.outbox || entry.state !== "running") return;
       if (entry.accessEnded) entry.state = "interrupted";
-      else if (entry.cancelRequested || cancelled) entry.state = "cancelled";
+      // Only a confirmed Codex read wins a race with Stop. Revocation still wins.
+      else if (cancelled || (entry.cancelRequested && !(draft.chat?.agentId === "codex" && outcome === "delivered"))) entry.state = "cancelled";
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
       else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";

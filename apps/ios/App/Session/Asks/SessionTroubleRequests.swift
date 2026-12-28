@@ -10,7 +10,7 @@ nonisolated protocol SessionTroubleRequests: Sendable {
     /// You have seen that a rebuilt workspace lost work.
     func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse
     /// Begins your sign-in to a connected tool, by the tool's id, and answers with the page to open.
-    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL
+    func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String]) async throws -> URL
 }
 
 /// Reading scripts in tests that never use these. `@concurrent`, because an actor that takes one of these from here crashes
@@ -28,8 +28,14 @@ extension SessionTroubleRequests {
         throw ShellError.missingFixture
     }
 
-    @concurrent nonisolated func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+    @concurrent nonisolated func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String]) async throws -> URL {
         throw ShellError.missingFixture
+    }
+}
+
+extension CloudWorkspaceDocument {
+    var toolRepositories: [String] {
+        [repository] + (repositories ?? []).map(\.repository).filter { $0 != repository }
     }
 }
 
@@ -74,16 +80,22 @@ extension LiveTransport {
     }
 
     /// The server signs in to a tool as it is set up now, so its settings are read first and sent back as they are.
-    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+    func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String] = []) async throws -> URL {
         guard UUID(uuidString: owner.organizationID) != nil else { throw ShellError.mismatchedOwner }
         let tools = api.appending(path: "v1/organizations").appending(component: owner.organizationID)
             .appending(component: "extensions")
         let list = URLRequest(url: tools.appending(queryItems: [URLQueryItem(name: "kind", value: "mcp")]))
         let listed: SessionToolList = try await read(.tools, list, owner.account)
-        guard let tool = listed.extensions.first(where: { $0.id.lowercased() == server.lowercased() }) else {
+        // The worker's driverMcpKey ends in the extension UUID without hyphens.
+        let key = server.lowercased()
+        guard let tool = listed.extensions.first(where: {
+            let id = $0.id.lowercased()
+            return key == id || UUID(uuidString: id) != nil && key.hasSuffix("_" + id.replacingOccurrences(of: "-", with: ""))
+        }) else {
             throw CloudRefusal(status: 404, code: "not_found")
         }
-        let start = SessionToolSignInRequest(config: tool.config, extensionId: tool.id, expectedRevision: tool.revision)
+        let start = try SessionToolSignInRequest(config: tool.config, extensionId: tool.id, expectedRevision: tool.revision,
+                                                accountId: tool.account(in: repositories))
         let request = try Self.post(start, to: tools.appending(path: "mcp/oauth/start"))
         let reply: SessionToolSignIn = try await read(.toolSignIn, request, owner.account)
         guard reply.authorizationUrl.scheme?.lowercased() == "https", reply.authorizationUrl.host() != nil else {
@@ -108,6 +120,35 @@ nonisolated struct SessionToolList: Decodable, Sendable {
         let id: String
         let revision: Int
         let config: CloudJSONValue
+        let repository: String?
+        struct Use: Decodable { let excluded, included: [String]; let newRepositories: Bool }
+        struct Choice: Decodable { let repository, accountId: String }
+        struct Account: Decodable { let id: String; let isDefault: Bool }
+        let usedIn: Use?
+        let accountRepositories: [Choice]?
+        let accounts: [Account]?
+
+        func account(in repositories: [String]) throws -> String? {
+            // The first checkout that delivers this extension chooses its account.
+            let names = repositories.map { $0.lowercased() }
+            let selected = names.first { name in
+                if let repository, repository.lowercased() != name { return false }
+                guard let usedIn else { return true }
+                return !usedIn.excluded.contains(name) && (usedIn.newRepositories || usedIn.included.contains(name))
+            }
+            guard let selected else {
+                if (accounts?.count ?? 0) > 1 || accountRepositories?.isEmpty == false { throw CloudReadFailure.unavailable }
+                return nil
+            }
+            let ids = Set((accountRepositories ?? []).filter { $0.repository.lowercased() == selected }.map(\.accountId))
+            guard ids.count <= 1 else { throw CloudReadFailure.unavailable }
+            if let id = ids.first { return id }
+            if let accounts, accounts.count > 1 {
+                guard accountRepositories != nil, let standard = accounts.first(where: \.isDefault) else { throw CloudReadFailure.unavailable }
+                return standard.id
+            }
+            return nil
+        }
     }
     let extensions: [Tool]
 }
@@ -116,6 +157,7 @@ nonisolated struct SessionToolSignInRequest: Encodable, Sendable {
     let config: CloudJSONValue
     let extensionId: String
     let expectedRevision: Int
+    let accountId: String?
 }
 
 nonisolated struct SessionToolSignIn: Decodable, Sendable {

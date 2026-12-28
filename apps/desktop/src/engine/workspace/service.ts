@@ -291,6 +291,8 @@ import {
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
+  reconnectRepository,
+  workspacePathIsAbsent,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
   repositoryRemovalWorkspaces,
@@ -424,6 +426,7 @@ import {
   windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
+  searchChats,
   searchMessages,
   clearChatMessages,
   truncateChatMessagesFrom,
@@ -3536,6 +3539,7 @@ export class WorkspaceService {
           .map((p) => {
             const o = (p ?? {}) as Record<string, unknown>;
             return {
+              canonicalId: typeof o.canonicalId === "string" ? o.canonicalId : undefined,
               repoRoot: typeof o.repoRoot === "string" ? o.repoRoot : "",
               repoSlug: typeof o.repoSlug === "string" ? o.repoSlug : undefined,
               name: typeof o.name === "string" ? o.name : undefined,
@@ -3547,11 +3551,22 @@ export class WorkspaceService {
           .filter((p) => p.repoRoot);
         // Fail-closed: a remote batch with ANY path outside ~ is rejected whole.
         for (const r of rows) assertRemoteRepoRootAllowed(r.repoRoot, remote);
+        // A stale renderer may reconnect after Git and SQLite committed a move.
+        const skippedRoots: string[] = [];
+        const current = [];
         for (const row of rows) {
+          // A missing folder alone can just be an unplugged disk. Only skip
+          // a retired entry or one whose native identity now lives elsewhere.
+          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot) &&
+              (isRemovedRepoRoot(row.repoRoot) || row.canonicalId && listProjects([]).some(p => p.canonicalId === row.canonicalId))) {
+            skippedRoots.push(row.repoRoot);
+            continue;
+          }
           if (isRemovedRepoRoot(row.repoRoot)) await reconcileReaddedRepoWorkspaces(row.repoRoot);
+          current.push(row);
         }
-        bulkUpsertRepos(rows);
-        return { ok: true };
+        bulkUpsertRepos(current);
+        return { ok: true, skippedRoots };
       }
 
       // ── Team context — the team settings layer ──
@@ -4653,6 +4668,11 @@ export class WorkspaceService {
         const scope = chatId ?? folder;
         const read = () => {
           if (remote && !scope) return { hits: [] };
+          // The palette names every chat it can open and shows one row for each.
+          if (!scope && Array.isArray(params.chatIds)) {
+            const chatIds = params.chatIds.filter((id): id is string => typeof id === "string");
+            return { hits: searchChats(reqStr(params, "query"), limit, chatIds) };
+          }
           let hits = searchMessages(reqStr(params, "query"), limit, { chatId, folder });
           if (remote) hits = hits.filter((h) => !this.remoteChatRestricted(h.chatId));
           return { hits };
@@ -5934,6 +5954,15 @@ export class WorkspaceService {
       }
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
+      case "workspace.reconnectRepository":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Local only." });
+        return reconnectRepository(
+          reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false,
+          (rows, repair) => this.withDesignTerritoryTransition(rows.map(ws => ({
+            workspaceId: ws.id,
+            designDirectory: nodePath.join(ws.path, ...designDirectoryNameFor(ws.path).split("/")),
+          })), repair),
+        );
       case "workspace.locate":
         return locateWorkspaceFolder(
           reqStr(params, "workspaceId"),

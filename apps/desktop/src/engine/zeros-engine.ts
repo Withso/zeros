@@ -1547,7 +1547,7 @@ export class ZerosEngine {
     );
     const agentsAtWork = (workspaceId: string) =>
       [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
-    this.workspace.setAgentsAtWork(agentsAtWork);
+    this.workspace.setAgentsAtWork(id => !!this.workspaceAgentAdmissions.get(id)?.size || agentsAtWork(id));
     const archiveInUse = (workspaceId: string, root: string) => {
       if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
           this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
@@ -6132,11 +6132,12 @@ export class ZerosEngine {
             return;
           }
           const attemptId = msg.attemptId ?? msg.userMessageId ?? msg.id;
+          const knownAttempt = this.steeringReceipts.has(msg.sessionId, attemptId);
           // Replay is a read. Admit only new deliveries, before recording an
           // attempt, so a transient admission rejection can be retried later.
           if (
             this.sessionAgent.has(msg.sessionId) &&
-            !this.steeringReceipts.has(msg.sessionId, attemptId)
+            !knownAttempt && !msg.receiptOnly
           ) {
             this.assertAgentSessionProcessStartAllowed(
               msg.sessionId,
@@ -6144,12 +6145,11 @@ export class ZerosEngine {
             );
           }
           const acceptingTurn = this.activeTurnSnapshots.get(msg.sessionId);
-          // Receipts are bounded to live executions. Once a route is retired
-          // (or the engine restarts), a missing receipt cannot prove that an
-          // earlier attempt was never delivered. Do not make it resendable or
-          // allocate a new ledger for arbitrary historical execution ids.
-          const receipt = !this.sessionAgent.has(msg.sessionId)
-            ? { outcome: "interrupted" as const }
+          // Restored Local Codex messages without a read receipt stay in
+          // the paused queue. A lookup must never inject into a later turn.
+          const missing = msg.receiptOnly && !knownAttempt;
+          const receipt = !this.sessionAgent.has(msg.sessionId) || missing
+            ? { outcome: missing && msg.agentId === "codex" ? "queued" as const : "interrupted" as const }
             : await this.steeringReceipts
                 .run(
                   msg.sessionId,

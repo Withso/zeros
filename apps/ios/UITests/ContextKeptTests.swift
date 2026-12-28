@@ -6,7 +6,7 @@ final class ContextKeptTests: SessionAsksCase {
     @MainActor private func open(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-context-kept"] + arguments
-        app.launch()
+        app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
@@ -18,6 +18,7 @@ final class ContextKeptTests: SessionAsksCase {
         let app = open()
         for visit in 1...2 {
             press(app.buttons["More"].firstMatch)
+            openDetailsMenu(app)
             press(app.buttons["Context and limits"].firstMatch)
             let usage = element(app, "context-chat")
             XCTAssertTrue(eventually(10) { usage.exists && usage.label.contains("62%") }, "Missing usage on visit \(visit)")

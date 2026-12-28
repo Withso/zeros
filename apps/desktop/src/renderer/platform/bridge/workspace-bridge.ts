@@ -350,6 +350,7 @@ export async function requestProjectList(
 // clients; a local desktop client is not prompted.
 
 interface ProjectPush {
+  canonicalId?: string;
   repoRoot: string;
   repoSlug?: string;
   name?: string;
@@ -388,8 +389,9 @@ export async function bridgeProjectRename(
 export async function bridgeProjectBulkUpsert(
   bridge: RuntimeClient,
   projects: ProjectPush[],
-): Promise<void> {
-  await workspaceOp(bridge, "project.bulkUpsert", { projects });
+): Promise<string[]> {
+  const result = await workspaceOp(bridge, "project.bulkUpsert", { projects }) as { skippedRoots?: string[] };
+  return result?.skippedRoots ?? [];
 }
 
 // Only the Local owner can change relay visibility; a restricted workspace hides its chats as well.
@@ -1019,17 +1021,20 @@ export interface MessageSearchHit {
 }
 
 /** Cross-chat and cross-agent full-text search over transcripts. A cloud
- *  workspace is searched by its folder, from the history mirror. */
+ *  workspace is searched by its folder, from the history mirror. `chatIds`
+ *  searches those chats on this computer, for the best message of each. */
 export async function bridgeMessageSearch(
   bridge: RuntimeClient,
   query: string,
   limit?: number,
   folder?: string,
+  chatIds?: readonly string[],
 ): Promise<MessageSearchHit[]> {
   const r = (await workspaceOp(bridge, "messages.search", {
     query,
     ...(limit !== undefined ? { limit } : {}),
     ...(folder !== undefined ? { folder } : {}),
+    ...(chatIds !== undefined ? { chatIds } : {}),
   })) as { hits?: MessageSearchHit[] } | undefined;
   return r?.hits ?? [];
 }

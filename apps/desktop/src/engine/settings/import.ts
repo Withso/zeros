@@ -298,7 +298,12 @@ function knownTargets(): { roots: string[]; workspaces: WorkspaceImportTarget[] 
   // Cloud checkouts live in a VM; their settings never came from this Mac's files.
   const local = rows.filter((row) => row.placement !== "cloud");
   const roots = new Set<string>();
-  for (const root of [...repoRoots, ...local.flatMap((row) => [row.repo_root, row.path])]) {
+  // After an interrupted repository move, Git may already point at the new
+  // folder. Importing it through the worktree would claim its settings before
+  // the project transaction can move them. Explicitly added roots still count.
+  const checkouts = local.flatMap(row => row.repo_root && !existsSync(row.repo_root)
+    ? [row.repo_root] : [row.repo_root, row.path]);
+  for (const root of [...repoRoots, ...checkouts]) {
     if (root) roots.add(personalRepoRoot(root));
   }
   const workspaces = local

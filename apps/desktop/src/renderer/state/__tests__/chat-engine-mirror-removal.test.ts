@@ -32,11 +32,12 @@ describe("chat removal ownership", () => {
     expect(deleteChat).not.toHaveBeenCalled();
   });
 
-  it("still deletes removed Local and Cloud chats", () => {
+  it("still deletes a removed Local chat, and never a Cloud chat that left the list", () => {
     const { mirror, deleteChat } = mirrorWith();
     const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     mirror.removed(chat("chat-1", "/Users/me/app"));
-    mirror.removed(chat("cloud:org:ws:chat-2", cloud));
-    expect(deleteChat.mock.calls).toEqual([["chat-1"], ["cloud:org:ws:chat-2"]]);
+    mirror.removed(chat("chat-2", cloud));
+    mirror.removed(chat("cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat-3", ""));
+    expect(deleteChat.mock.calls).toEqual([["chat-1"]]);
   });
 });
