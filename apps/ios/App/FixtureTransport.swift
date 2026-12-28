@@ -815,6 +815,10 @@ actor FixtureTransport: ShellTransport {
     private var fieldOptionsFailed = false
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        try agentOptions(key, disconnected: nil)
+    }
+
+    func agentOptions(_ key: ChatCacheKey.Workspace, disconnected: CloudAgentID?) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
               key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
         if key.workspaceID == Self.writableID, let scenario = Self.fieldCase {
@@ -828,7 +832,8 @@ actor FixtureTransport: ShellTransport {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }
         func agent(_ id: String, _ name: String, _ models: [[String: Any]]) -> [String: Any] {
-            ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
+            let models = id == disconnected?.rawValue ? [] : models
+            return ["id": id, "name": name, "available": !models.isEmpty, "defaultModel": models.first?["id"] ?? NSNull(),
              "models": models] as [String: Any]
         }
         let levels = ["low", "medium", "high", "xhigh", "max"]

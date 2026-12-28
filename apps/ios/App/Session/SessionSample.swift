@@ -165,6 +165,7 @@ actor SessionSampleTransport: ShellTransport {
     private(set) var stopCount = 0
     private(set) var lastSentText: String?
     private var sends = 0
+    private var disconnected: CloudAgentID?
     private var epoch = 0
     private lazy var rows = sample.rows
     private var cancelled: (chat: ChatCacheKey, index: Int, row: [String: CloudJSONValue])?
@@ -297,7 +298,11 @@ actor SessionSampleTransport: ShellTransport {
         guard let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body) else { return .refused("invalid") }
         do { try await hold(.send) } catch { return .lost }
         defer { sends += 1 }
-        if sample.sends.indices.contains(sends) { return sample.sends[sends] }
+        if sample.sends.indices.contains(sends) {
+            let outcome = sample.sends[sends]
+            if outcome == .refused(CloudSendOutcome.creatorLoginRequired) { disconnected = prompt.agentId }
+            return outcome
+        }
         guard let receipt: CloudPromptReceipt = try? answer([
             "workspaceId": .string(key.workspace.workspaceID), "chatId": .string(key.chatID),
             "userMessageId": .string(prompt.userMessageId), "sequence": .string(String(sent.count + 1)),
@@ -332,7 +337,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         try await hold(.agents)
-        return try await base.agentOptions(key)
+        return try await base.agentOptions(key, disconnected: isSample(key) ? disconnected : nil)
     }
 
     /// In a sample a person's id is the name.
