@@ -197,6 +197,16 @@ export function upsertRepoByRoot(p: ProjectInput): void {
     });
 }
 
+/** A literal registration wins if its folder subsequently became a link.
+ * A link used at add time has only its real folder in the registry. */
+export function registeredRemovalRoot(repoRoot: string): string {
+  const saved = path.resolve(repoRoot);
+  const literal = process.platform === "darwin" && /^\/(var|tmp|etc)\//.test(saved)
+    ? "/private" + saved : saved;
+  return openZerosDb().prepare("SELECT 1 FROM repos WHERE root_path = ?").get(literal)
+    ? literal : canonicalRepoRoot(saved);
+}
+
 /** "Remove" a repo by root — HIDES it (hidden = 1) rather than deleting the row.
  *  Deleting didn't stick: ensureReposFromWorkspaces() re-seeds any repo that
  *  still has a worktree on the next listProjects(), so a removed parent-repo (or
@@ -205,7 +215,7 @@ export function upsertRepoByRoot(p: ProjectInput): void {
  *  hidden = 0, so the removal sticks. Re-adding the folder un-hides it. */
 export function removeRepoByRoot(repoRoot: string): void {
   if (!repoRoot) return;
-  const db = openZerosDb(), root = canonicalRepoRoot(repoRoot);
+  const db = openZerosDb(), root = registeredRemovalRoot(repoRoot);
   db.transaction(() => {
     // Explicit re-adds may point at a replacement checkout at the same path.
     db.prepare("DELETE FROM github_repository_remotes WHERE repo_id IN (SELECT id FROM repos WHERE root_path = ?)").run(root);

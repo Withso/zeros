@@ -54,6 +54,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "workspace.locate",
   "workspace.deleteSnapshot",
   "workspace.delete",
+  "workspace.deleteFromRepository",
   "workspace.deleteMissing",
   "workspace.createFromBranch",
   "workspace.adoptExisting",
