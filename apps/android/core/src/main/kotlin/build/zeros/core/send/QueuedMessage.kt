@@ -112,6 +112,7 @@ public data class QueuedMessage(
     internal val earlierIds: List<String> = emptyList(),
     /** Older timed retries didn't name a turn, so they still require a tap. */
     internal val notBefore: Long? = null,
+    /** The original user message for an automatic continuation, timed or after Compact. */
     internal val continueTurn: String? = null,
     internal val isRetry: Boolean = false,
     /** The comparison belongs to the tap, even across a restart. */
@@ -138,7 +139,7 @@ public data class QueuedMessage(
         Delivered,
     }
 
-    internal val isPlanned: Boolean get() = state == State.Waiting && continueTurn != null
+    internal val isPlanned: Boolean get() = state == State.Waiting && notBefore != null && continueTurn != null
 
     /** Only what the server doesn't have can be changed here. */
     public val isHere: Boolean get() = state == State.Waiting || state == State.NotSent

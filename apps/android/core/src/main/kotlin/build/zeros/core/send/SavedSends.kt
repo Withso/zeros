@@ -180,7 +180,7 @@ internal fun SendQueue.changeFrom(
 internal val SendQueue.needsDelivery: Boolean
     get() =
         messages.any {
-            it.continueTurn == null &&
+            (it.continueTurn == null || it.notBefore == null) &&
                 (it.state == QueuedMessage.State.Unsure || it.state == QueuedMessage.State.Sending)
         } ||
             (

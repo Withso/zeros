@@ -141,6 +141,7 @@ public class ChatSenders internal constructor(
                 stillOpen = { stillOpen(address) },
                 foreground = foreground,
                 currentLimit = { machine -> currentLimit(address, machine) },
+                refreshChat = { chats.open(address.workspace.workspaceId, address.chatId).refresh() },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }
         val sender =

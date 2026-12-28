@@ -221,6 +221,7 @@ public data class SendQueue internal constructor(
             it.copy(
                 content = content,
                 options = options,
+                continueTurn = null,
                 state = State.Waiting,
                 problem = null,
                 agent = null,
@@ -448,7 +449,10 @@ public data class SendQueue internal constructor(
     internal fun read(from: Long): SendQueue = copy(readFrom = maxOf(readFrom, from))
 
     /** The app was closed while a message was on its way, or while one was being changed. */
-    internal fun restored(editedId: String? = null): SendQueue {
+    internal fun restored(
+        editedId: String? = null,
+        chatId: String? = null,
+    ): SendQueue {
         val restored =
             copy(
                 messages =
@@ -456,6 +460,11 @@ public data class SendQueue internal constructor(
                         when {
                             it.state == State.Sending -> {
                                 it.copy(state = State.Unsure)
+                            }
+
+                            // Upgrade only timers that have never left the phone.
+                            it.isPlanned && chatId != null && it.body == null -> {
+                                it.copy(id = continuationId(chatId, checkNotNull(it.continueTurn)))
                             }
 
                             it.state == State.Waiting && it.notBefore != null && !it.isPlanned -> {

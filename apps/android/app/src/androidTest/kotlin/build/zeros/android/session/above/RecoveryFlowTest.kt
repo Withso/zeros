@@ -14,6 +14,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
+import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.cloud.AccountStore
 import build.zeros.core.MeResponse
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.Clock
@@ -37,6 +39,10 @@ import java.time.ZoneOffset
 
 @RunWith(AndroidJUnit4::class)
 class RecoveryFlowTest : AboveFlow() {
+    private companion object {
+        const val AUTOMATIC_ID = "497cb5f9-257b-587c-9894-08ee2c5dcc50"
+    }
+
     private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-$name")
 
     @Test
@@ -183,6 +189,7 @@ class RecoveryFlowTest : AboveFlow() {
         restart()
         app.waitUntil { prompts.isNotEmpty() }
         assertEquals("Resume later", prompts.single().text)
+        assertEquals(AUTOMATIC_ID, prompts.single().id)
         restart()
         compose.mainClock.advanceTimeBy(65_000)
         assertEquals(1, prompts.size)
@@ -238,6 +245,7 @@ class RecoveryFlowTest : AboveFlow() {
         compose.onNodeWithText("Continue then").assertDoesNotExist()
         press("Continue")
         app.waitUntil { prompts.isNotEmpty() }
+        assertNotEquals(AUTOMATIC_ID, prompts.single().id)
         assertEquals("Resume later", prompts.single().text)
     }
 
@@ -291,8 +299,7 @@ class RecoveryFlowTest : AboveFlow() {
         assertEquals(0, app.cloud.requests.count { it.path.endsWith("/start") })
     }
 
-    @Test
-    fun aFailedCompactionCanBeTriedAgain() {
+    private fun compact(succeeds: Boolean) {
         val failed = SampleMessages.failure("start", null)
         val long =
             SampleMessage(failed.id, failed.kind) {
@@ -302,7 +309,7 @@ class RecoveryFlowTest : AboveFlow() {
         open()
         waitFor(hasText("This chat is too long"))
         compose.onNodeWithText("Compact").assertIsDisplayed()
-        save("121")
+        if (!succeeds) save("121")
         val tool =
             SampleMessage("tool-room", "tool") { at ->
                 buildJsonObject {
@@ -312,13 +319,36 @@ class RecoveryFlowTest : AboveFlow() {
                     put("toolKind", "compaction")
                     putJsonObject("rawInput") { put("trigger", "manual") }
                     put("title", "Compacting")
-                    put("status", "failed")
+                    put("status", if (succeeds) "completed" else "failed")
                     put("createdAt", at)
-                    putJsonObject("rawOutput") { put("error", "Compaction failed") }
+                    if (!succeeds) putJsonObject("rawOutput") { put("error", "Compaction failed") }
                 }
             }
         app.cloud.answers["AGENT_COMPACT"] = { app.cloud.say(chat, tool) }
         press("Compact")
+    }
+
+    @Test
+    fun theOtherPhonesReplyAfterCompactWinsWithoutAnError() {
+        var posts = 0
+        app.cloud.routes["POST /v1/cloud-v2/workspaces/{id}/prompts"] = { request ->
+            posts++
+            assertEquals(JsonPrimitive(AUTOMATIC_ID), request.body["userMessageId"])
+            val first = SampleMessages.person("From the other phone", AUTOMATIC_ID, "completed")
+            chat.store(listOf(first), Instant.now())
+            throw SampleRefusal(409, "prompt_conflict")
+        }
+        compact(succeeds = true)
+        waitFor(hasText("From the other phone"))
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.onNodeWithText("An earlier version arrived").assertDoesNotExist()
+        compose.onNodeWithText("Send anyway").assertDoesNotExist()
+        assertEquals(1, posts)
+    }
+
+    @Test
+    fun aFailedCompactionCanBeTriedAgain() {
+        compact(succeeds = false)
         waitFor(hasText("Couldn’t make room"))
         compose.onNodeWithText("Couldn’t make room").assertIsDisplayed()
         compose.onNodeWithText("Try again").assertIsDisplayed()

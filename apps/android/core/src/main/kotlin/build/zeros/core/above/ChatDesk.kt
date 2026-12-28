@@ -528,7 +528,11 @@ public class ChatDesk internal constructor(
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
         later: Trouble.UsageLimit? = null,
+        afterCompact: Boolean = false,
     ): Boolean {
+        suspend fun submit(content: MessageContent): Boolean =
+            send(content, selected, later, messageId.takeIf { afterCompact })
+
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
@@ -537,7 +541,7 @@ public class ChatDesk internal constructor(
         if (continuing &&
             (history == null || turn?.isFromOtherChat == true)
         ) {
-            return send(MessageContent(CONTINUE), selected, later)
+            return submit(MessageContent(CONTINUE))
         }
         return when {
             // Another model or more room is all that helps there.
@@ -550,7 +554,7 @@ public class ChatDesk internal constructor(
                     continuing || content.isContinuation || local?.isContinuation == true ||
                         (retry && turn?.worked != false)
                 val label = CONTINUE.takeIf { retry || goOn }
-                send(content.sideChatRetry(history, local?.words, label, goOn), selected, later)
+                submit(content.sideChatRetry(history, local?.words, label, goOn))
             }
 
             content != null -> {
@@ -560,7 +564,7 @@ public class ChatDesk internal constructor(
                     } else {
                         content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
                     }
-                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, selected, later)
+                submit(if (retry) request.continued(turn?.worked != false, CONTINUE) else request)
             }
 
             text != null -> {
@@ -578,11 +582,12 @@ public class ChatDesk internal constructor(
         content: MessageContent,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         later: Trouble.UsageLimit? = null,
+        afterCompact: String? = null,
     ): Boolean {
         val options = selected ?: return false
         if (later != null) return sender.plan(later, content, options)
         val place = if (sender.state.value.isPaused) SendPlace.First else SendPlace.Last
-        return sender.send(content, options, place, isRetry = true) is SendResult.Saved
+        return sender.send(content, options, place, isRetry = true, afterCompact = afterCompact) is SendResult.Saved
     }
 
     /** True once the workspace is on its way. */
@@ -658,7 +663,7 @@ public class ChatDesk internal constructor(
                 ?.let(TurnRecord::latest)
         // Someone went on meanwhile.
         if (latest?.id != messageId) return true
-        return sendAgain(messageId, message = message, selected = selected)
+        return sendAgain(messageId, message = message, selected = selected, afterCompact = true)
     }
 
     // What is sent from here

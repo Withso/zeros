@@ -56,6 +56,7 @@ internal class SendSigns(
     val stillOpen: (suspend () -> Boolean)? = null,
     val foreground: StateFlow<Any?> = MutableStateFlow(null),
     val currentLimit: suspend (Workspace) -> Trouble.UsageLimit? = { null },
+    val refreshChat: suspend () -> Unit = {},
 )
 
 /**
@@ -273,7 +274,7 @@ public class ChatSender internal constructor(
             if (!canPlan || at <= clock.millis() || queue.planned != null || content.waitsForFiles) return@here false
             val message =
                 QueuedMessage(
-                    id = newId(),
+                    id = continuationId(chat.chatId, limit.turnId),
                     content = content,
                     options = options,
                     createdAt = at,
@@ -284,6 +285,7 @@ public class ChatSender internal constructor(
                     lastStop = signs.workspace.value?.personStoppedAt ?: "none",
                 )
             if (savingPlan != null) return@here false
+            cancelledPlan = null
             savingPlan = message.id
             try {
                 change { if (canPlan && it.planned == null) it.copy(messages = listOf(message)) else it } &&
@@ -324,17 +326,20 @@ public class ChatSender internal constructor(
         options: SendOptions,
         place: SendPlace = SendPlace.Last,
         planReview: PlanReview? = null,
-        id: String = newId(),
+        id: String? = null,
         /** The message of the session that the person said differently. The session goes on from there. */
         replaces: String? = null,
         unavailable: Boolean = false,
         submitted: SubmittedDraft? = null,
         isRetry: Boolean = false,
+        afterCompact: String? = null,
     ): SendResult =
         here {
+            val messageId = id ?: afterCompact?.let { continuationId(chat.chatId, it) } ?: newId()
             val message =
                 QueuedMessage(
-                    id = id,
+                    id = messageId,
+                    continueTurn = afterCompact,
                     content =
                         content.copy(
                             handoff =
@@ -356,7 +361,7 @@ public class ChatSender internal constructor(
             when {
                 content.isEmpty -> return@here SendResult.Empty
                 tooLarge && submitted == null -> return@here SendResult.TooLarge
-                queue[id] != null -> return@here SendResult.Saved(id)
+                queue[messageId] != null -> return@here SendResult.Saved(messageId)
                 queue.isFull && place == SendPlace.Last -> return@here SendResult.TooMany
             }
             stopNotice = null
@@ -366,17 +371,17 @@ public class ChatSender internal constructor(
                     val stopped = submitted?.stopNumber?.let { number -> number != stops } == true
                     val next = it.with(message, place, stopped)
                     if (tooLarge) {
-                        next.notSent(checkNotNull(next[id]), Posted.Refused(SendProblem.TooLarge))
+                        next.notSent(checkNotNull(next[messageId]), Posted.Refused(SendProblem.TooLarge))
                     } else if (unavailable) {
                         next.notSent(
-                            checkNotNull(next[id]),
+                            checkNotNull(next[messageId]),
                             Posted.Refused(SendProblem.AgentNotSetUp, options.agent),
                         )
                     } else {
                         next
                     }
                 }
-            if (saved) SendResult.Saved(id) else SendResult.NotSaved
+            if (saved) SendResult.Saved(messageId) else SendResult.NotSaved
         } ?: SendResult.NotSaved
 
     /** Sends one before all others, and into the turn that runs. */
@@ -790,7 +795,7 @@ public class ChatSender internal constructor(
             try {
                 val record = saved.sendQueue(account, chat)
                 kept = record?.queue() ?: SendQueue()
-                queue = kept.restored(record?.editedId).checkedForDeletion()
+                queue = kept.restored(record?.editedId, chat.chatId).checkedForDeletion()
                 break
             } catch (_: IOException) {
                 // A damaged queue must not keep the person from reading the chat.
@@ -956,7 +961,7 @@ public class ChatSender internal constructor(
                     workspace.state.known == WorkspaceState.Running && !queue.isPaused && !isBusy &&
                     signs.stillOpen?.invoke() == true && message.stopCount != null && count() == message.stopCount
             val limit = if (eligible) signs.currentLimit(workspace) else null
-            if (queue.planned != message || screen !== foreground.value || isHeld || sessionDeleted) return
+            if (queue.planned !== message || screen !== foreground.value || isHeld || sessionDeleted) return
             if (limit?.turnId == message.continueTurn && limit?.until?.toEpochMilli() == at && !isBusy) {
                 post(message, screen)
                 return
@@ -1183,6 +1188,16 @@ public class ChatSender internal constructor(
     private fun again(id: String): String = newId().also { if (id in cleared) cleared += it }
 
     private suspend fun taken(id: String) {
+        val message = queue[id] ?: return
+        if (message.continueTurn != null) {
+            // Another device continued this turn first, possibly with different words or options.
+            change(mustSave = false) { now ->
+                val retry = now.localRetry?.takeUnless { it.id == id }
+                now.without(id).copy(localRetry = retry)
+            }
+            signs.refreshChat()
+            return
+        }
         change(mustSave = false) { it.renamed(id, again(id), SendProblem.EarlierVersionArrived) }
     }
 
