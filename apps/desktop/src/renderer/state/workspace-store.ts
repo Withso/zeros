@@ -198,6 +198,7 @@ export type Action =
       projectId: string;
       repoRoot: string;
       workspaceFolders?: string[];
+      retainedRoots?: string[];
     }
   | {
       type: "REMOVE_WORKSPACE_UI_STATE";
@@ -1212,6 +1213,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           action.projectId,
           projects,
           removedFolders,
+          action.retainedRoots,
         );
       pruneOrganizationDestinations(destination => folderWasRemoved(destination.folder));
       const removedActiveRepo = state.activeRepoId === action.projectId;
