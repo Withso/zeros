@@ -1249,6 +1249,7 @@ function neutralConfigValue(key: string): string | null {
   if (/^trailer\..+\.(?:cmd|command)$/.test(lower)) return "false";
   if (/^tar\..+\.command$/.test(lower)) return "false";
   if (/^pager\./.test(lower)) return "cat";
+  if (/^color\.[^.]+$/.test(lower)) return "false";
   if (/^gpg(?:\..+)?\.program$/.test(lower)) return "false";
   if (lower === "gpg.ssh.defaultkeycommand") return "false";
   if (/^submodule\..+\.update$/.test(lower)) return "checkout";
@@ -1628,6 +1629,38 @@ function safeDiffArgs(command: string, args: readonly string[]): string[] {
     return ["--no-ext-diff", "--no-textconv", ...args];
   }
   return [...args];
+}
+
+const READS_CHANGES = new Set(["blame", "diff", "diff-files", "diff-index", "diff-tree", "log", "reflog", "show", "status"]);
+
+/** Git's own defaults for the settings that change what these commands print. Settings, not options: an older Git ignores one
+ * it doesn't know, and an option of the caller still wins. Only for what is read, because a merge takes its renames from here too. */
+const READ_FORM: ReadonlyArray<readonly [string, string]> = [
+  ["diff.algorithm", "default"],
+  ["diff.context", "3"],
+  ["diff.dstPrefix", "b/"],
+  ["diff.indentHeuristic", "true"],
+  ["diff.interHunkContext", "0"],
+  ["diff.mnemonicPrefix", "false"],
+  ["diff.noprefix", "false"],
+  ["diff.orderFile", nullDevice],
+  ["diff.relative", "false"],
+  ["diff.renames", "true"],
+  ["diff.srcPrefix", "a/"],
+  ["diff.suppressBlankEmpty", "false"],
+  ["i18n.logOutputEncoding", "UTF-8"],
+  ["log.showSignature", "false"],
+  ["status.renames", "true"],
+  ["status.showStash", "false"],
+];
+
+function fixedFormArgs(command: string, args: readonly string[]): string[] {
+  if (READS_CHANGES.has(command) || (command === "stash" && args[0] === "list")) {
+    // Here Git's defaults differ: only `status` names a submodule for a file that the submodule doesn't track.
+    return configArgs([...READ_FORM, ["diff.ignoreSubmodules", command === "status" ? "none" : "untracked"]]);
+  }
+  // "fix" would change the lines that are applied, and "error" refuse them.
+  return command === "apply" ? configArgs([["apply.whitespace", "warn"]]) : [];
 }
 
 function firstNetworkRemote(
@@ -2100,6 +2133,7 @@ export async function runGit(
       "--no-pager",
       ...policyArgs,
       ...(opts.backgroundFetch ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
+      ...fixedFormArgs(parsedCommand.command, parsedCommand.commandArgs),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,

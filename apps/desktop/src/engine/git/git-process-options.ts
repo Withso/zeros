@@ -7,5 +7,7 @@ export function gitProcessOptions(
   env: NodeJS.ProcessEnv = process.env,
   explicit: ExplicitGitEnvironment = {},
 ): { env: NodeJS.ProcessEnv } {
-  return { env: withHostGitEnvironment(withoutLocalDevelopment(env), explicit) };
+  // Zeros recognizes Git's messages by their English words. The other language settings stay as they are: they also decide
+  // about file names.
+  return { env: { ...withHostGitEnvironment(withoutLocalDevelopment(env), explicit), LANGUAGE: "C" } };
 }
