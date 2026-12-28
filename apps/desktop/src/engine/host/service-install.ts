@@ -5,13 +5,13 @@
 // without systemd, such as a container, has no manager: there the definition
 // is kept all the same, and a start runs it as a process of its own.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { withoutInheritedRights } from "./inherited-rights";
 import { systemdArguments } from "./service-inventory";
 import { readPrivateFile, writePrivateFile } from "./private-file";
-import { launchdPlist, previousHostUnit, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
+import { hostServiceLabel, launchdPlist, systemdTimer, systemdUnit, windowsTaskXml, withoutWindow, type ServiceSpec } from "./service-definition";
 
 export type ServiceRunner = (file: string, args: readonly string[]) => { status: number | null; stdout: string; stderr?: string };
 
@@ -197,6 +197,7 @@ export function installService(spec: ServiceSpec, deps: ServiceInstallDeps = {})
     if (problem) throw new ServiceInstallError(problem);
     c.writeFile(serviceDefinitionFile(spec.label, deps)!, systemdUnit(spec));
     if (spec.nightly) c.writeFile(timerFile(spec.label, deps), systemdTimer(spec));
+    else hostMemoryPolicy(spec.label, "install", deps);
     must(SYSTEMCTL, ["--user", "daemon-reload"], "systemd did not read the service.");
     c.run(SYSTEMCTL, ["--user", "reset-failed", spec.label + ".service"]);
     must(SYSTEMCTL, ["--user", "enable", "--now", spec.label + (spec.nightly ? ".timer" : ".service")], "systemd did not start the service.");
@@ -259,18 +260,33 @@ function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType
   return false;
 }
 
-/** The updater restarts an installed host with the new launcher. Leave every custom unit alone. */
-export function refreshHostUnit(spec: ServiceSpec, deps: ServiceInstallDeps = {}): void {
-  if ((deps.platform ?? process.platform) !== "linux" || withoutSystemd(deps)) return;
-  const file = serviceDefinitionFile(spec.label, deps)!, dir = path.dirname(file), name = path.basename(file);
+const MEMORY_FILE = "50-zeros-memory.conf";
+const MEMORY_POLICY = "[Service]\nOOMPolicy=continue\n";
+
+/** Keep the unit byte-for-byte recognizable by older apps. The updater uses
+ * the same start as the CLI. Installation and removal already reload systemd. */
+export function hostMemoryPolicy(label: string, action: "install" | "start" | "remove", deps: ServiceInstallDeps = {}): void {
+  if (!label.startsWith(hostServiceLabel("")) || (deps.platform ?? process.platform) !== "linux" || withoutSystemd(deps)) return;
+  const file = serviceDefinitionFile(label, deps)!, dir = file + ".d";
   try {
-    const old = previousHostUnit(spec), next = systemdUnit(spec);
-    if (readPrivateFile(dir, name, Buffer.byteLength(old)) !== old) return;
-    if (writePrivateFile(dir, name, next, { exclusive: false, expected: old }) !== "written") return;
-    if (context(deps).run(SYSTEMCTL, ["--user", "daemon-reload"]).status !== 0)
-      writePrivateFile(dir, name, old, { exclusive: false, expected: next });
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+    if (action !== "remove") mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+    if (action === "remove") {
+      if (readPrivateFile(dir, MEMORY_FILE, MEMORY_POLICY.length) !== MEMORY_POLICY) return;
+      unlinkSync(path.join(dir, MEMORY_FILE));
+      try { rmdirSync(dir); } catch { /* Keep any other drop-ins. */ }
+      return;
+    }
+    const written = !lstatSync(path.join(dir, MEMORY_FILE), { throwIfNoEntry: false }) &&
+      writePrivateFile(dir, MEMORY_FILE, MEMORY_POLICY, { exclusive: true }) === "written";
+    if (action !== "start") return;
+    const { run } = context(deps);
+    // A previous start could have stopped between publishing and reloading.
+    if (written || run(SYSTEMCTL, ["--user", "show", "--property=NeedDaemonReload", "--value", label + ".service"]).stdout.trim() === "yes")
+      run(SYSTEMCTL, ["--user", "daemon-reload"]);
   } catch {
-    // A read-only or replaced registration must not prevent the existing service from starting.
+    // A read-only settings directory must not prevent the host from starting.
   }
 }
 
@@ -287,6 +303,7 @@ export function startService(label: string, deps: ServiceInstallDeps = {}): void
   if (c.platform === "darwin") {
     status = startLaunchAgent(label, deps, c) ? 0 : 1;
   } else if (c.platform === "linux") {
+    hostMemoryPolicy(label, "start", deps);
     c.run(SYSTEMCTL, ["--user", "reset-failed", label + ".service"]);
     status = c.run(SYSTEMCTL, ["--user", "restart", label + ".service"]).status;
   } else if (c.platform === "win32") status = c.run(c.schtasks, ["/Run", "/TN", label]).status;
@@ -317,6 +334,7 @@ export function uninstallService(label: string, deps: ServiceInstallDeps = {}, n
     if (nightly) c.run(SYSTEMCTL, ["--user", "disable", "--now", label + ".timer"]);
     c.run(SYSTEMCTL, ["--user", "disable", "--now", label + ".service"]);
     if (nightly) c.removeFile(timerFile(label, deps));
+    else hostMemoryPolicy(label, "remove", deps);
     c.removeFile(serviceDefinitionFile(label, deps)!);
     c.run(SYSTEMCTL, ["--user", "daemon-reload"]);
   } else if (c.platform === "win32") {

@@ -11,6 +11,6 @@ const launch = `{
 } 2>/dev/null
 exec "$@"`;
 
-export function linuxWorkload(command: string, args: string[]): [string, string[]] {
-  return process.platform === "linux" ? ["/bin/sh", ["-c", launch, "sh", command, ...args]] : [command, args];
+export function linuxWorkload(command: string, args: string[], platform = process.platform): [string, string[]] {
+  return platform === "linux" ? ["/bin/sh", ["-c", launch, "sh", command, ...args]] : [command, args];
 }

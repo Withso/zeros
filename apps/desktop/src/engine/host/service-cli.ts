@@ -14,7 +14,7 @@ import { HostUpdatingError } from "./update-gate";
 import { assertServiceSpec, hostServiceLabel, hostServiceSpec } from "./service-definition";
 import { SERVICE_EXIT } from "./service-exit";
 import {
-  installService, linuxWords, opensWindow, refreshHostUnit, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
+  hostMemoryPolicy, installService, linuxWords, opensWindow, serviceState, startService, uninstallService, withoutSystemd, type ServiceInstallDeps,
 } from "./service-install";
 import { clearServiceMarker, readServiceMarker, serviceStopReason, SERVICE_CONFIG_FILE } from "./service-marker";
 import {
@@ -225,7 +225,6 @@ export async function manageHostService(args: readonly string[], deps: ServiceCl
         out("Host service is already running.");
         return 0;
       }
-      refreshHostUnit(hostServiceSpec(root, config), deps.install);
       startService(label, deps.install);
       out("Host service started.");
       return 0;
@@ -320,12 +319,18 @@ export interface RunDeps extends SupervisorRunDeps {
 
 /** The supervisor the service manager runs for a host profile. */
 export function runHostService(root: string, deps: RunDeps = {}): Promise<number> {
+  let checkedPolicy = false;
   return runSupervisor({
     dir: root, kind: SERVICE_LOCK_KIND, prefix: "host: ", tag: "zeros-host", what: "host",
     relaunch: ["host", "service", "run", "--profile", root],
     folderReady: () => folderPresent(root),
     load() {
       const config = readConfig(root);
+      // The manager can start the service at boot without a CLI start.
+      if (config && !checkedPolicy) {
+        checkedPolicy = true;
+        hostMemoryPolicy(hostServiceLabel(config.profileId), "start");
+      }
       return config && { id: config.profileId, node: config.node, args: hostServiceChildArgs(root, config), cwd: root };
     },
     // Through the admin channel, so the host drains as `zeros host stop` does; Windows has no SIGTERM.

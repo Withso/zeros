@@ -5,7 +5,7 @@ import { z } from "zod";
 import { runningDirectHosts } from "../../src/engine/host/direct-registration";
 import { runHostAttach } from "../../src/engine/host/attach";
 import { HOST_ATTACH_EXIT } from "../../src/engine/host/attach-contract";
-import { hostServiceLabel, hostServiceSpec, launchdPlist, previousHostUnit, systemdUnit } from "../../src/engine/host/service-definition";
+import { hostServiceLabel, hostServiceSpec, launchdPlist, systemdUnit } from "../../src/engine/host/service-definition";
 import { installedServices, serviceCommand, type InstalledService } from "../../src/engine/host/service-inventory";
 import type { AdmittedChannel } from "./controller";
 
@@ -56,8 +56,7 @@ function localProfile(requested?: string) {
       if (!service || !profileRoot) return null;
       const profileId = service.label.slice(prefix.length);
       const spec = hostServiceSpec(profileRoot, { profileId, node: service.argv[0]!, launcher: service.argv[2]! });
-      if (process.platform === "darwin" ? definition !== launchdPlist(spec)
-        : definition !== systemdUnit(spec) && definition !== previousHostUnit(spec)) return null;
+      if (definition !== (process.platform === "darwin" ? launchdPlist(spec) : systemdUnit(spec))) return null;
       found = { profileId, profileRoot };
     }
     for (const live of runningDirectHosts(requested)) {

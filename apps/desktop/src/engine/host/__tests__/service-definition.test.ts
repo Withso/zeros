@@ -51,12 +51,6 @@ describe("service definitions", () => {
     expect(plist).toContain("<string>/opt/node 24/bin/node</string>\n    <string>--no-global-search-paths</string>");
   });
 
-  it("keeps only the host service running after a child runs out of memory", () => {
-    expect(systemdUnit(posix)).toContain("\nOOMPolicy=continue\n");
-    expect(systemdUnit({ ...posix, label: "build.zeros.mirror.example" })).not.toContain("OOMPolicy=");
-    expect(systemdUnit({ ...posix, nightly: { hour: 4, minute: 0 } })).not.toContain("OOMPolicy=");
-  });
-
   it("never restarts a permanent exit under systemd, and quotes every argument", () => {
     const unit = systemdUnit(posix);
     expect(unit).toContain("RestartPreventExitStatus=2 4 5 6 7 8\n");

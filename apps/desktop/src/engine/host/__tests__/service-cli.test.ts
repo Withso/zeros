@@ -1,7 +1,7 @@
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -111,52 +111,69 @@ it.skipIf(process.platform === "win32")("enables, reports and disables a host se
   expect(p.lines.pop()).toBe("No host service is enabled for this profile.");
 });
 
-it.runIf(process.platform === "linux")("refreshes only an exact generated unit on the update's service start, once", async () => {
-  const p = await profile(), s = systemd();
-  const home = join(p.root, "home");
-  const install = { ...s.install, home, uid: process.getuid!(), writeFile: undefined };
-  const run = (verb: string) => manageHostService([verb, "--profile", p.root], {
-    io: p.io, install, store, node: process.execPath, launcher: __filename, tempRoots: [], stopHost: async () => false,
-  });
-  expect(await p.storeKey()).toBe(0);
-  expect(await run("enable")).toBe(0);
-  const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
-  const spec = hostServiceSpec(p.root, config), file = join(home, ".config/systemd/user", spec.label + ".service");
-  const old = systemdUnit(spec).replace("OOMPolicy=continue\n", "");
-  const start = async () => { s.calls.length = 0; expect(await run("start")).toBe(0); };
-  writeFileSync(file, old);
-  chmodSync(file, 0o400);
-  await start();
-  expect(readFileSync(file, "utf8")).toBe(old);
-  expect(s.calls).not.toContain("systemctl --user daemon-reload");
-  chmodSync(file, 0o600);
-  install.run = (command, args) => args.includes("daemon-reload") ? { status: 1, stdout: "" } : s.install.run!(command, args);
-  await start();
-  expect(readFileSync(file, "utf8")).toBe(old);
-  const edited = old.replace("RestartSec=30", "RestartSec=45");
-  install.run = (command, args) => {
-    if (!args.includes("daemon-reload")) return s.install.run!(command, args);
-    writeFileSync(file, edited);
-    return { status: 1, stdout: "" };
+it.runIf(process.platform === "linux")("installs, repairs and removes only the host memory drop-in, keeping the original unit", async () => {
+  const p = await profile(), s = systemd(), home = join(p.root, "home");
+  let stale = false, refuse = false;
+  const install: ServiceInstallDeps = {
+    ...s.install, home, writeFile: undefined, removeFile: undefined,
+    run(command, args) {
+      const result = s.install.run!(command, args);
+      if (args.includes("--property=NeedDaemonReload")) return { status: 0, stdout: stale ? "yes\n" : "no\n" };
+      if (args.includes("daemon-reload") && refuse) return { status: 1, stdout: "" };
+      return result;
+    },
   };
-  await start();
-  expect(readFileSync(file, "utf8")).toBe(edited);
-  install.run = s.install.run;
-  writeFileSync(file, old);
-  await start();
-  expect(readFileSync(file, "utf8")).toContain("\nOOMPolicy=continue\n");
-  expect(s.calls).toEqual(["systemctl --user daemon-reload", "systemctl --user reset-failed " + spec.label + ".service", "systemctl --user restart " + spec.label + ".service"]);
-  await start();
-  expect(s.calls).not.toContain("systemctl --user daemon-reload");
+  const run = async (verb: string) => {
+    s.calls.length = 0;
+    expect(await manageHostService([verb, "--profile", p.root], {
+      io: p.io, install, store, node: process.execPath, launcher: __filename, tempRoots: [], stopHost: async () => false,
+      inventory: { platform: "linux", home },
+    })).toBe(0);
+  };
+  expect(await p.storeKey()).toBe(0);
+  await run("enable");
+  const config = JSON.parse(readFileSync(join(p.root, SERVICE_CONFIG_FILE), "utf8"));
+  const spec = hostServiceSpec(p.root, config), unit = spec.label + ".service";
+  const file = join(home, ".config/systemd/user", unit), drop = file + ".d/50-zeros-memory.conf";
+  const policy = "[Service]\nOOMPolicy=continue\n", reload = "systemctl --user daemon-reload";
+  expect(readFileSync(file, "utf8")).toBe(systemdUnit(spec));
+  expect(readFileSync(file, "utf8")).not.toContain("OOMPolicy");
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  expect(s.calls).toContain(reload);
+
+  // Updating a previous installation and repairing a failed reload on the next start.
+  rmSync(drop);
+  refuse = true;
+  await run("start");
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  expect(s.calls).toContain(reload);
+  refuse = false;
+  stale = true;
+  await run("start");
+  expect(s.calls).toContain(reload);
+  expect(s.calls.indexOf(reload)).toBeLessThan(s.calls.indexOf("systemctl --user restart " + unit));
+  stale = false;
+  await run("start");
+  expect(s.calls).not.toContain(reload);
+  const edited = systemdUnit(spec).replace("RestartSec=30", "RestartSec=45");
   writeFileSync(file, edited);
-  await start();
+  rmSync(drop);
+  await run("start");
   expect(readFileSync(file, "utf8")).toBe(edited);
-  expect(s.calls).not.toContain("systemctl --user daemon-reload");
-  rmSync(file);
-  writeFileSync(file + ".mine", old, { mode: 0o600 });
-  symlinkSync(file + ".mine", file);
-  await start();
-  expect(readFileSync(file, "utf8")).toBe(old);
+  expect(readFileSync(drop, "utf8")).toBe(policy);
+  const other = file + ".d/60-local.conf";
+  writeFileSync(other, "# Mine");
+  await run("disable");
+  expect(existsSync(drop)).toBe(false);
+  expect(readFileSync(other, "utf8")).toBe("# Mine");
+
+  const custom = "[Service]\nOOMPolicy=stop\n";
+  writeFileSync(drop, custom);
+  expect(await p.storeKey()).toBe(0);
+  for (const verb of ["enable", "start", "disable"]) {
+    await run(verb);
+    expect(readFileSync(drop, "utf8")).toBe(custom);
+  }
 });
 
 it.skipIf(process.platform === "win32")("runs by itself on a Linux without systemd, with nothing of the person's shell, and is found again to stop and to update", async () => {

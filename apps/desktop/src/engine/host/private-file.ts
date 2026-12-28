@@ -74,7 +74,7 @@ function identityOf(file: string | number): string | null {
  * refuses to replace an existing file; the caller holds the profile lock, so
  * nothing else creates it in between.
  */
-export function writePrivateFile(root: string, name: string, text: string, options: { exclusive: boolean; expected?: string }, deps: PrivateFileDeps = {}): "written" | "exists" {
+export function writePrivateFile(root: string, name: string, text: string, options: { exclusive: boolean }, deps: PrivateFileDeps = {}): "written" | "exists" {
   const file = path.join(root, name);
   const temp = path.join(root, "." + name + "." + randomUUID() + ".tmp");
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -86,9 +86,6 @@ export function writePrivateFile(root: string, name: string, text: string, optio
       closeSync(fd);
     }
     if ((deps.platform ?? process.platform) === "win32") (deps.windowsStorage ?? assertWindowsStorage)(root, [temp]);
-    // A generated file must still have its original permissions and contents after the temporary file was flushed.
-    if (options.expected !== undefined && ((lstatSync(file).mode & 0o7777) !== 0o600 ||
-        readPrivateFile(root, name, Buffer.byteLength(options.expected), deps) !== options.expected)) return "exists";
     // link(2) refuses a file already there in the same step that publishes this one.
     if (options.exclusive) linkSync(temp, file);
     else renameSync(temp, file);
