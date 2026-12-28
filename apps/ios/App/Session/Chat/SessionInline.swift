@@ -182,7 +182,8 @@ nonisolated struct SessionLinkNames {
     }
 
     /// The text with `[words][name]` and `[name]` written out as links.
-    func filled(_ text: String) -> String {
+    func filled(_ text: String, remaining: inout Int) -> String {
+        guard remaining >= 0 else { return text }
         guard !addresses.isEmpty, text.contains("[") else { return text }
         var filled = ""
         var rest = text[...]
@@ -197,6 +198,8 @@ nonisolated struct SessionLinkNames {
             }
             filled += rest[..<open]
             if after.first != "(", let address = addresses[name.lowercased()] {
+                remaining -= address.utf8.count + 2
+                guard remaining >= 0 else { return text }
                 filled += "[\(words)](\(address))"
             } else {
                 filled += rest[open..<after.startIndex]

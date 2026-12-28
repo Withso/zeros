@@ -2099,6 +2099,9 @@ private actor HeldQueueSaves: ChatCache, SendJournal, CreateJournal, PreferenceJ
     func commit(_ next: TranscriptSnapshot, replacing read: ChatCacheRead) async throws -> ChatCacheCommit {
         try await base.commit(next, replacing: read)
     }
+    func eraseTranscripts(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace) async throws {
+        try await base.eraseTranscripts(ids, in: workspace)
+    }
     func purge(_ scope: ChatCacheKey.Workspace) async throws { try await base.purge(scope) }
     func activate(_ scope: ChatCacheKey.Workspace) async throws { try await base.activate(scope) }
     func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws {

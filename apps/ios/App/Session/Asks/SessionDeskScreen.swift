@@ -19,23 +19,46 @@ extension SessionDesk {
         hooks.restore = { [weak model] in model?.restore($0, $1) }
         hooks.clear = { [weak model] in model?.composer.clear() }
         hooks.edit = { [weak model] in model?.edit(queued: $0.userMessageId, $0) }
+        hooks.sendEdit = { [weak model] choice in
+            guard let model, model.changesSent, !model.composer.isLeaving else { return }
+            model.pickForEdit(choice)
+            model.send()
+        }
         hooks.newChat = { [weak model] in model?.startChat(with: $0, options: $1) }
+        hooks.retryInNewChat = { [weak model] content, options in
+            await model?.sendInNewChat(content, options: options) ?? false
+        }
+        hooks.moveToNewChat = { [weak model] id, content, options in
+            _ = await model?.sendInNewChat(content, options: options, moving: id)
+        }
         hooks.open = { UIApplication.shared.open($0) }
         hooks.fold = { [weak model] in model?.showCards() }
     }
 }
 
-private extension SessionModel {
+extension SessionModel {
     /// Sends the message in a new chat of this workspace and goes there. When the iPhone can't keep it, you stay here.
     func startChat(with content: SendContent, options: SendOptions) {
-        guard let chat = workspaces.startSession(in: workspace, from: key.chatID), let next = scope.chats.store(for: chat) else {
-            return say(SessionNotice(id: "new-chat", words: String(localized: "That didn’t work. Try again")))
+        Task { await sendInNewChat(content, options: options) }
+    }
+
+    @discardableResult
+    func sendInNewChat(_ content: SendContent, options: SendOptions, moving id: String? = nil) async -> Bool {
+        if let id, store.sender.queue.entries.first(where: { $0.id == id })?.replaced != nil {
+            guard await bringBack() else { return false }
         }
-        Task {
-            do { try await next.sender.send(content, options: options) } catch {
-                return say(SessionNotice(id: "new-chat", words: String(localized: "iPhone is full, not saved")))
-            }
-            open(chat: chat)
+        guard let chat = workspaces.startSession(in: workspace, from: key.chatID, fresh: true),
+              let next = scope.chats.store(for: chat) else {
+            say(SessionNotice(id: "new-chat", words: String(localized: "That didn’t work. Try again")))
+            return false
         }
+        // Keep the same workspace-wide message ID across both saves. The old queue stays blocked until the new one owns it.
+        do { try await next.sender.send(content, options: options, id: id) } catch {
+            say(SessionNotice(id: "new-chat", words: String(localized: "iPhone is full, not saved")))
+            return false
+        }
+        if let id { _ = await store.sender.remove(id) }
+        open(chat: chat)
+        return true
     }
 }

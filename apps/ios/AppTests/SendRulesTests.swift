@@ -37,6 +37,120 @@ import ZerosCore
         try #require(sender.queue.entries.first { $0.text == text }?.id)
     }
 
+    /// Leave just a few bytes spare in the encoded first request. A heading in the oldest message is still its text.
+    private func fullSideChat() throws -> SessionSideChat {
+        func side(_ extra: Int) throws -> SessionSideChat {
+            var items: [SessionItem] = (0..<7).map { i in
+                let name = i == 0 ? "oldest\n\n## Assistant\n\nstill oldest" : "part \(i)"
+                return .message(SessionMessage(id: "q\(i)", text: name + String(repeating: "x", count: 18_000),
+                                               attachments: [], sentAt: nil, canEdit: true))
+            }
+            items.append(.words(SessionWords(id: "a", text: "Done" + String(repeating: "z", count: extra),
+                                             blocks: [], turn: nil, isAnswer: true, isWriting: false)))
+            return try #require(SessionSideChat(SessionPage(items: items, startsHere: true), title: "Chat", from: "a"))
+        }
+        // The quote is already capped at 600 characters, so each extra byte goes into prompt and retryText.
+        let first = SendContent(text: "go").continued(try side(600).prefix, shown: "go")
+        let request = CloudPromptRequest(chatId: Self.key.chatID, userMessageId: UUID().uuidString, agentId: .claude,
+                                         prompt: first.prompt, startedAt: 1000, bubble: first.bubble)
+        let room = PromptAttachment.maxRequestBytes - (try CloudPendingSend(request)).body.count
+        return try side(600 + room / 2 - 5)
+    }
+
+    @Test func retryBeforeWorkKeepsTheSideChatForALaterContinuation() async throws {
+        let sender = sender()
+        sender.preamble = .sideChat(try fullSideChat())
+        try await sender.send("go", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        let first = try #require(sender.queue.delivered)
+        try #require(first.sideChatBreaks != nil)
+        await server.end(first.id, "failed", ["begun": true])
+        await sender.refreshDelivered()
+        try await sender.tryAgain(continuing: false, original: nil, options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        let retry = try #require(sender.queue.delivered)
+        #expect(retry.text == "Continue" && retry.sideChatBreaks == first.sideChatBreaks)
+        let posts = await server.accepted
+        #expect(posts.count == 2 && posts.first?.words == posts.last?.words)
+    }
+
+    @Test(arguments: [false, true])
+    func aSideChatMakesRoomForAnEditOrContinue(continuing: Bool) async throws {
+        let first = sender()
+        first.live = .working
+        first.preamble = .sideChat(try fullSideChat())
+        try await first.send("go", options: SendOptions())
+        let entry = try #require(first.queue.entries.first)
+        try #require(entry.body.count > PromptAttachment.maxRequestBytes - 30)
+
+        let next = sender()
+        next.live = .working
+        await next.load()
+        let edit = "go" + String(repeating: "界", count: 100)
+        if continuing {
+            next.live = nil
+            try await waitUntil { next.queue.delivered != nil }
+            await server.end(entry.id, "cancelled", ["cancelCause": "idle_stop"])
+            await next.refreshDelivered()
+            #expect(next.queue.lastEnd?.body == entry.body)
+            try await next.tryAgain(continuing: true, original: nil, options: SendOptions())
+            try await waitUntil { await server.accepted.count == 2 }
+            #expect(await server.posts.first == entry.body)
+        } else {
+            _ = try #require(next.edit(entry.id))
+            try await next.change(entry.id, to: SendContent(text: edit))
+            next.live = nil
+            try await waitUntil { await server.accepted.count == 1 }
+        }
+        let sent = try #require(await server.accepted.last)
+        #expect(sent.words.hasPrefix(continuing ? ChatSender.continuation + SessionSideChat.opening : SessionSideChat.opening))
+        #expect(!sent.words.contains("oldest") && sent.words.contains("part 1") && sent.words.contains("part 6"))
+        #expect(sent.words.hasSuffix(continuing ? "go" : edit))
+        #expect(sent.bubble?.displayText == (continuing ? "Continue" : edit))
+        #expect(sent.bubble?.retryText == sent.words)
+    }
+
+    @Test func theFieldLetsTheActualSideChatRequestDecideWhatFits() async throws {
+        let store = ChatStore(key: Self.key, cache: journal, transport: server, metadata: { _ in nil })
+        let composer = store.composer
+        await composer.load()
+        store.sender.live = .working
+        store.sender.preamble = .sideChat(try fullSideChat())
+        func send(_ count: Int) async throws {
+            composer.text = ComposerText(String(repeating: "文", count: count))
+            composer.send { content in _ = try await store.sender.send(content, options: SendOptions()) }
+            try await waitUntil { !composer.isLeaving }
+        }
+        try await send(90_000)
+        #expect(composer.note == .words("This message is too long to send.") && !composer.isEmpty)
+        try await send(84_000)
+        #expect(composer.note == nil && composer.isEmpty)
+        let entry = try #require(store.sender.queue.entries.first)
+        let sent = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.body)
+        var expected = String(repeating: "文", count: 84_000)
+        #expect(sent.words == expected)
+
+        // There is no history left to trim. Each edit must still reach the actual request check.
+        for letter in ["a", "b"] {
+            let queued = try #require(store.sender.edit(entry.id))
+            await composer.beginEditing(queued)
+            expected += letter
+            composer.text = ComposerText(composer.text.sent + letter)
+            composer.send { content in
+                try await store.sender.change(entry.id, to: content)
+                composer.endEditing()
+            }
+            try await waitUntil { !composer.isLeaving }
+            try #require(composer.note == nil && !composer.isChanging)
+            let changed = try #require(store.sender.queue.entries.first)
+            #expect(changed.body.count == entry.body.count + expected.utf8.count - sent.words.utf8.count)
+        }
+        store.sender.live = nil
+        try await waitUntil { await server.accepted.count == 1 }
+        let posted = try #require(await server.accepted.first)
+        #expect(posted.userMessageId == entry.id && posted.words == expected)
+    }
+
     /// Lets every queued message run, one turn after the other.
     private func runAll(_ sender: ChatSender) async throws {
         for _ in 0..<40 {
@@ -701,6 +815,56 @@ import ZerosCore
 
     // MARK: Stop
 
+    @Test func aStopForThePreviousEpochCannotReachTheNextTurn() async throws {
+        let phone = sender()
+        try await phone.send("one", options: SendOptions())
+        await phone.posting?.value
+        phone.live = .working
+        await server.stopElsewhere()
+        let other = sender(GRDBChatCache.inMemory())
+        try await other.send("two", options: SendOptions())
+        await other.posting?.value
+        await phone.stopTurn()
+        #expect(await server.stops == 0)
+        #expect(phone.stopNote == .newerTurn && phone.queue.pendingStop == nil)
+        #expect(phone.queue.stops == nil && phone.queue.delivered == nil)
+        #expect(phone.canStop && !phone.isStopping)
+    }
+
+    @Test func anAcknowledgedStopWaitsForItsReceiptAndDoesNotStopTheNextTurn() async throws {
+        let sender = sender()
+        try await sender.send("one", options: SendOptions())
+        await sender.posting?.value
+        let id = try #require(sender.queue.delivered?.id)
+        await server.end(id, "accepted")
+        await sender.stopTurn()
+        #expect(sender.canStop)
+        #expect(sender.queue.stops?.isEmpty != false)
+        await sender.connectivityReturned()
+        await sender.stopTurn()
+        #expect(await server.stops == 1)
+        await server.end(id, "completed")
+        await sender.refreshDelivered()
+        #expect(sender.stopNote == .alreadyFinished)
+        #expect(sender.queue.stops?.isEmpty != false)
+        try await sender.send("two", options: SendOptions())
+        await sender.posting?.value
+        #expect(sender.stopNote == nil && sender.canStop)
+        await sender.stopTurn()
+        #expect(await server.stops == 2)
+    }
+
+    @Test func theFirstReadCanFindTheIntendedMessageAlreadyFinished() async throws {
+        let sender = sender()
+        try await sender.send("one", options: SendOptions())
+        await sender.posting?.value
+        let id = try #require(sender.queue.delivered?.id)
+        await server.end(id, "completed")
+        await sender.stopTurn()
+        #expect(sender.stopNote == .alreadyFinished && sender.queue.stops == nil)
+        #expect(await server.stops == 0)
+    }
+
     @Test func stopPressedAgainAfterALostAnswerDoesNotStopANewerTurnUnread() async throws {
         let sender = try await waiting("one")
         sender.live = nil
@@ -922,7 +1086,8 @@ private actor PromptServer: ShellTransport {
     }
     func calm() { (lost, refusals, away, readsFail, hidden) = (nil, [], 0, false, false) }
     func end(_ id: String, _ state: String, _ extra: [String: any Sendable] = [:]) {
-        guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }), turns[index].state == "queued" else { return }
+        guard let index = turns.firstIndex(where: { $0.request.userMessageId == id }),
+              ["queued", "accepted"].contains(turns[index].state) else { return }
         turns[index].state = state
         turns[index].extra = extra.compactMapValues { $0 as? Bool }
         turns[index].cause = extra["cancelCause"] as? String

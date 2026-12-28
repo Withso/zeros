@@ -35,7 +35,10 @@ final class ComposerModel {
     /// Dropped and still in the air.
     private(set) var flying: Set<String> = []
     /// You tapped Send, and the message goes once its files are in the workspace.
-    private(set) var isLeaving = false { didSet { if oldValue, !isLeaving { stayed() } } }
+    var isLeaving: Bool { pending != nil }
+    var waiting: WaitingUpload? { pending?.upload }
+    @ObservationIgnored var record: @MainActor (WaitingUpload?) async throws -> Void = { _ in }
+    @ObservationIgnored private var recording: Task<Void, Never>?
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -44,6 +47,8 @@ final class ComposerModel {
     @ObservationIgnored var mirrored: (String, Bool) -> Void = { _, _ in }
     /// Starts the sleeping workspace. Adding a file never does; sending one does.
     @ObservationIgnored var wake: () async throws -> Void = {}
+    /// For side chats and queued edits, the sender measures the complete request before saving it.
+    @ObservationIgnored var usesExactRequestSize: () -> Bool = { false }
     @ObservationIgnored var isAsleep: () -> Bool = { false }
     /// It isn't on its way any more: it was sent, or something kept it here.
     @ObservationIgnored var stayed: () -> Void = {}
@@ -55,6 +60,12 @@ final class ComposerModel {
         chat: key, files: files,
         request: { [bridge] op, params, timeout in
             guard let bridge else { throw AttachmentRequestError.offline }
+            #if DEBUG
+            // Hold the fixture before the bridge starts the request timeout.
+            if FixtureTransport.uploadAfterNext, op == "attachment.write" {
+                for await _ in FixtureTransport.uploadGate.stream {}
+            }
+            #endif
             do { return try await bridge.request(op, params, timeout: timeout) } catch let failure as WorkspaceRequestFailure {
                 throw AttachmentRequestError(failure)
             }
@@ -62,7 +73,51 @@ final class ComposerModel {
         updated: { [weak self] in await self?.take($0) })
     /// The message you were writing before you began to change a waiting one.
     @ObservationIgnored private var aside: (text: ComposerText, items: [ComposerItem])?
-    @ObservationIgnored private var deliver: (@MainActor (SendContent) async throws -> Void)?
+    /// Keep the words and the order of the tiles. Only their upload results are still to come.
+    private struct Pending {
+        let id = UUID()
+        let text: ComposerText
+        let tiles: [String]
+        var upload: WaitingUpload?
+        var requestedWake = false
+        let deliver: @MainActor (SendContent) async throws -> Void
+    }
+
+    @ObservationIgnored private var unfinishedEdit: WaitingUpload?
+
+    private var pending: Pending? {
+        didSet {
+            guard let oldValue, pending == nil else { return }
+            if let upload = oldValue.upload, !ended {
+                if case .queued = upload.target, isChanging { keepEditing(upload) }
+                else { keep(nil) }
+            }
+            stayed()
+        }
+    }
+
+    /// Keep the current field and the queue hold together until Save or Stop editing.
+    func keepEditing(_ upload: WaitingUpload) {
+        var edit = upload
+        edit.needsSave = true
+        edit.text = text
+        edit.items = items
+        unfinishedEdit = edit
+        keep(edit)
+    }
+
+    private func keep(_ upload: WaitingUpload?) {
+        let previous = recording
+        recording = Task {
+            await previous?.value
+            do { try await record(upload) } catch {
+                guard let upload, waiting?.id == upload.id || unfinishedEdit?.id == upload.id else { return }
+                if waiting?.id == upload.id { pending = nil }
+                note = .words(String(localized: "Couldn’t save this message. Try again."))
+            }
+        }
+    }
+
     @ObservationIgnored private var isDelivering = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     /// The saved message was read, so this one may be written over it.
@@ -95,9 +150,6 @@ final class ComposerModel {
     /// One didn't go up, and the message waits for you to try again or to take it away.
     var hasFailed: Bool { items.contains { $0.state == .failed } }
     var canSend: Bool { !hasFailed && (!text.isBlank || items.contains { !$0.staysBehind }) }
-    private var isReady: Bool {
-        items.allSatisfy { item in if case .uploaded = item.state { true } else { item.staysBehind } }
-    }
     /// The message as it stands, saved or sent.
     private var words: ComposerText { aside?.text ?? text }
 
@@ -134,6 +186,11 @@ final class ComposerModel {
     }
 
     private func changed() {
+        #if DEBUG
+        if FixtureTransport.uploadAfterNext, isLeaving, text.string.hasSuffix(" next") {
+            FixtureTransport.uploadGate.continuation.finish()
+        }
+        #endif
         if aside == nil { mirrored(text.copied, !items.isEmpty) }
         guard isLoaded, !ended else { return }
         unsaved = true
@@ -149,22 +206,32 @@ final class ComposerModel {
     }
 
     private func save() async {
-        // Changing a waiting message is no draft: it is still in the queue, and what you wrote before comes back.
-        let draft = ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
-        try? await files.save(draft, for: key)
+        // The queue saves the edit. Keep what was here before it and what was added after tapping Save.
+        if let unfinishedEdit, pending == nil, !ended { keepEditing(unfinishedEdit) }
+        if let lastDraft { try? await files.save(lastDraft, for: key) }
     }
 
     /// Finishes once everything written so far is saved.
-    func settled() async { while let saving { await saving.value } }
+    func settled() async {
+        while let saving { await saving.value }
+        await recording?.value
+    }
+
+    /// Deletion can arrive before the upload is journalled. Capture the remaining draft before
+    /// clearing the pending send, while its tiles and any later typing are still distinguishable.
+    @ObservationIgnored private(set) var removedSend: (upload: WaitingUpload, rest: ComposerDraft?)?
 
     /// Access to the chat ended.
-    func invalidate() {
+    func invalidate(keepingDraft: Bool = false) {
+        if keepingDraft, let waiting { removedSend = (waiting, lastDraft) }
         ended = true
         listening?.cancel()
-        deliver = nil
-        isLeaving = false
-        text = ComposerText()
-        items = []
+        pending = nil
+        // A delayed save still reads these words and files after the chat disappears.
+        if !keepingDraft {
+            text = ComposerText()
+            items = []
+        }
         waits = [:]
         Task { await uploads.cancelAll() }
     }
@@ -204,8 +271,28 @@ final class ComposerModel {
         return true
     }
 
+    /// Replace in place, including at the tile limit. The new upload gets its own id.
+    func replaceReview(_ id: String, with item: ComposerItem) -> Bool {
+        guard !ended, let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        items[index] = item
+        waits[id] = nil
+        Task { await uploads.cancel(id) }
+        return true
+    }
+
     /// One was read: it goes up, or its tile says why it can't.
     func place(_ item: ComposerItem) {
+        // Reviews already saved their full conversation with the upload.
+        guard item.file != nil, item.review == nil, item.quote != nil || item.kind == .comment else { return finishPlacing(item) }
+        Task {
+            var ready = item
+            do { try await files.saveSource(item, in: key) }
+            catch { ready.state = .notFound }
+            finishPlacing(ready)
+        }
+    }
+
+    private func finishPlacing(_ item: ComposerItem) {
         if let index = aside?.items.firstIndex(where: { $0.id == item.id }) {
             // It belongs to the message that waits beside the one you are changing.
             aside?.items[index] = item
@@ -219,6 +306,13 @@ final class ComposerModel {
             return
         }
         items[index] = item
+        // A picker may still have been copying the file at the tap.
+        if var upload = waiting, let index = upload.items.firstIndex(where: { $0.id == item.id }),
+           upload.items[index].file != item.file {
+            upload.items[index] = item
+            pending?.upload = upload
+            keep(upload)
+        }
         Task { await uploads.add([item]) }
         // The message may have waited for this one, and it can't go.
         proceed()
@@ -266,6 +360,7 @@ final class ComposerModel {
     func replace(_ id: String, with new: [ComposerItem]) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items.replaceSubrange(index...index, with: new)
+        proceed()
         // What you ticked stays ticked, for its drawing.
         if let photo = picked.removeValue(forKey: id), let first = new.first { picked[first.id] = photo }
         waits[id] = nil
@@ -307,54 +402,94 @@ final class ComposerModel {
 
     // MARK: Sending
 
+    /// The queue remembers what was tapped. The draft can also contain words and files added afterwards.
+    func recover(_ upload: WaitingUpload, editing: Bool) async {
+        await load()
+        guard !ended else { return }
+        let recovered = (try? await files.restored(upload.items, in: key)) ?? []
+        guard !ended else { return }
+        if editing {
+            aside = (text, items)
+            set(upload.text)
+            items = recovered
+            if upload.needsSave == true { unfinishedEdit = upload }
+        } else {
+            if text.isBlank { set(upload.text) }
+            let known = Set(items.map(\.id))
+            items += recovered.filter { !known.contains($0.id) }
+        }
+        await uploads.add(recovered, fromDraft: true)
+    }
+
     /// Sends the message, or, while its files are still on their way, does so once they are there. A second tap takes
     /// that back.
-    func send(_ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
-        guard !isLeaving else {
-            isLeaving = isDelivering
-            return
-        }
+    func send(upload: WaitingUpload? = nil, _ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
+        guard !isLeaving else { return stopWaiting() }
         guard canSend, !ended else { return }
         note = nil
-        isLeaving = true
-        self.deliver = deliver
-        if !isReady, isAsleep() {
-            Task {
-                do {
-                    try await wake()
-                    await uploads.workspaceAwake()
-                } catch {
-                    guard isLeaving, !isReady else { return }
-                    isLeaving = false
-                    note = .words(String(localized: "The workspace didn’t start. Try again."))
-                }
-            }
+        let selected = upload?.items ?? items.filter { !$0.staysBehind }
+        let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
+        pending = message
+        if let upload {
+            unfinishedEdit = nil
+            keep(upload)
         }
         proceed()
     }
 
+    /// A restored send may learn that the workspace sleeps from the upload before a screen opens.
+    private func wakeIfNeeded(_ message: Pending) {
+        guard !message.requestedWake, isAsleep() || message.tiles.contains(where: { waits[$0] == .workspace }) else { return }
+        pending?.requestedWake = true
+        Task {
+            guard pending?.id == message.id, !isDelivering else { return }
+            do {
+                try await wake()
+                await uploads.workspaceAwake()
+            } catch {
+                guard pending?.id == message.id, !isDelivering else { return }
+                pending = nil
+                note = .words(String(localized: "The workspace didn’t start. Try again."))
+            }
+        }
+    }
+
+    func stopWaiting() {
+        if !isDelivering { pending = nil }
+    }
+
+    private func tiles(_ message: Pending) -> [ComposerItem] {
+        message.tiles.compactMap { id in items.first { $0.id == id } }
+    }
+
     private func proceed() {
-        guard isLeaving, !isDelivering else { return }
-        // One failed for good, or nothing is left to send: the tile says what is wrong.
-        guard canSend else {
-            isLeaving = false
+        guard let message = pending, !isDelivering else { return }
+        let selected = tiles(message)
+        // Removing, replacing or losing a tile stops the send. Never send just the rest.
+        guard selected.count == message.tiles.count, !selected.contains(where: { $0.staysBehind || $0.state == .failed }) else {
+            pending = nil
             return
         }
-        guard isReady, let deliver else { return }
+        guard selected.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else {
+            return wakeIfNeeded(message)
+        }
         isDelivering = true
-        let sent = (text: text, items: items)
         Task {
-            await finish(sent, with: deliver)
+            await recording?.value
+            guard !ended, pending?.id == message.id else {
+                isDelivering = false
+                return
+            }
+            await finish((message.text, selected), with: message.deliver)
             isDelivering = false
-            isLeaving = false
-            self.deliver = nil
+            pending = nil
         }
     }
 
     private func finish(_ sent: (text: ComposerText, items: [ComposerItem]),
                         with deliver: @MainActor (SendContent) async throws -> Void) async {
         let message = ComposerMessage(sent.text, items: sent.items)
-        guard message.fits else {
+        guard waiting?.preamble != nil || usesExactRequestSize() || message.fits else {
             note = .words(String(localized: "This message is too long to send."))
             return
         }
@@ -388,7 +523,8 @@ final class ComposerModel {
 
     /// The message without its words; nil without anything you brought.
     var filesOnly: SendContent? {
-        let message = ComposerMessage(ComposerText(), items: items)
+        guard let pending else { return nil }
+        let message = ComposerMessage(ComposerText(), items: tiles(pending))
         guard !message.attachments.isEmpty else { return nil }
         return SendContent(text: "", prompt: message.prompt, bubble: message.bubble, names: message.attachments.map(\.name))
     }
@@ -398,6 +534,83 @@ final class ComposerModel {
         note = nil
         set(ComposerText())
         for item in items { remove(item.id) }
+    }
+
+    /// The field at removal, including changes that did not make it to disk.
+    var lastDraft: ComposerDraft? {
+        guard isLoaded else { return nil }
+        if let aside, waiting != nil, let pending {
+            let next = following(aside, pending)
+            return ComposerDraft(text: next.text, items: next.items, changedAt: now())
+        }
+        return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
+    }
+
+    struct QueuedEdit {
+        let id: String
+        let text: ComposerText
+        let items: [ComposerItem]
+    }
+
+    /// A deleted chat's waiting messages, followed by what was in its field. This is a draft, never a send.
+    func recover(_ waiting: [QueuedSend], edit: QueuedEdit?, field: ComposerDraft, from old: ChatCacheKey) async throws {
+        await load()
+        var messages: [ComposerText] = []
+        var brought: [ComposerItem] = []
+        var local = field.items
+        for entry in waiting {
+            if let edit, edit.id == entry.id {
+                messages.append(edit.text)
+                brought += edit.items
+                local += edit.items
+                continue
+            }
+            let request = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
+            let message = ComposerMessage.recover(request.withoutPreamble(entry.sideChatBreaks))
+            messages.append(message.text)
+            for var item in await files.restoringSources(message.items, in: old) {
+                if let url = files.url(item.id, in: old), FileManager.default.fileExists(atPath: url.path) {
+                    item.file = item.id
+                    local.append(item)
+                }
+                brought.append(item)
+            }
+            for attachment in message.inline {
+                guard var held = inlineFile(attachment) else { continue }
+                try await files.write(held.bytes, as: held.item.id, in: key)
+                held.item.file = held.item.id
+                held.item.state = .waiting
+                brought.append(held.item)
+            }
+        }
+        brought += field.items
+        for item in local {
+            if let name = item.file, let url = files.url(name, in: old), FileManager.default.fileExists(atPath: url.path) {
+                try await files.copy(url, as: name, in: key)
+            }
+        }
+        for item in brought {
+            if item.review != nil, let review = await files.review(item.id, in: old) {
+                try await files.saveReview(review.comment, item: item, in: key)
+            } else if item.quote != nil {
+                try await files.saveSource(item, in: key)
+            }
+        }
+
+        guard !ended else { throw SendError.gone }
+        // Read the destination last. You may already have opened New chat and written there while the files copied.
+        let parts = ([words] + messages + [field.text]).filter { !$0.isBlank }.map(\.parts)
+        let joined = ComposerText(Array(parts.joined(separator: [.words("\n\n")])))
+        if let aside {
+            self.aside = (joined, aside.items + brought)
+            mirrored(joined.copied, !aside.items.isEmpty || !brought.isEmpty)
+        } else {
+            set(joined)
+            items += brought
+        }
+        guard let lastDraft else { throw SendError.gone }
+        try await files.save(lastDraft, for: key)
+        await uploads.add(brought, fromDraft: true)
     }
 
     /// Another chat's words and files, for one that goes on with another agent.
@@ -433,24 +646,43 @@ final class ComposerModel {
     /// Puts a waiting message into the field. What stood there comes back afterwards.
     func beginEditing(_ request: CloudPromptRequest, skills: Set<String> = []) async {
         let message = ComposerMessage.recover(request, skills: skills)
+        stopWaiting()
         if aside == nil { aside = (text, items) }
         note = nil
         set(message.text)
         items = message.items.map(withPicture)
+        if items.contains(where: { $0.kind == .quote || $0.kind == .comment }) {
+            let restored = await files.restoringSources(items, in: key)
+            for item in restored where item.kind == .quote || item.kind == .comment {
+                if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
+            }
+        }
         for attachment in message.inline { await bring(attachment) }
     }
 
     func beginEditing(_ words: String) {
+        stopWaiting()
         if aside == nil { aside = (text, items) }
         note = nil
         set(ComposerText(words))
         items = []
     }
 
+    private func following(_ draft: (text: ComposerText, items: [ComposerItem]), _ message: Pending)
+        -> (text: ComposerText, items: [ComposerItem]) {
+        let later = text.behind(message.text) ?? text
+        return (ComposerText(draft.text.parts + later.parts), draft.items + items.filter { !message.tiles.contains($0.id) })
+    }
+
     func endEditing() {
-        guard let aside else { return }
+        guard var aside else { return }
+        if isDelivering, let pending { aside = following(aside, pending) }
         self.aside = nil
-        isLeaving = isDelivering
+        if unfinishedEdit != nil {
+            unfinishedEdit = nil
+            keep(nil)
+        }
+        stopWaiting()
         note = nil
         set(aside.text)
         items = aside.items
@@ -469,6 +701,10 @@ final class ComposerModel {
                 Task { await fill(held) }
             }
         }
+    }
+
+    func returnWords(_ words: ComposerText) {
+        if text.behind(words) == nil { restore(words) }
     }
 
     private func restore(_ words: ComposerText) {
@@ -492,6 +728,11 @@ final class ComposerModel {
 
     /// Its place in the field is there at once, so the message can't go without it.
     private func hold(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
+        guard let held = inlineFile(attachment) else { return nil }
+        return items.contains(where: { $0.id == held.item.id }) || hold(held.item) ? held : nil
+    }
+
+    private func inlineFile(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
         let bytes: Data
         switch attachment.content {
         case .image(let data, _): bytes = data
@@ -501,7 +742,7 @@ final class ComposerModel {
         let isPicture = attachment.mimeType.hasPrefix("image/")
         let item = ComposerItem(id: attachment.id, kind: isPicture ? .photo : .file, name: attachment.name,
                                 detail: ComposerIntake.size(bytes.count), mimeType: attachment.mimeType, size: bytes.count)
-        return items.contains(where: { $0.id == item.id }) || hold(item) ? (item, bytes) : nil
+        return (item, bytes)
     }
 
     private func fill(_ held: (item: ComposerItem, bytes: Data)) async {

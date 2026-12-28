@@ -179,6 +179,10 @@ import ZerosCore
         scope.workspaces.chatEnded(chat)
         #expect(!choices.contains(rule, in: chat) && choices.manual(approval, in: chat) == nil)
         #expect(choices.contains(rule, in: other) && choices.manual(approval, in: other) == "no")
+        choices.remember(rule, in: chat)
+        scope.chats.invalidate(workspace: workspace, chatIDs: [chat.chatID])
+        #expect(!choices.contains(rule, in: chat))
+        #expect(choices.contains(rule, in: other) && choices.manual(approval, in: other) == "no")
     }
 
     @Test func ownershipMustStillHoldWhenTheAnswerLeaves() async throws {

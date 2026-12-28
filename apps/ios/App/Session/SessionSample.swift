@@ -135,6 +135,15 @@ nonisolated extension SessionSample {
     /// Milliseconds since 1970, as the server counts.
     static func time(ago seconds: Double = 0) -> Int { Int((Date().timeIntervalSince1970 - seconds) * 1000) }
 
+    /// The worker records the outcome on the opening message, keeping its id and creation time.
+    static func cancelled(_ payload: String, at time: Int) throws -> String {
+        var fields = try JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8))
+        let ended = CloudJSONValue.integer(Int64(time))
+        fields["updatedAt"] = ended
+        fields["turnSummary"] = ["agentId": "claude", "status": "cancelled", "stopReason": "cancelled", "endedAt": ended]
+        return String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+    }
+
     /// The messages as the server lists them: each with its place, an id and a time after the one before.
     var rows: [[String: CloudJSONValue]] {
         let start = Self.time(ago: 3_600)
@@ -154,6 +163,9 @@ actor SessionSampleTransport: ShellTransport {
     private var sent: [CloudPromptReceipt] = []
     private var sends = 0
     private var epoch = 0
+    private lazy var rows = sample.rows
+    private var cancelled: (chat: ChatCacheKey, index: Int, row: [String: CloudJSONValue])?
+    nonisolated let stopEvents = AsyncStream<AccountStreamEffect>.makeStream()
     /// What was done to the workspace and its chats since the app opened.
     var changes: [String: CloudJSONValue] = [:]
     var edits: [String: [CloudChatEdit]] = [:]
@@ -236,11 +248,13 @@ actor SessionSampleTransport: ShellTransport {
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
         guard isSample(key) else { return try await base.range(key, request: request) }
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
-        let rows = Array(sample.rows.prefix(sample.messages.count))
+        var rows = Array(self.rows.prefix(sample.messages.count))
+        if let cancelled, cancelled.chat == key { rows[cancelled.index] = cancelled.row }
         try await hold(to < rows.count ? .earlier : .messages)
         let bounds = min(from, rows.count)..<min(to, rows.count)
         var result: [String: CloudJSONValue] = [
-            "revision": 1, "messageCount": .integer(Int64(rows.count)), "fromIndex": .integer(Int64(bounds.lowerBound)),
+            "revision": cancelled?.chat == key ? 2 : 1, "messageCount": .integer(Int64(rows.count)),
+            "fromIndex": .integer(Int64(bounds.lowerBound)),
             "toIndex": .integer(Int64(bounds.upperBound)), "rows": .array(rows[bounds].map { .object($0) }),
         ]
         // Your message that the first of these answers, when it stands further up.
@@ -254,8 +268,9 @@ actor SessionSampleTransport: ShellTransport {
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         guard isSample(key) else { return try await base.since(key, revision: revision) }
         try await hold(.news)
-        let latest = sample.later.isEmpty ? 1 : 2, rows = sample.rows
-        let news = revision < latest ? rows.dropFirst(sample.messages.count).map(CloudJSONValue.object) : []
+        let latest = !sample.later.isEmpty || cancelled?.chat == key ? 2 : 1
+        var news = revision < latest ? rows.dropFirst(sample.messages.count).map(CloudJSONValue.object) : []
+        if revision < latest, let cancelled, cancelled.chat == key { news.insert(.object(cancelled.row), at: 0) }
         return try answer(["result": ["resync": .bool(revision < 1 || revision > latest), "revision": .integer(Int64(latest)),
                                       "fromRevision": .integer(Int64(revision)), "messageCount": .integer(Int64(rows.count)),
                                       "rows": .array(news)]])
@@ -291,6 +306,15 @@ actor SessionSampleTransport: ShellTransport {
         guard isSample(key) else { return try await base.stop(key, stop) }
         try await hold(.stop)
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
+        if key.chatID == SessionSample.chatID, sample.live == .working, sample.later.isEmpty, sent.isEmpty, cancelled == nil,
+           let index = sample.messages.lastIndex(where: \.isYours) {
+            var row = rows[index]
+            row["payload"] = .string(try SessionSample.cancelled(sample.messages[index].payload, at: SessionSample.time()))
+            cancelled = (key, index, row)
+            let target = AccountStreamTarget(organizationId: key.workspace.organizationID, workspaceId: key.workspace.workspaceID)
+            stopEvents.continuation.yield(.messages(target, chatId: key.chatID, revision: 2))
+            stopEvents.continuation.yield(.live([key.workspace.workspaceID: sample.lives]))
+        }
         return .epochAdvanced
     }
 

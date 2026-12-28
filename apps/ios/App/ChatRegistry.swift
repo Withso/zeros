@@ -21,6 +21,7 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    @ObservationIgnored var missing: () -> Void = {}
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
@@ -38,12 +39,16 @@ final class ChatStore {
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
     /// The message you are writing in this chat, with its pills and uploads.
     let composer: ComposerModel
+    var editing: SessionEditing?
+    /// A live question or a change to sent history needs the current screen.
+    @ObservationIgnored weak var screen: SessionModel?
     /// Files wait beside the words.
     var hasFiles: Bool { !composer.items.isEmpty }
     /// Keeps the text past this store and this launch, and says whether files wait beside it.
     @ObservationIgnored var drafted: @MainActor (String, Bool) -> Void = { _, _ in }
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
     var isVisible = false
+    @ObservationIgnored var shownRows: () -> TranscriptSnapshot? = { nil }
     private var wantedRevision = 0
     private var catchingUp = false
     /// A message here was accepted, so the server has this session even before its summary is read.
@@ -75,6 +80,27 @@ final class ChatStore {
         sender.edited = { [weak self] id, before, after in
             self?.planDecisions.edited(id, from: before, to: after)
         }
+        sender.stopOpening = { [weak self] in
+            guard let self else { return nil }
+            let shown = isVisible ? shownRows() : nil
+            return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
+        }
+        sender.refreshStopOpening = { [weak self] tapped in
+            guard let self else { return .unavailable }
+            guard !isVisible else { return .current }
+            // Home can still have the end of the turn the person last saw. A read in flight can be just as old.
+            let before = transcript.ended
+            await open(fresh: true)
+            guard transcript.ended > before, !transcript.failed, !requestedOlder,
+                  let history = transcript.value?.read.snapshot, history.revision >= wantedRevision,
+                  let opening = SessionStopLines.latest(history) else {
+                return .unavailable
+            }
+            let started = history.rows.values.first { $0.msgId == opening.id }?.createdAt
+                ?? history.turnOpenings.values.first { $0.msgId == opening.id }?.createdAt
+            if let started, started > tapped { return .newer }
+            return .current
+        }
         sender.accepted = { [weak self] in
             guard let self else { return }
             if let id = sender.newest { planDecisions.accepted(id) }
@@ -84,6 +110,9 @@ final class ChatStore {
             guard let self else { return }
             if draft != words { draft = words } else { drafted(words, hasFiles) }
         }
+        composer.usesExactRequestSize = { [weak sender] in sender?.usesExactRequestSize == true }
+        composer.record = { [weak sender] in try await sender?.keepUpload($0) }
+        sender.resumeUpload = { [weak self] in await self?.resume($0) }
         composer.wake = { _ = try await transport.startWorkspace(key.workspace) }
     }
 
@@ -104,23 +133,37 @@ final class ChatStore {
     /// What this chat last ran with, from its summary.
     var lastRun: AgentChoice? {
         guard let agent = savedAgent else { return nil }
+        // A first send can pin the agent before the summary names it. Its old model need not belong to that agent.
+        guard field("agentId") != nil else { return AgentChoice(agent: agent, model: "", permissionMode: "") }
         return AgentChoice(agent: agent, model: field("model") ?? "", effort: field("effort"),
                            permissionMode: field("permissionMode") ?? "")
     }
 
     /// The agent the chat started with. The server refuses a message for another agent in the same chat.
-    var savedAgent: String? { field("agentId") }
+    var savedAgent: String? {
+        if let agent = field("agentId") { return agent }
+        if let agent = sender.firstAgent {
+            if created || sender.newest != nil || sender.queue.delivered != nil { return agent.rawValue }
+            // A first post reserves the agent while it can still arrive. A refusal leaves the chat free to choose.
+            if let first = sender.queue.entries.first,
+               first.state != .notSent || first.spent || first.reason == ChatSendQueue.notReceived { return agent.rawValue }
+        }
+        return composer.waiting?.agent.rawValue ?? sender.queue.upload?.agent.rawValue
+    }
 
     private func field(_ key: String) -> String? {
         guard case .string(let value) = metadata?.fields[key], !value.isEmpty else { return nil }
         return value
     }
 
-    /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
-    /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
-        guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
-        return options.choice(preferring: picked ?? lastRun, keepingAgent: savedAgent).flatMap { SendOptions($0) }
+        guard case .options(let options) = read else {
+            if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
+            if field("agentId") != nil { return SendOptions(continuing: metadata) }
+            return SendOptions(agent: savedAgent.flatMap(CloudAgentID.init(rawValue:)) ?? .claude)
+        }
+        guard !options.offeredAgents.isEmpty else { return nil }
+        return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
@@ -139,8 +182,14 @@ final class ChatStore {
                     self.openingRows = nil
                 }
             }
-            let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
-                .read(base, count: summary.historyCache?.messageCount, older: older)
+            let next: ChatCacheRead
+            do {
+                next = try await TranscriptReader(transport: self.transport, cache: self.cache)
+                    .read(base, count: summary.historyCache?.messageCount, older: older)
+            } catch let refusal as CloudRefusal where refusal.status == 404 && refusal.code == "chat_not_found" {
+                if !Task.isCancelled { self.missing() }
+                throw refusal
+            }
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
@@ -194,12 +243,12 @@ final class ChatStore {
         }
     }
 
-    func invalidate() {
+    func invalidate(keepingDraft: Bool = false) {
         openingRows = nil
         transcript.invalidate()
         queue.invalidate()
         picked = nil
-        composer.invalidate()
+        composer.invalidate(keepingDraft: keepingDraft)
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
@@ -221,6 +270,8 @@ final class ChatRegistry {
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
+    var chatMissing: (ChatCacheKey) -> Void = { _ in }
+    private var recovery: Task<Void, Never>?
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     let allowances = ChatAllowances()
@@ -237,6 +288,7 @@ final class ChatRegistry {
     private let selectionOwner: String
     private let settings: UserDefaults?
     static let lastChatsKey = "session.lastChats"
+    var savedQueue: (ChatSender) -> Void = { _ in }
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
@@ -276,7 +328,7 @@ final class ChatRegistry {
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
-        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
+        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, !drafts.isDeleted(key) else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
         let store = entries[key]?.store ?? made(key)
@@ -293,6 +345,7 @@ final class ChatRegistry {
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
+        store.missing = { [weak self] in self?.chatMissing(key) }
         store.place = places[key]?.id
         store.asks.allowances = allowances
         store.placeTop = places[key]?.top
@@ -301,6 +354,10 @@ final class ChatRegistry {
         store.drafted = { [weak self, weak store] text, files in
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.drafts.keep(text, files: files, for: key)
+        }
+        store.sender.savedQueue = { [weak self, weak store] sender in
+            guard let self, valid, let store, entries[key]?.store === store else { return }
+            savedQueue(sender)
         }
         store.sender.lastLive = lastLive[key]
         store.sender.inChat = { [weak store] id in
@@ -357,6 +414,7 @@ final class ChatRegistry {
             guard let sender = entry.store?.sender else { continue }
             if known.contains(key.workspace), sender.lastLive != live[key] { sender.lastLive = live[key] }
             if sender.live != live[key] { sender.live = live[key] }
+            if known.contains(key.workspace), live[key] == nil { sender.confirmedIdle() }
         }
     }
 
@@ -369,20 +427,126 @@ final class ChatRegistry {
             store.composer.adopt(drafts.text(key))
         }
         // Files wait beside the words. What no message needs any more, an earlier launch left behind.
-        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
-            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
-            drafts.keep(drafts.text(key), files: true, for: key)
+        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] {
+            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil,
+                  !drafts.isDeleted(key) else { continue }
+            let plain = drafts.text(key)
+            drafts.keep(plain.isEmpty ? draft.text.copied : plain, files: !draft.items.isEmpty, for: key)
         }
-        try? await cache.attachments.sweep(owner.account, before: began)
+        // Keep the local sources of queued quotes and reviews for the next edit.
+        var kept = Set<String>()
+        guard let chats = try? await cache.chatsWithSends(owner.account) else { return }
+        for chat in chats {
+            guard let queue = try? await cache.sendQueue(chat) else { return }
+            if let upload = queue.upload { kept.formUnion(upload.items.compactMap(\.file)) }
+            kept.formUnion(await Self.sourceIDs(queue))
+        }
+        try? await cache.attachments.sweep(owner.account, keeping: kept, before: began)
+    }
+
+    @concurrent nonisolated static func sourceIDs(_ queue: ChatSendQueue) async -> Set<String> {
+        var ids = Set<String>()
+        for entry in queue.entries where !entry.attachments.isEmpty {
+            guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { continue }
+            for item in ComposerMessage.recover(request).items where item.kind == .quote || item.kind == .comment {
+                ids.insert(item.id)
+            }
+        }
+        return ids
     }
 
     /// Chats with messages saved from an earlier launch keep going without being opened.
     func resumeSaved() async {
         guard valid, let keys = try? await cache.chatsWithSends(owner.account) else { return }
-        for key in keys where owner.workspace(key.workspace.workspaceID) == key.workspace {
-            guard let store = store(for: key) else { continue }
-            await store.sender.load()
+        let copy = SavedCopy(journal: cache, owner: owner)
+        let grouped = Dictionary(grouping: keys, by: \.workspace)
+        for workspace in Set(grouped.keys).union(drafts.workspaces.map { owner.workspace($0) }) {
+            let chats = grouped[workspace] ?? []
+            guard valid, owner.workspace(workspace.workspaceID) == workspace else { continue }
+            // Home resumes sends before the workspace opens. Even its last saved list may have no survivors.
+            let saved: CloudChatListResult?
+            do { saved = try await copy.savedList(workspace.workspaceID) } catch { continue }
+            guard valid else { return }
+            if let saved, !saved.chatDeletions.isEmpty {
+                let local = drafts.chatIDs(in: workspace.workspaceID).union(chats.map(\.chatID))
+                let gone = local.intersection(saved.chatDeletions).filter {
+                    !drafts.isDeleted(ChatCacheKey(workspace: workspace, chatID: $0))
+                }
+                if !gone.isEmpty { await deleted(gone, in: workspace, list: saved).value }
+            }
+            for key in chats { await store(for: key)?.sender.load() }
         }
+    }
+
+    /// Stop delivery synchronously. Keep the old stores until their last saves reach disk, and serialize moves
+    /// so two deletions in one workspace can share the same new field.
+    func deleted(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace, list: CloudChatListResult) -> Task<Void, Never> {
+        let old = entries.compactMap { key, entry in
+            key.workspace == workspace && ids.contains(key.chatID) ? entry.store : nil
+        }
+        // Invalidation clears the sender's edit ID. The field still holds the unsaved change at this point.
+        var edits: [ChatCacheKey: ComposerModel.QueuedEdit] = [:]
+        for store in old {
+            if let id = store.sender.editing, store.composer.isChanging {
+                edits[store.key] = .init(id: id, text: store.composer.text, items: store.composer.items)
+            }
+        }
+        let target = drafts.reserve(in: workspace, list: list)
+        invalidate(workspace: workspace, chatIDs: ids)
+        let previous = recovery
+        let task = Task {
+            await previous?.value
+            defer { drafts.finished(target) }
+            for store in old {
+                await store.sender.savesSettled()
+                await store.composer.settled()
+            }
+            guard valid, await drafts.restore(), let queues = try? await cache.chatsWithSends(owner.account) else { return }
+            let queued = queues.filter { $0.workspace == workspace }.map(\.chatID)
+            let pending = drafts.chatIDs(in: workspace.workspaceID).union(queued).union(old.map { $0.key.chatID })
+            for id in ids.intersection(pending).sorted() {
+                let key = ChatCacheKey(workspace: workspace, chatID: id)
+                guard valid, drafts.isDeleted(key) else { return }
+                let composer = old.first { $0.key == key }?.composer
+                try? await recover(key, composer: composer, edit: edits[key], into: target)
+            }
+            await drafts.settled()
+        }
+        recovery = task
+        return task
+    }
+
+    private func recover(_ key: ChatCacheKey, composer: ComposerModel?, edit: ComposerModel.QueuedEdit?,
+                         into target: ChatCacheKey) async throws {
+        let queue = try await cache.sendQueue(key)
+        let saved = try await cache.attachments.draft(key)
+        var field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
+        var edit = edit
+        if let upload = composer?.removedSend?.upload ?? queue.upload {
+            if case .queued(let id, _) = upload.target {
+                if edit == nil { edit = .init(id: id, text: upload.text, items: upload.items) }
+            } else {
+                field = composer?.removedSend?.rest ?? field
+                // A sent edit had a separate draft. A regular send usually still stands at the
+                // front of the field, unless the person replaced those words during the upload.
+                let separate: Bool = if case .sent = upload.target { true } else { field.text.behind(upload.text) == nil }
+                if separate, !upload.text.isBlank {
+                    field.text = field.text.isBlank ? upload.text : ComposerText(upload.text.parts + [.words("\n\n")] + field.text.parts)
+                }
+                let sent = Set(upload.items.map(\.id))
+                field.items = upload.items + field.items.filter { !sent.contains($0.id) }
+            }
+        }
+        let waiting = queue.entries.filter { !$0.wasStopped }
+        if !waiting.isEmpty || !field.isEmpty {
+            guard let store = store(for: target) else { return }
+            try await store.composer.recover(waiting, edit: edit, field: field, from: key)
+        }
+        // The new field is durable before either original is removed.
+        guard valid, drafts.isDeleted(key) else { return }
+        if !queue.holdsNothing { try await cache.save(ChatSendQueue(), for: key) }
+        if saved != nil { try await cache.attachments.save(ComposerDraft(changedAt: now()), for: key) }
+        drafts.keep("", files: false, for: key)
     }
 
     /// Back in the foreground: try what waits once more.
@@ -403,21 +567,27 @@ final class ChatRegistry {
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.
-    func invalidate(workspace: ChatCacheKey.Workspace) {
+    func invalidate(workspace: ChatCacheKey.Workspace, chatIDs: Set<String>? = nil) {
         let id = workspace.workspaceID.lowercased()
         func matches(_ key: ChatCacheKey) -> Bool {
             key.workspace.account == workspace.account && key.workspace.workspaceID.lowercased() == id
+                && (chatIDs?.contains(key.chatID) ?? true)
         }
-        for (key, entry) in entries where matches(key) { entry.store?.invalidate() }
+        for (key, entry) in entries where matches(key) { entry.store?.invalidate(keepingDraft: chatIDs != nil) }
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
-        allowances.forget(workspace)
+        if let chatIDs {
+            for chatID in chatIDs { allowances.forget(ChatCacheKey(workspace: workspace, chatID: chatID)) }
+        } else {
+            allowances.forget(workspace)
+        }
         let prefix = mark(id)
-        lastChats.removeAll { $0.hasPrefix(prefix) }
+        lastChats.removeAll { $0.hasPrefix(prefix) && (chatIDs?.contains(String($0.dropFirst(prefix.count))) ?? true) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
+        guard chatIDs == nil else { return }
         drafts.forget(id)
         bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }

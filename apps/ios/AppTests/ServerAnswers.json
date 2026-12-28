@@ -997,5 +997,55 @@
         "display_name": "Ada Example"
       }
     ]
+  },
+  "gh.prInlineReview": {
+    "authority": {
+      "repository": "example/project"
+    },
+    "result": {
+      "baseSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "threadsTruncated": false,
+      "threads": [
+        {
+          "id": "T1",
+          "path": "Sources/Example.swift",
+          "side": "RIGHT",
+          "startLine": 1,
+          "originalStartLine": 1,
+          "line": 2,
+          "isOutdated": false,
+          "isResolved": false,
+          "commentsTruncated": false,
+          "comments": [
+            {
+              "id": "C1",
+              "author": {
+                "login": "example",
+                "kind": "human"
+              },
+              "body": "Keep this.",
+              "createdAt": 1,
+              "url": "https://github.com/example/project/pull/7#discussion_r1"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "gh.prReviews": {
+    "authority": {
+      "repository": "example/project"
+    },
+    "result": [
+      {
+        "kind": "review",
+        "id": 2,
+        "author": "example",
+        "body": "All good.",
+        "createdAt": 2,
+        "url": "https://github.com/example/project/pull/7#pullrequestreview-2"
+      }
+    ]
   }
 }

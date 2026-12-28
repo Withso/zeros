@@ -12,7 +12,7 @@ extension FixtureTransport {
     private static let head: CloudJSONValue = "1111111111111111111111111111111111111111"
 
     func github<Answer: Decodable & Sendable>(_ key: ChatCacheKey.Workspace, _ call: CloudGithubCall) async throws -> CloudGithubReply<Answer> {
-        let scripts: [(ChatCacheKey.Workspace, CloudGithubCall) throws -> CloudJSONValue?] = [pullAnswer]
+        let scripts: [(ChatCacheKey.Workspace, CloudGithubCall) throws -> CloudJSONValue?] = [pullAnswer, reviewAnswer]
         for script in scripts {
             guard let result = try script(key, call) else { continue }
             let reply: CloudJSONValue = ["authority": ["repositoryId": "1", "repository": "example/project", "branch": "zeros/shared",
@@ -39,7 +39,7 @@ extension FixtureTransport {
             var result: [String: CloudJSONValue] = ["checks": [.object(check)], "total": 1, "failed": 1, "pending": 0, "passed": 0]
             if scenario == "partial" { result["partial"] = ["refused": ["statuses"], "unseen": []] }
             return .object(result)
-        case .merge: return nil
+        case .merge, .reviews, .inlineReview: return nil
         }
     }
 

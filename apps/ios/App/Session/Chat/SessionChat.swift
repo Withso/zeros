@@ -47,18 +47,23 @@ final class SessionChat {
             }
         }
         defer { naming.cancel() }
-        await follow { [weak self, weak model] in
+        let source: @MainActor () -> SessionPageSource? = { [weak self, weak model] in
             guard let self, let model else { return nil }
             return SessionPageSource(model, self)
         }
+        model.store.shownRows = { source()?.snapshot }
+        await follow(source)
     }
 
     /// Makes a page for each version of the source. One is made at a time, and what changed meanwhile is made as one, so an
     /// older page never comes after a newer one.
     func follow(_ source: @escaping @MainActor () -> SessionPageSource?) async {
         await Self.each(source) { [maker] source in
-            let next = await maker.make(source.snapshot, source.inputs)
+            var next = await maker.make(source.snapshot, source.inputs)
             guard !Task.isCancelled else { return }
+            if source.inputs.stopping {
+                next.live = SessionLive(text: String(localized: "Stopping…"), since: nil, waits: true)
+            }
             if self.page != next { self.page = next }
             if let cut = self.change.cut, source.cut != cut { self.change.cut = nil }
         }
@@ -108,7 +113,8 @@ extension SessionPageSource {
             working: sender.atWork, delivered: delivered?.id,
             deliveredAt: delivered.map { Int($0.deliveredAt.timeIntervalSince1970 * 1000) },
             showsNotes: chat.showsNotes, tasks: chat.tasks, awaitsTasks: model.awaitsTasks, waitsForTasks: chat.waitsForTasks,
-            waitsForYou: sender.shownLive == .waiting, waitingPlan: model.desk.waitingPlanID)
+            waitsForYou: sender.shownLive == .waiting, waitingPlan: model.desk.waitingPlanID,
+            stopping: sender.isStopping)
         guard let snapshot = model.store.transcript.value?.read.snapshot ?? model.store.openingRows else { return nil }
         self.init(history: snapshot, newest: chat.newest, cut: chat.change.cut, inputs: inputs)
     }

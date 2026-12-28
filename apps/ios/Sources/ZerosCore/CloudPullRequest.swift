@@ -5,6 +5,7 @@ import Foundation
 public struct CloudGithubCall: Encodable, Equatable, Sendable {
     public enum Op: String, Encodable, Sendable {
         case sync = "gh.prSync", get = "gh.prGet", checks = "gh.prChecks", merge = "gh.prMerge"
+        case inlineReview = "gh.prInlineReview", reviews = "gh.prReviews"
     }
 
     public enum MergeMethod: String, Codable, Sendable { case squash, rebase, merge }
@@ -33,6 +34,14 @@ public struct CloudGithubCall: Encodable, Equatable, Sendable {
         Self(op: .checks, params: Params(prNumber: number), expected: nil, repository: repository)
     }
 
+    public static func inlineReview(_ number: Int, repository: String? = nil) -> Self {
+        Self(op: .inlineReview, params: Params(prNumber: number), expected: nil, repository: repository)
+    }
+
+    public static func reviews(_ number: Int, repository: String? = nil) -> Self {
+        Self(op: .reviews, params: Params(prNumber: number), expected: nil, repository: repository)
+    }
+
     public static func merge(_ pull: CloudPullRequest, method: MergeMethod, expected: CloudGithubAuthority, repository: String? = nil) -> Self? {
         guard let head = pull.headSha, let base = pull.baseSha else { return nil }
         return Self(op: .merge, params: Params(prNumber: pull.number, headSha: head, baseSha: base, method: method),
@@ -59,6 +68,11 @@ public struct CloudGithubReply<Answer: Decodable & Sendable>: Decodable, Sendabl
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Keys.self)
         authority = try values.decode(CloudGithubAuthority.self, forKey: .authority)
+        if Answer.self == CloudReviewThreads.self || Answer.self == [CloudReviewEvent].self {
+            guard case .string = authority.fields["repository"] else {
+                throw DecodingError.dataCorruptedError(forKey: .authority, in: values, debugDescription: "Missing review repository")
+            }
+        }
         result = try values.decode(Answer.self, forKey: .result)
     }
 

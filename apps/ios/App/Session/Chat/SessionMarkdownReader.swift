@@ -6,13 +6,17 @@ nonisolated extension SessionBlock {
     /// inside a line (bold, links, code) is read by `inline`, Apple's parser.
     static func parse(_ source: String) -> [SessionBlock] { parse(source, inline: SessionInline.read) }
 
-    static func parse(_ source: String, inline: (String) -> AttributedString) -> [SessionBlock] {
+    static func parse(_ source: String, picturesAsText: Bool = false, inline: (String) -> AttributedString) -> [SessionBlock] {
         guard source.utf8.count <= 1_000_000 else { return [.text(AttributedString(source))] }
         var lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(SessionMarkdownLine.init)
         let addresses = SessionLinkNames(&lines)
         return withoutActuallyEscaping(inline) { inline in
-            var reader = SessionMarkdownReader { inline(addresses.filled($0)) }
-            return reader.blocks(lines, level: 0)
+            // A single long address can occur thousands of times, across many blocks.
+            var remaining = 1_000_000 - source.utf8.count
+            var reader = SessionMarkdownReader { inline(addresses.filled($0, remaining: &remaining)) }
+            reader.picturesAsText = picturesAsText
+            let blocks = reader.blocks(lines, level: 0)
+            return remaining < 0 ? [.text(AttributedString(source))] : blocks
         }
     }
 }
@@ -144,6 +148,9 @@ private nonisolated struct SessionInnerLines {
 
 nonisolated struct SessionMarkdownReader {
     let inline: (String) -> AttributedString
+    var picturesAsText = false
+    /// Review notes can hide an opening fence. Report each literal line in source order.
+    var codeLine: ((Substring) -> Bool)?
     private var pictures = 0
 
     init(inline: @escaping (String) -> AttributedString) { self.inline = inline }
@@ -157,6 +164,7 @@ nonisolated struct SessionMarkdownReader {
             if line.isBlank {
                 at += 1
             } else if line.fence != nil {
+                guard codeLine?(line.text) != false else { at += 1; continue }
                 blocks.append(code(lines, &at))
             } else if line.indent >= 4 {
                 blocks.append(indentedCode(lines, &at))
@@ -186,7 +194,10 @@ nonisolated struct SessionMarkdownReader {
         var body: [String] = []
         var isOpen = true
         while at < lines.count, isOpen {
-            if lines[at].closes(fence.mark, fence.count) { isOpen = false } else { body.append(lines[at].outdented(indent).whole) }
+            if lines[at].closes(fence.mark, fence.count) { isOpen = false } else {
+                _ = codeLine?(lines[at].text)
+                body.append(lines[at].outdented(indent).whole)
+            }
             at += 1
         }
         // The first marks of the closing fence, while the text is still written.
@@ -198,6 +209,7 @@ nonisolated struct SessionMarkdownReader {
     private func indentedCode(_ lines: [SessionMarkdownLine], _ at: inout Int) -> SessionBlock {
         var body: [String] = []
         while at < lines.count, lines[at].isBlank || lines[at].indent >= 4 {
+            _ = codeLine?(lines[at].text)
             body.append(lines[at].outdented(4).whole)
             at += 1
         }
@@ -336,6 +348,7 @@ nonisolated struct SessionMarkdownReader {
             switch part {
             case .words(let words): return .text(inline(words))
             case .picture(let name, let source):
+                if picturesAsText { return .text(AttributedString(name.isEmpty ? String(localized: "Image") : name)) }
                 pictures += 1
                 // A web address or a path tells pictures of two messages apart; a picture's own bytes are too long for that.
                 let place: String = switch source {

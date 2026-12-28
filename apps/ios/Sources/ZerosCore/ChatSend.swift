@@ -16,6 +16,8 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
 
     public fileprivate(set) var id: String
     public fileprivate(set) var body: Data
+    /// UTF-8 boundaries of the hidden transcript in a side chat. Kept locally for edits and new turns only.
+    public fileprivate(set) var sideChatBreaks: [Int]?
     public fileprivate(set) var text: String
     /// Names of the photos and files sent with it.
     public fileprivate(set) var attachments: [String]
@@ -54,14 +56,16 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         let text: String
         let body: Data
         let attachments: [String]
+        let sideChatBreaks: [Int]?
     }
 
     public init(_ pending: CloudPendingSend, id: String, text: String, attachments: [String] = [], createdAt: Date,
-                notBefore: Date? = nil, replaced: Replaced? = nil) {
+                notBefore: Date? = nil, replaced: Replaced? = nil, sideChatBreaks: [Int]? = nil) {
         self.id = id
         self.replaced = replaced
         self.notBefore = notBefore
         body = pending.body
+        self.sideChatBreaks = sideChatBreaks
         self.text = text
         self.attachments = attachments
         self.createdAt = createdAt
@@ -79,10 +83,11 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         self.reason = reason
         spent = true
         replaced = delivered.replaced
+        sideChatBreaks = delivered.sideChatBreaks
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced
+        case id, body, text, attachments, createdAt, state, reason, steer, queuedBody, spent, notBefore, posted, replaced, sideChatBreaks
     }
 
     // A queue saved by an earlier version has no attachment names.
@@ -90,6 +95,7 @@ public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         body = try container.decode(Data.self, forKey: .body)
+        sideChatBreaks = try container.decodeIfPresent([Int].self, forKey: .sideChatBreaks)
         text = try container.decode(String.self, forKey: .text)
         attachments = try container.decodeIfPresent([String].self, forKey: .attachments) ?? []
         createdAt = try container.decode(Date.self, forKey: .createdAt)
@@ -188,6 +194,44 @@ extension CloudPromptState {
     }
 }
 
+/// A tap on Send whose files are still on their way. It belongs to the same journal as the queue it will join.
+public struct WaitingUpload: Codable, Sendable, Equatable {
+    public enum Target: Codable, Sendable, Equatable {
+        case message
+        case queued(String, picked: Bool)
+        case sent(String, picked: Bool? = nil)
+        case answer(String)
+    }
+
+    public let id: String
+    public let target: Target
+    public var text: ComposerText
+    public var items: [ComposerItem]
+    /// An interrupted queued edit still holds the original, but needs another tap on Save.
+    /// Absent on older records, which are all sends in progress.
+    public var needsSave: Bool?
+    public let agent: CloudAgentID
+    public let model: String?
+    public let effort: String?
+    public let permissionMode: CloudPromptPermissionMode?
+    public let preamble: String?
+    public let sideChatBreaks: [Int]?
+
+    public init(target: Target, text: ComposerText, items: [ComposerItem], agent: CloudAgentID, model: String?,
+                effort: String?, permissionMode: CloudPromptPermissionMode?, preamble: String?, sideChatBreaks: [Int]? = nil) {
+        id = UUID().uuidString.lowercased()
+        self.target = target
+        self.text = text
+        self.items = items
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.permissionMode = permissionMode
+        self.preamble = preamble
+        self.sideChatBreaks = sideChatBreaks
+    }
+}
+
 /// The phone's own queue for one chat, like the Mac's queued messages card: messages wait here while the agent works,
 /// and go one at a time in order. Stop pauses it and keeps every message.
 public struct ChatSendQueue: Codable, Sendable, Equatable {
@@ -201,6 +245,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let deliveredAt: Date
         /// What was sent, for a message that never ran: nil in a queue saved before this was kept.
         public var body: Data?
+        public var sideChatBreaks: [Int]?
         public var attachments: [String]?
         /// The account stream showed the agent at work on it.
         public var began: Bool?
@@ -228,10 +273,12 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         public let text: String
         public let attachments: [String]
         public let body: Data?
+        public var sideChatBreaks: [Int]?
         public let kind: Kind
         public let at: Date
     }
 
+    public var upload: WaitingUpload?
     public private(set) var entries: [QueuedSend] = []
     public private(set) var pausedAfterStop = false
     public private(set) var delivered: Delivered?
@@ -246,6 +293,30 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// is not new. Nil for a Stop seen from another device, or saved before this was kept: then everything waiting
     /// pauses.
     public private(set) var stopFence: [String]?
+    /// Stop can settle before the file arrives. Its eventual enqueue is still the earlier tap.
+    private var stoppedUpload: String?
+
+    public var uploadingMessage: String? {
+        guard let upload, case .message = upload.target else { return nil }
+        return upload.id
+    }
+
+    public var stopIDs: [String] { entries.map(\.id) + [uploadingMessage].compactMap { $0 } }
+
+    /// The message this Stop was meant for. The epoch can advance before its final receipt or summary arrives.
+    public struct StopTarget: Codable, Sendable, Equatable {
+        public let id: String
+        public let tapped: Date
+        public var result: CloudPromptState?
+
+        public init(id: String, tapped: Date) {
+            self.id = id
+            self.tapped = tapped
+        }
+    }
+
+    public var stopTarget: StopTarget?
+
     /// When Stops from this phone took, newest last: the chat draws "Stopped by you" where each one landed. Kept with
     /// the queue, so it lasts while messages wait for Resume; nil in a queue saved before this was kept.
     public private(set) var stops: [Date]?
@@ -274,7 +345,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public var isFull: Bool { entries.count >= Self.limit }
 
     /// Nothing waits, is on its way or still has to be read.
-    public var isEmpty: Bool { entries.isEmpty && pendingStop == nil && unsettled.isEmpty }
+    public var isEmpty: Bool { upload == nil && entries.isEmpty && pendingStop == nil && unsettled.isEmpty }
 
     /// Nothing is worth keeping either: how the last turn ended is, because the card about it stays after a relaunch.
     public var holdsNothing: Bool { isEmpty && lastEnd == nil }
@@ -341,7 +412,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         } else {
             entries.append(send)
         }
-        pausedAfterStop = false
+        pausedAfterStop = stoppedUpload == send.id
+        stoppedUpload = nil
+        if upload?.id == send.id { upload = nil }
         pausedAfterError = nil
         lastEnd = nil
     }
@@ -380,7 +453,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
                 // for you to decide, and go under an id of their own.
                 started(Delivered(id: id, text: earlier.text, sequence: receipt.sequence, epoch: receipt.epoch,
                                   workspaceState: receipt.workspaceState, deliveredAt: now, body: earlier.body,
-                                  attachments: earlier.attachments))
+                                  sideChatBreaks: earlier.sideChatBreaks, attachments: earlier.attachments))
                 entries[index].unsteer()
                 entries[index].state = .notSent
                 entries[index].reason = Self.changedTooLate
@@ -429,16 +502,19 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// Changes a message in its place. Only one the server can't hold: `body` keeps the id, so that if an earlier version
     /// did arrive after all, the server sees one message and not two.
-    @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String]) -> Bool {
+    @discardableResult public mutating func change(_ id: String, body: Data, text: String, attachments: [String],
+                                                    sideChatBreaks: [Int]? = nil) -> Bool {
         guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].changeable else { return false }
         // `body` is the plain request: a Send now that was refused is an ordinary message again.
         entries[index].unsteer()
         // A read didn't find it, and yet it may arrive late: then the server has these words, not the new ones.
         if entries[index].reason == Self.notReceived, entries[index].posted == nil {
             let entry = entries[index]
-            entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments)
+            entries[index].posted = .init(text: entry.text, body: entry.body, attachments: entry.attachments,
+                                         sideChatBreaks: entry.sideChatBreaks)
         }
         entries[index].body = body
+        entries[index].sideChatBreaks = sideChatBreaks
         entries[index].text = text
         entries[index].attachments = attachments
         // One that was refused goes again once it is changed; a spent id still has to be renewed first.
@@ -504,7 +580,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public mutating func requestStop(through epoch: String, at date: Date? = nil, fence: [String]? = nil) {
         pendingStop = epoch
         pendingStopAt = date
-        stopFence = fence ?? entries.map(\.id)
+        stopFence = fence ?? stopIDs
     }
 
     /// Takes back a Stop whose save failed, unless an answer has settled it since.
@@ -523,9 +599,11 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     private mutating func pauseWaiting(fence given: [String]? = nil) {
         let waiting = entries.filter { $0.state == .waiting }.map(\.id)
         pausedAfterError = nil
-        if let fence = given ?? stopFence, waiting.contains(where: { !fence.contains($0) }) {
-            pausedAfterStop = false
+        let fence = given ?? stopFence
+        if let fence, waiting.contains(where: { !fence.contains($0) }) {
+            resume()
         } else {
+            stoppedUpload = uploadingMessage.flatMap { id in fence?.contains(id) == false ? nil : id }
             pausedAfterStop = !waiting.isEmpty || entries.contains(where: \.wasStopped)
         }
     }
@@ -559,12 +637,14 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         unsteer()
         if pendingStop != nil || fence != nil {
             pauseWaiting(fence: fence)
-        } else if entries.contains(where: { $0.state == .waiting }) {
-            pausedAfterStop = true
+        } else {
+            stoppedUpload = uploadingMessage
+            if entries.contains(where: { $0.state == .waiting }) { pausedAfterStop = true }
         }
     }
 
     public mutating func resume() {
+        stoppedUpload = nil
         pausedAfterStop = false
         pausedAfterError = nil
     }
@@ -638,7 +718,8 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         }
         // A message sent since is the way on: nothing is said about the turn before it.
         guard let kind, delivered == nil else { return }
-        lastEnd = TurnEnd(id: id, text: turn.text, attachments: turn.attachments ?? [], body: turn.body, kind: kind, at: now)
+        lastEnd = TurnEnd(id: id, text: turn.text, attachments: turn.attachments ?? [], body: turn.body,
+                          sideChatBreaks: turn.sideChatBreaks, kind: kind, at: now)
         if pausing, entries.contains(where: { $0.state == .waiting }) {
             pausedAfterStop = false
             pausedAfterError = true
@@ -708,6 +789,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
 
     /// The reason of a message that a Stop ended before the agent had it.
     public static let stoppedEarly = "stopped_early"
+
+    public static let missingAgent = "local_missing_agent"
+    public static let missingModel = "local_missing_model"
     /// The reason of changed words whose earlier version had gone out.
     public static let changedTooLate = "changed_too_late"
     /// The reason of a message that a read didn't find on the server.
@@ -746,7 +830,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         // Until the agent has it, the phone keeps it: the workspace may never start.
         let taken = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
                               workspaceState: receipt.workspaceState, deliveredAt: now, body: entry.plainBody,
-                              attachments: entry.attachments, replaced: entry.replaced)
+                              sideChatBreaks: entry.sideChatBreaks, attachments: entry.attachments, replaced: entry.replaced)
         if entry.steer, delivered != nil { joined = (joined ?? []) + [taken] } else { started(taken) }
     }
 

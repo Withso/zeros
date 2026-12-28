@@ -22,6 +22,8 @@ struct SessionEditing: Equatable {
     }
 
     let message: Message
+    var choice: AgentChoice?
+    var picked = false
 }
 
 /// What the parts of one open session share. Each part reads the store by itself; only what two parts need stands here.
@@ -41,13 +43,19 @@ final class SessionModel {
     var fieldFocused = false { didSet { if fieldFocused { showsCards = false } } }
     let field = SessionField()
     var dictating: Bool { field.voice.active }
-    private(set) var editing: SessionEditing?
+    private(set) var editing: SessionEditing? {
+        get { store.editing }
+        set { store.editing = newValue }
+    }
     /// A picture or file is being dragged over the chat.
     var dropping: Bool { field.hover != nil }
     /// The chat shows its newest message.
     var atEnd = true
     /// The id of a message the chat should go to. The timeline clears it once it is there.
-    var jumpTarget: String?
+    var jumpTarget: String? {
+        didSet { if jumpTarget == nil { quotePreview = nil } }
+    }
+    @ObservationIgnored private var quotePreview: String?
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
@@ -59,7 +67,10 @@ final class SessionModel {
     /// A small card asked for its whole self: your words stay in the field, and the cards are whole until you write on.
     private var showsCards = false
     /// The cards above the field, and what their buttons do.
-    @ObservationIgnored private(set) lazy var desk = SessionDesk(self)
+    @ObservationIgnored private(set) lazy var desk: SessionDesk = {
+        store.screen = self
+        return SessionDesk(self)
+    }()
 
     private(set) var said: SessionNotice?
     @ObservationIgnored private var saying: Task<Void, Never>?
@@ -70,8 +81,6 @@ final class SessionModel {
         self.scope = scope
         self.showStatus = showStatus
         self.select = select
-        // You left the chat while you changed a waiting message: the queue still waits for you, and so do your words.
-        editing = store.sender.editing.map { SessionEditing(message: .queued(id: $0)) }
     }
 
     var key: ChatCacheKey { store.key }
@@ -121,13 +130,21 @@ final class SessionModel {
 
     /// Puts a waiting message into the field with its pills and files. What stands there comes back afterwards.
     func edit(queued id: String, _ request: CloudPromptRequest) {
-        editing = SessionEditing(message: .queued(id: id))
+        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort,
+                                 permissionMode: request.permissionMode?.rawValue ?? "")
+        editing = SessionEditing(message: .queued(id: id), choice: choice)
         fieldFocused = true
         Task { await composer.beginEditing(request) }
     }
 
+    func pickForEdit(_ choice: AgentChoice) {
+        editing?.choice = choice
+        editing?.picked = true
+        desk.blockedEdit = nil
+    }
+
     func edit(_ message: SessionEditing.Message, text: String) {
-        editing = SessionEditing(message: message)
+        editing = SessionEditing(message: message, choice: agentMenu?.now)
         composer.beginEditing(text)
         fieldFocused = true
     }
@@ -136,6 +153,7 @@ final class SessionModel {
     func endEditing() {
         guard editing != nil else { return }
         editing = nil
+        desk.blockedEdit = nil
         composer.endEditing()
     }
 
@@ -143,7 +161,28 @@ final class SessionModel {
 
     func open(chat: ChatCacheKey) { select(chat) }
 
-    func jump(to message: String) { jumpTarget = message }
+    func jump(to message: String) {
+        quotePreview = nil
+        jumpTarget = message
+    }
+
+    func openTile(_ id: String) {
+        let item = composer.items.first(where: { $0.id == id })
+        if let item, item.review != nil { return openReview(item) }
+        guard let answer = item?.quotedAnswer(in: key.chatID),
+              SessionTimelineState.current(self) == .chat else {
+            field.viewing = id
+            return
+        }
+        field.isFull = false
+        jump(to: answer)
+        quotePreview = id
+    }
+
+    func missedJump() {
+        if let quotePreview, composer.items.contains(where: { $0.id == quotePreview }) { field.viewing = quotePreview }
+        jumpTarget = nil
+    }
 
     // MARK: Over the chat
 

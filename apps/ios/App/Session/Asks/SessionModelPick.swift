@@ -31,6 +31,15 @@ struct SessionModelChoice {
     /// Reads the models once more, when there are none.
     let read: () -> Void
 
+    var startsChat = false
+
+    init(offers: SessionOffers, startsChat: Bool, choose: @escaping (String, String) -> Void, read: @escaping () -> Void) {
+        self.offers = offers
+        self.startsChat = startsChat
+        self.choose = choose
+        self.read = read
+    }
+
     /// `missing`: the name of the model that can't run now.
     init(_ desk: SessionDesk, without missing: String? = nil, then go: @escaping () -> Void) {
         offers = desk.offers.without(missing)
@@ -51,6 +60,7 @@ struct SessionModelPick: View {
     var body: some View {
         Menu {
             let agents = choice.offers.agents
+            if choice.startsChat { Text("Starts a new chat") }
             if agents.isEmpty {
                 Text("Couldn’t load models")
                 Button("Try again", action: choice.read)
