@@ -21,7 +21,7 @@ import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zero
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { MCP_SERVER_OUTPUT_OP, mcpServerOutputSchema, type McpServerOutput } from "@zeros/protocol/agent-extensions";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
-import { cloudRepositoryRoute } from "./cloud-repository-routing";
+import { cloudRepositoryRoute, missingCloudRepositoryLayout, type CloudRepositoryRoute } from "./cloud-repository-routing";
 import { prepareCloudPromptErasure } from "../cloud-prompt-erasure";
 import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "./workspace-runtime-client";
 import type {
@@ -152,8 +152,20 @@ export async function workspaceOp(
       return requestCloudGithubPr(scope.target, op, params, ...named);
     }
   }
-  // A workspace of several repositories: name the repository a request is for.
-  const route = cloudRepositoryRoute(op, params);
+  let route: CloudRepositoryRoute;
+  try {
+    const missing = missingCloudRepositoryLayout(op, params);
+    if (missing) {
+      const { refreshCloudWorkspace } = await import("../../state/cloud-workspace-catalog");
+      const loaded = await refreshCloudWorkspace(missing, "access_confirm").catch(() => null);
+      if (!loaded || missingCloudRepositoryLayout(op, params)) throw new Error("Couldn’t load this workspace’s repositories. Try again.");
+    }
+    route = cloudRepositoryRoute(op, params);
+  } catch (error) {
+    // Editors retry a lost connection. A routing refusal needs attention and keeps the draft.
+    if (op !== "file.write" || !isCloudWorkspace(params.workspaceId) || !(error instanceof Error)) throw error;
+    return { kind: "error", path: params.path, bytes: 0, error: error.message };
+  }
   if (route.kind === "one") params = route.params;
   else if (route.kind === "each")
     return route.merge(await Promise.all(route.requests.map(request => workspaceOp(bridge, op, request.params, timeoutMs, connectedOnly))));

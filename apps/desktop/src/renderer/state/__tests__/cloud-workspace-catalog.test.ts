@@ -8,6 +8,10 @@ import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { cloudGithubPrCatalogContext, hasCloudGithubPrCapability } from "../../platform/cloud-github-pr-capability";
 import { cloudV2Document, CloudV2WorkspaceReplySchema } from "../../platform/cloud-v2";
 import { clearCloudGithubPr } from "../../platform/cloud-github-pr";
+import { setActiveBridge } from "../../platform/bridge/active-bridge";
+import type { RuntimeClient } from "../../platform/bridge/ws-client";
+import { writeWorkspaceFile } from "../../platform/files";
+import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-routing";
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
@@ -165,8 +169,8 @@ function doc(version: number, status = "ready"): CloudWorkspaceDocument {
   };
 }
 
-it("publishes PR capability for a ready project from the Cloud v2 response", () => {
-  const wire = {
+function projectWire() {
+  return {
     id: target.workspaceId,
     organizationId: target.organizationId,
     creatorUserId: target.organizationId,
@@ -186,7 +190,10 @@ it("publishes PR capability for a ready project from the Cloud v2 response", () 
     capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [], githubPullRequests: 1 },
     github: { repositoryId: "42", branch: "topic", baseBranch: "main", headSha: null, prNumber: null, prState: null, prUrl: null },
   };
-  const decoded = CloudV2WorkspaceReplySchema.parse({ workspace: wire }).workspace;
+}
+
+it("publishes PR capability for a ready project from the Cloud v2 response", () => {
+  const decoded = CloudV2WorkspaceReplySchema.parse({ workspace: projectWire() }).workspace;
   expect(hasCloudGithubPrCapability(target)).toBe(false);
   acceptCloudWorkspaceDocument(cloudV2Document(decoded));
   expect(hasCloudGithubPrCapability(target)).toBe(true);
@@ -337,6 +344,81 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.forget.mockResolvedValue(undefined);
   api.projects.mockReturnValue([]);
+});
+
+describe("changes before the workspace folders arrive", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const project = () => ({ ...doc(1), root: "/home/user/project", checkoutPath: "/home/user/project/api",
+    repositories: ["api", "web"].map(folder => ({ repository: `example/${folder}`, checkoutPath: `/home/user/project/${folder}`, branch: "work", baseBranch: "main" })) });
+  const request = vi.fn(async ({ params }: { params: { path?: string } }) => ({
+    type: "WORKSPACE_RESPONSE", result: { kind: "success", path: params.path, bytes: 4 },
+  }));
+  const bridge = { request } as unknown as RuntimeClient;
+  beforeEach(() => setActiveBridge(bridge));
+  afterEach(() => setActiveBridge(null));
+
+  it("waits for one exact workspace read and preserves both forms of the second repository's path", async () => {
+    let finish!: (doc: CloudWorkspaceDocument) => void;
+    api.read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const direct = writeWorkspaceFile(`${key}/web`, "api/a.txt", "edit");
+    const relative = writeWorkspaceFile(key, "web/a.txt", "edit");
+    const stage = workspaceOp(bridge, "git.stage", { workspaceId: key, paths: ["web/a.txt"] });
+    await vi.waitFor(() => expect(api.read).toHaveBeenCalledTimes(1));
+    expect(request).not.toHaveBeenCalled();
+    finish(project());
+    expect(await direct).toMatchObject({ kind: "success", path: "api/a.txt" });
+    expect(await relative).toMatchObject({ kind: "success", path: "web/a.txt" });
+    await stage;
+    const scope = { workspaceId: key, repository: "example/web" };
+    expect(request.mock.calls.map(([message]) => message.params)).toEqual(expect.arrayContaining([
+      { ...scope, path: "api/a.txt", content: "edit" }, { ...scope, path: "a.txt", content: "edit" }, { ...scope, paths: ["a.txt"] },
+    ]));
+    expect(request).toHaveBeenCalledTimes(3);
+    await expect(workspaceOp(bridge, "git.push", { workspaceId: key })).rejects.toThrow(/repository/);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["file.ts", undefined], ["conflict.ts", "<<<<<<<"], ["design/tokens.json", "{}"], ["design/tokens.json", undefined],
+  ] as const)("names the second repository when saving %s over %s", async (path, expectedContent) => {
+    api.read.mockResolvedValueOnce(project());
+    await writeWorkspaceFile(`${key}/web`, path, "edit", { expectedContent });
+    expect(request.mock.calls[0]![0].params).toEqual({ workspaceId: key, repository: "example/web", path, content: "edit", expectedContent });
+  });
+
+  it("returns a permanent save error if the target folder is still unknown after refresh", async () => {
+    api.read.mockResolvedValueOnce(project());
+    await expect(writeWorkspaceFile(`${key}/gone`, "a.txt", "edit")).resolves.toMatchObject({
+      kind: "error", path: "a.txt", bytes: 0, error: expect.stringMatching(/repositories/),
+    });
+    expect(api.read).toHaveBeenCalledTimes(1);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("returns a save error when folders cannot be loaded or the account changed mid-read", async () => {
+    api.read.mockRejectedValueOnce(new Error("offline"));
+    const failure = { kind: "error", bytes: 0, error: expect.stringMatching(/repositories/) };
+    await expect(writeWorkspaceFile(key, "web/a.txt", "edit")).resolves.toMatchObject(failure);
+    api.read.mockImplementationOnce(async () => { clearCloudWorkspaceCatalog(); return project(); });
+    await expect(writeWorkspaceFile(`${key}/web`, "a.txt", "edit")).resolves.toMatchObject(failure);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a malformed repository list as a single checkout", async () => {
+    const workspace = { ...projectWire(), root: "/home/user/project", repositories: [{}] };
+    api.read.mockResolvedValueOnce(cloudV2Document(CloudV2WorkspaceReplySchema.parse({ workspace }).workspace));
+    await expect(writeWorkspaceFile(key, "web/a.txt", "edit")).resolves.toMatchObject({
+      kind: "error", bytes: 0, error: expect.stringMatching(/repositories/),
+    });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps a known single checkout's request and skips the read", async () => {
+    acceptCloudWorkspaceDocument(doc(1));
+    await writeWorkspaceFile(key, "web/a.txt", "edit");
+    expect(request.mock.calls[0]![0].params).toEqual({ workspaceId: key, path: "web/a.txt", content: "edit" });
+    expect(api.read).not.toHaveBeenCalled();
+  });
 });
 
 describe("catalog stream races", () => {

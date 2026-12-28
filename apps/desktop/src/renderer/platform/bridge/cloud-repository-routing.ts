@@ -7,6 +7,7 @@
 // folder goes out relative to that repository. A project-wide file listing is
 // read from every repository and returned with each repository's folder in
 // front. A workspace of one repository is never rewritten.
+import { CLOUD_V2_CLIENT_OPERATIONS } from "@zeros/protocol/cloud-v2-relay";
 import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "./cloud-workspace-key";
 
@@ -15,15 +16,15 @@ export interface CloudRepositoryLayout {
   repositories: readonly { repository: string; folder: string }[];
 }
 
-let layouts = new Map<string, CloudRepositoryLayout>();
+// null is a known single checkout. Absence cannot authorize a change on an older worker.
+let layouts = new Map<string, CloudRepositoryLayout | null>();
 
-/** The catalog publishes every readable workspace of several repositories. */
-export function publishCloudRepositoryLayouts(next: ReadonlyMap<string, CloudRepositoryLayout>): void {
+export function publishCloudRepositoryLayouts(next: ReadonlyMap<string, CloudRepositoryLayout | null>): void {
   layouts = new Map(next);
 }
 
 export function cloudRepositoryLayout(target: CloudWorkspaceTarget): CloudRepositoryLayout | undefined {
-  return layouts.get(cloudWorkspaceKey(target));
+  return layouts.get(cloudWorkspaceKey(target)) ?? undefined;
 }
 
 /** A workspace key's repository keys (`<key>/<folder>`); none for one repository or another key. */
@@ -41,6 +42,18 @@ export function cloudRepositoryFolder(workspaceId: string, path: string): string
 }
 
 type Params = Record<string, unknown>;
+const gitChanges = new Set<string>(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status"));
+function checkoutChange(op: string, params: Params): boolean {
+  return op === "file.write" || op === "settings.write" || op === "workspace.prepareGithub" ||
+    (op === "git.repoBranchCatalog" ? params.fetch === true : gitChanges.has(op));
+}
+
+export function missingCloudRepositoryLayout(op: string, params: Params): CloudWorkspaceTarget | undefined {
+  if (!checkoutChange(op, params)) return;
+  const target = parseCloudWorkspaceKey(params.workspaceId) ?? parseCloudWorkspaceKey(params.repoRoot);
+  if (target && !layouts.has(cloudWorkspaceKey(target))) return target;
+}
+
 export type CloudRepositoryRoute =
   | { kind: "same" }
   | { kind: "one"; params: Params }
@@ -185,6 +198,7 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
       },
     };
   }
+  if (checkoutChange(op, params)) throw new Error("Choose a repository before making this change.");
   return { kind: "same" };
 }
 

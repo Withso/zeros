@@ -174,14 +174,21 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("uns
     expect(controls!.dirty).toBe(false);
   });
 
-  it("stops after a permanent save failure and reports it once", async () => {
-    mocks.save.mockResolvedValue({ kind: "error", path: "file.ts", bytes: 0, error: "Permission denied" } as never);
+  it.each([
+    "Permission denied",
+    "Couldn’t load this workspace’s repositories. Try again.",
+    "Choose a repository before saving this file.",
+  ])("reports a permanent refusal once and retains the editor text and draft: %s", async error => {
+    mocks.save.mockResolvedValue({ kind: "error", path: "file.ts", bytes: 0, error } as never);
     const view = await open("base", { autoSave: true });
     insert(view, " edit");
     await settle(600);
     await settle(60_000);
     expect(mocks.save).toHaveBeenCalledTimes(1);
     expect(mocks.toast.error).toHaveBeenCalledTimes(1);
+    expect(mocks.toast.error).toHaveBeenCalledWith("Couldn't save file", { description: error });
+    expect(view.state.doc.toString()).toBe("base edit");
+    expect(await journal.read(key())).toMatchObject({ base: "base", draft: "base edit" });
     expect(controls!.dirty).toBe(true);
   });
 
