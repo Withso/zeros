@@ -48,6 +48,7 @@ import {
   openMediaDefault,
   shellOpenUrl,
 } from "./shell";
+import { listCodeFonts } from "./code-fonts";
 import { detectOpenApps, openInApp } from "./open-apps";
 import {
   keychainDelete,
@@ -202,6 +203,7 @@ export function registerAllCommands(): void {
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
   setCommand("open_install_terminal", openInstallTerminal);
+  setCommand("list_code_fonts", ({ selected }) => listCodeFonts(selected));
   // Topbar "Open in…" — installed-IDE probe (+ real app icons) and the
   // open-a-worktree-in-a-detected-IDE launcher. See commands/open-apps.ts.
   setCommand("detect_open_apps", detectOpenApps);

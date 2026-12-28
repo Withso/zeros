@@ -216,6 +216,21 @@ describe("canvas layout drop intent", () => {
       )?.styles,
     ).toMatchObject({ left: "80px", top: "30px" });
   });
+  it("lands a layer dragged out of a column on whole pixels in its new parent", () => {
+    const frame = node("frame", null, 10, 15, 900, 700);
+    const column = node("column", "frame", 50, 50, 300, 400, "flex");
+    column.styles.flexDirection = "column";
+    const child: DesignRuntimeNodeDetails = {
+      ...node("label", "column", 60, 60),
+      borderCoordinateSpace: [1, 0, 0, 1, 60, 60],
+      styles: { position: "relative", marginLeft: "2.5px", marginTop: "4.25px" },
+    };
+    const drop = createDesignLayoutDropResolver(child, [frame, column, child], { zoom: () => 0.76 });
+    expect(drop({ x: 116, y: 619 }, { x: 65.65, y: 579.22 })).toMatchObject({
+      parentId: "frame",
+      styles: { position: "absolute", left: "53px", top: "560px" },
+    });
+  });
   it("lands a layer moved within its parent on whole pixels at any zoom", () => {
     // A zoomed-out pointer travels in fractions of a canvas pixel.
     const parent = node("parent", "root", 100, 0, 400, 300);

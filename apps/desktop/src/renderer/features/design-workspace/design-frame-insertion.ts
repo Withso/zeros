@@ -3,6 +3,7 @@ import type { DesignOperation } from "@zeros/design-core";
 import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
 import { borderSize, cssSize, designIntrinsicSizing, designLayoutConstraint, designLayoutMode } from "./design-layout-values";
 import { designComponentPartOf, designComponentSlotOf } from "@zeros/protocol/design-runtime";
+import { designLayersStand, designWrapFlowOperations, isDesignListEntry } from "./design-flow-wrap";
 import { designRelocatedBorderStyles } from "./design-movement-geometry";
 import { designRuntimeLayerLabel, isDesignTextTag } from "./design-layer-label";
 
@@ -64,29 +65,26 @@ export function designWrapInFlow(parent: DesignRuntimeNodeDetails, nodes: readon
   return ops;
 }
 
-/** Wrap free selected layers in a transparent group or frame without moving
- * what is painted. Flow children are deliberately rejected: their auto-layout
- * parent owns their position. */
+/** Wrap the selected layers in a transparent group or frame without moving
+ * what is painted. */
 export function designWrapSelectionOperations(
   parent: DesignRuntimeNodeDetails,
   nodes: readonly DesignRuntimeNodeDetails[],
   id: string,
   kind: "group" | "frame",
+  /** All layers of the parent, for those that stand in its row or column. */
+  siblings: readonly DesignRuntimeNodeDetails[] = nodes,
 ): DesignOperation[] {
+  if (nodes.some(isDesignListEntry)) throw new Error("Select the whole list or table, or layers inside one entry.");
+  const stand = designLayersStand(nodes);
   if (
-    !nodes.length ||
+    stand === null ||
+    nodes[0]!.layout!.parentId !== parent.oid ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(id) ||
-    (!canInsertDesignFrame(parent) && parent.tag !== "body") ||
-    nodes.some(
-      (node) =>
-        node.layout?.parentId !== parent.oid ||
-        !node.layout ||
-        node.shadow ||
-        designComponentPartOf(node.oid) !== null ||
-        node.styles.position !== "absolute",
-    )
+    (!canInsertDesignFrame(parent) && parent.tag !== "body")
   )
-    throw new Error("Select freely positioned layers with the same parent to group.");
+    throw new Error("Select layers of one row or column, or free layers with the same parent.");
+  if (stand === "flow") return designWrapFlowOperations(parent, nodes, id, kind, siblings);
   const boxes = nodes.map((node) => ({
     node,
     x: node.layout!.x,
@@ -189,6 +187,14 @@ export function designUngroupOperations(
   const joinsFlow = group.styles.position === "relative" || group.styles.position === "static";
   const space = group.parentCoordinateSpace === undefined ? parent.childCoordinateSpace : group.parentCoordinateSpace;
   for (const child of children) {
+    if (joinsFlow && !transformed && !["absolute", "fixed"].includes(child.styles.position ?? "")) {
+      // It was in the group's row, and goes on in the row around it.
+      operations.push({ type: "node.move", operationId: crypto.randomUUID(), nodeId: child.oid, parentId: parent.oid, beforeId: group.oid });
+      const order = group.styles.order || "0";
+      if ((child.styles.order || "0") !== order) operations.push({ type: "node.set-styles", operationId: crypto.randomUUID(), nodeId: child.oid,
+        styles: { order }, scope: "inline", responsiveContext: "base", stateContext: "default" });
+      continue;
+    }
     const margin = {
       x: Number.parseFloat(child.styles.marginLeft ?? "") || 0,
       y: Number.parseFloat(child.styles.marginTop ?? "") || 0,

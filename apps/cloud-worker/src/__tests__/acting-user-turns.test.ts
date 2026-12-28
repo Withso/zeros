@@ -1,3 +1,4 @@
+import { CloudV2ControlFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { execFileSync } from "node:child_process";
@@ -164,15 +165,20 @@ async function setup(options: { interactions?: boolean; identitySource?: "creato
   return { relay, drivers, home, root, directory, worker, socketPath: () => socketPath };
 }
 
-async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void) {
+async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void, results = false) {
   const f = await setup({ interactions: true });
-  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID(), ...(results ? { interactionResults: true } : {}) });
   await f.relay.receive({ t: "open", clientId: CLIENT_B, userId: SAM, contextId: randomUUID() });
   const first: Delivery = delivery(ALEX);
   first.payload.permissionMode = "plan";
   f.relay.deliver(first);
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
   const opened = f.drivers[0]!.opened!;
+  if (results) {
+    const load = browserFrame("AGENT_LOAD_SESSION", { chatId: "chat", agentId: "claude", sessionId: opened.sessionId, cwd: f.root });
+    await f.relay.request(CLIENT_A, load);
+    expect(f.relay.response(load.id)).toMatchObject({ type: "AGENT_SESSION_LOADED", actingUserId: ALEX });
+  }
   const timer = globalThis.setTimeout;
   const timeout = captureTimeout && vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
     if (delay && delay > CLOUD_INPUT_TIMEOUT_MS - 100 && delay <= CLOUD_INPUT_TIMEOUT_MS) captureTimeout(() => callback(...args));
@@ -188,6 +194,19 @@ async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void) {
   const store = (f.worker as unknown as { store: SessionStore }).store;
   return { ...f, result, frame, store, executionId: opened.sessionId };
 }
+
+it("names the lease actor before the first approval and distinguishes a parked plan on the opted-in device", async () => {
+  let fire!: () => void;
+  const f = await leasedPlanQuestion(callback => { fire = callback; }, true);
+  const asks = f.relay.bridge("AGENT_PERMISSION_REQUEST");
+  expect(asks.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ actingUserId: ALEX });
+  expect(asks.find(r => r.clientId === CLIENT_B)?.frame).not.toHaveProperty("actingUserId");
+  fire();
+  await f.result;
+  const settled = f.relay.bridge("AGENT_PERMISSION_SETTLED");
+  expect(settled.find(r => r.clientId === CLIENT_A)?.frame).toMatchObject({ result: { reason: "parked" } });
+  expect(settled.find(r => r.clientId === CLIENT_B)?.frame).not.toHaveProperty("result");
+});
 
 it("actingUser: 1 binds pending and settled permission answers to the turn's lease user", async () => {
   const f = await leasedPlanQuestion();
@@ -1290,4 +1309,38 @@ it("Creator pays: a leased turn runs on its lease's login even when the presenta
   f.relay.deliver(delivery(ALEX));
   await until(() => f.drivers[0]?.prompts.length ?? 0).toBe(1);
   f.drivers[0]!.complete();
+});
+
+it("holds the writer's own lease for a manual setup rerun and interrupts it on revocation", async () => {
+  const bootstrap = randomUUID();
+  let signal: AbortSignal | undefined, contextId: string | undefined;
+  const f = await setup({ bootstrap, setupRunner: async (_program, _args, options) => {
+    if (options.env.ZEROS_EXECUTION_CONTEXT === bootstrap) return 0;
+    signal = options.signal;
+    contextId = options.env.ZEROS_EXECUTION_CONTEXT;
+    return new Promise<number>(resolve => options.signal.addEventListener("abort", () => resolve(1)));
+  } });
+  await until(() => f.relay.calls.some(call => call.op === `execution-leases/${bootstrap}/retired`)).toBe(true);
+  const first = JSON.parse(await readFile(join(f.directory, "workspace-setup", `${WORKSPACE_ID}.json`), "utf8"));
+  const params = { repository: config.workspace.repository, expectedStartedAt: Date.parse(first.startedAt) };
+  const open = async (clientId: string, person = {}) => {
+    const frame = { t: "open", clientId, ...person };
+    const offered = { ...frame, setupRerun: true };
+    await f.relay.receive(CloudV2ControlFrameSchema.safeParse(offered).success ? offered : frame);
+  };
+  const request = async (id: string) => {
+    const frame = browserFrame("WORKSPACE_REQUEST", { op: "workspace.rerunSetup", params });
+    await f.relay.request(id, frame);
+    return f.relay.response(frame.id);
+  };
+  await open(CLIENT_B);
+  expect(await request(CLIENT_B)).toMatchObject({ type: "WORKSPACE_ERROR" });
+  f.relay.clientUsers.set(CLIENT_A, ALEX);
+  await open(CLIENT_A, { userId: ALEX, contextId: randomUUID() });
+  expect(await request(CLIENT_A)).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  await until(() => contextId).toEqual(expect.any(String));
+  expect(f.relay.calls.find(call => call.op === "client-lease")?.body).toMatchObject({ clientId: CLIENT_A, operation: "workspace.rerunSetup" });
+  expect(signal?.aborted).toBe(false);
+  f.relay.renewalRefusals.add(contextId!);
+  await until(() => signal?.aborted).toBe(true);
 });

@@ -199,6 +199,19 @@ describe("worker bridge routing through a fake relay", () => {
     expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "There is nothing to compact yet." });
     expect(drivers[0].prompts).toHaveLength(0);
   });
+
+  it("keeps the busy error for a Cursor client without context compaction", async () => {
+    const { relay, drivers, chat, prompt } = await setup(undefined, "cursor");
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    const request = browserFrame("AGENT_COMPACT", { agentId: "cursor", sessionId });
+    await relay.request(CLIENT_A, request);
+    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "Wait for this conversation to finish before compacting." });
+    expect(drivers[0].prompts).toHaveLength(1);
+    drivers[0].complete();
+  });
+
   it("reports the relay's later reconfiguration separately from the initial configuration", async () => {
     const directory = await mkdtemp(join(tmpdir(), "zeros-worker-retiming-"));
     const reportTiming = vi.fn(), relay = Object.assign(new FakeRelay(), { reportTiming });

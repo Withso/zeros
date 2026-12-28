@@ -76,7 +76,7 @@ export function ToolPreview({
       className={cn(
         "max-w-[440px] truncate rounded-sm px-1.5 py-0.5 text-xs leading-4 font-medium",
         TOOL_DESCRIPTION_FIT,
-        mono && "font-mono",
+        mono && "font-code",
         "bg-bg2 text-fg2",
         className,
       )}

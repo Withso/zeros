@@ -22,6 +22,16 @@
     <script>
       (function () {
         try {
+          try {
+            var font = JSON.parse(localStorage.getItem("zeros.appearance.codeFont") || "null");
+            var family = font && font.v === 1 && font.family;
+            if (typeof family === "string" && family.length && family.length <= 128 &&
+                family === family.trim() && !family.startsWith(".") && !/^Geist Mono( Variable)?$/i.test(family) &&
+                !/[\p{Cc}\p{Cs}\u2028\u2029;{}]/u.test(family)) {
+              document.documentElement.style.setProperty("--code-family", JSON.stringify(family));
+              document.documentElement.setAttribute("data-code-font", "");
+            }
+          } catch (e) {}
           var mode = "dark";
           var raw = localStorage.getItem("zeros.appearance.v2");
           if (raw) {

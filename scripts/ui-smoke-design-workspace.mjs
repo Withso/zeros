@@ -4799,6 +4799,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     ),
   );
 
+  // Move the pair freely, then restore the column for the single-layer drag.
+  const absolute = page.getByRole("checkbox", { name: "Absolute position", exact: true }).locator("..");
+  await absolute.click();
+  for (const layer of [selectedHeading, selectedCopy]) await expect(layer).toHaveCSS("position", "absolute");
   const additiveCopyOverlay = homeFrame.locator(
     '[data-design-element-overlay="home-copy"]',
   );
@@ -4858,6 +4862,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       "design-group-move-cancel",
     ),
   );
+
+  await absolute.click();
+  for (const layer of [selectedHeading, selectedCopy]) await expect(layer).not.toHaveCSS("position", "absolute");
 
   const headingGroupFill = await selectedHeading.evaluate((element) =>
     element.style.getPropertyValue("color"),

@@ -12,11 +12,10 @@ import {
   cssSize,
   designLayoutActionStyles,
   designLayoutConstraint,
-  designLayoutTransform,
+  designLayoutChildBounds,
   type DesignLayoutAction,
   type DesignLayoutAxis,
 } from "./design-layout-values";
-import { designTransformLinear } from "./design-canvas-math";
 import { readDesignComputedStyle } from "./design-style-values";
 
 type Styles = Record<string, string | null>;
@@ -68,35 +67,6 @@ export function designLayoutChildrenSummary(
     result.nodeIds.length + containers > DESIGN_TRANSACTION_MAX_OPERATIONS;
   if (result.truncated) result.x = result.y = "mixed";
   return result;
-}
-
-/** Local painted bounds include a child's own rotation, scale and pivot. An
- * ancestor transform never changes the size of this container's layout box. */
-export function designLayoutChildBounds(node: DesignRuntimeNodeDetails) {
-  const transform = designLayoutTransform(node);
-  const [a, b, c, d] = designTransformLinear(transform);
-  const width = borderSize(node, "x"),
-    height = borderSize(node, "y");
-  const origin = style(node, "transform-origin")
-    .split(/\s+/)
-    .map(Number.parseFloat);
-  const ox = Number.isFinite(origin[0]) ? origin[0]! : width / 2;
-  const oy = Number.isFinite(origin[1]) ? origin[1]! : height / 2;
-  const points = [
-    [0, 0],
-    [width, 0],
-    [0, height],
-    [width, height],
-  ].map(([x, y]) => ({
-    x: node.layout!.x + ox + a * (x! - ox) + c * (y! - oy) + transform.x,
-    y: node.layout!.y + oy + b * (x! - ox) + d * (y! - oy) + transform.y,
-  }));
-  return {
-    left: Math.min(...points.map((p) => p.x)),
-    top: Math.min(...points.map((p) => p.y)),
-    right: Math.max(...points.map((p) => p.x)),
-    bottom: Math.max(...points.map((p) => p.y)),
-  };
 }
 
 /** A single atomic transaction owns all direct children and parent setup. */

@@ -8,7 +8,7 @@ import { observeDesignCanvasPaint, readDesignCanvasFrameBounds } from "./design-
 import { measureDesignCanvasInsets } from "./design-canvas-insets";
 import { designLayerIsDrawn, type DesignCanvasRect, type DesignViewport } from "./design-canvas-math";
 import { isDesignCanvasGliding } from "./design-canvas-room";
-import { DESIGN_REST_AFTER_CAMERA_MS, designCardMovesAtOnce, designCardPlace, moveDesignCardAlong, standDesignCard } from "./design-card-frame";
+import { DESIGN_CARD_SHOWN, DESIGN_REST_AFTER_CAMERA_MS, designCardMovesAtOnce, designCardPlace, moveDesignCardAlong, standDesignCard } from "./design-card-frame";
 import { DesignComponentSign } from "./design-component-sign";
 import { Adjust, Agent, Layers } from "./design-icons";
 import { designSelectionSpansFrames, designSelectionTargetKey, type DesignSelectionTarget } from "./design-selected-targets";
@@ -437,6 +437,13 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     // Floating chrome takes and gives back room without moving the camera.
     const room = new Set<Element>();
     const roomObserver = new ResizeObserver(() => { if (rest.pressed) stepAside(REST_AFTER_EDIT_MS); else settle(); });
+    // A row opens its card without a change of the selection. After a press or
+    // a move they settle anyway.
+    const surface = surfaceOf(canvas);
+    const cardShown = ({ target }: Event) => {
+      if (target instanceof Element && target.matches('[data-design-card="beside"]') && !room.has(target) && !rest.pressed && !rest.timer) settle();
+    };
+    surface?.addEventListener(DESIGN_CARD_SHOWN, cardShown);
     // A card follows a new selection a moment later, and until then it can
     // stand where the tools belong.
     const cards = new Map<Node, string>();
@@ -512,6 +519,7 @@ export const DesignSelectionTools = memo(function DesignSelectionTools({
     return () => {
       stopCamera();
       stopValues();
+      surface?.removeEventListener(DESIGN_CARD_SHOWN, cardShown);
       roomObserver.disconnect();
       cardObserver.disconnect();
       paintObserver.disconnect();
