@@ -72,6 +72,11 @@ public class ChatSender internal constructor(
     private val mutableState = MutableStateFlow(SendState())
     public val state: StateFlow<SendState> = mutableState.asStateFlow()
 
+    private val mutableSentIds = MutableStateFlow<Set<String>?>(null)
+
+    /** The messages sent from this account on this phone. Null during the first local read. */
+    public val sentIds: StateFlow<Set<String>?> = mutableSentIds.asStateFlow()
+
     private var queue = SendQueue()
 
     /** What is on the disk. */
@@ -461,6 +466,7 @@ public class ChatSender internal constructor(
         hasEnded = true
         preparing?.job?.cancel()
         queue = SendQueue()
+        mutableSentIds.value = emptySet()
         mutableState.value = SendState()
     }
 
@@ -493,6 +499,8 @@ public class ChatSender internal constructor(
                 kept = saved.sendQueue(account, chat)?.queue() ?: SendQueue()
                 break
             } catch (_: IOException) {
+                // A damaged queue must not keep the person from reading the chat.
+                mutableSentIds.value = emptySet()
                 delay(wait)
                 wait = minOf(wait * 2, LONGEST_WAIT)
             }
@@ -566,6 +574,7 @@ public class ChatSender internal constructor(
                 inChat = inChat,
             )
         val (rows, outgoing) = queue.places(facts)
+        mutableSentIds.value = queue.sentIds
         mutableState.value =
             SendState(
                 isReady = true,
@@ -991,7 +1000,11 @@ public class ChatSender internal constructor(
             for ((message) in done) {
                 val again = names[message.id]
                 next =
-                    if (again == null) next.without(message.id) else next.renamed(message.id, again.first, again.second)
+                    if (again == null) {
+                        next.finished(message.id)
+                    } else {
+                        next.renamed(message.id, again.first, again.second)
+                    }
             }
             val isStop =
                 done.any { (message, status) ->

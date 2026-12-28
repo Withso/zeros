@@ -330,6 +330,29 @@ class TurnsTest {
     }
 
     @Test
+    fun `only the local id is editable while the writer lookup is pending`() {
+        val story = Story()
+        val mine = story.asks("Same words", id = "local")
+        val theirs = story.asks("Same words", id = "remote")
+        val pending = Author("Unknown sender")
+        story.state = LiveState(sentIds = setOf(mine), unknownWriter = pending)
+        val asked =
+            story
+                .page()
+                .items
+                .filterIsInstance<Asked>()
+                .associateBy { it.id }
+        assertNull(asked.getValue(mine).author)
+        assertTrue(asked.getValue(mine).canChange)
+        assertEquals(pending, asked.getValue(theirs).author)
+        assertFalse(asked.getValue(theirs).canChange)
+
+        val colleague = Author("Maya")
+        story.state = story.state.copy(authors = mapOf(theirs to colleague))
+        assertEquals(colleague, story.page().asked(theirs)?.author)
+    }
+
+    @Test
     fun `a message from another chat carries the title of that`() {
         val story = Story()
 

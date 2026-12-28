@@ -113,7 +113,7 @@ export type CloudV2RouteDeps = {
   promptGate?: "shadow" | "on";
   promptGateMismatch?: (workspaceId: string, reason: string) => void;
   /** The agents, models and permission modes a send to this workspace may name (agent-options.ts); database only. */
-  agentOptions?: (workspaceId: string, user: AuthedUser) => Promise<CloudAgentOptions>;
+  agentOptions?: (workspaceId: string, user: AuthedUser, features?: readonly string[]) => Promise<CloudAgentOptions>;
   devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
@@ -420,7 +420,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     c.header("Cache-Control", "no-store");
-    return c.json(await deps.agentOptions!(id.data, c.get("user")));
+    const features = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
+    return c.json(await deps.agentOptions!(id.data, c.get("user"), features));
   });
 
   app.post("/v1/cloud-v2/workspaces/:id/rename", (c, next) => {

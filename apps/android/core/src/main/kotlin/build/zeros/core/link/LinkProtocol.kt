@@ -18,6 +18,8 @@ internal object LinkProtocol {
 
     const val OPERATION = "WORKSPACE_REQUEST"
     const val RESULT = "WORKSPACE_RESPONSE"
+    const val WINDOW = "messages.window"
+    const val CHANGES = "messages.changes"
     const val OPERATION_FAILED = "WORKSPACE_ERROR"
     const val AGENT_FAILED = "AGENT_ERROR"
 
