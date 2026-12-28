@@ -147,12 +147,13 @@ struct SessionTaskWatchTests {
         await server.begin([])
         let screen = try SessionTestScreen(server, settings: .standard, agent: "claude", mode: "bypass", messages: 0)
         let store = screen.store, old = try #require(store.lastRun)
-        try await screen.sender.send("Next", options: SendOptions(model: "sonnet"))
+        try await screen.sender.send("Next", options: SendOptions(model: "sonnet", speed: .fast))
         await screen.sender.posting?.value
         let sent = try #require(screen.sender.queue.delivered)
         let next = AgentChoice(agent: "claude", model: "sonnet", permissionMode: "bypass")
         store.picked = old
-        func update(_ id: String, used: Int) async {
+        #expect(store.sendOptions(nil)?.speed == .off)
+        func update(_ id: String, used: Int64) async {
             let (stream, news) = AsyncStream<WorkspaceNews>.makeStream()
             news.yield(.session(chatID: "chat", update: ["sessionUpdate": "turn_state", "state": "running",
                 "turnId": .string(id), "startedAt": 1], agentID: "claude", executionID: "run"))

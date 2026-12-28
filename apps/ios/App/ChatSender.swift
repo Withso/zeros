@@ -197,6 +197,23 @@ final class ChatSender {
 
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
+    /// The chat summary can lag behind a delivered message. Keep just the settings
+    /// so reading them does not decode attachments on every field or usage update.
+    struct DeliveredChoice: Decodable {
+        let userMessageId: String
+        let agentId: String
+        let model: String?
+        let speed: CloudPromptSpeed?
+    }
+    @ObservationIgnored private var cachedChoice: DeliveredChoice?
+    var deliveredChoice: DeliveredChoice? {
+        guard let sent = queue.delivered, let body = sent.body else { return nil }
+        if cachedChoice?.userMessageId != sent.id {
+            cachedChoice = try? JSONDecoder().decode(DeliveredChoice.self, from: body)
+        }
+        return cachedChoice
+    }
+
     /// Before the first server summary arrives, the first queued message already has the chat's agent.
     private(set) var firstAgent: CloudAgentID?
     @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
@@ -1042,18 +1059,22 @@ final class ChatSender {
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
     func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
-                  options: SendOptions, at time: Date? = nil, newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
+                  historySpeed: CloudPromptSpeed? = nil, options: SendOptions, at time: Date? = nil,
+                  newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
         var options = options
+        // The next message's Fast selection is never a default for the previous turn.
+        let normal: CloudPromptSpeed? = options.speed == nil ? nil : .off
         let content: SendContent
         if let end, let body = end.body {
             let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
-            if old.agentId == options.agent, old.model == options.model { options.speed = old.speed }
+            options.speed = old.speed ?? normal
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
                 .carryingHistory(from: end)
         } else {
+            options.speed = historySpeed ?? normal
             content = SendContent(sent: original ?? end?.text ?? "", attachments: attachments)
         }
         guard !content.isEmpty else { throw SendError.empty }

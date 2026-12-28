@@ -254,7 +254,7 @@ private struct SessionContextSheet: View {
                 run = await model.openRun()
                 guard !Task.isCancelled else { return }
                 if let run { store.context.opened(run) }
-                for await news in events { store.context.take(news, for: store.lastRun) }
+                for await news in events { model.chat.takeContext(news, store: store) }
             }
     }
 

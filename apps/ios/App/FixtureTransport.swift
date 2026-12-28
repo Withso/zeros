@@ -495,6 +495,10 @@ actor FixtureTransport: ShellTransport {
                 return ["index": index, "msgId": "turn-\(index)", "kind": "text", "createdAt": start,
                         "payload": String(decoding: payload, as: UTF8.self)]
             }
+            if key.chatID == "chat-5", index == 0, ProcessInfo.processInfo.arguments.contains("-fixture-context-kept") {
+                return ["index": index, "msgId": "run-1", "kind": "text", "createdAt": 1700000000000,
+                        "payload": #"{"role":"user","text":"Check the servers","turnSummary":{"agentId":"claude","status":"completed","run":{"model":"claude-opus-5-5"}}}"#]
+            }
             if Self.fieldCase == "side", key.chatID == "chat-5", index == 8 {
                 return ["index": index, "msgId": "run-9", "kind": "text", "createdAt": index,
                         "payload": #"{"role":"agent","text":"The notebook is ready."}"#]
