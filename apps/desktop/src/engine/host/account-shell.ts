@@ -1,4 +1,5 @@
 import { linuxWorkload } from "./linux-workload";
+import { shellIdle, terminalMark } from "./terminal-activity";
 import { userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { buildLoginArgs, pickShell } from "../pty/shell-setup";
@@ -18,11 +19,14 @@ export const accountShell = (github: Pick<HostGithubCommands, "terminal"> | null
   if (windows) return windowsAccountShell(join(__dirname, "terminal.exe"), env)(cwd, size, authorized);
   const shell = env.SHELL || userInfo().shell || pickShell();
   if (!isAbsolute(shell) || !authorized()) throw new Error("terminal-unavailable");
+  const mark = terminalMark();
+  Object.assign(env, mark);
   const through = github?.terminal(shell, env);
   const pty = spawnPty(...linuxWorkload(shell, [...buildLoginArgs(), ...through?.args ?? []]), { ...size, cwd, env: through?.env ?? env, name: env.TERM });
   let force: NodeJS.Timeout | undefined;
   pty.onExit(() => clearTimeout(force));
   return {
+    idle: shellIdle(pty.pid, shell, mark.ZEROS_TERMINAL),
     write: data => pty.write(data), resize: (cols, rows) => pty.resize(cols, rows),
     kill(signal) {
       // Give the login shell a chance to hang up its jobs before forcing it to exit.

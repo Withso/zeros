@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
+import { IDLE_TERMINAL_LINE, TerminalLimitError, WORKSPACE_TERMINALS, type TerminalChange, type TerminalQuery } from "../../../shared/remote-terminal-contract";
 
 export interface IsolatedPty {
   ready?: Promise<void>;
+  idle?(): Promise<boolean>;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal: string): void;
@@ -11,6 +12,7 @@ export interface IsolatedPty {
 }
 export type IsolatedShell = (directory: string, size: { cols: number; rows: number }, authorized: () => boolean) => IsolatedPty;
 export interface HostTerminalScope {
+  accountId?: string;
   fullTerminal?: true;
   /** Whose closed space it opens in. */
   space?: string;
@@ -24,9 +26,20 @@ const owner = (s: HostTerminalScope) => JSON.stringify([s.controllerId, s.grantE
 const HOST_TERMINALS = 32;
 // Keep work over nights and weekends, but a lost device must eventually free its slots and let the computer update.
 const DEVICE_AWAY_MS = 7 * 24 * 60 * 60_000;
+const QUIET = 10 * 60_000;
+const IDLE_LIMIT = 4 * 60 * 60_000;
+const LOOK_MS = 30_000;
+const person = (s: HostTerminalScope) => s.accountId ? "account:" + s.accountId : "device:" + s.controllerId;
 const LIMIT = 256 * 1024;
 
+interface Closed { owner: string; person: string; next: number; until: number }
+
 interface Active {
+  person: string;
+  ended: Promise<void>;
+  activity: number;
+  checked: number;
+  checking?: Promise<boolean>;
   controllerId: string;
   awayUntil: number;
   ready: boolean;
@@ -35,7 +48,7 @@ interface Active {
   output: string;
   next: number;
   live(): boolean;
-  close(): void;
+  close(idle?: boolean): void;
 }
 
 function forgetBefore(session: Active, position: number) {
@@ -63,7 +76,8 @@ function stillShown(output: string): string {
  * bounded in memory, never broadcast or written to the operation journal. */
 export class HostTerminals {
   private readonly connected = new Set<string>();
-  private readonly sessions = new Map<string, Active>();
+  private readonly sessions = new Map<string, Active | Closed>();
+  private readonly replacing = new Map<string, Promise<void> | undefined>();
   /** Each shell's folder until its process exits, closed or not. */
   private readonly running = new Map<Promise<void>, { directory: string; space: boolean; controllerId: string; owner: string }>();
   private stopped = false;
@@ -76,14 +90,57 @@ export class HostTerminals {
     else this.connected.delete(controllerId);
     const now = performance.now();
     for (const session of this.sessions.values()) {
-      if (session.controllerId !== controllerId) continue;
+      if (!("pty" in session) || session.controllerId !== controllerId) continue;
       if (now >= session.awayUntil) session.close();
       else session.awayUntil = connected ? Infinity : now + DEVICE_AWAY_MS;
     }
   }
 
   recheck() {
-    for (const session of this.sessions.values()) session.live();
+    for (const session of this.sessions.values()) if ("pty" in session) session.live();
+  }
+
+  private inspect(session: Active): Promise<boolean> {
+    if (!session.ready || !session.pty.idle || performance.now() - session.activity < QUIET) return Promise.resolve(false);
+    const activity = session.activity;
+    return session.checking ??= session.pty.idle().catch(() => false).then(idle => {
+      if (!session.live() || activity !== session.activity) return false;
+      if (!idle) session.activity = performance.now();
+      else session.checked = performance.now();
+      return idle;
+    }).finally(() => { session.checking = undefined; });
+  }
+
+  private workspaceFull(scope: HostTerminalScope) {
+    const key = owner(scope);
+    return [...this.running.values()].filter(shell => shell.owner === key).length >= WORKSPACE_TERMINALS;
+  }
+
+  private hostFull() {
+    // A synchronous exit can free a slot before the waiting open resumes.
+    let used = this.running.size;
+    for (const exit of this.replacing.values()) if (exit && !this.running.has(exit)) used++;
+    return used >= HOST_TERMINALS;
+  }
+
+  private async makeRoom(scope: HostTerminalScope, allowed: () => boolean) {
+    const who = person(scope);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const candidates = [...this.sessions.values()].filter((s): s is Active =>
+        "pty" in s && s.person === who);
+      const quiet = await Promise.all(candidates.map(s => this.inspect(s)));
+      // The other window may already have freed a place during the process check.
+      const here = this.workspaceFull(scope), now = performance.now();
+      if (!here && !this.hostFull()) return;
+      const oldest = candidates.filter((s, i) => quiet[i] && s.live() && now - s.activity >= QUIET &&
+        s.checked >= s.activity && (!here || s.owner === owner(scope)))
+        .sort((a, b) => a.activity - b.activity)[0];
+      if (!oldest || !allowed()) return;
+      this.replacing.set(who, oldest.ended);
+      oldest.close(true);
+      await Promise.race([oldest.ended, new Promise<void>(done => { timer = setTimeout(done, 3_000); })]);
+    } finally { clearTimeout(timer); }
   }
 
   /**
@@ -99,10 +156,17 @@ export class HostTerminals {
     }
     // Count even shells still starting or exiting. Reserve the slot before awaiting readiness.
     const key = owner(scope);
-    const here = [...this.running.values()].filter(shell => shell.owner === key).length;
-    if (here >= WORKSPACE_TERMINALS || this.running.size >= HOST_TERMINALS) {
+    const who = person(scope);
+    if (options.lifetimeMs === undefined && !this.replacing.has(who) && (this.workspaceFull(scope) || this.hostFull())) {
+      this.replacing.set(who, undefined);
+      try { await this.makeRoom(scope, authorized); }
+      finally { this.replacing.delete(who); }
+      if (this.stopped || !authorized()) throw unavailable();
+    }
+    const full = this.workspaceFull(scope);
+    if (full || this.hostFull()) {
       options.exited?.();
-      throw new TerminalLimitError(here >= WORKSPACE_TERMINALS ? "workspace-terminal-limit" : "host-terminal-limit");
+      throw new TerminalLimitError(full ? "workspace-terminal-limit" : "host-terminal-limit");
     }
     const terminalId = randomUUID();
     let pty: IsolatedPty;
@@ -118,28 +182,49 @@ export class HostTerminals {
     const ended = new Promise<void>(resolve => { finish = resolve; });
     this.running.set(ended, { directory, owner: key, space: scope.space !== undefined, controllerId: scope.controllerId });
     const deadline = options.lifetimeMs === undefined ? Infinity : performance.now() + options.lifetimeMs;
-    const monitor = setInterval(() => session.live(), 1000);
+    const monitor = setInterval(() => {
+      if (!session.live() || !session.pty.idle || !session.ready) return;
+      const now = performance.now(), age = now - session.activity;
+      if (age >= QUIET && !session.checking && (age >= IDLE_LIMIT || now - session.checked >= LOOK_MS)) {
+        void this.inspect(session).then(idle => {
+          if (idle && performance.now() - session.activity >= IDLE_LIMIT && session.live()) session.close(true);
+        });
+      }
+    }, 1000);
     monitor.unref();
     const forget = () => {
       clearInterval(monitor);
       session.output = "";
-      return this.sessions.delete(terminalId);
+      return this.sessions.get(terminalId) === session && this.sessions.delete(terminalId);
     };
     const session: Active = {
       // A device can disconnect while the host prepares its checkout, before the shell opens.
       controllerId: scope.controllerId,
       awayUntil: this.connected.has(scope.controllerId) ? Infinity : performance.now() + DEVICE_AWAY_MS,
+      person: who, ended, activity: performance.now(), checked: -Infinity,
       ready: false, pty, owner: key, output: "", next: 0,
       live: () => {
-        if (!this.sessions.has(terminalId)) return false;
+        if (this.sessions.get(terminalId) !== session) return false;
         try {
           if (!this.stopped && performance.now() < Math.min(deadline, session.awayUntil) && authorized()) return true;
         } catch { /* loss of the authority store terminates the shell */ }
         session.close();
         return false;
       },
-      close: () => {
+      close: idle => {
         if (!forget()) return;
+        if (idle) {
+          // Keep only a final position for each reader, never the shell or its scrollback.
+          const now = performance.now();
+          this.sessions.set(terminalId, { owner: key, person: who, next: session.next, until: now + DEVICE_AWAY_MS });
+          const closed: string[] = [];
+          for (const [id, entry] of this.sessions) {
+            if (!("until" in entry)) continue;
+            if (entry.until <= now) this.sessions.delete(id);
+            else if (entry.person === who) closed.push(id);
+          }
+          if (closed.length > HOST_TERMINALS) this.sessions.delete(closed[0]!);
+        }
         try { pty.kill("SIGKILL"); } catch { /* only onExit confirms shutdown */ }
       },
     };
@@ -152,6 +237,7 @@ export class HostTerminals {
     });
     pty.onData(chunk => {
       if (!session.live()) return;
+      if (chunk) session.activity = performance.now();
       session.next += chunk.length;
       session.output = (session.output + chunk).slice(-LIMIT);
     });
@@ -163,6 +249,7 @@ export class HostTerminals {
         })]);
       }
       if (!session.live()) throw unavailable();
+      session.activity = performance.now();
       session.ready = true;
       return { terminalId };
     } catch {
@@ -173,7 +260,7 @@ export class HostTerminals {
 
   private get(scope: HostTerminalScope, id: string) {
     const session = this.sessions.get(id);
-    if (!session?.ready || session.owner !== owner(scope) || !session.live()) throw unavailable();
+    if (!session || !("pty" in session) || !session.ready || session.owner !== owner(scope) || !session.live()) throw unavailable();
     return session;
   }
 
@@ -183,7 +270,10 @@ export class HostTerminals {
     switch (command.operation) {
       case "PTY_WRITE":
         if ("clear" in command.params) forgetBefore(session, command.params.clear);
-        else session.pty.write(command.params.data);
+        else {
+          session.activity = performance.now();
+          session.pty.write(command.params.data);
+        }
         break;
       case "PTY_RESIZE": session.pty.resize(command.params.cols, command.params.rows); break;
       case "PTY_KILL": session.close(); break;
@@ -195,11 +285,16 @@ export class HostTerminals {
     if (!("terminalId" in query)) {
       const terminals = [];
       for (const [terminalId, session] of this.sessions) {
-        if (session.ready && session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
+        if ("pty" in session && session.ready && session.owner === owner(scope) && session.live()) terminals.push({ terminalId });
       }
       return { terminals };
     }
     const { terminalId, after = 0 } = query;
+    const closed = this.sessions.get(terminalId);
+    if (closed && "until" in closed) {
+      if (closed.owner !== owner(scope) || performance.now() >= closed.until || after > closed.next) throw unavailable();
+      return { terminalId, output: IDLE_TERMINAL_LINE, next: closed.next + IDLE_TERMINAL_LINE.length, gap: after < closed.next };
+    }
     const session = this.get(scope, terminalId);
     if (after > session.next) throw unavailable();
     const start = session.next - session.output.length;
@@ -210,7 +305,8 @@ export class HostTerminals {
 
   /** This registry holds the terminal, open or still exiting. */
   has(terminalId: string): boolean {
-    return this.sessions.has(terminalId);
+    const entry = this.sessions.get(terminalId);
+    return !!entry && "pty" in entry;
   }
 
   /** A shell started in this folder has not exited yet. `outsideOnly`: one that isn't in a closed space. */
@@ -224,12 +320,17 @@ export class HostTerminals {
   }
 
   get activeForUpdate(): boolean {
-    return this.running.size > 0;
+    const now = performance.now();
+    let idle = 0;
+    for (const s of this.sessions.values())
+      if ("pty" in s && !s.checking && s.checked >= s.activity && now - s.activity >= QUIET && now - s.checked < 2 * LOOK_MS) idle++;
+    return this.running.size > idle;
   }
 
   async stop() {
     this.stopped = true;
-    for (const session of this.sessions.values()) session.close();
+    for (const session of this.sessions.values()) if ("pty" in session) session.close();
+    this.sessions.clear();
     if (!this.running.size) return;
     let timer: NodeJS.Timeout | undefined;
     try {
