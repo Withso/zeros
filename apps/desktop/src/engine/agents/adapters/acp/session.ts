@@ -25,7 +25,7 @@ import {
   JsonRpcStdioClient,
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
-import type { AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
+import type { AcpBackgroundCommands, AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
 import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
@@ -195,6 +195,7 @@ export class AcpSession {
   private closing?: Promise<void>;
   private configPending = false;
   private replaying = false;
+  backgroundCommands?: AcpBackgroundCommands;
   get busy() {
     return !!this.active || this.gates.size > 0 || this.configPending;
   }
@@ -235,6 +236,7 @@ export class AcpSession {
       void this.close().catch(() => {});
     });
     void process.exited.then(({ code, signal }) => {
+      this.backgroundCommands?.close();
       this.clearTimers();
       this.settleGates();
       if (!this.closing || lostTransport)
@@ -369,6 +371,13 @@ export class AcpSession {
     this.early = [];
     this.earlyBytes = 0;
     this.replaying = false;
+    const pid = this.process.child.pid;
+    if (!this.ctx.onHost && pid && !this.closing) {
+      this.backgroundCommands = this.descriptor.backgroundCommands?.({ pid, env, changed: update => {
+        this.emit(update);
+        this.onActivity();
+      } });
+    }
     return !!resumeId && method === "session/new";
   }
 
@@ -548,6 +557,8 @@ export class AcpSession {
       if (raw.status === "completed" || raw.status === "failed")
         this.nativeTools.delete(scopedId);
     }
+    if (scopedId && (raw.sessionUpdate === "tool_call" || raw.sessionUpdate === "tool_call_update"))
+      this.backgroundCommands?.observe(scopedId, raw);
     if (nativeId && (raw.status === "completed" || raw.status === "failed") && !this.askedTools.delete(nativeId) && raw.status === "completed")
       this.stopUnasked(String(raw.name), raw.rawInput);
     if (
@@ -974,6 +985,7 @@ export class AcpSession {
   }
 
   close() {
+    this.backgroundCommands?.close();
     this.closing ??= Promise.resolve().then(async () => {
       this.settleGates();
       this.clearTimers();

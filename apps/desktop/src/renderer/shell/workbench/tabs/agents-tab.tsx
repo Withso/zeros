@@ -164,7 +164,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
   const commandScope = workbenchScopeForFolder(folder);
   const opened = useOpenBackgroundCommand((state) => state.byScope[commandScope]);
   const openedIds = useMemo(() => (opened ? [opened.chatId] : NO_IDS), [opened]);
-  const openedCommand = useBackgroundCommands(active ? openedIds : NO_IDS).find((command) => command.taskId === opened?.taskId);
+  const openedCommand = useBackgroundCommands(active ? openedIds : NO_IDS).find((command) => command.taskId === opened?.taskId && command.canOpen !== false);
   // Every descendant's own workspace and place, for its row and for the
   // Needs you dot on its parent's tab.
   const places = useMemo(() => {
@@ -403,13 +403,15 @@ function BackgroundCommandsCard({ commands, active, onOpen }: {
       <div id={listId} hidden={!expanded} className="flex flex-col gap-0.5">
         {expanded && commands.map((command) => (
           <div key={`${command.chatId}:${command.taskId}`} className="relative flex min-w-0 items-center" data-background-command={command.taskId}>
-            <Button
-              type="button"
-              variant="ghost"
-              aria-label={`Open ${command.command} output`}
-              onClick={() => onOpen(command)}
-              className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
-            />
+            {command.canOpen !== false && (
+              <Button
+                type="button"
+                variant="ghost"
+                aria-label={`Open ${command.command} output`}
+                onClick={() => onOpen(command)}
+                className="hover:bg-bg2-hover focus-visible:inset-ring focus-visible:inset-ring-accent absolute inset-0 size-full rounded-lg border-0 p-0 shadow-none focus-visible:outline-none"
+              />
+            )}
             <span className="pointer-events-none relative flex w-full min-w-0 items-center gap-2 px-2 py-1.5">
               <span className="flex h-4.5 w-4 shrink-0 items-center justify-center self-start">
                 {command.state === "running" && active
@@ -423,9 +425,11 @@ function BackgroundCommandsCard({ commands, active, onOpen }: {
                   <span className="text-fg3 shrink-0 tabular-nums">{formatCompactAge(command.state === "running" ? command.startedAt : command.endedAt ?? command.startedAt)}</span>
                 </span>
               </span>
-              <span aria-hidden="true" className="bg-selected-bg text-fg1 inline-flex h-6 shrink-0 items-center rounded-md px-2 text-3xxs leading-4">
-                Open
-              </span>
+              {command.canOpen !== false && (
+                <span aria-hidden="true" className="bg-selected-bg text-fg1 inline-flex h-6 shrink-0 items-center rounded-md px-2 text-3xxs leading-4">
+                  Open
+                </span>
+              )}
             </span>
           </div>
         ))}

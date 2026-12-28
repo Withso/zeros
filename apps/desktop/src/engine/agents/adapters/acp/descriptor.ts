@@ -2,6 +2,7 @@ import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
 import type {
   AdvertisedModel,
   AvailableCommand,
+  BackgroundTasksUpdate,
   ContentBlock,
   ErrorNoticeUpdate,
   SessionUpdate,
@@ -66,6 +67,14 @@ export interface AcpExtensionContext {
   bindChild(childSessionId: string, parentToolId: string): void;
 }
 
+export interface AcpBackgroundCommands {
+  readonly hasWork: boolean;
+  observe(id: string, update: Record<string, unknown>): void;
+  stop(taskId: string): Promise<void>;
+  output(taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
+  close(): void;
+}
+
 export interface AcpProviderDescriptor {
   id: string;
   name: string;
@@ -79,6 +88,12 @@ export interface AcpProviderDescriptor {
   authProbe: AuthProbe;
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;
+  /** Local process-owned commands, observed only after history replay. */
+  backgroundCommands?(options: {
+    pid: number;
+    env: Record<string, string>;
+    changed(update: BackgroundTasksUpdate): void;
+  }): AcpBackgroundCommands;
   /** Why this provider can't use a checkout it would read from unsafely, for a person to read. Asked before each process start and each turn. */
   checkoutRefusal?(cwd: string, env?: Readonly<Record<string, string>>): Promise<string | undefined>;
   launch(

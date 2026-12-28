@@ -175,6 +175,18 @@ it("restores the exact durable turn if Stop preparation fails before its request
   expect(stop).not.toHaveBeenCalled();
 });
 
+it.each(["/personal/project", "/organization/project"])("leaves the OpenCode process in charge of a surviving command in %s", async cwd => {
+  const h = harness(cwd);
+  const task = { taskId: "sh_one", taskType: "opencode_shell", name: "watch", command: "watch", startedAt: 1, updatedAt: 1 };
+  useSessionsStore.getState().patchSession(CHAT, { agentId: "opencode", backgroundTasks: [task] });
+  const stopping = h.cancel();
+  h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT,
+    commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
+  await stopping;
+  expect(h.slot().backgroundTasks).toEqual([task]);
+  expect(h.slot().lastStopReason).toBe("cancelled");
+});
+
 it("fences a failed Stop preparation across an account change and return", async () => {
   const h = harness(), migration = deferred();
   h.context.cloudPrompts = { available: () => true, stop: vi.fn(async () => true) };

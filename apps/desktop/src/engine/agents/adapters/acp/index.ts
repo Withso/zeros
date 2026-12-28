@@ -120,6 +120,7 @@ export function createAcpAdapter(
       slots.get(slot.executionId) !== slot ||
       !slot.native ||
       slot.native.busy ||
+      slot.native.backgroundCommands?.hasWork ||
       slot.native.workingChildren.size
     )
       return;
@@ -221,7 +222,7 @@ export function createAcpAdapter(
   function live(id: string): Promise<AcpSession> {
     const slot = requireSlot(id);
     if (slot.opening) return slot.opening;
-    if (slot.native && (!slot.restart || slot.native.busy))
+    if (slot.native && (!slot.restart || slot.native.busy || slot.native.backgroundCommands?.hasWork))
       return Promise.resolve(slot.native);
     slot.opening = open(slot).finally(() => {
       slot.opening = undefined;
@@ -316,6 +317,23 @@ export function createAcpAdapter(
     acceptsGatewayPrefixLength: true,
     capabilityPorts: {
       account: provider.account,
+      backgroundWork: provider.backgroundCommands && !ctx.onHost ? {
+        stopTask: async ({ sessionId, taskId }) => {
+          const commands = slots.get(sessionId)?.native?.backgroundCommands;
+          if (!commands) throw new Error("This command is no longer running.");
+          await commands.stop(taskId);
+        },
+        readTaskOutput: async ({ sessionId, taskId }) => {
+          const commands = slots.get(sessionId)?.native?.backgroundCommands;
+          if (!commands) throw new Error("This task's output is no longer available.");
+          return commands.output(taskId);
+        },
+        promptAdmission: ({ sessionId }) => {
+          const slot = slots.get(sessionId);
+          if (slot?.native?.backgroundCommands?.hasWork) return slot.restart ? "restart" : "reuse";
+          return undefined;
+        },
+      } : undefined,
       conversation: {
         forkProviderBinding: async (opts) => {
           if (opts.providerBinding.providerId !== agentId)

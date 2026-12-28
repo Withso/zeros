@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { appendFileSync, closeSync, existsSync, readFileSync, unlinkSync, watch } from "node:fs";
@@ -152,6 +153,15 @@ function handlePrompt(params, id) {
     ...(process.env.FIXTURE_CAPTURE_PROMPT === "1" ? { wirePrompt: params.prompt, wireKeys: Object.keys(params).sort() } : {}),
   });
   switch (command) {
+    case "start background shell": {
+      const shell = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+      const toolCallId = "fixture-shell";
+      update({ sessionUpdate: "tool_call", name: "shell", kind: "execute", toolCallId, status: "pending" });
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", rawInput: { command: "npm run dev", background: true } });
+      update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed",
+        rawOutput: { metadata: { status: "running", truncated: false, shellID: "sh_fixture", pid: shell.pid } } });
+      break;
+    }
     case "matrix":
       transcript();
       reply(id, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 8, thoughtTokens: 3, cachedReadTokens: 4, cachedWriteTokens: 2 } });

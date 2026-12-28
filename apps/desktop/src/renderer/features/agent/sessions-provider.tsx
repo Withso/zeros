@@ -4594,6 +4594,8 @@ export function AgentSessionsProvider({
       if (current && !isCloudWorkspace(current.cwd)) {
         getStore().patchSession(chatId, {
           ...loadedBackgroundTaskState(),
+          // OpenCode reports command exits independently of the interrupted reply.
+          ...(current.agentId === "opencode" ? { backgroundTasks: current.backgroundTasks } : {}),
           activeTurnStartedAt: null,
           lastStopReason: "cancelled",
         });
