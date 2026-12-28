@@ -25,6 +25,66 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChangesPullRequestTest {
     @Test
+    fun aFastForwardToTheTargetDoesNotOfferAPullRequest() =
+        runTest {
+            val phone = phone()
+            phone.answer("git.log", """{"commits":[{"sha":"target","parents":["original"]}]}""")
+            phone.answer("git.diff range", ChangesPhone.diff())
+            val changes = phone.afterMerge()
+            assertFalse(changes.state.value.offersPullRequest)
+        }
+
+    @Test
+    fun aHundredAndOneCommitsAfterTheMergeStillOfferAPullRequest() =
+        runTest {
+            val phone = phone()
+            phone.answers["git.log"] = {
+                val params = phone.fields.last()
+                val commits =
+                    if (params.text("ref") == "original") {
+                        ""
+                    } else {
+                        val limit = params.text("limit")?.toInt() ?: 50
+                        val skip = params.text("skip")?.toInt() ?: 0
+                        (101 downTo 1).drop(skip).take(limit).joinToString(",") { index ->
+                            val parent = if (index == 1) "original" else "c${index - 1}"
+                            """{"sha":"c$index","parents":["$parent"]}"""
+                        }
+                    }
+                """{"commits":[$commits]}"""
+            }
+            val changes = phone.afterMerge()
+            assertTrue(changes.state.value.offersPullRequest)
+        }
+
+    private fun ChangesPhone.afterMerge(): WorkspaceChanges {
+        change { copy(github = pullRequest(412).copy(state = "merged")) }
+        answer("git.changeCounts", """{"uncommitted":0}""")
+        val changes = opened()
+        changes.merged(listOf(MergeRecord(workspace.value.repository, 412, 1, "original")))
+        test.runCurrent()
+        return changes
+    }
+
+    @Test
+    fun aFreshCountCanWithdrawTheOfferBeforeGivingTheJob() =
+        runTest {
+            val phone = phone()
+            phone.change { copy(github = pullRequest(412).copy(state = "merged")) }
+            val changes = phone.opened()
+            assertTrue(changes.state.value.offersPullRequest)
+            val held = CompletableDeferred<String>()
+            phone.routes["github"] = { held.await() }
+            val job = async { changes.job() }
+            runCurrent()
+            changes.close()
+            phone.answer("git.changeCounts", """{"uncommitted":0}""")
+            held.complete(access())
+            assertNull(job.await())
+            assertFalse(changes.state.value.offersPullRequest)
+        }
+
+    @Test
     fun sleepDuringTheCountDoesNotHandAJobToTheAgent() =
         runTest {
             val phone = phone()

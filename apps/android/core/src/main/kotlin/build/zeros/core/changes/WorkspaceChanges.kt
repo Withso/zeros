@@ -280,7 +280,20 @@ public class WorkspaceChanges(
                         began == generation && sameCheckout() && mayOffer(hasChanges)
                     }
                 refusal = result.refusal
-                result.job?.let { mutableOutcome.value = JobOutcome(give(it), createsPullRequest = true) }
+                val request = result.job ?: return@withContext
+                // Verification can outlive the Changes page. Check again even when its file watcher has stopped.
+                val merged = afterMerge
+                val fresh =
+                    try {
+                        if (merged == null) git.hasChanges() else git.hasWorkAfter(merged.head, baseBranch)
+                    } catch (_: CloudFailure) {
+                        refusal = PullRequestRefusal.NotVerified
+                        return@withContext
+                    }
+                if (began != generation || !sameCheckout()) return@withContext
+                if (merged == null) hasChanges = fresh else hasNewWork = fresh
+                if (!fresh || !mayOffer(hasChanges)) return@withContext
+                mutableOutcome.value = JobOutcome(give(request), createsPullRequest = true)
             } finally {
                 isAsking = false
                 publish()
@@ -402,7 +415,7 @@ public class WorkspaceChanges(
         if (merged != null && workspace.value.capabilities.githubPullRequests == 1) {
             hasNewWork =
                 try {
-                    git.hasWorkAfter(merged.head)
+                    git.hasWorkAfter(merged.head, baseBranch)
                 } catch (_: CloudFailure) {
                     false
                 }

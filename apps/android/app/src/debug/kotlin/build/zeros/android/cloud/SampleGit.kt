@@ -165,8 +165,10 @@ internal class SampleGit(
     ): JsonObject {
         val compared =
             of(workspace)
-                .filter { !it.isNew && (!it.isCommitted || parameters.text("mode") == "worktree-vs-base") }
-                .filter { it.path == (parameters.text("filePath") ?: it.path) }
+                .filter {
+                    !it.isNew &&
+                        (!it.isCommitted || parameters.text("mode") in setOf("worktree-vs-base", "range"))
+                }.filter { it.path == (parameters.text("filePath") ?: it.path) }
                 .sortedBy { it.path }
         return buildJsonObject {
             if (compared.size > (parameters.text("summaryLimit")?.toInt() ?: Int.MAX_VALUE)) {

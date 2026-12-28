@@ -175,17 +175,43 @@ internal class WorkspaceGit(
         }
     }
 
-    /** A squash can leave the entire old diff. Only a child of the merged head proves a later commit. */
-    suspend fun hasWorkAfter(head: String?): Boolean {
+    /** A squash can leave the old diff. A new commit must descend from the merged head and differ from the target. */
+    suspend fun hasWorkAfter(
+        head: String?,
+        baseBranch: String,
+    ): Boolean {
         if (counts().uncommitted > 0) return true
         if (head.isNullOrBlank()) return false
-        val log =
+        val diff =
+            try {
+                againstTarget("origin/$baseBranch")
+            } catch (failure: CloudFailure) {
+                if (failure.code != "GIT_COMMAND_FAILED") throw failure
+                againstTarget(baseBranch)
+            }
+        if (diff.files.isNullOrEmpty() && diff.hunks.isNullOrEmpty()) return false
+        val last =
             ask("git.log", Log.serializer()) {
                 put("base", head)
-                put("limit", 100)
-            }
-        return log.commits.any { head in it.parents }
+                put("limit", 1)
+            }.commits.firstOrNull() ?: return false
+        if (head in last.parents) return true
+        val tip = last.sha?.takeIf { it != head } ?: return false
+        // tip..merged is empty exactly when the tip contains the merged commit, however far back it is.
+        return ask("git.log", Log.serializer()) {
+            put("ref", head)
+            put("base", tip)
+            put("limit", 1)
+        }.commits.isEmpty()
     }
+
+    private suspend fun againstTarget(target: String): GitDiff =
+        ask("git.diff", GitDiff.serializer()) {
+            put("mode", "range")
+            put("base", target)
+            put("head", "HEAD")
+            put("summaryLimit", 0)
+        }
 
     @Serializable
     private class Log(
@@ -195,6 +221,7 @@ internal class WorkspaceGit(
     @Serializable
     private class Commit(
         val parents: List<String>,
+        val sha: String? = null,
     )
 
     suspend fun hasChanges(): Boolean = ask("git.hasChanges", GitHasChanges.serializer()) {}.hasChanges
