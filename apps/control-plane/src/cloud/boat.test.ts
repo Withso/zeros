@@ -10,7 +10,7 @@ describe("cloud v2 Boat compute", () => {
   const backup = { ...workspace, kind: "backup-copy" } as const;
 
   // Every create/fork caller must supply a BoatMachine. Cover the stock, snapshot and fork bodies by kind.
-  it.each([
+  const machines = [
     ["shared base", "stock", { kind: "base-build" }],
     ["Cloud Computer", "stock", { kind: "computer-build", organizationId: "org-1" }],
     ["new workspace", "snapshot", workspace],
@@ -24,7 +24,8 @@ describe("cloud v2 Boat compute", () => {
     ["new ready copy", "snapshot", { kind: "ready-copy", organizationId: "org-1" }],
     ["renewed ready copy", "fork", { kind: "ready-copy", organizationId: "org-1" }],
     ["ready copy check", "fork", { kind: "ready-copy-test", organizationId: "org-1" }],
-  ] as const)("sends only the intended settings for %s", async (_purpose, source, machine) => {
+  ] as const;
+  it.each(machines)("sends only the intended settings for %s", async (_purpose, source, machine) => {
     const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", cleanMachines: true });
     boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
     const env = "workspaceId" in machine && source !== "fork" ? { ZEROS_WORKSPACE_ID: machine.workspaceId } : {};
@@ -40,6 +41,22 @@ describe("cloud v2 Boat compute", () => {
           ...(["workspace", "backup-copy", "recovery"].includes(machine.kind) ? { "zeros-workspace": "ws-1" } : {}) },
       },
     });
+  });
+
+  it.each(machines)("limits clean starts to listed organizations for %s", async (_purpose, source, machine) => {
+    const listed = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", other = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const boat = client(), compute = new BoatCloudV2Compute(boat, undefined, undefined, { channel: "alpha", cleanMachines: new Set([listed]) });
+    boat.request.mockResolvedValue({ sandbox: { id: "bx_child123" } });
+    for (const organizationId of [listed, other]) {
+      const target = machine.kind === "base-build" ? machine : { ...machine, organizationId };
+      if (source === "fork") await compute.fork("bx_source12", { ...target, key: organizationId, ttlSeconds: 600 });
+      else await compute.create({ ...target, key: organizationId, name: "builder", env: {}, ...(source === "snapshot" ? { from: "saved-one" } : {}) });
+      const { body } = boat.request.mock.lastCall![1];
+      const enabled = machine.kind !== "base-build" && organizationId === listed;
+      expect(body.noEnv).toBe(enabled ? true : undefined);
+      expect(body.keepFiles).toBe(enabled && source !== "stock" ? true : undefined);
+      expect(body.labels["zeros-organization"]).toBe(machine.kind === "base-build" ? undefined : organizationId);
+    }
   });
 
   it("labels both actions by default and leaves the machine environment policy unchanged", async () => {

@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceError } from "./scope";
 import { operationEnvironment } from "../sharing/operation-environment";
+import { gitReadSettings } from "@zeros/protocol/git-read-settings";
 import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
 import { githubAuthenticationError, githubAuthenticationMessage, githubFailureReasonIn } from "../credentials/github-failure";
 
@@ -66,7 +67,8 @@ export function gitCommandError(stderr: string, error: { killed?: boolean; signa
 export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): CommandRunner {
   return (program, args, options = {}) => new Promise((resolve, reject) => {
     const env = commandEnvironment(wiring, options.readOnly);
-    const child = execFile(program, args, { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000, signal: options.signal,
+    const settings = program === "git" ? gitReadSettings(args).flatMap(([key, value]) => ["-c", `${key}=${value}`]) : [];
+    const child = execFile(program, [...settings, ...args], { cwd, env, encoding: "buffer", timeout: options.timeout ?? 30_000, signal: options.signal,
       maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024 }, (error, output, errorOutput) => {
       const code = error && typeof error.code === "number" ? error.code : error ? -1 : 0;
       const stdout = options.binary ? "" : output.toString("utf8"), stderr = errorOutput.toString("utf8");
