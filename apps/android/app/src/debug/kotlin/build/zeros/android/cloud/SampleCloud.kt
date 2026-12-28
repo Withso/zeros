@@ -282,6 +282,8 @@ internal class SampleCloud :
         return buildJsonObject { put("workspace", workspace.document()) }
     }
 
+    var serverTime: Long? = null
+
     override suspend fun send(request: HttpRequest): HttpResponse {
         val received = received(request)
         val route = routes[received.route] ?: unanswered("$received")
@@ -289,7 +291,15 @@ internal class SampleCloud :
             val body = route(received)
             // It may have been held back until the network was gone.
             if (!isOnline) throw IOException(NO_NETWORK)
-            reply(OK, body)
+            val response = reply(OK, body)
+            val time = serverTime ?: return response
+            val date =
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                    java.time.Instant
+                        .ofEpochMilli(time)
+                        .atZone(java.time.ZoneOffset.UTC),
+                )
+            HttpResponse(response.status, response.headers + ("date" to date), response.body)
         } catch (refusal: SampleRefusal) {
             refusal.reply()
         }

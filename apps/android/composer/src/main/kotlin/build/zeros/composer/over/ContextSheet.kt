@@ -122,7 +122,8 @@ private fun Plan(
     )
     val context = LocalContext.current
     for (limit in plan.limits) {
-        val back = limit.backAt?.let { context.backAgain(it, clock) }
+        val server = Clock.offset(clock, java.time.Duration.ofMillis(limit.serverOffset))
+        val back = limit.backAt?.let { context.backAgain(it, server) }
         Meter(stringResource(nameOf(limit.kind)), back, limit.used)
     }
     Spacer(Modifier.height(8.dp))

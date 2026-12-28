@@ -10,6 +10,7 @@ import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
@@ -17,6 +18,7 @@ import build.zeros.android.cloud.SampleMessages.agent
 import build.zeros.android.cloud.SampleMessages.retrying
 import build.zeros.android.cloud.SampleMessages.running
 import build.zeros.android.cloud.hasFeature
+import build.zeros.android.cloud.text
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
@@ -25,8 +27,13 @@ import build.zeros.core.composer.Words
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import org.junit.Assert.assertEquals
@@ -39,8 +46,9 @@ class WholeScreenTest : AboveFlow() {
     private fun report(
         week: Double = 31.0,
         expired: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+        fiveHourReset: Long = 3_600_000L,
     ) {
-        val now = System.currentTimeMillis()
         app.cloud.composer.reportsUsage = true
         app.cloud.composer.usage =
             buildJsonObject {
@@ -51,7 +59,7 @@ class WholeScreenTest : AboveFlow() {
                         addJsonObject {
                             put("id", id)
                             put("usedPercent", value)
-                            val reset = if (id == "five-hour") 3_600_000L else 172_800_000L
+                            val reset = if (id == "five-hour") fiveHourReset else 172_800_000L
                             put("resetsAt", if (expired && id == "five-hour") now - 1 else now + reset)
                             put("observedAt", now)
                             put("cycleId", "w_$id")
@@ -59,6 +67,40 @@ class WholeScreenTest : AboveFlow() {
                     }
                 }
             }
+    }
+
+    @Test
+    fun planHintStaysSeenAcrossAMissingReading() {
+        report()
+        app.cloud.status(chat, LiveState.Working)
+        open()
+        val hint = "90% of the 5-hour limit used"
+        waitFor(hasText(hint))
+        val reading = app.cloud.composer.usage
+        app.cloud.composer.usage = null
+        compose.mainClock.advanceTimeBy(62_000)
+        compose.onNodeWithText(hint).assertDoesNotExist()
+        app.cloud.composer.usage = reading
+        compose.mainClock.advanceTimeBy(62_000)
+        compose.onNodeWithText(hint).assertDoesNotExist()
+    }
+
+    @Test
+    fun planHintWithFastPhone() = withServerClock(-600_000L)
+
+    @Test
+    fun planHintWithSlowPhone() = withServerClock(600_000L)
+
+    private fun withServerClock(offset: Long) {
+        val server = System.currentTimeMillis() + offset
+        app.cloud.serverTime = server
+        report(now = server, fiveHourReset = 60_000L)
+        open()
+        val hint = "90% of the 5-hour limit used"
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithText(hint).assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(70_000)
+        compose.onNodeWithText(hint).assertDoesNotExist()
     }
 
     @Test
@@ -191,6 +233,60 @@ class WholeScreenTest : AboveFlow() {
     }
 
     @Test
+    fun theFirstStopWinsEvenIfWeAlsoTapped() {
+        app.cloud.prompts.take(
+            workspace,
+            buildJsonObject {
+                put("chatId", chat.id)
+                put(
+                    "userMessageId",
+                    java.util.UUID
+                        .randomUUID()
+                        .toString(),
+                )
+                putJsonArray("prompt") {
+                    addJsonObject {
+                        put("type", "text")
+                        put("text", "Check the logs")
+                    }
+                }
+            },
+        )
+        open()
+        waitFor(hasText("Check the logs"))
+        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts/stop"
+        val post = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = {
+            app.cloud.prompts.stop(chat, by = SampleAccount.COLLEAGUE)
+            post(it)
+        }
+        press("Stop the agent")
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+        compose.onNodeWithText("Stopped by you").assertDoesNotExist()
+    }
+
+    @Test
+    fun theEarlierStopStillHasANameAfterReopening() {
+        open()
+        for (who in listOf(SampleAccount.COLLEAGUE, SampleAccount.ID)) {
+            send("Check again")
+            app.closeKeyboard()
+            app.waitUntil { chat.state == LiveState.Working }
+            compose.runOnIdle { app.cloud.prompts.stop(chat, by = who) }
+            compose.mainClock.advanceTimeBy(7_000)
+        }
+        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+        compose.activityRule.scenario.recreate()
+        app.close()
+        openHome()
+        open()
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.onNodeWithText("Stopped by you").assertIsDisplayed()
+        compose.onNodeWithText("Stopped by Maya").assertIsDisplayed()
+    }
+
+    @Test
     fun aFormerStopperIsOnlyNamedAfterCheckingMembership() {
         app.cloud.routes["GET /v1/organizations/{id}/members"] = { buildJsonObject { putJsonArray("members") {} } }
         open()
@@ -244,6 +340,68 @@ class WholeScreenTest : AboveFlow() {
         save("session-149-screen")
         compose.runOnIdle { app.cloud.say(chat, agent("I’ll switch the rows.")) }
         waitUntilGone(hasText("Reconnecting the agent…"))
+    }
+
+    @Test
+    fun uploadKeepsTheModelAtTheTapWhenItLeavesTheList() = duringUpload(changeModel = true)
+
+    @Test
+    fun uploadNeverSendsTheNextDraft() = duringUpload(changeModel = false)
+
+    private fun duringUpload(changeModel: Boolean) {
+        open()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        val answer = app.cloud.answers.getValue("WORKSPACE_REQUEST")
+        var release: (() -> Unit)? = null
+        app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
+            if (frame.text("op") == "attachment.write") {
+                release = { answer(frame) }
+            } else {
+                answer(frame)
+            }
+        }
+        val copy = compose.activity.noBackupFilesDir.resolve("accounts/sample/one/notes.md")
+        checkNotNull(copy.parentFile).mkdirs()
+        copy.writeText("Notes")
+        val file = TileContent.File(copy.name, "text/markdown", copy.length(), copy.path)
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val address = home.chats.open(workspace.id, chat.id).address
+        compose.runOnIdle { app.drafts.change(address) { Draft(Words("Read this"), listOf(Tile("one", file))) } }
+        app.waitUntil { release != null }
+        press("Send")
+        val route = "GET /v1/cloud-v2/workspaces/{id}/agent-options"
+        val options = app.cloud.routes.getValue(route)
+        var refreshed = false
+        app.cloud.routes[route] = {
+            refreshed = true
+            val all = options(it)
+            val agents =
+                all.getValue("agents").jsonArray.map { entry ->
+                    val agent = entry.jsonObject
+                    if (!changeModel || agent.text("id") != "claude") return@map entry
+                    val models =
+                        agent.getValue("models").jsonArray.filterNot {
+                            it.jsonObject.text("id") ==
+                                "claude-opus-5-6"
+                        }
+                    JsonObject(
+                        agent + ("models" to JsonArray(models)) + ("defaultModel" to JsonPrimitive("claude-fable-5-2")),
+                    )
+                }
+            JsonObject(all + ("agents" to JsonArray(agents)))
+        }
+        if (!changeModel) field.performTextReplacement("Private second draft")
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { refreshed }
+        compose.runOnIdle {
+            app.cloud.answers["WORKSPACE_REQUEST"] = answer
+            checkNotNull(release).invoke()
+        }
+        app.waitUntil { prompts.size == 2 }
+        assertEquals("Read this", prompts.last().text)
+        assertEquals("claude-opus-5-6", prompts.last().body.text("model"))
+        if (!changeModel) compose.onNode(hasSetTextAction() and hasText("Private second draft")).assertIsDisplayed()
     }
 
     @Test

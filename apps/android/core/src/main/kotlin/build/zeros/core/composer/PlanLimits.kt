@@ -21,6 +21,7 @@ public data class PlanLimits(
         val cycleId: String? = null,
         val validUntil: Long? = null,
         val percent: Double? = null,
+        val serverOffset: Long = 0,
     )
 
     public enum class Kind { FiveHours, Week, CursorModels, OtherModels }

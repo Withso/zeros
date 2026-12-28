@@ -129,7 +129,14 @@ public class Composer internal constructor(
                 .distinctUntilChanged()
                 .collectLatest { agent -> agent?.let { follow(desk.agentOf(draft.chat, it)) } }
         }
-        screen.launch { news().collect { mutableLook.value = look() } }
+        screen.launch {
+            news().collect {
+                val next = look()
+                // An interrupted reading ends this display. The cycle is already remembered.
+                if (next.planHint == null) currentHint.value = null
+                mutableLook.value = next
+            }
+        }
         screen.launch {
             combine(look, session.news, ::Pair).collect { (look, news) ->
                 suggestions.agent =

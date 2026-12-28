@@ -40,7 +40,12 @@ public class PlanHints(
         now: Long,
     ): PlanLimits? {
         val plan = agent?.plan ?: return null
-        val limits = plan.limits.filter { (it.validUntil ?: 0) > now }
+        // Compare the server's deadlines to the phone clock used for the next wake-up.
+        val limits =
+            plan.limits.mapNotNull { limit ->
+                val expires = (limit.validUntil ?: return@mapNotNull null) - agent.serverOffset
+                if (expires <= now) null else limit.copy(validUntil = expires, serverOffset = agent.serverOffset)
+            }
         return if (limits.isEmpty()) null else plan.copy(limits = limits)
     }
 
@@ -62,7 +67,7 @@ public class PlanHints(
         val until = limit.backAt?.toEpochMilli() ?: return
         val known = seen.value ?: return
         if (cycle in known) return
-        val now = clock.millis()
+        val now = clock.millis() + limit.serverOffset
         val active = known.filterValues { it > now } + (cycle to until)
         seen.value = active
         saves.save(SavedReadOwner.Account, NAME, WireJson.encodeToString(active))

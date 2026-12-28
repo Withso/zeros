@@ -28,6 +28,9 @@ import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.time.Duration
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 import java.util.UUID
 
 /** Why a request about workspaces didn't go through. */
@@ -159,7 +162,19 @@ public class CloudClient(
         val url = "$workspaces/${encoded(workspaceId)}/agent-options"
         if (!withUsage) return get(url, AgentOptions.serializer())
         val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, plan-usage-v1")
-        return ask(HttpRequest("GET", url, headers), AgentOptions.serializer())
+        var offset = 0L
+        val options =
+            ask(HttpRequest("GET", url, headers), AgentOptions.serializer()) { response ->
+                response.headers["date"]?.let { date ->
+                    try {
+                        val at = ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()
+                        offset = at.toEpochMilli() - System.currentTimeMillis()
+                    } catch (_: DateTimeParseException) {
+                        // A missing or unreadable Date leaves the phone clock as the fallback.
+                    }
+                }
+            }
+        return options.copy(agents = options.agents.map { it.copy(serverOffset = offset) })
     }
 
     /** One operation about pull requests, such as `gh.prList`. It is answered while the workspace sleeps, too. */
@@ -315,9 +330,10 @@ public class CloudClient(
     private suspend fun <T> ask(
         request: HttpRequest,
         reply: DeserializationStrategy<T>,
+        received: (HttpResponse) -> Unit = {},
     ): T =
         try {
-            WireJson.decodeFromString(reply, send(request).body.decodeToString())
+            WireJson.decodeFromString(reply, send(request).also(received).body.decodeToString())
         } catch (failure: AuthFailure) {
             val unreachable = failure.reason == AuthFailure.Reason.Unavailable
             throw CloudFailure(if (unreachable) CloudFailure.Reason.Unreachable else CloudFailure.Reason.SignIn)

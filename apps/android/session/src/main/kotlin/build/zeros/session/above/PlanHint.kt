@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,23 +40,24 @@ internal fun PlanHint(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 54.dp)
+                    .heightIn(min = 56.dp)
                     .clickable(role = Role.Button) {
                         composer.dismissHint()
                         composer.showContext()
-                    }.padding(start = 15.dp),
+                    }.padding(start = 17.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text,
-                    Modifier.weight(1f).padding(vertical = 8.dp),
-                    color = ZerosColors.fg3,
+                    Modifier.weight(1f).padding(top = 5.dp, bottom = 8.dp),
+                    color = ZerosColors.fg2,
                     style = ZerosType.text,
                 )
                 PlainIconButton(
                     DesignR.drawable.ic_clear,
                     stringResource(R.string.chat_text_close),
                     composer::dismissHint,
+                    modifier = Modifier.offset(x = 2.dp),
                     width = 48.dp,
                     height = 48.dp,
                     size = 18.dp,
