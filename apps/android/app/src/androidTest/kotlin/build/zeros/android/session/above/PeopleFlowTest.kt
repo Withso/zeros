@@ -359,6 +359,46 @@ class PeopleFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aNewWriterGetsAFreshLookupBeforeAnyFormerMemberLabel() {
+        shared()
+        val bo = "44444444-4444-4444-8444-444444444444"
+        val message = person("I just joined", turn = "running")
+        val members = SampleAccount.members.getValue("members").jsonArray
+        val added =
+            buildJsonObject {
+                put("id", bo)
+                put("display_name", "Bo")
+                put("email", "bo@example.invalid")
+            }
+        val requested = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        compose.runOnIdle {
+            app.cloud.routes["GET /v1/organizations/{id}/members"] = {
+                reads++
+                requested.complete(Unit)
+                release.await()
+                buildJsonObject { put("members", JsonArray(members + added)) }
+            }
+            chat.senders[message.id] = bo
+            app.cloud.status(chat, LiveState.Working)
+            app.cloud.stream(chat, message)
+        }
+        try {
+            waitFor(hasText("I just joined"))
+            app.waitUntil { requested.isCompleted }
+            compose.onNodeWithText("Former member").assertDoesNotExist()
+            assertEquals(1, reads)
+        } finally {
+            compose.runOnUiThread { release.complete(Unit) }
+        }
+        waitFor(hasText("Bo"))
+        compose.runOnIdle { app.cloud.say(chat) }
+        compose.onNodeWithText("Bo").assertIsDisplayed()
+        assertEquals(1, reads)
+    }
+
+    @Test
     fun yourMessagesOpensWhenReceiptsAreUnavailable() {
         val history = "POST /v1/cloud-v2/workspaces/{id}/history"
         val original = app.cloud.routes.getValue(history)

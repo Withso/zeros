@@ -5,9 +5,7 @@ import build.zeros.core.CloudFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -71,11 +69,11 @@ internal class Writers(
 
     private val known = mutableMapOf<ChatAddress, Known>()
 
-    /** The complete directory, or null until the first successful read. */
+    /** A nameless entry records a confirmed departure. No entry means the person is still unknown. */
     private val people = MutableStateFlow<Map<String, Writer>?>(null)
+    private val unconfirmed = mutableSetOf<String>()
     private var recent: Job? = null
-
-    private val readingMembers = Mutex()
+    private var readingMembers: Job? = null
 
     internal class Mine(
         private val viewerId: String,
@@ -124,19 +122,23 @@ internal class Writers(
         includeViewer: Boolean = false,
     ): Flow<Map<String, Writer>> =
         byPerson(chat)
-            .mapNotNull { result -> result.writers.takeUnless { it.isEmpty() && (result.pending || result.failure != null) } }
-            .distinctUntilChanged()
+            .mapNotNull { result ->
+                result.writers.takeUnless {
+                    it.isEmpty() &&
+                        (result.pending || result.failure != null)
+                }
+            }.distinctUntilChanged()
             .transformLatest { receipts ->
                 // The receipt alone settles ownership, even while a name is unavailable.
                 emit(receipts)
-                retry { readMembers(receipts.values.filterNotNull()) }
+                readMembers(receipts.values.filterNotNull())
             }.combine(people) { receipts, members ->
                 buildMap {
                     for ((message, id) in receipts) {
                         if (id == viewerId) {
                             if (includeViewer) put(message, Writer(null, isViewer = true))
-                        } else if (id != null && members != null) {
-                            put(message, members[id] ?: Writer(null))
+                        } else if (id != null) {
+                            members?.get(id)?.let { put(message, it) }
                         }
                     }
                 }
@@ -146,20 +148,15 @@ internal class Writers(
     fun name(id: String): Flow<String?> =
         flow {
             emit(people.value?.get(id)?.name)
-            retry { readMembers(listOf(id)) }
+            readMembers(listOf(id))
             emitAll(people.map { it?.get(id)?.name })
         }.distinctUntilChanged().flowOn(scope.coroutineContext.minusKey(Job))
 
     /** The last list remains on screen while the app checks for departures or new names. */
     fun refresh() {
         scope.launch {
-            readingMembers.withLock {
-                if (people.value == null || recent?.isActive == true) return@withLock
-                try {
-                    updateMembers()
-                } catch (_: CloudFailure) {
-                    // Another visit can try again.
-                }
+            if (people.value != null && recent?.isActive != true && readingMembers?.isActive != true) {
+                updateMembers(emptyList())
             }
         }
     }
@@ -238,23 +235,41 @@ internal class Writers(
         }
     }
 
-    private suspend fun readMembers(ids: List<String>) =
-        readingMembers.withLock {
-            val members = people.value
-            if (ids.none { it != viewerId && (members == null || it !in members) }) return@withLock
-            if (members != null && recent?.isActive == true) return@withLock
-            if (members == null) recent?.join()
-            updateMembers()
-        }
-
-    private suspend fun updateMembers() {
-        try {
-            people.value = client.members(organizationId).associate { it.id to it.writer }
-        } finally {
-            currentCoroutineContext().ensureActive()
-            recent = scope.launch { delay(3.minutes) }
+    private suspend fun readMembers(ids: List<String>) {
+        val others = ids.filterNot { it == viewerId }
+        if (others.isEmpty()) return
+        while (true) {
+            val missing = others.filterNot(people.value.orEmpty()::containsKey)
+            val last = recent
+            val reading = readingMembers
+            when {
+                last?.isActive == true && missing.isEmpty() -> return
+                reading?.isActive == true -> reading.join()
+                last?.isActive == true && missing.all { it in unconfirmed } -> last.join()
+                else -> updateMembers(missing).join()
+            }
         }
     }
+
+    /** A second message may replace the first lookup's collector while the directory is still on its way. */
+    private fun updateMembers(missing: List<String>): Job =
+        scope
+            .launch {
+                try {
+                    val members = client.members(organizationId)
+                    people.value =
+                        buildMap {
+                            for (id in people.value.orEmpty().keys + missing + unconfirmed) put(id, Writer(null))
+                            for (member in members) put(member.id, member.writer)
+                        }
+                    unconfirmed.clear()
+                } catch (_: CloudFailure) {
+                    // Keep the last names. An unavailable directory cannot establish that someone left.
+                    unconfirmed.addAll(missing)
+                }
+                recent?.cancel()
+                recent = scope.launch { delay(3.minutes) }
+            }.also { readingMembers = it }
 
     private companion object {
         /** The most messages that the server takes in one question. */

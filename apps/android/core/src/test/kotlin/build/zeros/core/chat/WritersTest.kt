@@ -6,6 +6,7 @@ import build.zeros.core.HttpResponse
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.FakeHistory.Companion.CHAT
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -32,6 +33,8 @@ class WritersTest {
         val members = mutableListOf(ME to "Me", ANN to "Ann Lee")
         val asked = mutableListOf<List<String>>()
         var memberReads = 0
+        var hold: CompletableDeferred<Unit>? = null
+        var membersAvailable = true
         var isOnline = true
 
         private val client = CloudClient("https://api.example.com", ::send)
@@ -69,6 +72,8 @@ class WritersTest {
         private suspend fun send(request: HttpRequest): HttpResponse {
             if (request.url.endsWith("/members")) {
                 memberReads++
+                hold?.await()
+                if (!membersAvailable) throw IOException()
                 val all =
                     members.joinToString {
                         val (id, name) = it
@@ -122,7 +127,6 @@ class WritersTest {
         shared { shared ->
             shared.person(ANN)
             shared.open()
-            advanceTimeBy(181.seconds)
             shared.members += BO to "Bo"
             val his = shared.person(BO)
             val gone = shared.person("gone")
@@ -158,7 +162,7 @@ class WritersTest {
         }
 
     @Test
-    fun `a recent member list also covers absent writers on later pages`() =
+    fun `each unfamiliar writer triggers one fresh lookup across pages`() =
         shared { shared ->
             shared.person(ANN)
             shared.open()
@@ -166,9 +170,67 @@ class WritersTest {
             shared.refresh()
             val second = shared.person("left")
             shared.refresh()
-            assertEquals(1, shared.memberReads)
+            shared.person("gone")
+            shared.person("left")
+            shared.refresh()
+            assertEquals(3, shared.memberReads)
             assertEquals(Writer(null), shared.shown?.get(first))
             assertEquals(Writer(null), shared.shown?.get(second))
+        }
+
+    @Test
+    fun `a new look after the quiet interval catches a departure`() =
+        shared { shared ->
+            val hers = shared.person(ANN)
+            shared.open()
+            shared.members.removeAll { it.first == ANN }
+            advanceTimeBy(181.seconds)
+            shared.person(ANN)
+            shared.refresh()
+            assertEquals(2, shared.memberReads)
+            assertEquals(Writer(null), shared.shown?.get(hers))
+        }
+
+    @Test
+    fun `a second message from the new writer shares the pending directory read`() =
+        shared { shared ->
+            shared.person(ANN)
+            shared.open()
+            val reply = CompletableDeferred<Unit>()
+            shared.hold = reply
+            shared.members += BO to "Bo"
+            val first = shared.person(BO)
+            shared.refresh()
+            val second = shared.person(BO)
+            shared.refresh()
+            assertEquals(null, shared.shown?.get(first))
+            reply.complete(Unit)
+            runCurrent()
+            assertEquals(2, shared.memberReads)
+            assertEquals("Bo", shared.shown?.get(first)?.name)
+            assertEquals("Bo", shared.shown?.get(second)?.name)
+        }
+
+    @Test
+    fun `a failed directory read does not confirm a departure or block a different new writer`() =
+        shared { shared ->
+            val ann = shared.person(ANN)
+            shared.open()
+            shared.membersAvailable = false
+            val first = shared.person("gone")
+            shared.refresh()
+            shared.person("gone")
+            shared.refresh()
+            assertEquals(null, shared.shown?.get(first))
+            assertEquals("Ann Lee", shared.shown?.get(ann)?.name)
+            assertEquals(2, shared.memberReads)
+            shared.membersAvailable = true
+            shared.members += BO to "Bo"
+            val bo = shared.person(BO)
+            shared.refresh()
+            assertEquals(3, shared.memberReads)
+            assertEquals(Writer(null), shared.shown?.get(first))
+            assertEquals("Bo", shared.shown?.get(bo)?.name)
         }
 
     @Test
