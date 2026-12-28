@@ -20,7 +20,7 @@ import { BODY } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
-  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
+  AgentSessionConfigOption, AvailableCommandsUpdate, ContentBlock, InitializeResponse, LoadSessionResponse, PermissionOption, QuestionRequest, QuestionResponse, RequestPermissionRequest,
   RequestPermissionResponse, SessionModeState, SessionNotification, StopReason, UsageUpdateNotification,
 } from "@zeros/protocol/agent-events";
 import type { ProviderBinding } from "@zeros/protocol/identities";
@@ -130,8 +130,7 @@ export interface HostSessionGateway {
   newSession(agentId: string, opts: HostSessionOpen):
     Promise<{ sessionId: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
   /** Resumes the provider's own session a binding names, as a new execution. */
-  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen):
-    Promise<{ executionId?: string; providerBinding?: ProviderBinding; modes?: SessionModeState; configOptions?: AgentSessionConfigOption[] }>;
+  loadSession(agentId: string, binding: ProviderBinding, opts: HostSessionOpen): Promise<LoadSessionResponse>;
   setMode(agentId: string, sessionId: string, modeId: string): Promise<void>;
   setModel(agentId: string, sessionId: string, model: string): Promise<void>;
   /** The session's model, mode, effort and speed together: one of them left out is turned off. */
@@ -487,7 +486,11 @@ export class HostAgentSessions {
   private readonly sessions = new Map<string, OpenSession>();
   private readonly retiring = new Map<string, { provider: HostSessionProvider; sessionId: string; done?: Promise<void> }>();
   /** Each open session's chat, from before the provider can report anything, for the bindings it reports. */
-  private readonly routes = new Map<string, { chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string }>();
+  private readonly routes = new Map<string, {
+    chatId: string; provider: HostSessionProvider; nativeWorkspaceId: string;
+    /** A replacement thread is safe to resume only after it has received the earlier conversation. */
+    pendingReplay?: ProviderBinding;
+  }>();
   private readonly pending = new Map<string, Pending>();
   /** Every session since this host started whose commands may still run. A new start ends them all, so memory is enough. */
   private readonly marked = new Set<Marked>();
@@ -952,12 +955,22 @@ export class HostAgentSessions {
         if (turn.exit?.sessionId !== sessionId) turn.exit = undefined;
         this.bySession.set(sessionId, turn);
         this.sessions.get(turn.chatId)?.commands.begin({ controllerId: turn.controllerId, turnId: turn.turnId, authorize: () => input.authorize() && (!turn.wasFree || turn.mayActFreely()) });
-        const before = fresh ? this.chatSoFar(input) : "";
+        const route = this.routes.get(sessionId), replay = route?.pendingReplay;
+        const before = fresh || replay ? this.chatSoFar(input, !!replay) : "";
         const prompt = gateway.prompt(turn.provider, sessionId, [...(before ? [{ type: "text" as const, text: before }] : []), { type: "text", text: input.prompt }], turn.turnId);
         // A provider that outlives its grace period settles after the turn has ended.
         prompt.catch(() => undefined);
         try {
           response = await Promise.race([prompt, this.cancelled(gateway, turn, sessionId)]);
+          // A binding reported while this prompt was running belongs to the next send.
+          if (replay && route?.pendingReplay === replay && this.routes.get(sessionId) === route &&
+              response && response.stopReason !== "cancelled" && allowed()) {
+            delete route.pendingReplay;
+            // The provider has already answered. A failed save leaves the
+            // previous binding in place for recovery after a host restart.
+            try { this.rebind(sessionId, replay); }
+            catch { this.log("Host could not save the replacement Codex binding."); }
+          }
           break;
         } catch (error) {
           const gone = error instanceof AgentFailureError && error.failure.kind === "session-expired";
@@ -1062,11 +1075,12 @@ export class HostAgentSessions {
    * What was said before, for a session that knows nothing of it. A credential that the host holds, which a person may have
    * written there, isn't given to the agent again.
    */
-  private chatSoFar({ said }: HostSessionStart): string {
+  private chatSoFar({ said }: HostSessionStart, required: boolean): string {
     try {
       const { messages, older } = said?.() ?? { messages: [], older: false };
       return synthesizeReplayPrompt(messages.filter(message => !this.matches([message.text])), older).text;
     } catch (error) {
+      if (required) throw error;
       this.log(`Host chat not given to its new session: ${error instanceof Error ? error.name : "unknown"}`);
       return "";
     }
@@ -1450,6 +1464,7 @@ export class HostAgentSessions {
     let options: AgentSessionConfigOption[] | undefined;
     let fresh = false;
     let resumeFailed = false;
+    let resumedFresh = false;
     if (turn.abort.signal.aborted) opening.abort();
     turn.abort.signal.addEventListener("abort", stopOpening, { once: true });
     if (marked) this.marked.add(marked);
@@ -1461,6 +1476,7 @@ export class HostAgentSessions {
           if (!loaded.executionId) throw new Error("The provider resumed no session.");
           sessionId = loaded.executionId;
           bound = loaded.providerBinding ?? binding;
+          resumedFresh = loaded.resumedFresh === true;
           modes = loaded.modes;
           options = loaded.configOptions;
         } catch (error) {
@@ -1485,7 +1501,7 @@ export class HostAgentSessions {
     } finally { turn.abort.signal.removeEventListener("abort", stopOpening); }
     for (const id of created) if (id !== sessionId) this.routes.delete(id);
     // Named before the provider could report activity, which is now this chat's.
-    this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
+    if (!created.includes(sessionId)) this.routes.set(sessionId, { chatId: turn.chatId, provider: turn.provider, nativeWorkspaceId: input.nativeWorkspaceId });
     const offered = modes?.availableModes.map(mode => mode.id);
     const reported = model === "option" ? sessionModelOption(options) : null;
     if (reported) this.sessionModels.set(turn.provider, reported.listed);
@@ -1507,7 +1523,7 @@ export class HostAgentSessions {
     }
     // A binding that failed to load is the chat's no longer, whether or not the new session reports one.
     if (resumeFailed && binding) this.bindings?.clear(turn.chatId, turn.provider, binding);
-    if (bound) this.rebind(sessionId, bound);
+    if (bound) this.rebind(sessionId, bound, resumedFresh);
     this.sessions.set(turn.chatId, session);
     // The provider's own list decides too: a mode it doesn't offer this session ends in its ask mode.
     if (offered && !offered.includes(native)) {
@@ -1729,9 +1745,13 @@ export class HostAgentSessions {
   }
 
   /** Keeps the binding a session reported for its chat, unless the session's turn tripped the wire. */
-  private rebind(sessionId: string, binding: ProviderBinding): void {
+  private rebind(sessionId: string, binding: ProviderBinding, resumedFresh = false): void {
     const route = this.routes.get(sessionId);
     if (!route || binding.providerId !== route.provider || this.bySession.get(sessionId)?.tripped) return;
+    if (route.provider === "codex" && (resumedFresh || route.pendingReplay)) {
+      route.pendingReplay = binding;
+      return;
+    }
     this.bindings?.set(route.chatId, route.provider, binding);
     const open = this.sessions.get(route.chatId);
     if (open?.sessionId === sessionId && open.models !== undefined) open.resumeId = binding.resumeId;
@@ -1792,7 +1812,7 @@ export class HostAgentSessions {
       if (preparing && !preparing.sessionId && !this.allowed(preparing)) return;
     }
     if (update.sessionUpdate === "provider_binding_update") {
-      this.rebind(sessionId, update.providerBinding);
+      this.rebind(sessionId, update.providerBinding, update.resumedFresh);
       return;
     }
     if (update.sessionUpdate === "provider_binding_detached") {

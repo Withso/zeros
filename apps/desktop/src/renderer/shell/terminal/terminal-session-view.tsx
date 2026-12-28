@@ -325,7 +325,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       theme: resolveTerminalTheme(surfaceToken),
       convertEol: false,
       linkHandler: {
-        activate: activateTerminalLink,
+        activate: (event, text) => activateTerminalLink(cwd, event, text),
         hover: (_event, url) => {
           if (visibleRef.current) setLinkDestination(normalizeExternalHttpUrl(url));
         },
@@ -337,7 +337,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     enableUnicode11Widths(term);
     term.open(host);
     const links = term.registerLinkProvider({
-      provideLinks: (line, callback) => callback(terminalLinksAt(term, line)),
+      provideLinks: (line, callback) => callback(terminalLinksAt(term, line, cwd)),
     });
     onTerminalReady?.(term);
     if (loginProvider)

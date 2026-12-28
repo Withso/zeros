@@ -223,7 +223,7 @@ private fun FailedCard(
             Arrangement.spacedBy(8.dp),
             Alignment.CenterVertically,
         ) {
-            words(Modifier.weight(1f))
+            words(Modifier.weight(1f).padding(vertical = 8.dp))
             if (mayAct) buttons()
         }
     }

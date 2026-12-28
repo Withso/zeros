@@ -2,6 +2,7 @@ package build.zeros.session
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -359,7 +360,7 @@ private fun WorkspaceSession(
                     above = {
                         // It gets what the others and the field leave.
                         around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
-                        ChatBackground(live)
+                        ChatBackground(live, Modifier.padding(bottom = 6.dp))
                         field?.Above()
                         if (archived != null) {
                             QueueCard(
