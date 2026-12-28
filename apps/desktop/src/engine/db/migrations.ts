@@ -2038,6 +2038,65 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 58,
+  name: "local project drives, file versions and working copies",
+  older: "works",
+  up: `
+    CREATE TABLE drives (
+      id TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'project' CHECK (kind = 'project'),
+      organization_id TEXT,
+      github_id TEXT,
+      repository TEXT,
+      name TEXT NOT NULL,
+      finder_name TEXT NOT NULL,
+      finder_key TEXT NOT NULL UNIQUE,
+      server_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE drive_projects (
+      canonical_id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE
+    );
+    CREATE TABLE drive_files (
+      id TEXT PRIMARY KEY NOT NULL,
+      drive_id TEXT NOT NULL REFERENCES drives(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      path_key TEXT NOT NULL,
+      newest_id TEXT NOT NULL,
+      deleted_at INTEGER
+    );
+    CREATE UNIQUE INDEX drive_live_path ON drive_files(drive_id, path_key) WHERE deleted_at IS NULL;
+    CREATE INDEX drive_by_drive ON drive_files(drive_id, deleted_at);
+    CREATE TABLE drive_versions (
+      id TEXT PRIMARY KEY NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      number INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      bytes INTEGER NOT NULL CHECK (bytes >= 0),
+      parent_id TEXT,
+      second_parent_id TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('saved','merged','beside','restored','deleted')),
+      who TEXT NOT NULL CHECK (who IN ('agent','person','app')),
+      author TEXT,
+      chat_id TEXT,
+      workspace_id TEXT,
+      created_at INTEGER NOT NULL,
+      UNIQUE(file_id, number)
+    );
+    CREATE INDEX drive_blob_refs ON drive_versions(sha256);
+    CREATE TABLE drive_copies (
+      place TEXT NOT NULL,
+      file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+      version_id TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      mtime_ms REAL NOT NULL,
+      PRIMARY KEY(place, file_id)
+    );
+  `,
+});
+
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
  *  `policies` tables. They're empty in every known build, but a DROP is
  *  irrecoverable — so if any of them actually holds rows, RENAME it to

@@ -10,6 +10,7 @@ import { MIGRATIONS, type Migration } from "../migrations";
 // Somebody who goes back to an earlier version finds their data, or hears why not. Never an app that looks empty.
 
 const dirs: string[] = [], released = MIGRATIONS.length, latest = MIGRATIONS.at(-1)!.version;
+const required = [...MIGRATIONS].reverse().find(step => step.older !== "works")!.version;
 afterEach(() => {
   setZerosDbPathForTesting(null);
   MIGRATIONS.length = released;
@@ -38,6 +39,27 @@ const steps = (db: ReturnType<typeof openZerosDb>) => {
 };
 
 describe("an app that lacks a step", () => {
+  it("opens a database with project drives in the previous app and keeps its data", () => {
+    const file = database();
+    const index = MIGRATIONS.findIndex(step => step.name === "local project drives, file versions and working copies");
+    expect(index).toBeGreaterThan(0);
+    const later = MIGRATIONS.splice(index + 1);
+    try {
+      setZerosDbPathForTesting(file);
+      openZerosDb().exec("INSERT INTO drives(id,name,finder_name,finder_key,created_at) VALUES ('d','A','A','a',1)");
+      closeZerosDbStrict();
+      later.unshift(MIGRATIONS.pop()!);
+      chat(openZerosDb(), "old");
+    } finally {
+      closeZerosDbStrict();
+      MIGRATIONS.push(...later);
+    }
+    as([], file, db => {
+      expect(titles(db)).toEqual(["old"]);
+      expect(db.prepare("SELECT name FROM drives").pluck().get()).toBe("A");
+    });
+  });
+
   it.each([undefined, { requireMigrationBackup: true } as const])("goes on with a database whose newer step only adds, and changes nothing about it (%j)", options => {
     const file = database();
     as([], file, db => chat(db, "a"));
@@ -45,7 +67,7 @@ describe("an app that lacks a step", () => {
     const files = readdirSync(join(file, ".."));
     as([], file, db => {
       expect(titles(db)).toEqual(["a", "b"]);
-      expect(steps(db)).toEqual([latest + 1, latest]);
+      expect(steps(db)).toEqual([latest + 1, required]);
       chat(db, "c");
       db.prepare("UPDATE chats SET title = 'b2' WHERE id = 'b'").run();
     }, options);
@@ -53,7 +75,7 @@ describe("an app that lacks a step", () => {
     expect(readdirSync(join(file, "..")).filter(name => name.endsWith(".bak"))).toEqual(files.filter(name => name.endsWith(".bak")));
     as([adds], file, db => {
       expect(titles(db)).toEqual(["a", "b2", "c"]);
-      expect(steps(db)).toEqual([latest + 1, latest]);
+      expect(steps(db)).toEqual([latest + 1, required]);
       expect(db.prepare("SELECT later FROM chats ORDER BY id").pluck().all()).toEqual([null, "kept", null]);
     });
   });
@@ -88,7 +110,7 @@ describe("an app that lacks a step", () => {
     as([adds, next], file, db => expect(steps(db)).toEqual([latest + 2, latest + 2]));
     const copy = readdirSync(join(file, "..")).find(name => name.includes(`.pre-migration-v${latest + 1}-`))!, back = database();
     copyFileSync(join(file, "..", copy), back);
-    as([], back, db => expect(steps(db)).toEqual([latest + 1, latest]));
+    as([], back, db => expect(steps(db)).toEqual([latest + 1, required]));
   });
 });
 
@@ -198,6 +220,7 @@ describe("the steps", () => {
         "55 76b4b4efda55",
         "56 aa9d86bb4b96",
         "57 edf275ea05b7",
+        "58 a61dc9b53978",
       ]
     `);
   });

@@ -1,0 +1,94 @@
+import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
+
+const encoder = new TextEncoder();
+const reserved = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i;
+export const maxBytes = 100_000_000;
+export const maxFiles = 10_000;
+
+export class DriveError extends Error {}
+
+export function pathKey(path: string): string {
+  // Uppercasing expands ligatures and sharp s, but must not turn dotless i into ASCII i.
+  return path
+    .normalize("NFC")
+    .split("ı")
+    .map((part) => part.toUpperCase().toLowerCase())
+    .join("ı")
+    .replace(/ς/g, "σ")
+    .replace(/ß/g, "ss")
+    .normalize("NFC");
+}
+
+function fits(part: string): boolean {
+  return encoder.encode(part).length <= 255 && part.normalize("NFD").length <= 255;
+}
+
+export function checkPath(path: string): string {
+  const name = path.normalize("NFC");
+  if (
+    encoder.encode(name).length > 1023 ||
+    name
+      .split("/")
+      .some(
+        (part) =>
+          !part ||
+          part.startsWith(".") ||
+          /[ .]$/.test(part) ||
+          !fits(part) ||
+          reserved.test(part) ||
+          /[\p{Cc}\p{Cs}<>:"\\|?*]/u.test(part) ||
+          part.toLowerCase() === "node_modules",
+      )
+  )
+    throw new DriveError("Choose a visible, portable file name inside the Drive.");
+  if (isSensitiveWorkspacePath(name, (value) => value))
+    throw new DriveError("Private configuration and key files cannot be saved to Drive.");
+  return name;
+}
+
+export function finderName(name: string, taken: (key: string) => boolean): string {
+  let stem = Array.from(
+    name
+      .trim()
+      .normalize("NFC")
+      .replace(/[\p{Cc}\p{Cs}<>:"/\\|?*]/gu, "-"),
+  )
+    .slice(0, 56)
+    .join("")
+    .replace(/^[.]+|[ .]+$/g, "");
+  if (!stem || reserved.test(stem) || stem.toLowerCase() === "node_modules") stem = "Project";
+  for (let n = 1; ; n++) {
+    const candidate = n === 1 ? stem : stem + " " + n;
+    if (fits(candidate) && !taken(pathKey(candidate))) return candidate;
+  }
+}
+
+export function beside(path: string, author: string, time: number, taken: (path: string) => boolean): string {
+  const date = new Date(time);
+  const label = Array.from(finderName(author, () => false))
+    .slice(0, 24)
+    .join("");
+  const day = date.getUTCDate() + " " + date.toLocaleString("en", { month: "short", timeZone: "UTC" });
+  const slash = path.lastIndexOf("/") + 1;
+  const dot = path.lastIndexOf(".");
+  const ext = dot > slash && path.length - dot <= 24 ? path.slice(dot) : "";
+  const stem = Array.from(path.slice(slash, path.length - ext.length));
+  for (let i = 1; ; i++) {
+    const suffix = " (from " + label + ", " + day + ")" + (i === 1 ? "" : " " + i) + ext;
+    while (stem.length && !fits(stem.join("") + suffix)) stem.pop();
+    const candidate = checkPath(path.slice(0, slash) + stem.join("") + suffix);
+    if (!taken(candidate)) return candidate;
+  }
+}
+
+const keyPattern =
+  /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\b(?:gh[pousr]_[a-zA-Z0-9_]{20,}|github_pat_[a-zA-Z0-9_]{20,}|sk-[a-zA-Z0-9_-]{16,}|xox[a-z]-[a-zA-Z0-9-]{10,}|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}|(?:sk|rk)_(?:live|test)_[a-zA-Z0-9]{16,})/;
+
+export function checkContent(bytes: Uint8Array): void {
+  if (bytes.length > maxBytes) throw new DriveError("Drive files can be at most 100 MB.");
+  const decoder = new TextDecoder();
+  for (let i = 0; i < bytes.length; i += 65536) {
+    if (keyPattern.test(decoder.decode(bytes.subarray(i, i + 65536 + 128))))
+      throw new DriveError("Remove the private key or access token before saving.");
+  }
+}
