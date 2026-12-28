@@ -214,16 +214,20 @@ describe.skipIf(process.platform === "win32")("the Linux assertion", () => {
   });
 
   it.each(["release", "battery"])("ignores a GNOME owner returned after %s", async reason => {
-    const fake = inhibitor(folder()), dir = folder(), session = desktop(dir);
+    const dir = folder(), session = desktop(dir), file = path.join(dir, "inhibit");
+    // Force release during startup. A killed helper cannot clean up a marker.
+    writeFileSync(file, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
     const wait = path.join(dir, "wait"), root = supplies(folder(), PLUGGED);
     writeFileSync(wait, "");
     session.owner(":1.2");
-    const power = holdPower(vi.fn(), { platform: "linux", inhibitor: fake.file, gnome: session.gnome, supplies: root, pollMs: 20 });
+    const power = holdPower(vi.fn(), { platform: "linux", inhibitor: file, gnome: session.gnome, supplies: root, pollMs: 20 });
     onTestFinished(() => power.release());
+    const helper = vi.mocked(spawn).mock.results.at(-1)!.value.pid!;
     await vi.waitFor(() => expect(session.probes()).toHaveLength(1));
+    expect(pidAlive(helper)).toBe(true);
     if (reason === "release") power.release();
     else supplies(path.dirname(root), UNPLUGGED);
-    await vi.waitFor(() => expect(fake.held()).toBe(false));
+    await vi.waitFor(() => expect(pidAlive(helper)).toBe(false));
     rmSync(wait);
     await vi.waitFor(() => expect(existsSync(path.join(dir, "answered"))).toBe(true));
     expect(session.calls()).toEqual([]);
