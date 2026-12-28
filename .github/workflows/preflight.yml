@@ -612,6 +612,14 @@ jobs:
           apps/desktop/src/renderer/shell/__tests__/workspace-file-data-cache.test.ts
           apps/desktop/src/renderer/state/__tests__/read-caches.test.ts
 
+      - name: Read what Git says on a Mac in German
+        # Homebrew's Git follows the Mac's language, and no Linux job has that
+        # Git. Without a Git that speaks German these tests are skipped.
+        run: >-
+          PATH="/opt/homebrew/bin:$PATH"
+          pnpm exec vitest run --config vitest.config.ts
+          apps/desktop/src/engine/git/__tests__/git-answers-language.test.ts
+
       - name: Files tab read + thumbnail contracts
         # These gates are realpath-shaped: read_file and read_image_thumbnail
         # resolve the target before handing it to Electron, and macOS resolves

@@ -9,6 +9,7 @@ import {
   accessSync,
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -18,6 +19,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gitReadSettings } from "@zeros/protocol/git-read-settings";
 import { redactSensitive } from "@zeros/protocol/scrub";
 import { GitError, type GitErrorCode } from "./errors";
 import {
@@ -444,6 +446,9 @@ export interface RunGitOptions {
    * refreshed stat data back to the index; background UI reads opt out so they
    * cannot contend with agent/terminal writes or wake Git metadata watchers. */
   readOnly?: boolean;
+  /** Run Git LFS for this command, by itself: the program that Zeros found, and none that a repository names. With a
+   * `source` it gets files from there into a folder outside the checkout. */
+  lfs?: { program: string; source?: { remote: string; url?: string }; into?: { gitDir: string; folder: string } };
 }
 
 const SAFE_CALLER_GIT_ENV = new Set([
@@ -1059,7 +1064,7 @@ function pathInside(candidate: string, parent: string): boolean {
   );
 }
 
-function findWorktreeTerritory(cwd: string): {
+export function findWorktreeTerritory(cwd: string): {
   root: string;
   metadata: string[];
 } | null {
@@ -1255,10 +1260,13 @@ function neutralConfigValue(key: string): string | null {
   if (/^trailer\..+\.(?:cmd|command)$/.test(lower)) return "false";
   if (/^tar\..+\.command$/.test(lower)) return "false";
   if (/^pager\./.test(lower)) return "cat";
+  if (/^color\.[^.]+$/.test(lower)) return "false";
   if (/^gpg(?:\..+)?\.program$/.test(lower)) return "false";
   if (lower === "gpg.ssh.defaultkeycommand") return "false";
   if (/^submodule\..+\.update$/.test(lower)) return "checkout";
   if (/^remote\..+\.vcs$/.test(lower)) return "";
+  if (/^lfs\.(?:.+\.)?standalonetransferagent$/.test(lower) || /^lfs\.extension\..+\.(?:clean|smudge)$/.test(lower)) return "";
+  if (/^lfs\.customtransfer\..+\.path$/.test(lower)) return "false";
   if (/^remote\..+\.uploadpack$/.test(lower)) return "git-upload-pack";
   if (/^remote\..+\.receivepack$/.test(lower)) return "git-receive-pack";
   if (/^remote\..+\.proxy$/.test(lower)) return "none";
@@ -1356,6 +1364,17 @@ function engineExecutable(name: string, enginePath = process.env.PATH ?? ""): st
 
 export function engineGitBinary(): string {
   return engineExecutable("git");
+}
+
+/** Git LFS from the person's own programs, or null. Never one from inside `root`. */
+export function engineLfsBinary(root: string, searchPath = process.env.PATH ?? ""): string | null {
+  const folders = [...searchPath.split(path.delimiter).filter(folder => path.isAbsolute(folder)), path.dirname(engineGitBinary())];
+  try {
+    const program = engineExecutable(process.platform === "win32" ? "git-lfs.exe" : "git-lfs", folders.join(path.delimiter));
+    return existsSync(program) && !pathInside(program, root) ? program : null;
+  } catch {
+    return null;
+  }
 }
 
 function engineSshBinary(): string {
@@ -1676,11 +1695,26 @@ function firstNetworkRemote(
   return null;
 }
 
+/** Git LFS as the only filter. Its files come over HTTP from the server itself, never through a program that settings name. */
+function lfsArgs({ program, source }: NonNullable<RunGitOptions["lfs"]>): string[] {
+  const command = `'${program.replaceAll("\\", "/").replaceAll("'", `'\\''`)}'`;
+  return configArgs([
+    ["filter.lfs.process", `${command} filter-process`],
+    ["filter.lfs.smudge", `${command} smudge -- %f`],
+    ["filter.lfs.clean", `${command} clean -- %f`],
+    // Off for a download: one file that can't be had must not stop the others.
+    ["filter.lfs.required", source ? "false" : "true"],
+    ["lfs.basictransfersonly", "true"],
+    ["lfs.transfer.maxretries", "2"],
+    ...(source ? [["remote.lfsdefault", source.remote] as const] : []),
+  ]);
+}
+
 /** Resolve the remote Git itself will use for a no-argument pull. Pull's
  * positional repository is optional when the current branch has an upstream;
  * transport hardening still needs that remote before the child starts so SSH
  * and credential capabilities are scoped correctly. */
-async function configuredPullRemote(cwd: string): Promise<string | null> {
+export async function configuredPullRemote(cwd: string): Promise<string | null> {
   try {
     const branch = await runFile(
       "git",
@@ -2066,7 +2100,8 @@ export async function runGit(
     parsedCommand.command,
     parsedCommand.commandArgs,
   );
-  const networkTarget = await networkCredentialRequest(cwd, args);
+  const lfsSource = opts.lfs?.source;
+  const networkTarget = await networkCredentialRequest(cwd, lfsSource ? ["fetch", lfsSource.url ?? lfsSource.remote] : args);
   if (networkTarget.hasEmbeddedCredential) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -2121,9 +2156,11 @@ export async function runGit(
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(opts.lfs ? lfsArgs(opts.lfs) : []),
       ...(opts.backgroundFetch || opts.onProgress ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
       // Even one object can be huge. Keep a pack so its growth suppresses the quiet hint.
       ...(opts.onProgress ? ["-c", "fetch.unpackLimit=1"] : []),
+      ...configArgs(gitReadSettings([parsedCommand.command, ...parsedCommand.commandArgs], nullDevice)),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
@@ -2139,6 +2176,7 @@ export async function runGit(
       !process.env.SSH_AUTH_SOCK.includes("\0")
         ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK }
         : {}),
+      ...(opts.lfs?.into ? { GIT_DIR: opts.lfs.into.gitDir, GIT_WORK_TREE: opts.lfs.into.folder } : {}),
       ...credentialInvocation?.env,
     };
     let lockAttempt = 0;

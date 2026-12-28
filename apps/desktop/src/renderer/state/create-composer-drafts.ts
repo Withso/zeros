@@ -317,8 +317,8 @@ export class CreateComposerDraftStore {
   }
   private changed(key?: string): void {
     this.dirty = true;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.flush(), 500);
+    // Not put off by the next key: typing without a pause must reach the disk too.
+    this.timer ??= setTimeout(() => this.flush(), 500);
     if (key) for (const listener of this.listeners) listener(key);
   }
   flush(): boolean {
@@ -340,7 +340,7 @@ export class CreateComposerDraftStore {
       return false;
     }
   }
-  dispose(): void { clearTimeout(this.timer); }
+  dispose(): void { clearTimeout(this.timer); this.timer = undefined; }
 }
 function browserStorage(): DraftStorage | undefined {
   try { return typeof localStorage === "undefined" ? undefined : localStorage; } catch { return undefined; }

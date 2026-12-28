@@ -27,7 +27,7 @@ import {
   readRecentLogs,
   type LogRecord,
 } from "../../../log-store";
-import { logsExportOpen, logsRecent, logSubmit, sanitizeRendererRecord } from "../logs";
+import { logsExportOpen, logsRecent, logSubmit, sanitizeRendererRecord, showLogs } from "../logs";
 
 const call = async (
   handler: unknown,
@@ -201,5 +201,26 @@ describe("log_submit + logs_recent", () => {
     const file = res.path as string;
     expect(readFileSync(file, "utf8")).toBe(recent);
     rmSync(file, { force: true });
+  });
+});
+
+describe.skipIf(process.platform === "darwin")("logs from the window's plain page", () => {
+  beforeEach(() => electronMock.openPath.mockClear());
+
+  it("opens the same scrubbed copy as View", async () => {
+    appendLogRecord({ origin: "main", level: "log", text: "one line" });
+    await showLogs();
+    expect(electronMock.openPath).toHaveBeenCalledOnce();
+    const [file] = electronMock.openPath.mock.calls[0] as unknown as [string];
+    expect(readFileSync(file, "utf8")).toContain("one line");
+    rmSync(file, { force: true });
+  });
+
+  it("opens the folder when the copy can't be opened", async () => {
+    electronMock.openPath.mockResolvedValueOnce("no application knows this file");
+    await showLogs();
+    const [first, second] = electronMock.openPath.mock.calls as unknown as [[string], [string]];
+    expect(second).toEqual([dir]);
+    rmSync(first[0], { force: true });
   });
 });

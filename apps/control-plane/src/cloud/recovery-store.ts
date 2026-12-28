@@ -3,6 +3,7 @@ import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
+import { keepCloudV2Machine } from "./kept-machines.js";
 import { hashCloudV2Token } from "./tokens.js";
 import type { ExecutionIntentAuthority } from "./execution/authority.js";
 import { cloudV2LifecycleWorkspaceFromRow, cloudV2WorkspaceImage, lifecycleSubmodules, type CloudV2LifecycleWorkspace, type CloudV2RestoreCreate } from "./store.js";
@@ -155,7 +156,7 @@ export class CloudRecoveryStore {
   async pull(token: string, boot: string, id: string): Promise<{ hold: boolean; hint?: { id: string } }> {
     return withSystemTx(this.pool, async tx => {
       const a = await this.current(tx, id); if (!a) throw changed();
-      const source = a.source_boot_id === boot && a.source_token_hash.equals(hashCloudV2Token(token));
+      const source = !a.published_at && a.source_boot_id === boot && a.source_token_hash.equals(hashCloudV2Token(token));
       const candidate = a.replacement_boot_id === boot && a.replacement_token_hash?.equals(hashCloudV2Token(token));
       if (!source && !candidate) throw changed();
       if (candidate) return { hold: a.setup_succeeded_at === null || a.worker_ready_at === null };
@@ -165,7 +166,7 @@ export class CloudRecoveryStore {
   async request(token: string, boot: string, input: CloudRecoveryRequest): Promise<CloudRecoveryReply> {
     return withSystemTx(this.pool, async tx => {
       let a = await this.lock(tx, input.id);
-      if (!a || a.source_boot_id !== boot || !a.source_token_hash.equals(hashCloudV2Token(token)) ||
+      if (!a || a.published_at || a.source_boot_id !== boot || !a.source_token_hash.equals(hashCloudV2Token(token)) ||
         (a.worker_generation !== null && Number(a.worker_generation) !== input.generation)) throw changed();
       if (a.phase === "cancelled") return { id: a.id, generation: input.generation, status: "cancelled" };
       if (a.worker_generation !== null && a.sealed_at) return { id: a.id, generation: input.generation, status: "sealed" };
@@ -352,8 +353,13 @@ export class CloudRecoveryStore {
     let success = false;
     await this.mutate(id, lease, ["verifying"], async (tx, a) => {
       if (!a.worker_ready_at || !a.setup_succeeded_at || !a.disk_verified_at || a.first_error_code) return;
+      await keepCloudV2Machine(tx, a.workspace_id, a.source_sandbox_id, "recovery");
       await tx.query("UPDATE cloud_v2_recovery_attempts SET phase='succeeded',completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=$1", [id]);
-      await tx.query("UPDATE cloud_v2_workspaces SET recovery_attempt_id=NULL,running_at=CASE WHEN state='running' THEN running_at ELSE clock_timestamp() END,state='running',error_code=NULL,next_attempt_at=NULL WHERE id=$1 AND recovery_attempt_id=$2", [a.workspace_id, id]);
+      await tx.query(`UPDATE cloud_v2_workspaces SET recovery_attempt_id=NULL,running_at=CASE WHEN state='running' THEN running_at ELSE clock_timestamp() END,
+        state='running',error_code=NULL,next_attempt_at=NULL,
+        lost_work_restored=CASE WHEN checkpoint_partial THEN 'earlier' ELSE lost_work_restored END,
+        lost_work_since=CASE WHEN checkpoint_partial THEN checkpoint_saved_at ELSE lost_work_since END
+        WHERE id=$1 AND recovery_attempt_id=$2`, [a.workspace_id, id]);
       await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [a.workspace_id]);
       await notifyCloudV2WorkerReady(tx, a.workspace_id);
       success = true;
@@ -370,14 +376,28 @@ export class CloudRecoveryStore {
     });
   }
 
-  async ownedSandbox(sandbox: string): Promise<boolean> {
-    return withSystemTx(this.pool, async tx => !!(await tx.query(
-      "SELECT 1 FROM cloud_v2_workspaces WHERE boat_sandbox_id=$1 AND state<>'deleted' LIMIT 1", [sandbox])).rowCount);
+  private async accountedFor(tx: Tx, workspaceId: string, sandbox: string): Promise<boolean> {
+    return !!(await tx.query(`SELECT 1 FROM cloud_v2_workspaces WHERE boat_sandbox_id=$1 AND state<>'deleted'
+      UNION ALL SELECT 1 FROM cloud_v2_kept_machines WHERE workspace_id=$2 AND sandbox_id=$1 LIMIT 1`,
+      [sandbox, workspaceId])).rowCount;
   }
-  async sourceDisposable(id: string): Promise<boolean> {
-    return withSystemTx(this.pool, async tx => !!(await tx.query(`SELECT 1 FROM cloud_v2_recovery_attempts a
-      WHERE a.id=$1 AND (a.phase='succeeded' OR NOT EXISTS (
-        SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=a.workspace_id AND w.state NOT IN ('deleting','deleted')))`, [id])).rowCount);
+
+  async cleanupSandbox(id: string, lease: string, sandbox: string): Promise<"done" | "wait" | "stop" | "delete"> {
+    return withSystemTx(this.pool, async tx => {
+      const a = await this.lock(tx, id);
+      if (!a?.completed_at || a.lease_id !== lease) return "wait";
+      const source = sandbox === a.source_sandbox_id;
+      if (!source && sandbox !== a.replacement_sandbox_id) throw changed();
+      if ((source ? a.source_deleted_at : a.replacement_deleted_at) || await this.accountedFor(tx, a.workspace_id, sandbox)) return "done";
+      if (!source && !a.published_at) return "delete";
+      const row = (await tx.query<{ state: string }>("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [a.workspace_id])).rows[0];
+      if (!row || row.state === "deleted") return "delete";
+      if (row.state === "deleting") return "wait";
+      // Stop can interrupt publication, or rollback can restore the original.
+      // The source was already stopped before the replacement was created.
+      await keepCloudV2Machine(tx, a.workspace_id, sandbox, "recovery");
+      return source ? "done" : "stop";
+    });
   }
   async ownedCheckpoint(workspaceId: string, object: string): Promise<boolean> {
     return withSystemTx(this.pool, async tx => !!(await tx.query(
@@ -401,8 +421,8 @@ export class CloudRecoveryStore {
       if (!a?.completed_at || a.lease_id !== lease || Date.now() - a.completed_at.getTime() < RECOVERY_RETENTION_MS ||
         (a.checkpoint_upload_until && a.checkpoint_upload_until.getTime() > Date.now()) ||
         (a.replacement_create?.createIssuedAt && !a.replacement_sandbox_id && !a.replacement_create.createRejectedAt)) return false;
-      for (const [sandbox, deleted] of [[a.source_sandbox_id, a.source_deleted_at], [a.replacement_sandbox_id, a.replacement_deleted_at]]) {
-        if (sandbox && !deleted && !(await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE boat_sandbox_id=$1 AND state<>'deleted' LIMIT 1", [sandbox])).rowCount) return false;
+      for (const [sandbox, deleted] of [[a.source_sandbox_id, a.source_deleted_at], [a.replacement_sandbox_id, a.replacement_deleted_at]] as const) {
+        if (sandbox && !deleted && !await this.accountedFor(tx, a.workspace_id, sandbox)) return false;
       }
       for (const object of [a.checkpoint_object, a.replacement_create?.priorCheckpointObject]) {
         if (object && !deletedObjects.includes(object) && !(await tx.query(

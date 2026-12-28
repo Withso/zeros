@@ -1,15 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { writeWorkspaceFile } from "../../files";
 import { setActiveBridge } from "../active-bridge";
+import { publishCloudRepositoryLayouts } from "../cloud-repository-routing";
 import { cloudWorkspaceKey } from "../cloud-workspace-key";
 import { WorkspaceRuntimeClient, type CloudPeer, type WorkspaceRuntimeOptions } from "../workspace-runtime-client";
 import type { RuntimeClient } from "../ws-client";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const clients: WorkspaceRuntimeClient[] = [];
-afterEach(() => { setActiveBridge(null); for (const client of clients.splice(0)) client.dispose(); });
+afterEach(() => { publishCloudRepositoryLayouts(new Map()); setActiveBridge(null); for (const client of clients.splice(0)) client.dispose(); });
 
 function fixture() {
+  publishCloudRepositoryLayouts(new Map([[cloudWorkspaceKey(target), null]]));
   let running = false, finish!: (peer: CloudPeer) => void;
   const ready = new Promise<CloudPeer>(resolve => { finish = resolve; });
   const request = vi.fn(async (message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", op: message.op,

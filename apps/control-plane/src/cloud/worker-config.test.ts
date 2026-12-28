@@ -196,7 +196,13 @@ it("keeps clean machines off until a deployment enables them, and refuses ambigu
   expect(loadConfig(base).cloudV2?.cleanMachines).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: "true" }).cloudV2?.cleanMachines).toBe(true);
   expect(loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: " FALSE " }).cloudV2?.cleanMachines).toBe(false);
-  expect(() => loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: "1" })).toThrow("CLOUD_V2_CLEAN_MACHINES_ENABLED");
+  const first = randomUUID(), second = randomUUID();
+  const policy = (value: string) => loadConfig({ ...base, CLOUD_V2_CLEAN_MACHINES_ENABLED: value }).cloudV2?.cleanMachines;
+  expect(policy(first)).toEqual(new Set([first]));
+  expect(policy(` ${first.toUpperCase()}, ${second} `)).toEqual(new Set([first, second]));
+  for (const value of ["1", "*", `${first},`, `,${first}`, `${first}, ,${second}`, `${first},invalid`, `true,${first}`, `${first};${second}`]) {
+    expect(() => policy(value)).toThrow("CLOUD_V2_CLEAN_MACHINES_ENABLED");
+  }
 });
 
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
@@ -298,6 +304,15 @@ it("reads CLOUD_V2_SHARED_BASE_SNAPSHOT as the shared base override: a name pins
   const auto = loadConfig({ ...base, CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" }).cloudV2;
   expect(auto?.sharedBaseOverride).toEqual({ kind: "auto" });
   expect(auto).not.toHaveProperty("sharedBaseSnapshot");
+});
+
+it("leaves the sleep rules off unless enabled explicitly", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2).toMatchObject({ sleepRules: false });
+  expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: " TRUE " }).cloudV2).toMatchObject({ sleepRules: true, retention: false });
+  expect(loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "false" }).cloudV2).toMatchObject({ sleepRules: false });
+  expect(() => loadConfig({ ...base, CLOUD_V2_SLEEP_RULES_ENABLED: "1" })).toThrow("CLOUD_V2_SLEEP_RULES_ENABLED");
 });
 
 it("keeps retention off until a deployment enables it", () => {
