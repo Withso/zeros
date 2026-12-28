@@ -330,6 +330,19 @@ class IntakeFilesTest {
         }
 
     @Test
+    fun twoErasuresOfTheSameTileCanFinishTogether() =
+        runBlocking {
+            val tile = folder.resolve("tile")
+            repeat(500) {
+                assertTrue(tile.mkdirs())
+                val first = async(Dispatchers.IO) { intake.forget(tile.name) }
+                intake.forget(tile.name)
+                first.await()
+                assertFalse(tile.exists())
+            }
+        }
+
+    @Test
     fun aPhotoThatIsCalledSomethingElseDoesntSayWhereItWasMade() {
         for (kind in listOf(null, "application/octet-stream", "image/*", "text/plain")) {
             val tile = bring(other.offer(photo(), "cache-7", kind)).single()
