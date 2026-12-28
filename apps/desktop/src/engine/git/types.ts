@@ -438,4 +438,7 @@ export interface DeleteOptions {
   /** When true, also delete the local branch with `git branch -D`. The
    *  remote branch is never touched. */
   includeBranch: boolean;
+  /** A person deletes the workspace here: its chats, review comments and archived notes go for good. Left out when the
+   *  owner of another computer removes one: the chats stay. `keep` names chats that are shown elsewhere. */
+  eraseChats?: { keep: string[] };
 }

@@ -232,11 +232,11 @@ function pushUpsert(p: Project): void {
   }).catch(() => {});
 }
 
-function pushRemove(repoRoot: string): void {
+function pushRemove(repoRoot: string, chats?: { folder: string; keep: string[] }): void {
   if (isRemoteDestinationValue(repoRoot)) return;
   const bridge = getActiveBridge();
   if (!bridge) return;
-  void bridgeProjectRemove(bridge, repoRoot).catch(() => {});
+  void (chats ? bridgeProjectRemove(bridge, repoRoot, chats) : bridgeProjectRemove(bridge, repoRoot)).catch(() => {});
 }
 
 function captureProjectOrigins(projects: Project[]) {
@@ -519,7 +519,8 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
   return true;
 }
 
-export function removeProject(projectId: string): void {
+/** With `chats`, the engine also deletes the chats in the folder for good. */
+export function removeProject(projectId: string, chats?: { keep: string[] }): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
   if (!target) return;
@@ -538,7 +539,7 @@ export function removeProject(projectId: string): void {
   forgetSidebarRepositoryFilter(projectId);
   createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  pushRemove(target.registeredRoot ?? target.repoRoot);
+  pushRemove(target.registeredRoot ?? target.repoRoot, chats && { folder: target.repoRoot, keep: chats.keep });
 }
 
 // ── Worktree-path detection ──────────────────────────────

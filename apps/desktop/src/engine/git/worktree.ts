@@ -19,7 +19,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync } from "node:fs";
-import { archiveContext, bringContextBack } from "../files/archived-contexts";
+import { archiveContext, bringContextBack, deleteArchivedContext } from "../files/archived-contexts";
 import { changedSubmodules } from "./git-programs";
 import { allChangesFloor, removalChangeCount } from "./diff";
 import { submodulesWithOwnCommits } from "./submodule-commits";
@@ -127,7 +127,8 @@ import {
   deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
 import { registeredRemovalRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
-import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
+import { getChat, rebindChatsFolder } from "../db/chats";
+import { deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, workspaceChats } from "../db/chat-deletion";
 import {
   detectRemoteDefaultBranch,
   fetchRemote,
@@ -2704,7 +2705,7 @@ async function safeRollback(
     const chat = getChat(optimisticChatId);
     if (chat?.folder === worktreePath) {
       try {
-        deleteChat(optimisticChatId);
+        deleteChatIfUnused(optimisticChatId, false);
       } catch {
         return false;
       }
@@ -5090,7 +5091,7 @@ export function deleteWorkspace(
     return withWorkspaceLifecycleFlight(
       opts.workspaceId,
       "delete",
-      () => deleteMissingWorkspaceRecord(opts.workspaceId),
+      () => deleteMissingWorkspaceRecord(opts, beforeMutation),
       "delete-missing",
     );
   }
@@ -5108,13 +5109,38 @@ export function deleteWorkspace(
   }, opts.expectedRepoRoot === undefined ? "delete" : `delete-from:${opts.expectedRepoRoot}`);
 }
 
-async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> {
+/** Every end of a deletion: the workspace row goes last, together with what is erased with it. */
+async function deleteWorkspaceRecord(ws: Workspace, eraseChats: DeleteOptions["eraseChats"]): Promise<void> {
+  // The copied notes are found by this row, so they go first. A failure keeps the row, and the deletion can go on later.
+  if (eraseChats) await deleteArchivedContext(contextOwner(ws));
+  deleteWorkspaceWithSettings(ws.id, () => {
+    if (eraseChats) {
+      hideChatsForErasure(workspaceChats(ws, eraseChats.keep));
+      deleteReviewComments([ws.id]);
+    }
+    deleteWorkspaceRow(ws.id);
+  });
+  removeWorktreeSeed(ws.path);
+}
+
+const journaledErasure = (payload: Record<string, unknown> | undefined): DeleteOptions["eraseChats"] => {
+  const value = payload?.eraseChats as { keep?: unknown } | undefined;
+  if (!value || typeof value !== "object") return undefined;
+  return { keep: Array.isArray(value.keep) ? value.keep.filter((id): id is string => typeof id === "string") : [] };
+};
+
+async function deleteMissingWorkspaceRecord(
+  { workspaceId, eraseChats }: DeleteOptions,
+  beforeMutation?: () => Promise<void>,
+): Promise<void> {
   const workspace = getWorkspace(workspaceId);
   const changed = () => new GitError({
     code: "VALIDATION_FAILED",
     message: "The workspace is available for use or recovery. Refresh before deleting it.",
   });
   if (!(await getWorkspaceRecoveryInfo(workspaceId)).deletable) throw changed();
+  // Only its agents are stopped, and only when their chats go too.
+  if (eraseChats) await beforeMutation?.();
   const current = getWorkspace(workspaceId);
   if (
     current.path !== workspace.path ||
@@ -5125,8 +5151,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
   ) throw changed();
   // An external volume can reconnect after this check. Retire only Zeros state
   // so the checkout and Git branch survive.
-  deleteWorkspaceWithSettings(workspaceId, () => deleteWorkspaceRow(workspaceId));
-  removeWorktreeSeed(current.path);
+  await deleteWorkspaceRecord(current, eraseChats);
 }
 
 /** Explicit snapshot disposal retains the workspace owner, conversations,
@@ -5224,6 +5249,7 @@ async function deleteWorkspaceInner(
   const repoRoot = ws.repoRoot;
   let stagedWorktree: PreparedDirectoryEviction | null = null;
   let journal = getWorkspaceLifecycle(ws.id);
+  const eraseChats = opts.eraseChats ?? journaledErasure(journal?.payload);
   if (journal?.payload.snapshotOnly === true)
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -5241,8 +5267,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (
@@ -5263,8 +5288,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (journal && journal.operation !== "delete") {
@@ -5292,8 +5316,7 @@ async function deleteWorkspaceInner(
     // Explicit removal can retire a row whose checkout AND source repo are
     // gone. There is no filesystem/branch cleanup to attempt; preserving the
     // stale row here resurrected it when the same repository was added again.
-    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
-    removeWorktreeSeed(ws.path);
+    await deleteWorkspaceRecord(ws, eraseChats);
     return;
   }
   if (!journal) {
@@ -5309,7 +5332,7 @@ async function deleteWorkspaceInner(
       archiveSnapshot: ws.archiveSnapshot ?? null,
       archivedHead: ws.archivedHead ?? null,
       adaptations: [],
-      payload: {},
+      payload: eraseChats ? { eraseChats } : {},
       includeBranch: opts.includeBranch,
       startedAt: Date.now(),
     };
@@ -5348,9 +5371,8 @@ async function deleteWorkspaceInner(
   // Drop the durable archive snapshot ref (if any) so its commit becomes
   // gc-able — best-effort, and a no-op for a workspace that was never archived.
   await deleteArchiveSnapshotRef(repoRoot, opts.workspaceId);
-  deleteWorkspaceWithSettings(opts.workspaceId, () => deleteWorkspaceRow(opts.workspaceId));
+  await deleteWorkspaceRecord(ws, eraseChats);
   stagedWorktree?.commit();
-  removeWorktreeSeed(ws.path); // drop the app-data crash-recovery seed
 }
 
 /** Scan `git status` for files in a conflict (unmerged) state. Used by

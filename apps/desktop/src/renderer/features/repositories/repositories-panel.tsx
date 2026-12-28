@@ -140,7 +140,7 @@ import { clearChatPaneFolders } from "../../state/chat-panes-store";
 import { clearDashboardRepoFilter } from "../dashboard/preferences";
 import { forgetRepositoryVisibility, forgetWorkspaceVisibility } from "../dashboard/workspace-visibility";
 import { forgetRepositoryCollapsed } from "../../shell/sidebar-collapsed-repositories";
-import { folderIsOwnedByProject, liveWorkspaceIdForFolder } from "../../state/workspace-resolution";
+import { folderIsOwnedByProject, folderIsWithinRoot, liveWorkspaceIdForFolder } from "../../state/workspace-resolution";
 import {
   isInheritedSource,
   ResetToInherited,
@@ -1910,6 +1910,11 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         }
       }
 
+      /** Chats in these folders that the window counts to somebody else. */
+      const chatsToKeep = (roots: string[]) => chats.filter(chat =>
+        roots.some(root => folderIsWithinRoot(chat.folder, root)) &&
+        (retainedChats.has(chat.id) || !folderIsOwnedByProject(chat.folder, project.id, projects, roots, retainedRoots)),
+      ).map(chat => chat.id);
       const deletedChats = new Set<string>();
       const deleteChats = (roots: string[]) => {
         for (const chat of chats) {
@@ -1917,7 +1922,8 @@ function OpenRemovalDialog({ project, onOpenChange }: {
               !folderIsOwnedByProject(chat.folder, project.id, projects, roots, retainedRoots)) continue;
           deletedChats.add(chat.id);
           dispatch({ type: "DELETE_CHAT", id: chat.id });
-          void dbDeleteChat(chat.id).catch(() => {});
+          // The engine deletes a Local folder's chats together with the folder.
+          if (cloud) void dbDeleteChat(chat.id).catch(() => {});
         }
         if (deletedChats.size && deletedChats.size === chats.length) {
           setSetting(CHATS_BACKUP_KEY, []);
@@ -1931,7 +1937,7 @@ function OpenRemovalDialog({ project, onOpenChange }: {
           await workspaceDelete({
             workspaceId: ws.id, includeBranch: false,
             ...(!cloud ? { expectedRepoRoot: project.repoRoot, registeredRoot: project.registeredRoot,
-              expectedUncommitted: preview.counts.get(ws.id) ?? null } : {}),
+              expectedUncommitted: preview.counts.get(ws.id) ?? null, keepChats: chatsToKeep([ws.path]) } : {}),
           });
         } catch (error) {
           if (!cloud && current()) {
@@ -1993,7 +1999,8 @@ function OpenRemovalDialog({ project, onOpenChange }: {
         workspaceFolders: removedFolderRoots,
         retainedRoots,
       });
-      removeProject(project.id);
+      if (cloud) removeProject(project.id);
+      else removeProject(project.id, { keep: chatsToKeep(removedFolderRoots) });
       clearRepoSettings(project.id);
       notifyProjectsChanged();
       notifyWorkspacesChanged(project.repoSlug);

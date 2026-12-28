@@ -38,6 +38,12 @@ describe("native project recovery after an empty renderer cache", () => {
     expect(loadProjects()[0]).toMatchObject({ repoRoot: "/link", registeredRoot: local.repoRoot });
     removeProject(project.id);
     expect(mocks.remove).toHaveBeenCalledWith(mocks.bridge, local.repoRoot);
+    mocks.upsert.mockResolvedValueOnce(local);
+    const again = upsertProject({ repoRoot: "/link" });
+    await Promise.resolve();
+    // The chats carry the folder as it was opened.
+    removeProject(again.id, { keep: ["shown"] });
+    expect(mocks.remove).toHaveBeenLastCalledWith(mocks.bridge, local.repoRoot, { folder: "/link", keep: ["shown"] });
   });
 
   it("shares concurrent native reads for the same bridge and cache generation", async () => {

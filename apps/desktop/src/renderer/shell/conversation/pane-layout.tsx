@@ -57,8 +57,10 @@ import type { Workspace } from "../../platform/git";
 import { workspaceOwnsFolder } from "../../state/archive-actions";
 import { ptyKill } from "../../platform/pty";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { isRemoteChatRow } from "../../state/remote-destination";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
+import { dbDeleteUnusedChat } from "../../features/agent/agent-history-client";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { columnChatFor, columnChatIdForSideChat, isSideChat, rememberColumnChat } from "../../features/agent/side-chat";
 import {
@@ -83,6 +85,7 @@ import {
   CHAT_STRIP_TRAILING_CLS,
 } from "./chat-tabs";
 import {
+  draftHasContent,
   isChatDiscardableOnClose,
   messageCountForChatClose,
 } from "./chat-close";
@@ -536,7 +539,12 @@ export function ConversationPaneLayout({
         if (!current || current.archived || current.folder !== closedFolder) return;
         const next = replacement, hasSibling = visibleChats.length > 1;
         const currentPaneChats = paneChats;
-        if (discard) dispatch({ type: "DELETE_CHAT", id: chat.id });
+        if (discard) {
+          const drafts = useWorkspaceStore.getState().chatComposerDrafts;
+          const draft = draftHasContent(getLiveChatDraft(chat.id)) || draftHasContent(drafts[chat.id]);
+          dispatch({ type: "DELETE_CHAT", id: chat.id });
+          if (!isCloudWorkspace(chat.folder) && !isRemoteChatRow(chat)) void dbDeleteUnusedChat(chat.id, draft).catch(() => {});
+        }
         else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {

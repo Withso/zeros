@@ -1,5 +1,7 @@
 import { TranscriptPage, readRowPart } from "./transcript-page";
 import { saveLocalChats, type LocalTranscriptWriter } from "./local-chat-binding";
+import { ChatErasures } from "./chat-erasure";
+import { deleteChatIfUnused, deleteReviewComments, hideChatsForErasure, repositoryChats, workspaceChats } from "../db/chat-deletion";
 import type { McpServerLogEntry } from "../agents/gateway/server-logs";
 import type { OrganizationMcpStatus } from "../agents/gateway/organization-runtime";
 import { readBlobImage } from "../git/blob-image";
@@ -383,6 +385,7 @@ import {
   listProjects,
   projectForRoot,
   upsertRepoByRoot,
+  registeredRemovalRoot,
   removeRepoByRoot,
   renameRepoByRoot,
   bulkUpsertRepos,
@@ -454,6 +457,9 @@ import {
 /** How many reset-undo records to retain per chat (lock-step with the pre-reset
  *  snapshot cap RESET_SNAPSHOT_KEEP). */
 const RESET_UNDO_KEEP = 5;
+
+/** Serializes a change of a chat with the start and end of its agent; `retire` stops the one that runs. */
+type ConversationBarrier = <T>(chatId: string, apply: (retire: () => Promise<void>) => Promise<T>) => Promise<T>;
 
 /** Sentinel id for the project's primary checkout (the engine root). */
 export const LOCAL_MAIN_WORKSPACE_ID = "local-main";
@@ -1548,6 +1554,9 @@ export class WorkspaceService {
       ) => Promise<unknown>)
     | null = null;
 
+  /** Finishes deleted chats in the background, also those of an earlier run. */
+  readonly chatErasures = new ChatErasures();
+
   constructor(private readonly root: string) {
     // v11: hand the chats DB layer an authoritative folder→workspaceId resolver
     // so every chat upsert caches its owning workspace (db/chats.ts stays free of
@@ -2141,6 +2150,48 @@ export class WorkspaceService {
       }
     }
     return Array.from(targets.values());
+  }
+
+  /** Also forgets the apps and simulators this chat was allowed to use. */
+  private async releaseChatTools(chatId: string, workspaceId: string | null | undefined): Promise<void> {
+    if (!workspaceId) return;
+    const owner: ComputerUseOwner = {
+      workspaceId: workspaceId as ComputerUseOwner["workspaceId"],
+      conversationId: chatId as ComputerUseOwner["conversationId"],
+    };
+    await Promise.all([
+      releaseZerosBrowserConversation(workspaceId, chatId).catch(() => false),
+      releaseZerosComputerUse(owner, "retire").catch(() => false),
+      releaseZerosDeviceUse(owner, "retire").catch(() => false),
+    ]);
+  }
+
+  /** Stop the agents of these chats and hold back new ones until `run` is through. When one cannot be stopped,
+   *  `run` does not start. */
+  private async withChatsStopped<T>(
+    chatIds: readonly string[],
+    barrier: ConversationBarrier | undefined,
+    run: () => T | Promise<T>,
+  ): Promise<T> {
+    let release!: () => void;
+    const finished = new Promise<void>((resolve) => { release = resolve; });
+    const held: Promise<void>[] = [];
+    try {
+      await Promise.all(chatIds.map(async (id) => {
+        if (barrier) await new Promise<void>((stopped, failed) => {
+          held.push(barrier(id, async (retire) => {
+            await retire();
+            stopped();
+            await finished;
+          }).catch(failed));
+        });
+        await this.releaseChatTools(id, getChatLocation(id)?.workspaceId);
+      }));
+      return await run();
+    } finally {
+      release();
+      await Promise.all(held);
+    }
   }
 
   /** Clamp a settings op's repo target: a REMOTE client may only address a
@@ -2765,10 +2816,7 @@ export class WorkspaceService {
       catalogAdmission?: DesignCatalogAdmission;
       /** Serialize transcript resets with provider admission/close. The service
        * decides whether history changes; the engine retires its live context. */
-      withConversationMutation?: <T>(
-        chatId: string,
-        apply: (retire: () => Promise<void>) => Promise<T>,
-      ) => Promise<T>;
+      withConversationMutation?: ConversationBarrier;
       previewAdmission?: DesignCatalogAdmission;
     } = {},
   ): Promise<unknown> {
@@ -3478,8 +3526,24 @@ export class WorkspaceService {
         return { ok: true, project: projectForRoot(repoRoot) };
       }
       case "project.remove": {
-        removeRepoByRoot(reqStr(params, "repoRoot"));
-        return { ok: true };
+        const repoRoot = reqStr(params, "repoRoot");
+        // Without the wish only the entry leaves the list. A paired device cannot delete chats for good.
+        if (remote || !optBool(params, "deleteChats")) {
+          removeRepoByRoot(repoRoot);
+          return { ok: true };
+        }
+        const chatFolder = optStr(params, "chatFolder"), keep = optStrArr(params, "keepChats");
+        const select = () => repositoryChats(repoRoot, chatFolder, keep);
+        const chats = await this.withChatsStopped(select().map((chat) => chat.chatId), opts.withConversationMutation, () =>
+          openZerosDb().transaction(() => {
+            const current = select();
+            deleteReviewComments([repoRoot, registeredRemovalRoot(repoRoot)]);
+            hideChatsForErasure(current);
+            removeRepoByRoot(repoRoot);
+            return current.length;
+          })());
+        void this.chatErasures.start();
+        return { ok: true, chats };
       }
       case "project.rename": {
         renameRepoByRoot(reqStr(params, "repoRoot"), reqStr(params, "name"));
@@ -4508,25 +4572,15 @@ export class WorkspaceService {
       }
       case "chats.delete": {
         const id = reqStr(params, "id");
+        if (!remote && optBool(params, "ifUnused")) {
+          return this.withChatsStopped([id], opts.withConversationMutation, () =>
+            deleteChatIfUnused(id, optBool(params, "draft") ?? false) ? { ok: true } : { ok: true, archived: true });
+        }
         // GC the chat's hidden turn/reset snapshot refs + its turn rows before
         // the chat row goes — deleteChat doesn't cascade (turns has no FK), so
         // without this a deleted chat leaks its rows AND its pinned git commits.
         const loc = getChatLocation(id);
-        if (loc?.workspaceId) {
-          const owner: ComputerUseOwner = {
-            workspaceId: loc.workspaceId as ComputerUseOwner["workspaceId"],
-            conversationId: id as ComputerUseOwner["conversationId"],
-          };
-          await Promise.all([
-            releaseZerosBrowserConversation(loc.workspaceId, id).catch(
-              () => false,
-            ),
-            // Both also forget the apps and simulators this chat was allowed
-            // to use.
-            releaseZerosComputerUse(owner, "retire").catch(() => false),
-            releaseZerosDeviceUse(owner, "retire").catch(() => false),
-          ]);
-        }
+        await this.releaseChatTools(id, loc?.workspaceId);
         if (loc?.folder) await deleteAllChatSnapshotRefs(loc.folder, id);
         deleteTurnsForChat(id);
         deleteChat(id);
@@ -5911,9 +5965,13 @@ export class WorkspaceService {
         const missingOnly = op === "workspace.deleteMissing";
         const fromRepository = op === "workspace.deleteFromRepository";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
+        // From a paired device the chats stay, as they do for the owner of another computer.
+        const eraseChats = remote ? undefined : { keep: optStrArr(params, "keepChats") ?? [] };
+        let chats = 0;
         await deleteWorkspace(
           {
             workspaceId,
+            eraseChats,
             includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
             expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
@@ -5926,9 +5984,14 @@ export class WorkspaceService {
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
               await this.workspaceProcessReaper?.(workspaceId, target.path, "stop-processes");
             }
+            if (!target || !eraseChats) return;
+            // The reaper leaves out adopted and missing folders. New agents are held back by the lifecycle itself.
+            const ids = workspaceChats(target, eraseChats.keep).map((chat) => chat.chatId);
+            await this.withChatsStopped(ids, opts.withConversationMutation, () => { chats = ids.length; });
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
         );
+        void this.chatErasures.start();
         if (workspacePath) {
           forgetWorkspaceDesignApi(workspacePath);
           this.forgetDesignHistory(workspacePath);
@@ -5936,7 +5999,7 @@ export class WorkspaceService {
         }
         forgetDesignSelection(workspaceId);
         forgetDesignScreenshots(workspaceId);
-        return { ok: true };
+        return { ok: true, chats };
       }
       case "workspace.createFromBranch": {
         const result = await createWorkspaceFromBranch({

@@ -347,7 +347,6 @@ import {
   type ProviderMetadata,
 } from "@zeros/protocol/identities";
 import {
-  clearChatMessages,
   flushStreamingChatMessages,
   queueStreamingChatMessages,
   takenBackSince,
@@ -365,7 +364,6 @@ import {
   hasOverlappingSiblingTurn,
   turnsWithSnapshotsBeyond,
   clearTurnSnapshots,
-  deleteTurnsForChat,
   type TurnFile,
 } from "./db/turns";
 import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
@@ -373,12 +371,13 @@ import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
   getChat,
-  deleteChat,
   getChatLocation,
   resolveWorkspaceIdForFolder,
   updateChatProviderIdentity,
   upsertChat,
 } from "./db/chats";
+import { deleteChatRowsFor } from "./db/chat-deletion";
+import { isChatErased } from "./db/sync";
 import {
   authoredPathsFromMessages,
   commitShasFromMessages,
@@ -387,6 +386,7 @@ import {
   repoToplevel,
   snapshotRef,
   snapshotWorkingTree,
+  type SnapshotWhich,
   warmSnapshotIndex,
   treesIdentical,
   resolveTurnCommits,
@@ -606,6 +606,20 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.recover",
   "workspace.locate",
 ]);
+
+/** These stop the agent of each chat they change or delete, and hold it back until they are through. */
+const STOPS_AGENTS_OF_CHATS = new Set([
+  "turns.reset", "turns.undoReset", "chats.delete", "project.remove",
+  "workspace.delete", "workspace.deleteFromRepository", "workspace.deleteMissing",
+]);
+
+/** A copy that is finished after its chat was deleted for good would stay in the repository: nothing names it any more. */
+async function snapshotTurn(root: string, chatId: string, turnId: string, which: SnapshotWhich): Promise<string | null> {
+  const commit = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, which));
+  if (!commit || !isChatErased(chatId)) return commit;
+  await deleteSnapshotRefs(root, chatId, [turnId]);
+  return null;
+}
 
 /** Generic file/index operations that can alter the repository evidence from
  * which semantic Design roots are resolved. Ordinary source writes stay on the
@@ -3365,6 +3379,7 @@ export class ZerosEngine {
     // Recovery above owns readiness. Retention scans scale with every saved
     // repository and must not hold chat/history/Git reads behind old archives.
     this.startupMaintenance = startStartupMaintenance([
+      { name: "chat-erasures", run: () => this.workspace.chatErasures.start() },
       { name: "archive-refs", run: async (signal) => {
         const { pruneOrphanArchiveSnapshots } = await import("./git/worktree");
         await pruneOrphanArchiveSnapshots({ signal });
@@ -3405,6 +3420,13 @@ export class ZerosEngine {
           }
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
+      } },
+      // Last: it can wait for hours until no agent works.
+      { name: "chat-leftovers", run: async (signal) => {
+        // A computer that is used from others keeps the chats of removed workspaces.
+        if (this.independent) return;
+        const { deleteChatLeftovers } = await import("./workspace/chat-leftovers");
+        await deleteChatLeftovers({ signal, idle: () => this.activeAgentExecutionCount() === 0 });
       } },
     ]);
   }
@@ -3449,6 +3471,7 @@ export class ZerosEngine {
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
     const maintenanceStopped = maintenance?.stop();
+    const erasuresStopped = this.workspace.chatErasures?.stop();
     this.releaseWorkspaceLinkResolver?.();
     if (this.localOrchestration) {
       this.localOrchestration.registry.clear();
@@ -3544,6 +3567,7 @@ export class ZerosEngine {
     // A janitor may be queued behind a tool's workspace mutation. Retire those
     // owners first; joining the janitor before disposing them can deadlock Stop.
     if (maintenanceStopped) await settle(() => maintenanceStopped);
+    if (erasuresStopped) await settle(() => erasuresStopped);
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());
@@ -5103,7 +5127,7 @@ export class ZerosEngine {
     const cancelStart = () => pending?.abort();
     if (pending) desktop?.addEventListener("abort", cancelStart, { once: true });
     const bindCurrent = (id: string | undefined, token: number | null) =>
-      !desktop?.aborted && this.conversationBindIsCurrent(id, token);
+      !desktop?.aborted && this.conversationBindIsCurrent(id, token) && !(id && isChatErased(id));
     const admissionForBind = (id: string | undefined, token: number | null) => {
       const bind = this.conversationAdmissionSignal(id, token);
       return pending && bind ? AbortSignal.any([pending.signal, bind]) : pending?.signal ?? bind;
@@ -8288,7 +8312,7 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"));
+          pre = await snapshotTurn(root, chatId, turnId, "pre");
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8383,10 +8407,7 @@ export class ZerosEngine {
       const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
       const snapshotStartedAt = Date.now();
       const post = ctx.isGit
-        ? await snapshotWorkingTree(
-            ctx.root,
-            snapshotRef(ctx.chatId, ctx.turnId, "post"),
-          )
+        ? await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "post")
         : null;
       // What this turn's own shell tools reported committing, kept only when
       // the commit exists here, so the Review tab can name the chat behind it.
@@ -8510,7 +8531,7 @@ export class ZerosEngine {
         if (file.oldPath) paths.add(file.oldPath);
       }
       const snapshotStartedAt = Date.now();
-      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
+      const post = await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "observed");
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
@@ -8683,7 +8704,7 @@ export class ZerosEngine {
         if (pinned) assertPageScope();
         return this.workspace.handle(op,params,{hostLocalResources:client.kind==="local",remote:hostRelay,
           ...(metadata ? { transcriptWriter: writer } : {}),
-          ...(op === "turns.reset" || op === "turns.undoReset"
+          ...(STOPS_AGENTS_OF_CHATS.has(op)
             ? { withConversationMutation: this.withConversationMutation.bind(this) }
             : {}),
           ...(op === DESIGN_CATALOG_READ_OPERATION || previewOperation ? { [previewOperation ? "previewAdmission" : "catalogAdmission"]: {
@@ -9431,9 +9452,7 @@ export class ZerosEngine {
       removeChat: (chatId) => {
         // Only a tab whose agent never ran: no turn, snapshot or tool lease.
         try {
-          clearChatMessages(chatId);
-          deleteTurnsForChat(chatId);
-          deleteChat(chatId);
+          deleteChatRowsFor(chatId);
         } finally {
           this.router.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats"] }));
         }

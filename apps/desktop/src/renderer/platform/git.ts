@@ -1118,6 +1118,8 @@ export async function workspaceDelete(args: {
   registeredRoot?: string;
   expectedUncommitted?: number | null;
   missingOnly?: boolean;
+  /** Chats that the window shows in another workspace. The others are deleted for good with this one. */
+  keepChats?: string[];
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);
 }

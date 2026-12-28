@@ -439,20 +439,38 @@ async function listRefs(cwd: string, prefix: string): Promise<string[]> {
   }
 }
 
-/** Delete EVERY turn + reset snapshot ref belonging to a chat — used when the
- *  chat itself is deleted, so its hidden snapshot commits become gc-able. */
+/** Delete every turn and reset snapshot ref of these chats and of no other, all or none. Throws when Git refuses. */
+export async function deleteChatsSnapshotRefs(cwd: string, chatIds: readonly string[]): Promise<void> {
+  if (chatIds.length === 0) return;
+  const { stdout } = await runGit(cwd, [
+    "for-each-ref",
+    "--format=%(refname)",
+    ...chatIds.flatMap((id) => [`refs/zeros/turns/${sanitize(id)}/`, `refs/zeros/resets/${sanitize(id)}/`]),
+  ]);
+  await deleteRefs(cwd, stdout.split("\n").filter(Boolean));
+}
+
+async function deleteRefs(cwd: string, refs: readonly string[]): Promise<void> {
+  if (refs.length > 0) await runGit(cwd, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}\n`).join("") });
+}
+
+/** The same for very many chats: one look at the repository, then small groups. */
+export async function deleteSnapshotRefsOf(cwd: string, chatIds: readonly string[], signal: AbortSignal): Promise<void> {
+  const owners = new Set(chatIds.map(sanitize));
+  const { stdout } = await runGit(cwd, ["for-each-ref", "--format=%(refname)", "refs/zeros/turns/", "refs/zeros/resets/"], { signal });
+  const refs = stdout.split("\n").filter((ref) => owners.has(ref.split("/")[3]));
+  for (let at = 0; at < refs.length; at += 200) {
+    signal.throwIfAborted();
+    await deleteRefs(cwd, refs.slice(at, at + 200));
+  }
+}
+
+/** Best-effort form for a chat that only leaves the list. */
 export async function deleteAllChatSnapshotRefs(
   cwd: string,
   chatId: string,
 ): Promise<void> {
-  const c = sanitize(chatId);
-  const refs = [
-    ...(await listRefs(cwd, `refs/zeros/turns/${c}/`)),
-    ...(await listRefs(cwd, `refs/zeros/resets/${c}/`)),
-  ];
-  for (const ref of refs) {
-    await runGit(cwd, ["update-ref", "-d", ref]).catch(() => {});
-  }
+  await deleteChatsSnapshotRefs(cwd, [chatId]).catch(() => {});
 }
 
 /** Keep only the newest `keep` pre-reset snapshots for a chat; drop older ones
