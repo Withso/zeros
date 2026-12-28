@@ -646,6 +646,20 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func editingARefusedGoAheadCannotApproveThePlan() async throws {
+        let screen = try await codex()
+        await server.refuseNext(503, "agent_credentials_unavailable")
+        screen.desk.answer(try plan(screen), .approve)
+        try await sessionWait { screen.sender.queue.entries.first?.state == .notSent }
+        let id = try #require(screen.sender.queue.entries.first?.id)
+        try #require(screen.sender.edit(id) != nil)
+        try await screen.sender.change(id, to: SendContent(text: "Do not implement."))
+        try await sessionWait { screen.sender.newest != nil }
+        #expect(await server.accepted.map(\.said) == ["Do not implement."])
+        let again = try await codex()
+        #expect(again.store.planDecisions.approved("p1") == nil)
+    }
+
     @Test func aCodexApprovalSurvivesAReopenOnlyAfterTheServerTakesIt() async throws {
         let screen = try await codex()
         await server.refuseNext(503, "agent_credentials_unavailable")

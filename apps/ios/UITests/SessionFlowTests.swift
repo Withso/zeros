@@ -99,6 +99,15 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Answering
 
+    @MainActor func testAnotherWritersCodexPlanOnlyAppearsInTheDock() throws {
+        let app = try open("Plan review", in: Self.own, "-fixture-their-turn", "-fixture-codex-plan", UUID().uuidString)
+        XCTAssertTrue(element(app, "ask-plan").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["plan-approve"].exists || app.buttons["plan-reject"].exists || app.buttons["plan-record"].exists)
+        say("Move on", app)
+        goes(app, "ask-plan", within: 10)
+        XCTAssertTrue(app.buttons["plan-record"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testCodexPlanApprovalSurvivesRelaunch() throws {
         try decide("plan-approve", expecting: "Plan approved")
     }

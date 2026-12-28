@@ -28,6 +28,29 @@ import ZerosCore
 
     // MARK: Notices
 
+    @Test(arguments: ["hold", "cloud-off", "chat-closed", "teammate"])
+    func aFinishedWrittenPlanNeedsTheFieldRightsAndItsAuthor(_ reason: String) async throws {
+        let id = UUID().uuidString
+        let model = try await open(reason == "chat-closed" ? reason : "chats-idle") {
+            if reason == "teammate" {
+                $0.workspace["teamWriting"] = 1
+                $0.workspace["canExecute"] = true
+                $0.senders = ["opening": "someone-else"]
+            }
+            $0.messages = [.user("Plan", id: "opening"), .agent("A plan", id: id, ["codexPlanReady": true])]
+        }
+        if reason == "hold" { model.scope.organization = { Self.organization(seat: "hold") } }
+        if reason == "cloud-off" { model.scope.organization = { Self.organization(cloud: false) } }
+        let reading = Task { await model.chat.follow(model) }
+        defer { reading.cancel() }
+        try await sessionWait { model.chat.page != nil }
+        #expect(model.desk.front == nil && model.desk.waitingPlanID == id)
+        #expect(model.chat.page?.items.contains { $0.id == id } == false)
+        let stale = SessionDesk.Plan(plan: SessionPlan(markdown: "A plan"), source: .written(id))
+        model.desk.answer(stale, .reject)
+        #expect(model.store.planDecisions.approved(id) == nil)
+    }
+
     @Test func aFinishedChatSaysNothing() async throws {
         let model = try await open("chats-idle")
         #expect(model.notice == nil && model.canWrite && model.page != nil)
