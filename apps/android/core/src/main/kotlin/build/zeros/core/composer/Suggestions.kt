@@ -36,6 +36,8 @@ public sealed interface SuggestionList {
         val rows: List<Suggestion>,
         /** The contents can change without the names changing. */
         val filesRevision: Long = 0,
+        /** Matching requests from this branch stay on screen when the repository answers. */
+        val branchCount: Int = 0,
     ) : SuggestionList
 
     public data object ConnectGithub : SuggestionList
@@ -87,7 +89,8 @@ public class Suggestions(
             known.clear()
             files.forget()
             skills.forget()
-            pullRequests.forget()
+            branch.forget()
+            repository.forget()
             ask()
             if (watching) preload()
         }
@@ -162,9 +165,13 @@ public class Suggestions(
         Answers<String, List<SlashCommand>>(scope, clock, Duration.ofSeconds(10), { show() }) {
             place.skills(source, it)
         }
-    private val pullRequests =
+    private val repository =
         Answers<Unit, Pulls>(scope, clock, Duration.ofSeconds(30), { show() }) {
-            place.pullRequests(source)
+            place.repositoryPulls(source)
+        }
+    private val branch =
+        Answers<Unit, Pulls>(scope, clock, Duration.ofSeconds(30), { show() }) {
+            place.branchPulls(source)
         }
 
     init {
@@ -228,11 +235,16 @@ public class Suggestions(
         if (watching && files[""].value == null) preload()
     }
 
+    private fun askForPulls() {
+        branch.want(Unit)
+        repository.want(Unit)
+    }
+
     private fun ask() {
         val typed = typed
         when {
             typed == null -> leaveFiles()
-            typed.sign == Sign.Hash -> pullRequests.want(Unit)
+            typed.sign == Sign.Hash -> askForPulls()
             source.state.value == LinkState.Asleep -> Unit
             typed.sign == Sign.At -> files.want(typed.query.asPathQuery())
             agent.isNotEmpty() -> skills.want(agent)
@@ -282,21 +294,27 @@ public class Suggestions(
             }
 
             Sign.Hash -> {
-                val answer = pullRequests[Unit]
-                if (answer.value?.disconnected == true) {
-                    SuggestionList.ConnectGithub
-                } else {
-                    rows(
-                        answer.value
-                            ?.items
-                            .orEmpty()
-                            .mapNotNull { it.row(typed.query) },
-                        answer,
-                        false,
-                    )
-                }
+                pullRows(typed.query)
             }
         }
+
+    private fun pullRows(query: String): SuggestionList {
+        val here = branch[Unit]
+        val open = repository[Unit]
+        val first = here.value ?: Pulls(emptyList())
+        val matches = first.withRepository(open.value).mapNotNull { it.row(query) }
+        if (matches.isNotEmpty()) {
+            val numbers = first.items.mapTo(mutableSetOf()) { it.number }
+            val count = matches.count { it.pill.number in numbers }
+            return SuggestionList.Rows(matches.asReversed(), branchCount = count)
+        }
+        return when {
+            first.disconnected || open.value?.disconnected == true -> SuggestionList.ConnectGithub
+            here.hasFailed || open.hasFailed -> SuggestionList.Unreachable
+            here.value == null || open.value == null -> SuggestionList.Loading
+            else -> SuggestionList.NothingFound
+        }
+    }
 
     private fun rows(
         best: List<Suggestion>,

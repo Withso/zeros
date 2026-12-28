@@ -8,8 +8,6 @@ import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.link.request
 import build.zeros.core.pulls.needsConnection
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -157,36 +155,23 @@ public data class SuggestionPlace(
         return PillContents.Folder(folder.path, names, files.size == FOLDER_LIMIT)
     }
 
-    internal suspend fun pullRequests(source: SuggestionSource): Pulls =
-        coroutineScope {
-            val branch = async { readPulls { branchPulls(source) } }
-            val open =
-                repository?.let { name ->
-                    readPulls {
-                        val reply = source.openPulls(organizationId, name)
-                        WireJson.decodeFromJsonElement<OpenPulls>(reply).pullRequests
-                    }
-                }
-            val here = branch.await()
-            val combined = (here.items + open?.items.orEmpty()).distinctBy { it.number }
-            if (combined.isEmpty() && (here.disconnected || open?.disconnected == true)) {
-                Pulls(emptyList(), disconnected = true)
-            } else {
-                if (combined.isEmpty() && (here.failed || open?.failed == true)) {
-                    throw CloudFailure(CloudFailure.Reason.Unreachable)
-                }
-                Pulls(combined)
-            }
+    internal suspend fun repositoryPulls(source: SuggestionSource): Pulls {
+        val name = repository ?: return Pulls(emptyList())
+        return readPulls {
+            val reply = source.openPulls(organizationId, name)
+            WireJson.decodeFromJsonElement<OpenPulls>(reply).pullRequests
         }
-
-    private suspend fun branchPulls(source: SuggestionSource): List<PullRequestAnswer> {
-        val body =
-            buildJsonObject {
-                put("op", "gh.prList")
-                putJsonObject("params") { put("state", "all") }
-            }
-        return WireJson.decodeFromJsonElement<PullRequestsAnswer>(source.askGithub(body)).result
     }
+
+    internal suspend fun branchPulls(source: SuggestionSource): Pulls =
+        readPulls {
+            val body =
+                buildJsonObject {
+                    put("op", "gh.prList")
+                    putJsonObject("params") { put("state", "all") }
+                }
+            WireJson.decodeFromJsonElement<PullRequestsAnswer>(source.askGithub(body)).result
+        }
 
     internal companion object {
         /** An answer with fewer files names all that fit. */
@@ -226,16 +211,17 @@ private class SkillsResult(
 internal class Pulls(
     val items: List<PullRequestAnswer>,
     val disconnected: Boolean = false,
-    val failed: Boolean = false,
-)
+) {
+    fun withRepository(other: Pulls?): List<PullRequestAnswer> =
+        (items + other?.items.orEmpty()).distinctBy { it.number }
+}
 
 private suspend fun readPulls(read: suspend () -> List<PullRequestAnswer>): Pulls =
     try {
         Pulls(read())
     } catch (failure: CloudFailure) {
-        Pulls(emptyList(), disconnected = failure.needsConnection, failed = true)
-    } catch (_: IllegalArgumentException) {
-        Pulls(emptyList(), failed = true)
+        if (!failure.needsConnection) throw failure
+        Pulls(emptyList(), disconnected = true)
     }
 
 @Serializable

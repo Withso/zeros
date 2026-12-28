@@ -132,6 +132,14 @@ private fun Rows(
     val most = LocalWindowInfo.current.containerDpSize.height * MOST_HEIGHT
     val state = rememberLazyListState()
     val rows = list.rows
+    val branchFirst = list.branchCount > 0
+    val shown =
+        if (branchFirst) {
+            val count = list.branchCount
+            rows.takeLast(count) + rows.dropLast(count).asReversed()
+        } else {
+            rows.asReversed()
+        }
     val sizes = remember(list, actions) { mutableStateMapOf<String, Long>() }
     LaunchedEffect(list, actions, insideFolder) {
         val files = rows.asReversed()
@@ -152,11 +160,11 @@ private fun Rows(
             .padding(vertical = 4.dp)
             .semantics { collectionInfo = CollectionInfo(rows.size, 1) },
         state = state,
-        reverseLayout = true,
+        reverseLayout = !branchFirst,
     ) {
-        itemsIndexed(rows.asReversed()) { index, row ->
+        itemsIndexed(shown) { _, row ->
             val size = (row as? Suggestion.File)?.let { sizes[it.path] }
-            SuggestionRow(row, size, isBest = index == 0) { actions.pick(row) }
+            SuggestionRow(row, size, isBest = row == rows.last()) { actions.pick(row) }
         }
     }
 }

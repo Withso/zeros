@@ -33,7 +33,7 @@ class LinkedSuggestionsTest {
                 }
             val source = LinkedSuggestions(FakeWorkspace(backgroundScope), client, "space")
             val place = SuggestionPlace("team", "space", repository = "a/b")
-            val list = place.pullRequests(source).items
+            val list = place.branchPulls(source).withRepository(place.repositoryPulls(source))
             assertEquals(50, list.size)
             assertEquals("Merged", list.first().title)
             assertEquals(
