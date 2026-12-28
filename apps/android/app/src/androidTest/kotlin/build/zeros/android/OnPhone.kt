@@ -58,4 +58,4 @@ private object StandStill : WindowInsetsAnimation.Callback(DISPATCH_MODE_STOP) {
     ): WindowInsets = insets
 }
 
-private const val SMALL_TEXT = 0.888f
+internal const val SMALL_TEXT = 0.888f

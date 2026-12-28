@@ -128,7 +128,7 @@ internal fun SlashCommand.row(
     // A slip must not put a chat away, so it takes the whole name or Send.
     val actsNow = act != CommandAct.Clear || query == name
     val sign = if (kind == SlashCommand.Kind.Command) "/" else ""
-    return Suggestion.Command(this, sign.with(name, query), Lettered(description), act.takeIf { actsNow })
+    return Suggestion.Command(this, sign.with(title, query), Lettered(description), act.takeIf { actsNow })
 }
 
 /** Null when neither the number nor the title fits. */

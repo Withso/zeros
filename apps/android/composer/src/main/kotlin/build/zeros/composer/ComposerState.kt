@@ -9,8 +9,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.intake.DropState
+import build.zeros.core.composer.Pill
+import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.Words
+import build.zeros.core.link.LinkState
 import build.zeros.design.ZerosMenuAnchor
+import kotlinx.coroutines.flow.StateFlow
 
 /** What a person does with the field right now: the words, the cursor, and the menu or sheet that is open. */
 @Stable
@@ -52,10 +56,10 @@ public class ComposerState(
 
     internal val focus = FocusRequester()
     internal val plusMenu = ZerosMenuAnchor()
-    internal val agentMenu = ZerosMenuAnchor(gap = 32.dp)
-    internal val modeMenu = ZerosMenuAnchor()
-    internal val tileMenu = ZerosMenuAnchor()
-    internal val pillMenu = ZerosMenuAnchor()
+    internal val agentMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
+    internal val modeMenu = ZerosMenuAnchor(MENU_GAP, offsetX = (-4).dp)
+    internal val tileMenu = ZerosMenuAnchor(20.dp, canCoverButton = true)
+    internal val pillMenu = ZerosMenuAnchor(MENU_GAP)
 
     /** The cursor goes into the field, and the keyboard comes. */
     public fun write() {
@@ -89,6 +93,13 @@ internal sealed interface Over {
         val id: String,
     ) : Over
 
+    class Reference(
+        val pill: Pill,
+        val wasWriting: Boolean,
+        val connection: StateFlow<LinkState>,
+        val read: suspend () -> PillContents,
+    ) : Over
+
     data class OnPill(
         val index: Int,
     ) : Over
@@ -118,3 +129,5 @@ internal sealed interface Over {
 }
 
 internal enum class AgentPage { Models, Agents, Efforts }
+
+private val MENU_GAP = 32.dp

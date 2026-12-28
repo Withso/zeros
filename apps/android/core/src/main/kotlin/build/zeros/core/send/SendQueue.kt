@@ -17,7 +17,11 @@ internal data class PendingStop(
 internal data class LocalRetry(
     val id: String,
     val handoff: Handoff,
-)
+    val words: String? = null,
+    val isContinuation: Boolean = false,
+) {
+    override fun toString(): String = "LocalRetry"
+}
 
 /** Where a message goes in the queue. */
 public enum class SendPlace {
@@ -47,6 +51,8 @@ public data class SendQueue internal constructor(
     public val stoppedTurns: List<String> = emptyList(),
     /** What comes after this is all that is worth asking about: the last message that was over, and the later ones. */
     internal val readFrom: Long = 0,
+    /** Once a turn ends, its id still identifies this phone as the writer. */
+    internal val finishedIds: Set<String> = emptySet(),
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -54,6 +60,10 @@ public data class SendQueue internal constructor(
     /** What is saved here and can't be read by this version. */
     internal val unreadable: Set<String> = emptySet(),
 ) {
+    /** The worker can echo the message before the receipt reaches the phone. */
+    internal val sentIds: Set<String>
+        get() = if (messages.isEmpty()) finishedIds else finishedIds + messages.filterNot { it.isHere }.map { it.id }
+
     internal val delivered: List<QueuedMessage> get() = messages.filter { it.state == State.Delivered }
 
     internal val unsure: QueuedMessage? get() = messages.find { it.state == State.Unsure }
@@ -86,20 +96,22 @@ public data class SendQueue internal constructor(
     internal fun with(
         message: QueuedMessage,
         place: SendPlace,
+        isRetry: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
         if (message.replaces != null) return with(message, firstPlace).resumed()
+        // A retry belongs to its own turn, even when another message goes first.
+        val pending = message.content.handoff?.takeUnless { isRetry }
         val placed =
             message.copy(
                 isFirst = place == SendPlace.First,
                 joinsTurn = place == SendPlace.ThisTurn,
-                content = message.content.copy(handoff = null),
+                content = if (isRetry) message.content else message.content.copy(handoff = null),
             )
         val queue =
             copy(
                 messages = messages + placed,
-                handoff =
-                    handoff ?: message.content.handoff?.copy(choice = message.options.choice),
+                handoff = handoff ?: pending?.copy(choice = message.options.choice),
             )
         // A new message means "go on". An answer says nothing about what else waits.
         return if (place == SendPlace.Last) queue.resumed() else queue
@@ -212,6 +224,8 @@ public data class SendQueue internal constructor(
                 )
             if (problem == null) again else again.failed(problem)
         }.copy(isPaused = isPaused || goesOn == false)
+
+    internal fun finished(id: String): SendQueue = without(id).copy(finishedIds = finishedIds + id)
 
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })

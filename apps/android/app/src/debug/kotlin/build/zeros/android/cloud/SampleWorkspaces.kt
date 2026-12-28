@@ -88,6 +88,9 @@ internal class SampleWorkspace(
     /** By path, the words in each. */
     val files: Map<String, String> = emptyMap(),
 ) {
+    var feed = SampleFeed()
+    var historyReplacement = true
+
     val creatorId: String get() = if (isViewOnly) SampleAccount.COLLEAGUE else SampleAccount.ID
 
     var updatedAt: Instant = chats.maxOf { it.updatedAt }
@@ -188,17 +191,28 @@ internal class SampleChat(
     val agentId: String = "claude",
     private val sideOf: String? = null,
 ) {
-    private class Row(
-        val message: SampleMessage,
-        val createdAt: Long,
-        /** When it changed last. */
-        val revision: Long,
-    ) {
-        val isFromPerson: Boolean
-            get() = message.kind == "text" && message.payload(createdAt)["role"]?.jsonPrimitive?.content == "user"
-    }
+    val senders = mutableMapOf<String, String>()
+    private val current = mutableListOf<SampleRow>()
+    private var rows = listOf<SampleRow>()
+    private var sequence = 0L
+    private var resetAt = 0L
+    private var replacedAt = 0L
+    private var cuts = 0L
+    private var before: Int? = null
+    private val history get() =
+        buildJsonObject {
+            put("revision", cuts)
+            before?.let { put("beforeEpoch", it.toString()) }
+        }
 
-    private val rows = mutableListOf<Row>()
+    private var savedHistory = history
+
+    fun window(
+        params: JsonObject,
+        epoch: String,
+        replacement: Boolean,
+    ) = SampleWindow(current, params, epoch, sequence, resetAt, history.takeIf { replacement })
+
     var revision = 0L
         private set
     var updatedAt = startedAt
@@ -217,37 +231,95 @@ internal class SampleChat(
         messages.forEachIndexed { index, message -> store(listOf(message), startedAt.plusSeconds(index * PACE)) }
     }
 
+    fun forgetChangesThrough(number: Long) {
+        resetAt = maxOf(resetAt, number)
+    }
+
+    fun restart() {
+        sequence = 0
+        resetAt = 0
+        current.forEach { it.sequence = 0 }
+    }
+
     fun store(
         messages: List<SampleMessage>,
         at: Instant,
+        next: Long = sequence,
     ) {
+        write(messages, at, next)
+        if (savedHistory != history) replacedAt = revision + 1
+        savedHistory = history
+        rows = current.toList()
         revision++
         updatedAt = at
+    }
+
+    fun write(
+        messages: List<SampleMessage>,
+        at: Instant,
+        next: Long,
+    ) {
+        sequence = next
         for (message in messages) {
-            val place = rows.indexOfFirst { it.message.id == message.id }
-            if (place < 0) {
-                rows += Row(message, at.toEpochMilli(), revision)
-            } else {
-                rows[place] = Row(message, rows[place].createdAt, revision)
-            }
+            val place = current.indexOfFirst { it.message.id == message.id }
+            val old = current.getOrNull(place)
+            val time = old?.createdAt ?: at.toEpochMilli()
+            val changed = old?.let { maxOf(it.updatedAt + 1, at.toEpochMilli()) }
+            val row = SampleRow(message, time, revision + 1, sequence, changed)
+            if (place < 0) current += row else current[place] = row
         }
     }
 
-    /** The message of the person that began the last turn. */
-    val lastQuestion: SampleMessage get() = rows.last { it.isFromPerson }.message
+    val lastQuestion: SampleMessage get() = current.last { it.isFromPerson }.message
 
-    /** Takes the message [id] and all after it away. */
-    fun takeOut(id: String) {
-        val from = rows.indexOfFirst { it.message.id == id }
-        if (from < 0) return
-        rows.subList(from, rows.size).clear()
-        revision++
+    fun takeOut(
+        id: String,
+        epoch: Int? = null,
+        feed: SampleFeed? = null,
+    ): Int {
+        val from = current.indexOfFirst { it.message.id == id }
+        if (from < 0) return 0
+        val removed = current.size - from
+        current.subList(from, current.size).clear()
+        sequence = feed?.removed(this) ?: sequence
+        resetAt = sequence
+        cuts++
+        updatedAt = maxOf(updatedAt.plusMillis(1), Instant.now())
+        before = epoch
+        return removed
     }
 
     fun become(state: LiveState) {
         this.state = state
         stateRevision++
     }
+
+    fun workerChat(folder: String): JsonObject =
+        buildJsonObject {
+            put("id", id)
+            put("folder", folder)
+            put("composerMode", "code")
+            put("composerModeRevision", 0)
+            put("agentId", agentId)
+            put("agentName", agentId.replaceFirstChar { it.uppercase() })
+            put("model", if (agentId == "claude") JsonPrimitive("claude-opus-5-6") else JsonNull)
+            put("effort", "high")
+            put("permissionMode", "bypass")
+            put("lastModeId", JsonNull)
+            put("prePlanModeId", JsonNull)
+            put("fast", false)
+            putJsonArray("additionalDirectories") {}
+            put("title", title)
+            put("createdAt", startedAt.toEpochMilli())
+            put("updatedAt", updatedAt.toEpochMilli())
+            put("sessionId", JsonNull)
+            put("providerBinding", JsonNull)
+            put("providerMetadata", JsonNull)
+            put("pinned", false)
+            put("archived", isArchived)
+            put("sourceChatId", JsonNull)
+            put("kind", JsonNull)
+        }
 
     fun summary(): JsonObject =
         buildJsonObject {
@@ -280,19 +352,21 @@ internal class SampleChat(
         return buildJsonObject {
             put("revision", revision)
             put("messageCount", rows.size)
+            put("historyState", savedHistory)
             put("fromIndex", start)
             put("toIndex", end)
             putRows(start until end)
             val opening = rows.take(start).indexOfLast { it.isFromPerson }
-            if (start < end && opening >= 0 && !rows[start].isFromPerson) put("turnOpening", stored(rows[opening]))
+            if (start < end && opening >= 0 && !rows[start].isFromPerson) put("turnOpening", rows[opening].stored)
         }
     }
 
     fun since(from: Long): JsonObject =
         buildJsonObject {
             val changed = rows.indices.filter { rows[it].revision > from }
-            val resync = from > revision || changed.size > LARGEST_CHANGE
+            val resync = from < replacedAt || from > revision || changed.size > LARGEST_CHANGE
             put("resync", resync)
+            put("historyState", savedHistory)
             put("revision", revision)
             put("messageCount", rows.size)
             if (!resync) {
@@ -302,16 +376,8 @@ internal class SampleChat(
         }
 
     private fun JsonObjectBuilder.putRows(places: Iterable<Int>) {
-        putJsonArray("rows") { places.forEach { add(JsonObject(stored(rows[it]) + ("index" to JsonPrimitive(it)))) } }
+        putJsonArray("rows") { places.forEach { add(JsonObject(rows[it].stored + ("index" to JsonPrimitive(it)))) } }
     }
-
-    private fun stored(row: Row): JsonObject =
-        buildJsonObject {
-            put("msgId", row.message.id)
-            put("kind", row.message.kind)
-            put("payload", "${row.message.payload(row.createdAt)}")
-            put("createdAt", row.createdAt)
-        }
 
     private companion object {
         /** In seconds, between two messages. */

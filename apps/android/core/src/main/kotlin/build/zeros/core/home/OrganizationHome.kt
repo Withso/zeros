@@ -22,6 +22,7 @@ import build.zeros.core.chat.KeptChats
 import build.zeros.core.chat.Writer
 import build.zeros.core.chat.Writers
 import build.zeros.core.composer.ComposerLink
+import build.zeros.core.composer.Drafts
 import build.zeros.core.instantOf
 import build.zeros.core.link.WorkspaceLinks
 import build.zeros.core.link.takeOut
@@ -205,7 +206,7 @@ public class OrganizationHome internal constructor(
             takeOut = { chat, messageId ->
                 val workspaceId = chat.workspace.workspaceId
                 links.open(workspaceId).takeOut(chat.chatId, messageId)
-                chats.open(workspaceId, chat.chatId).askAgain()
+                chats.open(workspaceId, chat.chatId).removed(messageId)
             },
             sends = sends,
             chats = chats,
@@ -224,6 +225,13 @@ public class OrganizationHome internal constructor(
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
 
+    private var drafts: Drafts? = null
+
+    /** The message fields are created lazily on the main thread. */
+    public fun attachDrafts(fields: Drafts) {
+        scope.launch { drafts = fields }
+    }
+
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
 
@@ -235,7 +243,7 @@ public class OrganizationHome internal constructor(
         override suspend fun hold(
             chat: ChatAddress,
             isHeld: Boolean,
-        ) = chat.sender.hold(isHeld, delete = isHeld)
+        ) = chat.sender.hold(isHeld, delete = isHeld, drafts = drafts)
 
         override suspend fun clear(chat: ChatAddress) = chat.sender.clear()
 
@@ -282,13 +290,13 @@ public class OrganizationHome internal constructor(
 
     public fun workspace(id: String): Flow<Workspace?> = lists.state.map { it.find(id) }.distinctUntilChanged()
 
-    /** The other people who wrote in [chat], by the id of the message. Nobody else does where nothing is shared. */
+    /** The known writers in [chat], by the id of the message. Nobody else does where nothing is shared. */
     @OptIn(ExperimentalCoroutinesApi::class)
     public fun writers(chat: Chat): Flow<Map<String, Writer>> =
         workspace(chat.address.workspace.workspaceId)
             .map { it?.following != null }
             .distinctUntilChanged()
-            .flatMapLatest { isShared -> if (isShared) writers.of(chat) else flowOf(emptyMap()) }
+            .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
 
     /** The workspaces whose agents the live connection should tell about, the open one first. */
     internal val followed: Flow<List<String>> =

@@ -19,6 +19,7 @@ public data class MessageContent(
     val waitsForFiles: Boolean = false,
     val handoff: Handoff? = null,
     val expectedRevision: Long? = null,
+    val isContinuation: Boolean = false,
 ) {
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }

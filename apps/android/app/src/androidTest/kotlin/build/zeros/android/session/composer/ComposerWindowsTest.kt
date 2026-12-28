@@ -192,6 +192,7 @@ class ComposerWindowsTest {
 
     @Test
     fun copiedPillsArePillsAgainInAnotherChat() {
+        screen.home = "withso/zeros"
         val words = words("use the same curve as in {} for the rows", ComposerSamples.stream)
         val start = words.text.indexOf("same")
         val copied = words.part(start, words.text.length)
@@ -199,7 +200,7 @@ class ComposerWindowsTest {
         select(start, words.text.length)
         screen.save(64)
         pick(android.R.id.copy)
-        val path = "`${ComposerSamples.stream.path}`"
+        val path = ComposerSamples.stream.path
         assertEquals("same curve as in $path for the rows", "${clipboard.primaryClip?.getItemAt(0)?.text}")
         screen.write()
         act(SemanticsActions.PasteText)

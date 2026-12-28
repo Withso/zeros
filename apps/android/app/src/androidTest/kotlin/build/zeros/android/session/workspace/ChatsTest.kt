@@ -46,7 +46,6 @@ import build.zeros.core.home.Connection
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomHit
 import build.zeros.core.rooms.RoomSearchState
-import build.zeros.core.rooms.RoomState
 import build.zeros.core.rooms.RoomsState
 import build.zeros.session.workspace.ChatMenuPage
 import build.zeros.session.workspace.CloseQuestion
@@ -556,9 +555,12 @@ class ChatsTest {
     }
 
     @Test
-    fun aChatAtWorkIsActiveNow() {
-        chats.state = chats.state.copy(open = listOf(ChatsSamples.rows.copy(state = RoomState.Working)))
+    fun aChatAtWorkKeepsTheTimeOfItsLastMessage() {
+        val working = ChatsSamples.rows
+        chats.state = chats.state.copy(open = listOf(working))
         stage.show { chats.Page() }
+        row("Working rows").assert(hasText("12 minutes ago"))
+        chats.state = chats.state.copy(open = listOf(working.copy(at = ChatsSamples.NOW.toInstant())))
         row("Working rows").assert(hasText("now"))
     }
 }

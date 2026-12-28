@@ -36,11 +36,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -122,8 +126,13 @@ public fun SessionFrame(
         ) {
             TitleBar(title, onBack, onSessions, onMore)
             Box(Modifier.weight(1f).readable()) {
-                messages(PaddingValues(16.dp, if (notice == null) 4.dp else 48.dp, 16.dp, 12.dp))
-                if (notice != null) Box(Modifier.fillMaxWidth(), Alignment.TopCenter) { notice() }
+                var pixels by remember { mutableIntStateOf(0) }
+                val free = if (notice == null) 4.dp else LocalDensity.current.noticeHeight(pixels) + 4.dp
+                messages(PaddingValues(16.dp, free, 16.dp, 12.dp))
+                if (notice != null) {
+                    val measured = Modifier.fillMaxWidth().onSizeChanged { pixels = it.height }
+                    Box(measured, Alignment.TopCenter) { notice() }
+                }
             }
             // Where the keyboard goes, so everything moves with it and not after it.
             val keyboard = with(LocalDensity.current) { WindowInsets.imeAnimationTarget.getBottom(this).toDp() }
@@ -193,7 +202,8 @@ private fun TitleBlock(
                 heading()
                 if (mark != null) stateDescription = mark
             }.heightIn(min = 48.dp)
-            .padding(start = 2.dp, end = 4.dp),
+            .padding(start = 2.dp, end = 4.dp)
+            .padding(vertical = LocalDensity.current.titlePadding),
         Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -227,6 +237,7 @@ private fun TitleBlock(
 /** With the largest text the name keeps the room, and is a step smaller, or little of it would be left. */
 private val Density.isTitleLarge: Boolean get() = fontScale >= 1.5f
 
+internal val Density.titlePadding: Dp get() = if (isTitleLarge) 4.dp else 0.dp
 internal val Density.titleName: TextStyle get() = if (isTitleLarge) LARGE_NAME else ZerosType.barTitle
 internal val Density.titlePlace: TextStyle get() = if (isTitleLarge) LARGE_PLACE else ZerosType.note
 
@@ -274,6 +285,12 @@ private fun Modifier.aroundField(
 /** The phone's own edges at the sides, when it lies on its side. */
 private val sides: WindowInsets
     @Composable get() = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
+
+/** A pill with one line of usual text, and what a finger needs around it. */
+private val NOTICE = 44.dp
+
+/** In large text, and with a long name, a notice is higher than usual. */
+private fun Density.noticeHeight(pixels: Int): Dp = if (pixels > NOTICE.roundToPx()) pixels.toDp() else NOTICE
 
 /** No bar of the phone is higher, and every keyboard is. */
 private val NAVIGATION = 80.dp

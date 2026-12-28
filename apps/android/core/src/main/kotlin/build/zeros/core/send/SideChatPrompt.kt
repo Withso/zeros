@@ -2,6 +2,7 @@ package build.zeros.core.send
 
 import build.zeros.core.WireJson
 import build.zeros.core.transcripts.Handoff
+import build.zeros.core.trouble.TurnRecord
 
 internal class EncodedPrompt(
     val body: String,
@@ -9,28 +10,51 @@ internal class EncodedPrompt(
     val missing: Boolean = false,
 )
 
+/** The transcript supplies the private prefix even when the cached message only has the words and files. */
+internal fun MessageContent.sideChatRetry(
+    history: Handoff,
+    localWords: String?,
+    continuation: String?,
+): MessageContent {
+    val original = bubble?.retryText ?: text
+    val request = localWords ?: original
+    val shown = continuation ?: text
+    return copy(
+        text = shown,
+        handoff = history,
+        isContinuation = continuation != null,
+        parts = if (request == original) parts else listOf(PromptPart.Text(request)) + parts.withoutWords(original),
+        draft = draft.takeIf { continuation == null },
+        bubble =
+            (bubble ?: PromptBubble()).copy(
+                retryText = request,
+                displayText = shown,
+                segments = bubble?.segments?.takeIf { continuation == null },
+            ),
+    )
+}
+
 /** The worker saves displayText as the message and retryText for editing it on any device. */
 internal fun PromptBody.encodedWithHandoff(
     content: MessageContent,
     limit: Int,
 ): EncodedPrompt {
     val handoff = content.handoff ?: return EncodedPrompt(WireJson.encodeToString(this))
-    val words = content.text
-    val visible = bubble ?: PromptBubble(displayText = words)
-    val first = prompt.firstOrNull() as? PromptPart.Text
-    val rest = if (words.isNotEmpty() && first?.text == words) prompt.drop(1) else prompt
+    val words = bubble?.retryText ?: content.text
+    val visible = bubble ?: PromptBubble()
+    val preamble = if (content.isContinuation) TurnRecord.CONTINUATION else ""
+    val rest = prompt.withoutWords(words)
 
     fun body(
         prefix: String,
         retry: Boolean = true,
     ) = WireJson.encodeToString(
         copy(
-            prompt = listOf(PromptPart.Text(prefix + words)) + rest,
+            prompt = listOf(PromptPart.Text(preamble + prefix + words)) + rest,
             bubble =
                 visible.copy(
-                    retryText = if (retry) prefix + words else null,
-                    displayText =
-                        visible.displayText ?: words,
+                    retryText = if (retry) preamble + prefix + words else null,
+                    displayText = visible.displayText ?: content.text,
                 ),
         ),
     )
@@ -57,14 +81,19 @@ internal fun PromptBody.encodedWithHandoff(
     return EncodedPrompt(body(prefix, retry = false), handoff.copy(prefix = prefix))
 }
 
+private fun List<PromptPart>.withoutWords(words: String): List<PromptPart> =
+    if (words.isNotEmpty() && firstOrNull() == PromptPart.Text(words)) drop(1) else this
+
 private fun Handoff.fitting(bytes: Int): String? {
     if (bytes <= 0) return null
     if (prefix.jsonBytes() <= bytes) return prefix
-    val first = prefix.indexOf("\n\n##")
-    val head = prefix.substring(0, first + 2)
+    val startMarker = "\nhandoff transcript\n\n---\n\n"
+    val marker = prefix.indexOf(startMarker)
+    val first = if (marker >= 0) marker + startMarker.length else prefix.indexOf("\n##") + 1
+    val head = prefix.take(first)
     val end = Handoff.OMITTED + "\n" + Handoff.END
     val room = bytes - head.jsonBytes() - end.jsonBytes()
-    if (first < 0 || room < 0) {
+    if (first == 0 || room < 0) {
         val short = prefix.substringBefore('\n') + end
         return short.takeIf { it.jsonBytes() <= bytes }
     }

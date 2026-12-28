@@ -1,5 +1,6 @@
 package build.zeros.android.cloud
 
+import android.content.ContentResolver
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -43,7 +44,7 @@ internal class SamplePhone(
     clearFiles: Boolean = true,
     disk: AccountStore? = null,
     savedQueue: SavedSends? = disk,
-    resolver: android.content.ContentResolver = context.contentResolver,
+    resolver: ContentResolver = context.contentResolver,
 ) {
     private val config = AuthConfig(Channel.Alpha, version = "0.0.0", clientId = "client_sample")
     private val account = AccountKey(config.environment, SampleAccount.ID)
@@ -70,6 +71,7 @@ internal class SamplePhone(
     private val composers =
         Composers(
             context = context,
+            resolver = resolver,
             account = account,
             folder =
                 context.noBackupFilesDir.resolve("accounts/sample").apply {
@@ -78,7 +80,6 @@ internal class SamplePhone(
                     }
                 },
             savedDrafts = disk ?: store,
-            resolver = resolver,
             savedReads = disk ?: store,
             scope = scope,
             waiting = { queue.unsent(account)?.map { it.asDraft } },

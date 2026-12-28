@@ -383,7 +383,7 @@ export function RepositoryIconDialog({
                       : automaticRepositoryIconLabel(automatic.source)}
                 </span>
                 {!plainFolder && !inherited && !chosenForEveryone && automatic.source?.kind === "repository-file" && (
-                  <code className="text-fg3 text-3xxs mt-2 max-w-full truncate">
+                  <code className="text-fg3 text-3xxs mt-2 max-w-full truncate font-mono">
                     {automatic.source.path}
                   </code>
                 )}

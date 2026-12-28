@@ -222,6 +222,34 @@ public class Drafts(
     ) {
         val address = chat.lowercase()
         show(all.value + (address to rest))
+        store(address, rest, enqueue)
+    }
+
+    /** Delete and Undo must commit the field and the queue before either change is confirmed. */
+    internal suspend fun exchange(
+        chat: ChatAddress,
+        rest: Draft,
+        commit: suspend (String?) -> Boolean,
+    ): Draft? =
+        scope
+            .async {
+                restored()
+                val address = chat.lowercase()
+                val before = get(address)
+                val stored =
+                    store(address, rest) { text ->
+                        if (!commit(text)) return@store false
+                        show(all.value + (address to rest))
+                        true
+                    }
+                before.takeIf { stored.await() }
+            }.await()
+
+    private fun store(
+        address: ChatAddress,
+        rest: Draft,
+        enqueue: suspend (String?) -> Boolean,
+    ): Deferred<Boolean> =
         transfer(address) {
             val remaining = rest.lasting
             val text = remaining?.let { withContext(encoding) { it.encoded() } }
@@ -229,7 +257,6 @@ public class Drafts(
             written = if (remaining == null) written - address else written + (address to remaining)
             true
         }
-    }
 
     /** The access to the workspace ended. */
     public fun forget(

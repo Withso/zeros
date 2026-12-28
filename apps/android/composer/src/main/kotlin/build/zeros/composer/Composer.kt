@@ -278,11 +278,11 @@ public class Composer internal constructor(
                     } else {
                         { words, rest -> changing.asked.onSave(words, selected, rest) }
                     }
-                val send = { ready: Draft -> go(tapped.changed, ready, deliver) }
+                val send = { ready: Draft, left: Words -> go(tapped.changed, ready, left, deliver) }
                 if (now.sendState == SendState.Waiting) {
                     desk.waitFor(tapped, draft, now, session::startWorkspace, send)
                 } else {
-                    send(now)
+                    send(now, Words())
                 }
             }
         }
@@ -292,14 +292,13 @@ public class Composer internal constructor(
     private fun go(
         changed: String?,
         ready: Draft,
+        left: Words,
         deliver: suspend (Draft, String?) -> Boolean,
     ) {
         if (draft.moving.value != null || ready.sendState != SendState.Ready) return
         val current = draft.of(changed) ?: return
         val sent = ready.copy(revision = null).send()
         val ids = sent.message.tiles.mapTo(mutableSetOf()) { it.id }
-        // A replacement can start with the very same text. Consume only the original words object.
-        val left = if (current.words === ready.words) Words() else current.words
         val rest =
             current.copy(
                 words = left,
@@ -355,6 +354,7 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
+        if (attaching.leftOut > 0) attaching.closeProblem()
         val selected = choice()
         draft.change {
             it.copy(
@@ -424,7 +424,14 @@ public class Composer internal constructor(
         if (!desk.intake.open(content)) missApp()
     }
 
-    override fun open(pill: Pill): Unit = session.open(pill)
+    override fun open(pill: Pill) {
+        val wasWriting = (state.over as? Over.Reference)?.wasWriting ?: state.isFocused
+        if (pill is Pill.Folder || pill is Pill.Skill) {
+            state.over = Over.Reference(pill, wasWriting, desk.link.state) { suggestions.read(pill) }
+        } else {
+            session.open(pill, wasWriting)
+        }
+    }
 
     override fun missApp(): Unit = attaching.show(ComposerNotice.NoApp)
 

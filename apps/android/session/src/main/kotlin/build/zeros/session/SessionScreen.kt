@@ -42,6 +42,7 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
@@ -67,6 +68,7 @@ import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
 import build.zeros.session.workspace.Over
+import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
@@ -147,11 +149,14 @@ public fun SessionScreen(
         val known by desk.state.collectAsState()
         val changing = remember(home, fields, chat) { fields.session(home, chat.address) }.above.changing
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
+        val shared = workspace?.let { it.following != null } ?: true
+        val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
                 chat = chat,
                 link = if (mayWrite) home.links.open(workspaceId) else null,
+                sentIds = desk.sender.sentIds,
                 facts =
                     ChatFacts(
                         agentId = room.agentId,
@@ -161,9 +166,11 @@ public fun SessionScreen(
                         isOffline = connection == Connection.Offline,
                         isWorking = room.state == RoomState.Working,
                         isAskingPerson = room.state == RoomState.NeedsYou,
+                        showsInBetween = around.showsInBetween,
                         outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
+                        unknownWriter = unknown,
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
                         canBranch = canWrite,
                         canChange = canWrite,
@@ -186,7 +193,7 @@ public fun SessionScreen(
             requests.field = field
             requests.opened = live
         }
-        if (field != null) ShowOpened(field.session, live, rooms)
+        if (field != null) ShowOpened(field, live, around)
         front.Follow(live, field?.composer)
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
@@ -219,7 +226,7 @@ public fun SessionScreen(
                     notice = field?.notice ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false))
+                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
                     },
@@ -246,9 +253,11 @@ public fun SessionScreen(
 }
 
 @Composable
-private fun authors(writers: Map<String, Writer>): Map<String, Author> {
+private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
-    return remember(writers, former) { writers.mapValues { (_, it) -> Author(it.name ?: former) } }
+    return remember(writers, former) {
+        writers.mapValues { (_, writer) -> if (writer.isViewer) null else Author(writer.name ?: former) }
+    }
 }
 
 /** The session on screen, for what opens around it. */
@@ -340,25 +349,27 @@ private fun KeepUnsent(
 /** What the person taps in the field opens over the session. */
 @Composable
 private fun ShowOpened(
-    session: OpenSession,
+    field: SessionField,
     chat: OpenedChat,
-    rooms: WorkspaceRooms,
+    around: WorkspaceDesk,
 ) {
-    LaunchedEffect(session, chat) {
-        session.shown.collect { shown ->
+    var returnsToField by rememberSaveable { mutableStateOf(false) }
+    if (returnsToField && chat.stack.all.isEmpty() && !around.isCovered) {
+        LaunchedEffect(field.composer) {
+            returnsToField = false
+            field.composer.state.write()
+        }
+    }
+    LaunchedEffect(field.session, chat, around) {
+        field.session.shown.collect { shown ->
             when (shown) {
                 is Shown.Named -> {
-                    when (val pill = shown.pill) {
-                        is Pill.File -> chat.openFile(pill.path)
-                        is Pill.Skill -> pill.path?.let(chat::openFile)
-                        is Pill.PullRequest -> chat.phone.open(pill.url)
-                        is Pill.Command, is Pill.Folder -> Unit
-                    }
+                    returnsToField = chat.show(shown.pill, around) && shown.wasWriting
                 }
 
                 is Shown.Tile -> {
                     when (val content = shown.content) {
-                        is TileContent.Chat -> rooms.show(content.chatId)
+                        is TileContent.Chat -> around.rooms.show(content.chatId)
                         is TileContent.Comment -> content.url?.let(chat.phone::open)
                         is TileContent.Quote -> chat.goTo(content.messageId)
                         is TileContent.File, is TileContent.PastedText -> Unit
@@ -368,6 +379,40 @@ private fun ShowOpened(
         }
     }
 }
+
+/** Only a page over this chat needs to give the field back its cursor. */
+private fun OpenedChat.show(
+    pill: Pill,
+    desk: WorkspaceDesk,
+): Boolean =
+    when (pill) {
+        is Pill.File -> {
+            openFile(pill.path)
+            true
+        }
+
+        is Pill.PullRequest -> {
+            val place = desk.workspace?.pullRequestPlace()
+            val pull =
+                desk.around
+                    ?.pullRequest
+                    ?.value
+                    ?.state
+                    ?.value
+                    ?.pull
+            val number = pull?.number ?: place?.known?.number
+            val repository = pull?.repository ?: place?.repository
+            val here =
+                number == pill.number &&
+                    "https://github.com/$repository/pull/$number".equals(pill.url, ignoreCase = true)
+            if (here) desk.openPullRequest() else phone.open(pill.url)
+            here
+        }
+
+        is Pill.Command, is Pill.Folder, is Pill.Skill -> {
+            false
+        }
+    }
 
 private class Requests(
     private val app: String,

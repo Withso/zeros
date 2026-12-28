@@ -78,6 +78,7 @@ internal sealed interface Shown {
 
     data class Named(
         val pill: Pill,
+        val wasWriting: Boolean,
     ) : Shown
 }
 
@@ -495,8 +496,11 @@ internal class OpenSession(
         if (id != chat.chatId) rooms.show(id)
     }
 
-    override fun open(pill: Pill) {
-        showing.trySend(Shown.Named(pill))
+    override fun open(
+        pill: Pill,
+        wasWriting: Boolean,
+    ) {
+        showing.trySend(Shown.Named(pill, wasWriting))
     }
 
     private val isWorking = rooms.state.map { it.room(chat.chatId)?.state == RoomState.Working }

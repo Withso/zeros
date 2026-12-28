@@ -295,7 +295,7 @@ class ComposerFlowTest {
                 .single()
                 .first.words.text,
         )
-        assertEquals("Keep these settings and a later thought", composer.state.words.words.text)
+        assertEquals(" and a later thought", composer.state.words.words.text)
         assertEquals(
             atSend,
             desk.session.sent

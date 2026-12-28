@@ -36,6 +36,7 @@ import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleContent
+import build.zeros.android.cloud.SampleMessage
 import build.zeros.android.cloud.SampleMessages
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleScenes
@@ -50,6 +51,7 @@ import build.zeros.core.live.LiveState
 import build.zeros.core.send.SendQueueChange
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -169,7 +171,7 @@ class AnswerFlowTest : AboveFlow() {
         field.assertIsFocused().performTextInput("?")
         field.assertTextContains("why not the timing of the phone?")
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
-        compose.runOnIdle { app.keyboard = 281 }
+        compose.runOnIdle { app.keyboard = 281.dp }
         compose.waitForIdle()
         repeat(3) {
             history.performTouchInput { swipeUp() }
@@ -404,6 +406,128 @@ class AnswerFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aLongBranchFitsAgainAfterEditingAndRetryingOnThisPhone() {
+        val answer = "💡".repeat(2_100)
+        repeat(18) { app.cloud.say(chat, SampleMessages.person("Earlier $it"), SampleMessages.agent(answer)) }
+        app.cloud.say(chat, SampleMessages.person("Next"), SampleMessages.agent("Keep this conclusion"))
+        open()
+        branch("Keep this conclusion")
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("Original")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.performTextReplacement("Changed")
+        press("Save")
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.firstOrNull()?.chat?.state == LiveState.Working }
+        val first = prompts.single()
+        val before = first.body.toString()
+        assertTrue(before.encodeToByteArray().size <= 256 * 1024)
+        assertTrue("Keep this conclusion" in first.text)
+        assertEquals("Changed", first.shown)
+        compose.runOnIdle {
+            first.state = "failed"
+            app.cloud.say(
+                first.chat,
+                SampleMessages.person(
+                    first.shown,
+                    first.id,
+                    "failed",
+                    retryText =
+                        first.body
+                            .getValue("bubble")
+                            .jsonObject
+                            .text("retryText"),
+                ),
+                SampleMessages.failure(first.id, null),
+            )
+            app.cloud.status(first.chat, LiveState.Idle)
+        }
+        press("Try again")
+        app.waitUntil { prompts.size == 2 }
+        val retry = prompts.last()
+        assertTrue(
+            retry.body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+        assertEquals("Changed", retry.shown)
+        assertTrue("Keep this conclusion" in retry.text)
+        assertTrue(first.id != retry.id)
+        assertTrue(before == first.body.toString())
+    }
+
+    @Test
+    fun retryFromAnotherPhoneKeepsPrivateWordsOutOfTheField() {
+        interruptedSideChat("Inspect @file", prefix + "Inspect /folder/file", cutOff = false)
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Try again")
+        waitFor(hasText("Waiting for connection"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("Inspect @file")
+        field.performTextReplacement("Inspect again")
+        press("Save")
+        compose.runOnIdle { app.cloud.isOnline = true }
+        app.waitUntil { prompts.isNotEmpty() }
+        assertEquals("Inspect again", prompts.single().shown)
+        assertEquals(prefix + "Inspect again", prompts.single().text)
+    }
+
+    private fun interruptedSideChat(
+        shown: String,
+        retry: String,
+        cutOff: Boolean,
+    ) {
+        val turn = if (cutOff) "completed" else "failed"
+        val message = SampleMessages.person(shown, turn = turn, retryText = retry)
+        if (cutOff) {
+            val stopped =
+                SampleMessage(message.id, message.kind) { at ->
+                    val row = message.payload(at)
+                    val summary = row.getValue("turnSummary").jsonObject + ("stopReason" to JsonPrimitive("max_tokens"))
+                    JsonObject(row + ("turnSummary" to JsonObject(summary)))
+                }
+            app.cloud.say(chat, stopped, SampleMessages.agent("Part one"))
+        } else {
+            app.cloud.say(chat, message, SampleMessages.failure(message.id, null))
+        }
+        open()
+        waitFor(hasText(if (cutOff) "Continue" else "The agent stopped"))
+    }
+
+    @Test
+    fun continuingALongSideChatFromAnotherPhoneFitsAndShowsOnlyContinue() = repeatLongSideChat(true)
+
+    @Test
+    fun retryingALongSideChatFromAnotherPhoneFitsAndShowsOnlyTheQuestion() = repeatLongSideChat(false)
+
+    private fun repeatLongSideChat(cutOff: Boolean) {
+        val history = "## User\n\n" + "💡".repeat(70_000) + "\n\n## Assistant\n\nThe conclusion"
+        val words = "Inspect @file"
+        interruptedSideChat(words, prefix.replace("Earlier words", history) + "Inspect /folder/file", cutOff)
+        press(if (cutOff) "Continue" else "Try again")
+        app.waitUntil { prompts.isNotEmpty() }
+        val result = prompts.single()
+        assertTrue(
+            result.body
+                .toString()
+                .encodeToByteArray()
+                .size <= 256 * 1024,
+        )
+        assertEquals(if (cutOff) "Continue" else words, result.shown)
+        assertTrue("The conclusion" in result.text)
+        assertTrue(result.text.endsWith("Inspect /folder/file"))
+        assertEquals(cutOff, result.text.startsWith("Continue the interrupted request"))
+        compose.onNodeWithText("context_handoff", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun aSideChatOnTheMacCanBeOpenedAndBranchedOnThePhone() {
         val side =
             SampleChat(
@@ -510,7 +634,13 @@ class AnswerFlowTest : AboveFlow() {
     @Test
     fun retypingTheSameStartDuringUploadKeepsTheWholeSentence() = finishUpload("Already approved again")
 
-    private fun finishUpload(next: String) {
+    @Test
+    fun appendingDuringUploadLeavesOnlyTheNewWords() = finishUpload(" second question", append = true)
+
+    private fun finishUpload(
+        next: String,
+        append: Boolean = false,
+    ) {
         val write = app.cloud.operations.getValue("attachment.write")
         app.cloud.operations["attachment.write"] = { _, _ -> throw SampleRefusal(503, "BUSY") }
         val otherApp = OtherApp(compose.activity.cacheDir)
@@ -530,8 +660,12 @@ class AnswerFlowTest : AboveFlow() {
         addToChat()
         compose.onNodeWithText("Quote from this chat").assertIsDisplayed()
         assertEquals(0, prompts.size)
-        field.performTextReplacement("")
-        field.performTextReplacement(next)
+        if (append) {
+            field.performTextInput(next)
+        } else {
+            field.performTextReplacement("")
+            field.performTextReplacement(next)
+        }
         compose.runOnIdle { app.cloud.operations["attachment.write"] = write }
         compose.mainClock.advanceTimeBy(4000)
         compose.waitForIdle()
@@ -843,14 +977,14 @@ class AnswerFlowTest : AboveFlow() {
     @Test
     fun largeTextKeepsBothQuoteLinesAndTheModeVisible() {
         app.cloud.say(chat, SampleMessages.person("Size"), SampleMessages.agent("Review words"))
-        compose.runOnIdle { app.scale = 2f }
+        compose.runOnIdle { app.fontScale = 2f }
         open()
         hold("Review words")
         picture("session-024-big")
         compose.onNodeWithText("Side chat from here").assertIsDisplayed()
         addToChat()
         write("Can this still be read?")
-        compose.runOnIdle { app.keyboard = 281 }
+        compose.runOnIdle { app.keyboard = 281.dp }
         picture("composer-022-big")
         val quote = compose.onNodeWithText("Quote from this chat").getUnclippedBoundsInRoot()
         assertTrue("Both lines must fit inside the tile", quote.bottom - quote.top > 64.dp)
@@ -891,13 +1025,65 @@ class AnswerFlowTest : AboveFlow() {
         assertEquals("plan", prompts.single().body.text("permissionMode"))
     }
 
-    private fun closeWithUndo() {
+    @Test
+    fun deletingAChatDuringAnEditSurvivesRestart() {
+        closeWithUndo(edit = true)
+        app.resetPhone()
+        compose.runOnIdle { app.cloud.isOnline = true }
+        waitFor(hasText(workspace.name))
+        open()
+        compose.onNodeWithText(workspace.name).performClick()
+        waitFor(hasText("All chats"))
+        if (compose.onAllNodesWithText("New chat").fetchSemanticsNodes().isEmpty()) return
+        compose.onAllNodesWithText("New chat").onFirst().performClick()
+        waitUntilGone(hasText("All chats"))
+        compose.onNode(hasSetTextAction() and hasText("My abandoned edit")).assertDoesNotExist()
+    }
+
+    @Test
+    fun undoRestoresTheSavedEditWithItsQueueEntry() {
+        closeWithUndo(edit = true)
+        assertTrue(
+            runBlocking {
+                app.store
+                    .drafts(owner)
+                    .values
+                    .none { "My abandoned edit" in it }
+            },
+        )
+        compose.onNodeWithText("Undo", useUnmergedTree = true).performClick()
+        waitFor(hasText("Editing queued message"))
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Editing queued message"))
+        field.assertTextContains("My abandoned edit")
+        assertTrue(prompts.isEmpty())
+        assertEquals(1, runBlocking { app.sends.messages(owner).size })
+    }
+
+    private fun closeWithUndo(edit: Boolean = false) {
         open()
         branch()
         compose.runOnIdle { app.cloud.isOnline = false }
         send("Delete me")
         app.closeKeyboard()
         waitFor(hasText("Waiting for connection"))
+        if (edit) {
+            press("More for this message")
+            press("Edit")
+            waitFor(hasText("Editing queued message"))
+            field.performTextReplacement("My abandoned edit")
+            app.closeKeyboard()
+            app.waitUntil {
+                runBlocking {
+                    app.store
+                        .drafts(owner)
+                        .values
+                        .any { "My abandoned edit" in it }
+                }
+            }
+        }
         press("More")
         press("Close chat")
         press("Delete and close")
