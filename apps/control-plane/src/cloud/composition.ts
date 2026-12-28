@@ -777,7 +777,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) } } : {}),
     ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
-    agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
+    agentOptions: (workspaceId, user, features) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user, features),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const observer = new CloudV2PromptSignals();
