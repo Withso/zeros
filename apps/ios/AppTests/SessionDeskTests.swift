@@ -944,6 +944,8 @@ import ZerosCore
     @Test func aSteerAtThePageBoundaryDoesNotReplaceTheOriginalRequest() async throws {
         let steer = SessionTestRow.said("Also this", id: "steer", more: #","steeredTurnId":"yours""#)
         let work = (1...498).map { SessionTestRow.tool("tool-\($0)", #""status":"completed","rawInput":{}"#) }
+        // The reader fetches the opening for a steer. Lose that read so Try again must recover it.
+        await server.loseNextOpening()
         let screen = try await screen([.failed("First request"), steer] + work + [.notice("protocol-error")])
         #expect(screen.store.transcript.value?.read.snapshot?.rows[0] == nil)
         screen.desk.act(.tryAgain, on: try trouble(screen))
@@ -1738,8 +1740,15 @@ actor SessionTestServer {
     /// The chat has one revision more with every row since the screen was opened.
     private var revision: Int { 1 + rows.count - first }
 
+    private var losesOpening = false
+    func loseNextOpening() { losesOpening = true }
+
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
         guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
+        if from == 0, losesOpening {
+            losesOpening = false
+            throw URLError(.networkConnectionLost)
+        }
         let bounds = min(from, rows.count)..<min(to, rows.count)
         return try decode(["result": ["revision": revision, "messageCount": rows.count, "fromIndex": bounds.lowerBound,
                                       "toIndex": bounds.upperBound, "rows": try messages(bounds)] as [String: Any]])
