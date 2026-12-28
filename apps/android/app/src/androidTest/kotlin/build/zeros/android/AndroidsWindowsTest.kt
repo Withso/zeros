@@ -198,7 +198,7 @@ class AndroidsWindowsTest {
         phone.tap("Copy")
         phone.waitUntil({ "copied: ${clipboard.primaryClip}" }) {
             val copied = "${clipboard.primaryClip?.getItemAt(0)?.text}".trim()
-            copied == "use the same curve as in `desktop/src/renderer/shared/ui/run-stream.tsx`"
+            copied == "use the same curve as in desktop/src/renderer/shared/ui/run-stream.tsx"
         }
     }
 

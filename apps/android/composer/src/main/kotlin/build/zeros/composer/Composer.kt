@@ -294,6 +294,7 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
+        if (attaching.leftOut > 0) attaching.closeProblem()
         draft.change { it.copy(words = words) }
     }
 
@@ -348,7 +349,14 @@ public class Composer internal constructor(
         if (!desk.intake.open(content)) missApp()
     }
 
-    override fun open(pill: Pill): Unit = session.open(pill)
+    override fun open(pill: Pill) {
+        val wasWriting = (state.over as? Over.Reference)?.wasWriting ?: state.isFocused
+        if (pill is Pill.Folder || pill is Pill.Skill) {
+            state.over = Over.Reference(pill, wasWriting, desk.link.state) { suggestions.read(pill) }
+        } else {
+            session.open(pill, wasWriting)
+        }
+    }
 
     override fun missApp(): Unit = attaching.show(ComposerNotice.NoApp)
 

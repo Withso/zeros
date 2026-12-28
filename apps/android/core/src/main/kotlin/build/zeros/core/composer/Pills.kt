@@ -4,7 +4,7 @@ import build.zeros.core.WireJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** What the agent and other apps read in place of a pill, letter for letter as the Mac writes it. */
+/** What the agent reads in place of a pill, letter for letter as the Mac writes it. */
 public val Pill.written: String
     get() =
         when (this) {
@@ -103,15 +103,23 @@ public fun Words.pillAt(index: Int): Pill? = text.getOrNull(index)?.let(pills::g
 
 /** The words with every pill written out. */
 public val Words.written: String
-    get() =
-        text
-            .map {
-                pills[it]?.written ?: it
-                    .takeUnless(
-                        Words.Marks::contains,
-                    )?.toString()
-                    .orEmpty()
-            }.joinToString("")
+    get() = expand { it.written }
+
+/** Clipboard text is ordinary text. Only messages sent to the agent quote paths as code. */
+public val Words.plain: String
+    get() = expand { if (it is Pill.File || it is Pill.Folder) it.place.orEmpty() else it.written }
+
+private inline fun Words.expand(render: (Pill) -> String): String =
+    buildString {
+        for (letter in text) {
+            val pill = pills[letter]
+            if (pill != null) {
+                append(render(pill))
+            } else if (letter !in Words.Marks) {
+                append(letter)
+            }
+        }
+    }
 
 /** From [start] to [end], with only the pills in it. */
 public fun Words.part(
@@ -134,7 +142,7 @@ public data class CopiedWords(
 ) {
     public fun encoded(): String = json.encodeToString(this)
 
-    public fun at(home: String): Words = if (home == this.home) words else Words(words.written)
+    public fun at(home: String): Words = if (home.isNotEmpty() && home == this.home) words else Words(words.plain)
 
     public companion object {
         private const val VERSION = 1

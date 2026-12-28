@@ -74,11 +74,12 @@ public data class SuggestionPlace(
         source: SuggestionSource,
         query: String,
         repository: String?,
+        limit: Int = MOST_PATHS,
     ): List<String> =
         source
             .request<FilesResult>("file.tree") {
                 put("workspaceId", key)
-                put("limit", MOST_PATHS)
+                put("limit", limit)
                 put("includeIgnored", true)
                 put("query", query)
                 repository?.let { put("repository", it) }
@@ -88,12 +89,7 @@ public data class SuggestionPlace(
         source: SuggestionSource,
         agent: String,
     ): List<SlashCommand> =
-        source
-            .request<SkillsResult>("skills.list") {
-                put("workspaceId", key)
-                put("cwd", key)
-                put("agentId", agent)
-            }.skills
+        skillFiles(source, agent)
             .map {
                 SlashCommand(
                     name = it.id,
@@ -103,6 +99,46 @@ public data class SuggestionPlace(
                     path = checkoutPath?.let { root -> it.path?.inside(root) },
                 )
             }
+
+    private suspend fun skillFiles(
+        source: SuggestionSource,
+        agent: String,
+    ): List<SkillsResult.Skill> =
+        source
+            .request<SkillsResult>("skills.list") {
+                put("workspaceId", key)
+                put("cwd", key)
+                put("agentId", agent)
+            }.skills
+
+    /** A skill may live outside the checkout. Its body travels with the list and never goes into the draft. */
+    internal suspend fun skill(
+        source: SuggestionSource,
+        agent: String,
+        pill: Pill.Skill,
+    ): PillContents {
+        val file =
+            skillFiles(source, agent).singleOrNull {
+                it.name == pill.label &&
+                    (it.id == pill.name || it.name == pill.name)
+            }
+        val text = file?.body ?: file?.content ?: return PillContents.Missing
+        return PillContents.Skill(text)
+    }
+
+    internal suspend fun folder(
+        source: SuggestionSource,
+        folder: Pill.Folder,
+    ): PillContents {
+        val root = folder.path.substringBefore('/')
+        val repository = if (repositories.isEmpty()) null else repositories[root] ?: return PillContents.Missing
+        val path = if (repository == null) folder.path else folder.path.substringAfter('/', "")
+        val prefix = if (path.isEmpty()) "" else "$path/"
+        val files = filesOf(source, prefix, repository, FOLDER_LIMIT)
+        // The worker also returns fuzzy matches from outside the requested folder.
+        val names = files.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.sorted()
+        return PillContents.Folder(folder.path, names, files.size == FOLDER_LIMIT)
+    }
 
     /** The one that changed last comes first. */
     internal suspend fun pullRequests(source: SuggestionSource): List<PullRequestAnswer> {
@@ -117,6 +153,7 @@ public data class SuggestionPlace(
     internal companion object {
         /** An answer with fewer files names all that fit. */
         const val MOST_PATHS = 64
+        private const val FOLDER_LIMIT = 1_000
     }
 }
 
@@ -143,6 +180,8 @@ private class SkillsResult(
         val name: String,
         val description: String?,
         val path: String?,
+        val body: String? = null,
+        val content: String? = null,
     )
 }
 

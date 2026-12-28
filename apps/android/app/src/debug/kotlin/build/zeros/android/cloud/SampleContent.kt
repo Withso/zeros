@@ -25,7 +25,11 @@ internal class SampleContent(
             state = WorkspaceState.Running,
             createdAt = ago(days = 9),
             pullRequest = 412,
-            files = mapOf(RULES to RULES_TEXT),
+            files =
+                mapOf(
+                    RULES to RULES_TEXT,
+                    "desktop/src/renderer/shared/ui/run-stream.tsx" to "export const beat = 95",
+                ),
             chats =
                 listOf(
                     chat(1, "Working rows", ago(minutes = 20), redesign()),
