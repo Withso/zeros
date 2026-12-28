@@ -194,6 +194,8 @@ final class SessionFlowTests: SessionAsksCase {
 
     @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
         let app = sendWithHeldFile()
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.keyboards.firstMatch.exists { app.swipeDown() }
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Close chat"])
         press(app.alerts["Close this chat?"].buttons["Close"])
@@ -203,8 +205,7 @@ final class SessionFlowTests: SessionAsksCase {
         press(words(app, "Closed chats"))
         press(words(app, "Planning session"))
         XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
-        press(app.buttons["More"].firstMatch)
-        press(app.buttons["Open again"])
+        press(app.buttons["session-notice-action"])
         XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 10))
         XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
         XCTAssertFalse(app.buttons["queue-card"].exists)
@@ -225,6 +226,24 @@ final class SessionFlowTests: SessionAsksCase {
         press(retry)
         goes(app, "trouble-card")
         XCTAssertTrue(message(app, "Check payment totals").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
+    @MainActor func testAFullDiskKeepsThePhotoForTryAgain() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-full-photo")
+        // Open the menu from the closed field so dismissing the keyboard cannot replace its button.
+        press(app.buttons["composer-add"])
+        press(app.buttons["Photos"])
+        let retry = app.buttons["trouble-act"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
+        XCTAssertTrue(element(app, "composer-tile").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("Look here", into: app.textViews["composer-text"])
+        press(retry)
+        XCTAssertTrue(message(app, "Look here").waitForExistence(timeout: 15))
+        goes(app, "trouble-card")
         XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 

@@ -312,9 +312,10 @@ public actor AttachmentFiles {
         let part = folder.appending(path: name + "." + UUID().uuidString)
         do {
             try fill(part)
-            guard rename(part.path, folder.appending(path: name).path) == 0 else { throw AttachmentFilesError.failed }
+            guard rename(part.path, folder.appending(path: name).path) == 0 else { throw Self.writeError() }
         } catch {
             unlink(part.path)
+            if GRDBChatCache.storageFailure(error) { throw error }
             throw error is AttachmentFilesError ? error : AttachmentFilesError.failed
         }
     }
@@ -339,9 +340,14 @@ public actor AttachmentFiles {
         #endif
     }
 
+    private static func writeError() -> Error {
+        let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EINVAL)
+        return GRDBChatCache.storageFailure(error) ? error : AttachmentFilesError.failed
+    }
+
     static func create(_ url: URL) throws -> FileHandle {
         let descriptor = newFile(url)
-        guard descriptor >= 0 else { throw AttachmentFilesError.failed }
+        guard descriptor >= 0 else { throw writeError() }
         return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
     }
 

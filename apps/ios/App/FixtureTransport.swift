@@ -11,6 +11,8 @@ actor FixtureTransport: ShellTransport {
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
+    static let fullPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
+    static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
     var listScenario = FixtureTransport.listExample
@@ -104,6 +106,7 @@ actor FixtureTransport: ShellTransport {
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
         if let trouble = FixtureTrouble.chosen { trouble.configure(&revisited) }
+        if Self.uploadAfterNext { revisited["chatEdits"] = 1 }
         if Self.sharedActor != nil {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true
@@ -753,6 +756,7 @@ actor FixtureTransport: ShellTransport {
         if let trouble = FixtureTrouble.chosen, !trouble.accepts(prompt, compacted: answeredAsks.contains("compact")) {
             return .refused("invalid_request")
         }
+        if Self.fullPhoto, prompt.bubble?.attachments?.map(\.name) != ["Photo.jpg"] { return .refused("attachment_missing") }
         if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
            let expected = fields["expectedStopCount"] as? String, expected != "0.1.0" {
@@ -973,7 +977,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if let answer = Self.changeAnswer(frame) { push(answer) }
         case "WORKSPACE_REQUEST" where frame["op"] as? String == "attachment.write"
-            && FixtureTransport.uploadAfterNext:
+            && (FixtureTransport.uploadAfterNext || FixtureTransport.fullPhoto):
             guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
                   let name = params["filename"] as? String, let encoded = params["base64"] as? String,
                   let data = Data(base64Encoded: encoded) else { return }
