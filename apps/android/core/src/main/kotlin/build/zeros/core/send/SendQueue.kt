@@ -36,6 +36,8 @@ public data class SendQueue internal constructor(
     public val stoppedTurns: List<String> = emptyList(),
     /** What comes after this is all that is worth asking about: the last message that was over, and the later ones. */
     internal val readFrom: Long = 0,
+    /** Once a turn ends, its id still identifies this phone as the writer. */
+    internal val finishedIds: Set<String> = emptySet(),
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -43,6 +45,10 @@ public data class SendQueue internal constructor(
     /** What is saved here and can't be read by this version. */
     internal val unreadable: Set<String> = emptySet(),
 ) {
+    /** The worker can echo the message before the receipt reaches the phone. */
+    internal val sentIds: Set<String>
+        get() = if (messages.isEmpty()) finishedIds else finishedIds + messages.filterNot { it.isHere }.map { it.id }
+
     internal val delivered: List<QueuedMessage> get() = messages.filter { it.state == State.Delivered }
 
     internal val unsure: QueuedMessage? get() = messages.find { it.state == State.Unsure }
@@ -187,6 +193,8 @@ public data class SendQueue internal constructor(
                 )
             if (problem == null) again else again.failed(problem)
         }.copy(isPaused = isPaused || goesOn == false)
+
+    internal fun finished(id: String): SendQueue = without(id).copy(finishedIds = finishedIds + id)
 
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })

@@ -139,11 +139,14 @@ public fun SessionScreen(
         val known by desk.state.collectAsState()
         val changing = remember(home, fields, chat) { fields.session(home, chat.address) }.above.changing
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
+        val shared = workspace?.let { it.following != null } ?: true
+        val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
                 chat = chat,
                 link = if (mayWrite) home.links.open(workspaceId) else null,
+                sentIds = desk.sender.sentIds,
                 facts =
                     ChatFacts(
                         agentId = room.agentId,
@@ -156,6 +159,7 @@ public fun SessionScreen(
                         outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
+                        unknownWriter = unknown,
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
                         canChange = canWrite,
                         // Nobody else asks who it was.
@@ -237,9 +241,11 @@ public fun SessionScreen(
 }
 
 @Composable
-private fun authors(writers: Map<String, Writer>): Map<String, Author> {
+private fun authors(writers: Map<String, Writer>): Map<String, Author?> {
     val former = stringResource(R.string.session_former_member)
-    return remember(writers, former) { writers.mapValues { (_, it) -> Author(it.name ?: former) } }
+    return remember(writers, former) {
+        writers.mapValues { (_, writer) -> if (writer.isViewer) null else Author(writer.name ?: former) }
+    }
 }
 
 /** The session on screen, for what opens around it. */
