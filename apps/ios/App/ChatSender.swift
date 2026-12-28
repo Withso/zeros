@@ -8,6 +8,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var agent: CloudAgentID
     var model: String?
     var effort: String?
+    var speed: CloudPromptSpeed?
     var permissionMode: CloudPromptPermissionMode?
     /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
     var planReview: CloudPromptPlanReview?
@@ -20,11 +21,12 @@ nonisolated struct SendOptions: Equatable, Sendable {
         return current
     }
 
-    init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
+    init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil, speed: CloudPromptSpeed? = nil,
          permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
         self.agent = agent
         self.model = model
         self.effort = effort
+        self.speed = speed
         self.permissionMode = permissionMode
         self.planReview = planReview
     }
@@ -37,7 +39,7 @@ nonisolated struct SendOptions: Equatable, Sendable {
     /// A choice from the workspace's agent options. Nil for an agent this version can't send; an unknown mode is left out.
     init?(_ choice: AgentChoice) {
         guard let agent = CloudAgentID(rawValue: choice.agent) else { return nil }
-        self.init(agent: agent, model: choice.model.isEmpty ? nil : choice.model, effort: choice.effort,
+        self.init(agent: agent, model: choice.model.isEmpty ? nil : choice.model, effort: choice.effort, speed: choice.speed,
                   permissionMode: CloudPromptPermissionMode(rawValue: choice.permissionMode))
     }
 
@@ -153,7 +155,7 @@ nonisolated extension CloudPromptRequest {
         guard let preamble = preamble(breaks), case .text(let text, let annotations)? = prompt.first else { return self }
         let words = String(text.dropFirst(preamble.count))
         let parts = (words.isEmpty ? [] : [CloudPromptContent.text(text: words, annotations: annotations)]) + prompt.dropFirst()
-        return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort,
+        return CloudPromptRequest(chatId: chatId, userMessageId: userMessageId, agentId: agentId, model: model, effort: effort, speed: speed,
                                   mode: mode, permissionMode: permissionMode, planReview: planReview, prompt: parts,
                                   startedAt: startedAt,
                                   bubble: CloudPromptBubble(retryText: words, displayText: words, attachments: bubble?.attachments))
@@ -171,8 +173,7 @@ nonisolated enum SendError: Error, Equatable {
 }
 
 /// One chat's messages on their way from this phone. Every change is saved before anything is posted, so a relaunch
-/// or a lost signal never loses a message or sends it twice. Nothing here polls: reads happen on a notice, on opening
-/// the chat, or when you tap.
+/// or a lost signal never loses a message or sends it twice.
 @MainActor @Observable
 final class ChatSender {
     enum StopState: Equatable {
@@ -195,17 +196,65 @@ final class ChatSender {
 
     let key: ChatCacheKey
     private(set) var queue = ChatSendQueue()
+    /// The chat summary can lag behind a delivered message. Keep just the settings
+    /// so reading them does not decode attachments on every field or usage update.
+    struct DeliveredChoice: Decodable {
+        let userMessageId: String
+        let agentId: String
+        let model: String?
+        let speed: CloudPromptSpeed?
+    }
+    @ObservationIgnored private var cachedChoice: DeliveredChoice?
+    var deliveredChoice: DeliveredChoice? {
+        guard let sent = queue.delivered, let body = sent.body else { return nil }
+        if cachedChoice?.userMessageId != sent.id {
+            cachedChoice = try? JSONDecoder().decode(DeliveredChoice.self, from: body)
+        }
+        return cachedChoice
+    }
+
+    @ObservationIgnored var editHistory: SessionEditHistory?
+    @ObservationIgnored private(set) var lastSequence: Int64?
+
+    func sawSequence(_ value: String?) {
+        guard let value, let sequence = Int64(value), sequence > (lastSequence ?? -1) else { return }
+        lastSequence = sequence
+    }
+
     /// Before the first server summary arrives, the first queued message already has the chat's agent.
     private(set) var firstAgent: CloudAgentID?
     @ObservationIgnored var resumeUpload: @MainActor (WaitingUpload) async -> Void = { _ in }
     private(set) var loaded = false
     private(set) var stop = StopState.idle
+    private(set) var stopGeneration = 0
+    private(set) var sendTaps = 0
+    private(set) var receiptChanges = 0
+    @ObservationIgnored weak var retryScope: OrganizationStores?
+    @ObservationIgnored private(set) var loginWatch: Task<Void, Never>?
+    var keepsStore: Bool {
+        loginWatch?.isCancelled == false || queue.entries.contains(where: \.needsFiles) ||
+            queue.entries.contains { $0.scheduledTurn != nil && ($0.state == .waiting || $0.state == .sending) }
+    }
+
+    func submittedMessage() {
+        sendTaps += 1
+        if queue.cancelScheduled() { Task { try? await persist() } }
+    }
+
+    func loginWatchEnded() { loginWatch = nil }
+    var loginRights: CreatorLoginRetry.Rights? {
+        guard let scope = retryScope, scope.authorizes(.chat(key)), scope.mayWrite(in: key.workspace),
+              scope.workspaces.hasConfirmedSession(key), !scope.workspaces.isClosed(key) else { return nil }
+        return CreatorLoginRetry.Rights(scope.workspaces.document(key.workspace), in: key.workspace)
+    }
     private(set) var stopNote: StopNote? {
         didSet { if let stopNote, stopNote != oldValue { sayStop(stopNote) } }
     }
     @ObservationIgnored var sayStop: (StopNote) -> Void = { _ in }
     enum StopHistory { case current, unavailable, newer }
     @ObservationIgnored var refreshStopOpening: (Int) async -> StopHistory = { _ in .current }
+    @ObservationIgnored var confirmScheduled: (String, Bool) async -> Bool? = { _, _ in nil }
+    @ObservationIgnored var stopSteer: (String) -> String? = { _ in nil }
     @ObservationIgnored var stopOpening: () -> (id: String, result: CloudPromptState?)? = { nil }
     /// A local send can still be missing from the chat at the tap. Its predecessor is not a later turn.
     private var previousOpening: String?
@@ -272,7 +321,7 @@ final class ChatSender {
     private var waking: String?
     private var drainAgain = false
     private var sleeping = false
-    private var draining = false
+    private(set) var draining = false
     /// The stream showed a turn start after the last Stop.
     private var turnSinceStop = false
     private var refreshing = false
@@ -291,7 +340,7 @@ final class ChatSender {
     /// Whether the chat, as last read, shows this message; nil when it hasn't been read.
     @ObservationIgnored var inChat: @MainActor (String) -> Bool? = { _ in true }
     /// Called when the server accepts one of this chat's messages.
-    @ObservationIgnored var accepted: @MainActor () -> Void = {}
+    @ObservationIgnored var accepted: @MainActor (ChatSendQueue.Delivered?) -> Void = { _ in }
     @ObservationIgnored var edited: @MainActor (String, [CloudPromptContent], [CloudPromptContent]) -> Void = { _, _, _ in }
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
     /// look the same, so only a proven idle turn counts as already finished.
@@ -378,6 +427,8 @@ final class ChatSender {
         guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
         saved.restored()
         queue = saved
+        sawSequence(saved.unsettled.last?.sequence)
+        sawSequence(saved.delivered?.latestJoin?.sequence)
         if let body = saved.delivered?.body ?? saved.entries.first?.plainBody {
             firstAgent = (try? JSONDecoder().decode(CloudPromptRequest.self, from: body).agentId)
                 ?? saved.entries.first?.upload?.agent
@@ -416,6 +467,7 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         guard queue.upload != upload else { return }
         queue.upload = upload
+        if queue.uploadingMessage != nil { queue.cancelScheduled() }
         do { try await persist() } catch { throw saveFailure(error) }
     }
 
@@ -431,7 +483,8 @@ final class ChatSender {
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
               first: Bool = false, waits: Bool = false, id known: String? = nil,
-              replaced: QueuedSend.Replaced? = nil, files: WaitingUpload? = nil, waitedForFiles: Bool = false) async throws -> String {
+              replaced: QueuedSend.Replaced? = nil, scheduledTurn: String? = nil,
+              files: WaitingUpload? = nil, waitedForFiles: Bool = false) async throws -> String {
         let countAtTap = files == nil ? lastStopCount : files?.stopCountAtTap
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
@@ -447,7 +500,7 @@ final class ChatSender {
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
         var entry = QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created,
-                               notBefore: time, replaced: replaced, sideChatBreaks: breaks)
+                               notBefore: time, scheduledTurn: scheduledTurn, replaced: replaced, sideChatBreaks: breaks)
         if let files, !files.items.isEmpty { entry.upload = files }
         if waitedForFiles || held || time != nil || !pathOnline || unreachable || !queue.entries.isEmpty || machineStopped() {
             entry.needsStopCount = true
@@ -503,7 +556,7 @@ final class ChatSender {
         try content.fitting(options.carried(preamble)) { content in
             // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
             let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
-                                             effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
+                                             effort: options.effort, speed: options.speed, mode: options.planReview == nil ? nil : .prompt,
                                              permissionMode: options.permissionMode,
                                              planReview: options.planReview,
                                              prompt: content.prompt,
@@ -520,7 +573,11 @@ final class ChatSender {
     private func missingChoice(_ message: QueuedSend) async -> String? {
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: message.plainBody),
               request.planReview == nil else { return nil }
-        return await readChoices()?.missing(agent: request.agentId.rawValue, model: request.model)
+        guard let options = await readChoices() else { return nil }
+        if options.agents.contains(where: { $0.id == request.agentId.rawValue && !$0.available }) {
+            return CloudSendOutcome.creatorLoginRequired
+        }
+        return options.missing(agent: request.agentId.rawValue, model: request.model)
     }
 
     /// A normal post can go as chosen if the read fails. Resetting a chat needs a positive answer.
@@ -532,9 +589,13 @@ final class ChatSender {
     }
 
     /// Sends what can go now, one message at a time.
-    func drain() async {
+    func drain(afterLogin retry: CreatorLoginRetry? = nil) async {
         guard loaded, valid, pathOnline, !closing, composer?.uploadsPaused != true else { return }
         guard !draining else { drainAgain = true; return }
+        if let retry {
+            guard retry.stillWaiting(self) else { return }
+            queue.retry(retry.message.id)
+        }
         draining = true
         defer {
             draining = false
@@ -544,26 +605,63 @@ final class ChatSender {
                 posting = Task { await drain() }
             }
         }
-        guard await prepareWaiting() else { return }
+        // A creator retry already has its saved request. Preparing later files can suspend or fail after
+        // the refusal was cleared, leaving a normal drain free to post without checking the creator again.
+        if retry == nil {
+            guard await prepareWaiting() else { return }
+        }
         while valid, pathOnline, !closing, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
             guard head.id != savingID, head.needsStopCount != true else { return }
-            let missing = await missingChoice(head)
+            let stopped = stopGeneration, sent = sends, taps = sendTaps
+            let reconnect = retry?.message.id == head.id
+            if let turn = head.scheduledTurn {
+                guard let current = await confirmScheduled(turn, head.notBefore != nil) else {
+                    if reconnect {
+                        queue.settle(head.id, .refused(CloudSendOutcome.creatorLoginRequired), at: now())
+                    } else {
+                        unreachable = true
+                        tryLater()
+                    }
+                    return
+                }
+                guard valid, queue.next(busy: busy, at: now()) == head else { continue }
+                if !current {
+                    queue.cancelScheduled()
+                    try? await persist()
+                    continue
+                }
+            }
+            let missing = reconnect ? nil : await missingChoice(head)
             guard valid, !closing, !holdsQueue, editing == nil else { return }
             guard queue.next(busy: busy, at: now()) == head else { continue }
+            let rights = loginRights
             if let missing {
                 queue.settle(head.id, .refused(missing), at: now())
                 try? await persist()
+                if missing == CloudSendOutcome.creatorLoginRequired { watchLogin(head, stopped, rights) }
                 return
             }
             queue.begin(head.id)
             do { try await persist() } catch {
-                queue.settle(head.id, .neverLeft, at: now())
+                queue.settle(head.id, reconnect ? .refused(CloudSendOutcome.creatorLoginRequired) : .neverLeft, at: now())
                 return
             }
             // A Stop seen while that was saved ended the turn a Send now was for. It hasn't left: it goes back to the
             // queue as it was and waits for Resume.
             if head.steer, queue.entries.first(where: { $0.id == head.id })?.steer == false {
                 queue.settle(head.id, .neverLeft, at: now())
+                try? await persist()
+                return
+            }
+            if reconnect, stopped != stopGeneration || retry?.rights != loginRights || held || Task.isCancelled {
+                queue.settle(head.id, .refused(CloudSendOutcome.creatorLoginRequired), at: now())
+                try? await persist()
+                return
+            }
+            if let turn = head.scheduledTurn, stopped != stopGeneration || sends != sent || taps != sendTaps ||
+                stopOpening()?.id != turn || held || queue.uploadingMessage != nil {
+                queue.settle(head.id, .neverLeft, at: now())
+                queue.cancelScheduled()
                 try? await persist()
                 return
             }
@@ -580,13 +678,34 @@ final class ChatSender {
                 try? await persist()
                 return
             }
-            let outcome = await transport.send(key, body: body)
+            editHistory?.local.insert(head.id)
+            var outcome = await transport.send(key, body: body)
             guard valid else { return }
+            if case .accepted(let receipt) = outcome { sawSequence(receipt.sequence) }
             if outcome == .refused("workspace_stopped") {
                 queue.settle(head.id, .neverLeft, at: now())
                 queue.workspaceStopped()
                 try? await persist()
                 return
+            }
+            if outcome == .refused("agent_login_required"), rights?.creator == key.workspace.account.accountID {
+                outcome = .refused(CloudSendOutcome.creatorLoginRequired)
+            }
+            if outcome == .refused("prompt_conflict") {
+                if let turn = head.scheduledTurn, head.id == ContinuationID.make(chat: key.chatID, turn: turn) {
+                    // Another phone won. Never post this continuation again or show a refusal.
+                    queue.settle(head.id, outcome, at: now())
+                    _ = queue.remove(head.id)
+                    newest = head.id
+                    try? await persist()
+                    if valid { accepted(nil) }
+                    return
+                }
+                // An ordinary edited message still needs a receipt read to determine which words arrived.
+                outcome = .lost
+            }
+            if reconnect, outcome == .neverLeft || outcome == .maintenance {
+                outcome = .refused(CloudSendOutcome.creatorLoginRequired)
             }
             queue.settle(head.id, outcome, at: now())
             if outcome == .neverLeft || outcome == .maintenance, head.expectedStopCount == nil,
@@ -594,6 +713,7 @@ final class ChatSender {
                 waiting.needsStopCount = true
                 queue.restore(waiting, at: head.id)
             }
+            let delivery = queue.delivered
             unreachable = outcome == .neverLeft
             maintenance = outcome == .maintenance
             // A lost answer still shows as sending from the moment it is known, also while it is saved: only the read
@@ -606,7 +726,7 @@ final class ChatSender {
                 waitingForIdle = false
                 newest = head.id
                 if let upload = head.upload { await composer?.releaseFiles(upload.items) }
-                accepted()
+                accepted(delivery)
                 continue
             case .lost:
                 // Let a request that is still on its way land before asking whether it did.
@@ -617,9 +737,17 @@ final class ChatSender {
             case .neverLeft, .maintenance:
                 tryLater()
                 return
-            case .refused: return
+            case .refused(let code):
+                if code == CloudSendOutcome.creatorLoginRequired, !reconnect { watchLogin(head, stopped, rights) }
+                return
             }
         }
+    }
+
+    private func watchLogin(_ message: QueuedSend, _ stopped: Int, _ rights: CreatorLoginRetry.Rights?) {
+        guard valid, let rights, stopped == stopGeneration, editing == nil else { return }
+        loginWatch?.cancel()
+        loginWatch = CreatorLoginRetry(message: message, stop: stopped, rights: rights).watch(self, transport: transport)
     }
 
     /// Nothing was saved on the server, so the same message may go again: soon, then less and less often. Without this
@@ -660,15 +788,17 @@ final class ChatSender {
         for _ in 0..<100 {
             guard let page = try? await prompts(.init(chatId: key.chatID, after: after,
                                                        includePayload: payload)), valid else { return }
+            sawSequence(page.items.last?.receipt.sequence)
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
+                let delivery = queue.delivered
                 queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
                 if let upload = entry.upload, !queue.entries.contains(where: { $0.id == entry.id }) {
                     await composer?.releaseFiles(upload.items)
                 }
                 waitingForIdle = false
                 newest = entry.id
-                accepted()
+                accepted(delivery)
                 break
             }
             guard let next = page.nextAfter else {
@@ -693,6 +823,7 @@ final class ChatSender {
             guard let page = try? await prompts(.init(chatId: key.chatID, after: after,
                                                        limit: asked.count == 1 ? 1 : 100,
                                                        includePayload: .omitted)), valid else { break }
+            sawSequence(page.items.last?.receipt.sequence)
             for status in page.items where left.remove(status.receipt.userMessageId) != nil {
                 readStopResult(status)
                 queue.observe(status, at: now(), pausing: pausesAfterError, inChat: inChat(status.receipt.userMessageId))
@@ -716,6 +847,8 @@ final class ChatSender {
     func chatRead(toItsEnd: Bool = true) async {
         if toItsEnd { unread = [] }
         guard loaded, valid else { return }
+        if toItsEnd, queue.entries.contains(where: { $0.scheduledTurn != nil }), let opening = stopOpening(),
+           queue.cancelScheduled(unless: opening.id) { try? await persist() }
         if let target = queue.stopTarget, let opening = stopOpening() {
             if opening.id == target.id, let result = opening.result {
                 queue.stopTarget?.result = result
@@ -749,7 +882,8 @@ final class ChatSender {
         guard queue.stopTarget?.id == status.receipt.userMessageId, case .known(let state) = status.state else { return }
         if state == .accepted, queue.delivered?.id == status.receipt.userMessageId { queue.agentBegan() }
         guard state.isTerminal else { return }
-        let other = status.startFailed || (status.cancelCause != nil && status.cancelCause != .person)
+        let teammate = status.stoppedByUserId.map { $0 != key.workspace.account.accountID } ?? false
+        let other = teammate || status.startFailed || (status.cancelCause != nil && status.cancelCause != .person)
         queue.stopTarget?.result = state == .cancelled && other ? .failed : state
     }
 
@@ -781,16 +915,20 @@ final class ChatSender {
     }
 
     /// Ends the running turn at once. Queued messages stay, paused until Resume.
-    func stopTurn() async {
+    @discardableResult func stopTurn(matching openingID: String? = nil) async -> StopNote? {
+        let tapped = now()
         if !loaded { await load() }
         // Pressed again while the first one has no answer: what became of that one is read first.
         if case .unconfirmed = stop {
-            guard await checkStop(), atWork else { return }
+            guard await checkStop(), atWork else { return .notSent }
         }
-        guard valid, loaded, !isStopping, stop == .idle || stop == .failed, queue.pendingStop == nil else { return }
+        guard valid, loaded, !isStopping, stop == .idle || stop == .failed, queue.pendingStop == nil else { return .notSent }
         stop = .stopping
+        stopGeneration += 1
+        loginWatch?.cancel()
+        queue.cancelScheduled()
         stopNote = nil
-        let tapped = now(), delivered = queue.delivered
+        let delivered = queue.delivered
         stopTappedAt = tapped
         sendsAtStop = sends
         turnSinceStop = false
@@ -799,77 +937,94 @@ final class ChatSender {
         // What is queued at the tap is what the Stop covers: a message sent while it gets under way means "go on". One
         // on its way then that comes back to wait is not a new one.
         let fence = queue.stopIDs
-        var missingHistory = false
-        if delivered == nil, opening?.result != nil {
+        let needsOpening = delivered == nil && (opening == nil || opening?.result != nil)
+        if needsOpening {
             switch await refreshStopOpening(Self.milliseconds(tapped)) {
             case .current: opening = stopOpening()
             case .unavailable:
-                opening = nil
-                missingHistory = true
+                stopNotSent()
+                return .notSent
             case .newer: turnSinceStop = true
             }
-            guard valid else { return }
+            guard valid else { return .notSent }
         }
         let target = delivered?.id ?? opening?.id
+        if let openingID, target != openingID {
+            waitingForIdle = false
+            stop = .idle
+            stopNote = .newerTurn
+            return .newerTurn
+        }
         previousOpening = delivered.flatMap { inChat($0.id) == true ? nil : opening?.id }
         queue.stopTarget = target.map { .init(id: $0, tapped: tapped) }
         if opening?.id == target { queue.stopTarget?.result = opening?.result }
-        let epoch: String?
+        let request: CloudPromptStopRequest?
         do {
-            epoch = turnSinceStop || queue.stopTarget?.result != nil ? nil
-                : try await stopEpoch(for: delivered, missingHistory: missingHistory)
+            request = turnSinceStop || queue.stopTarget?.result != nil ? nil
+                : try await stopRequest(for: delivered, checkedAfterTap: needsOpening)
         } catch {
             stopNotSent()
             await drain()
-            return
+            return .notSent
         }
-        guard valid else { return }
-        if let epoch, !stopEnded {
+        guard valid else { return .notSent }
+        let result: StopNote?
+        if let request, !stopEnded {
+            let epoch = request.throughEpoch
             queue.requestStop(through: epoch, at: tapped, fence: fence)
             do { try await persist() } catch {
                 queue.withdrawStop(through: epoch)
                 stopNotSent()
                 try? await persist()
                 await drain()
-                return
+                return .notSent
             }
-            guard valid else { return }
+            guard valid else { return .notSent }
             // History or a receipt can change while the journal saves. Check again before the POST.
             if queue.pendingStop == epoch, !stopEnded {
-                await sendStop(through: epoch)
+                result = await sendStop(request)
             } else {
                 queue.withdrawStop(through: epoch)
-                await endedBeforeStop(fence)
+                result = await endedBeforeStop(fence)
             }
         } else {
-            await endedBeforeStop(fence)
+            result = await endedBeforeStop(fence)
         }
         // Stopped before the agent had it: then its words are only here.
         if queue.stopping != nil { await refreshDelivered() }
         // A message sent while the Stop was out means "go on": nothing else may say the turn is over, so it goes now.
         await drain()
+        return result
     }
 
     /// A phone receipt already names the epoch. For a turn started elsewhere, look up its opening by id.
     /// Never replace a turn's epoch with the chat's newer one.
-    private func stopEpoch(for delivered: ChatSendQueue.Delivered?, missingHistory: Bool) async throws -> String? {
+    private func stopRequest(for delivered: ChatSendQueue.Delivered?, checkedAfterTap: Bool) async throws -> CloudPromptStopRequest? {
         let id = queue.stopTarget?.id
         var after = String(max(0, (delivered?.place ?? 1) - 1))
-        let lookup = delivered == nil && (id != nil || missingHistory)
+        let steer = id.flatMap(stopSteer)
+        let lookup = delivered == nil && id != nil || steer != nil
+        var status: CloudPromptStatus?, joined = delivered?.latestJoin
         var epoch = delivered?.epoch
         while true {
             let query = CloudPromptListQuery(chatId: key.chatID, after: after, limit: lookup ? 100 : 1, includePayload: .omitted)
             let page = try await prompts(query)
-            // If history failed, the old completion says nothing. A receipt after the tap still rules out a Stop.
-            if missingHistory, let tapped = stopTappedAt, page.items.contains(where: {
-                guard let accepted = CloudWorkspaceDocument.instant($0.receipt.acceptedAt) else { return false }
-                return accepted > tapped
-            }) {
+            sawSequence(page.items.last?.receipt.sequence)
+            // The opening tells us whether the turn ended. A completed steer does not end it.
+            status = status ?? page.items.first { $0.receipt.userMessageId == id }
+            let visible = page.items.first { $0.receipt.userMessageId == steer }?.receipt
+            if let visible, (Int64(visible.sequence) ?? 0) > (joined.flatMap { Int64($0.sequence) } ?? 0) {
+                joined = visible
+            }
+            if checkedAfterTap, let tapped = stopTappedAt,
+               [status?.receipt, joined].compactMap({ $0 }).contains(where: {
+                   (CloudWorkspaceDocument.instant($0.acceptedAt) ?? .distantPast) > tapped
+               }) {
                 turnSinceStop = true
                 return nil
             }
-            let status = page.items.first { $0.receipt.userMessageId == id }
-            if lookup, status == nil, let next = page.nextAfter, valid, !stopEnded {
+            if lookup, status == nil || (steer != nil && visible == nil),
+               let next = page.nextAfter, valid, !stopEnded {
                 guard let position = Int64(next), position > (Int64(after) ?? 0) else { throw CloudPromptPagingError.noContinuation }
                 epoch = epoch ?? page.epoch
                 after = next
@@ -883,14 +1038,23 @@ final class ChatSender {
                 }
             }
             // A legacy opening can predate receipts. An unrelated receipt cannot identify this turn.
-            if lookup, !missingHistory, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
+            if delivered == nil, status == nil, !page.items.isEmpty { throw CloudPromptPagingError.queueChanged }
             let through = epoch ?? status?.receipt.epoch ?? page.epoch
             guard through == page.epoch, status == nil || status?.receipt.epoch == through else {
                 queue.observe(epoch: page.epoch)
                 turnSinceStop = true
                 return nil
             }
-            return through
+            if let joined {
+                guard joined.epoch == through else { throw CloudPromptPagingError.queueChanged }
+                return CloudPromptStopRequest(chatId: key.chatID, throughEpoch: through, expectedSequence: joined.sequence,
+                                              expectedUserMessageId: joined.userMessageId)
+            }
+            if let id, let sequence = delivered?.sequence ?? status?.receipt.sequence {
+                return CloudPromptStopRequest(chatId: key.chatID, throughEpoch: through, expectedSequence: sequence,
+                                              expectedUserMessageId: id)
+            }
+            return CloudPromptStopRequest(chatId: key.chatID, throughEpoch: through)
         }
     }
 
@@ -899,12 +1063,12 @@ final class ChatSender {
             || (!busy && queue.delivered == nil && liveProven())
     }
 
-    private func endedBeforeStop(_ fence: [String]) async {
+    private func endedBeforeStop(_ fence: [String]) async -> StopNote? {
         let superseded = turnSinceStop || newerOpening(stopOpening()?.id)
             || (queue.stopTarget?.result != nil && queue.stopTarget?.result != .completed)
         queue.stopTarget = nil
         waitingForIdle = false
-        if superseded, Self.running(live) { stopNote = .newerTurn }
+        if superseded { stopNote = .newerTurn }
         // Nothing else records this pause, so it shows once saved: until then the Stop reads as stopping and nothing
         // posts, and a phone killed meanwhile never showed a pause its next launch doesn't have.
         var paused = queue
@@ -924,6 +1088,7 @@ final class ChatSender {
             queue.stopSeen(fence: fence)
             stopNotSent()
         }
+        return superseded || turnSinceStop ? .newerTurn : stopNote
     }
 
     /// After an unanswered Stop, reads the epoch instead of stopping again.
@@ -942,6 +1107,7 @@ final class ChatSender {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
             return false
         }
+        sawSequence(page.items.last?.receipt.sequence)
         queue.settleStop(epoch: page.epoch)
         if let reached = Int64(page.epoch), let asked = Int64(sent), reached > asked {
             acknowledged(at: tapped ?? now())
@@ -955,33 +1121,68 @@ final class ChatSender {
         return page.epoch == sent && !turnSinceStop
     }
 
-    private func sendStop(through epoch: String) async {
+    private func postStop(_ request: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        do {
+            return try await transport.stop(key, request)
+        } catch let refusal as CloudRefusal where refusal.status == 400 && refusal.code == "invalid_request" {
+            // The last receipt may be a completed steer. Check both it and the turn it joined.
+            guard let sequence = request.expectedSequence.flatMap(Int64.init), sequence > 0,
+                  let opening = queue.stopTarget?.id else { throw refusal }
+            let joined = opening != request.expectedUserMessageId
+            var after = joined ? (queue.delivered?.place ?? 1) - 1 : sequence - 1
+            var turn: CloudPromptStatus?
+            while true {
+                let query = CloudPromptListQuery(chatId: key.chatID, after: String(after), includePayload: .omitted)
+                let page = try await prompts(query)
+                sawSequence(page.items.last?.receipt.sequence)
+                guard valid, !Task.isCancelled, queue.pendingStop == page.epoch, !stopEnded,
+                      page.epoch == request.throughEpoch else { return .newerTurn }
+                turn = turn ?? page.items.first { $0.receipt.userMessageId == opening }
+                if let next = page.nextAfter {
+                    guard let position = Int64(next), position > after, position < sequence else { return .newerTurn }
+                    after = position
+                    continue
+                }
+                guard let last = page.items.last, let turn,
+                      last.receipt.sequence == request.expectedSequence, last.receipt.userMessageId == request.expectedUserMessageId,
+                      [turn, last].allSatisfy({ $0.receipt.epoch == page.epoch && $0.receipt.chatId == key.chatID &&
+                          $0.receipt.workspaceId == key.workspace.workspaceID }) else { return .newerTurn }
+                guard case .known(let state) = turn.state else { return .newerTurn }
+                if state.isTerminal || turn.cancelRequested { return .alreadyFinished }
+                return try await transport.stop(key, .init(chatId: key.chatID, throughEpoch: page.epoch))
+            }
+        }
+    }
+
+    private func sendStop(_ request: CloudPromptStopRequest) async -> StopNote? {
+        let epoch = request.throughEpoch
         let tapped = queue.pendingStopAt ?? stopTappedAt
         do {
-            let outcome = try await transport.stop(key, CloudPromptStopRequest(chatId: key.chatID, throughEpoch: epoch))
-            guard valid else { return }
+            let outcome = try await postStop(request)
+            guard valid else { return .notSent }
             switch outcome {
             case .epochAdvanced:
                 queue.stopped(through: epoch)
                 acknowledged(at: tapped ?? now())
-            // The epoch the Stop named is not the chat's now: settle it as one that never arrived and offer Stop again.
-            case .readEpochAndOfferStop:
+            case .readEpochAndOfferStop, .newerTurn, .alreadyFinished:
                 queue.settleStop(epoch: epoch)
                 queue.stopTarget = nil
                 waitingForIdle = false
-                // A turn still stopping was stopped from somewhere else; only one that runs on is newer.
-                if Self.running(live) { stopNote = .newerTurn }
+                if outcome == .alreadyFinished { stopNote = .alreadyFinished }
+                else { stopNote = .newerTurn }
             }
             stop = .idle
         } catch let error as URLError where CloudSendOutcome(error.code) == .neverLeft {
-            guard valid else { return }
+            guard valid else { return .notSent }
             queue.withdrawStop(through: epoch)
             stopNotSent()
         } catch {
-            guard valid else { return }
+            guard valid else { return .notSent }
             stop = .unconfirmed(throughEpoch: epoch)
         }
+        let result = stop == .idle ? stopNote : .notSent
         try? await persist()
+        return result
     }
 
     func resume() async {
@@ -1007,6 +1208,7 @@ final class ChatSender {
 
     /// A refused delayed send carries its original guard through the card's start or recover request.
     func wakeForRetry(_ id: String, recover: Bool) async throws -> Bool {
+        if composer?.uploadsPaused == true { composer?.trackUploads(userInitiated: true) }
         guard let live = transport as? LiveTransport,
               let count = queue.entries.first(where: { $0.id == id })?.expectedStopCount else { return false }
         do { try await live.wake(key, count: count, recover: recover) }
@@ -1050,6 +1252,7 @@ final class ChatSender {
         guard valid, loaded, let entry = queue.entries.first(where: { $0.id == id }), entry.changeable,
               let request = editRequest(entry) else { return nil }
         editing = id
+        loginWatch?.cancel()
         return request.withoutPreamble(entry.sideChatBreaks)
     }
 
@@ -1076,18 +1279,21 @@ final class ChatSender {
         let side = (before.upload?.preamble ?? old.preamble(before.sideChatBreaks)).map {
             SessionSideChat.Preamble.saved($0, breaks: before.upload?.sideChatBreaks ?? before.sideChatBreaks)
         }
+        // Edited words must not compete with another phone's unedited continuation.
+        let fresh = before.scheduledTurn == nil ? nil : uuid().uuidString.lowercased()
         var editedPrompt = content.prompt
         let (pending, breaks) = try content.fitting(side) { message in
-            let pending = try CloudPendingSend(Self.changed(old, to: message, options: options))
+            let changed = Self.changed(old, to: message, options: options)
+            let pending = try CloudPendingSend(fresh.map { changed.renamed($0, startedAt: Self.milliseconds(now())) } ?? changed)
             editedPrompt = message.prompt
             return pending
         }
         guard queue.change(id, body: pending.body, text: content.text, attachments: content.names,
-                           sideChatBreaks: breaks, upload: files) else { throw SendError.gone }
+                           sideChatBreaks: breaks, upload: files, newID: fresh) else { throw SendError.gone }
         edited(id, old.prompt, editedPrompt)
         if case .queued(let target, _) = queue.upload?.target, target == id { queue.upload = nil }
         // One the server had taken needs an id of its own before it can go again.
-        let current = renewed(id) ?? id
+        let current = fresh ?? renewed(id) ?? id
         do { try await persist() } catch {
             // It may have gone out meanwhile under the new words; only one still here gets the old ones back.
             queue.restore(before, at: current)
@@ -1103,7 +1309,8 @@ final class ChatSender {
     private static func changed(_ old: CloudPromptRequest, to content: SendContent, options: SendOptions?) -> CloudPromptRequest {
         CloudPromptRequest(chatId: old.chatId, userMessageId: old.userMessageId, agentId: options?.agent ?? old.agentId,
                            model: options == nil ? old.model : options?.model, effort: options == nil ? old.effort : options?.effort,
-                           mode: old.mode, permissionMode: options == nil ? old.permissionMode : options?.permissionMode,
+                           speed: options == nil ? old.speed : options?.speed, mode: old.mode,
+                           permissionMode: options == nil ? old.permissionMode : options?.permissionMode,
                            planReview: old.planReview, prompt: content.prompt, startedAt: old.startedAt, bubble: content.bubble)
     }
 
@@ -1125,32 +1332,40 @@ final class ChatSender {
     /// Sends the last turn's message once more, as a new message: the turn that failed stays in the chat. `continuing`:
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
-    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
-                  options: SendOptions, at time: Date? = nil, newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
+    func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [], turn: String? = nil,
+                  historySpeed: CloudPromptSpeed? = nil, options: SendOptions, at time: Date? = nil,
+                  newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
+        if turn == nil, time == nil { composer?.trackUploads(userInitiated: true) }
         if !loaded { await load() }
         let end = queue.lastEnd
+        var options = options
+        // The next message's Fast selection is never a default for the previous turn.
+        let normal: CloudPromptSpeed? = options.speed == nil ? nil : .off
         let content: SendContent
         if let end, let body = end.body {
             let old = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
+            options.speed = old.speed ?? normal
             content = SendContent(text: end.text, prompt: old.prompt, bubble: old.bubble, names: end.attachments)
                 .carryingHistory(from: end)
         } else {
+            options.speed = historySpeed ?? normal
             content = SendContent(sent: original ?? end?.text ?? "", attachments: attachments)
         }
         guard !content.isEmpty else { throw SendError.empty }
         let shown = String(localized: "Continue")
         let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
+        let automaticID = turn.map { ContinuationID.make(chat: key.chatID, turn: $0) }
         if let newChat {
             guard await newChat(retry, options) else { throw SendError.inProgress }
             return
         }
         do {
             do {
-                try await send(retry, options: options, at: time, first: true)
+                try await send(retry, options: options, at: time, first: true, id: automaticID, scheduledTurn: turn)
             } catch SendError.tooLarge where !continuing {
                 // Adding retryText can put an otherwise valid message over the wire limit, before it is queued.
-                try await send(content, options: options, at: time, first: true)
+                try await send(content, options: options, at: time, first: true, id: automaticID, scheduledTurn: turn)
             }
         } catch {
             if let end { queue.bringBack(end) }
@@ -1239,9 +1454,13 @@ final class ChatSender {
     }
 
     /// The account stream says the chat's queue changed.
-    func receiptsChanged() async { await refreshDelivered() }
+    func receiptsChanged() async {
+        receiptChanges += 1
+        await refreshDelivered()
+    }
 
     func connectivityReturned() async {
+        receiptChanges += 1
         unreachable = false
         maintenance = false
         tries = 0
@@ -1255,7 +1474,11 @@ final class ChatSender {
             queue.agentBegan()
             if queue.dropReplaced() { Task { try? await persist() } }
         }
-        if live == .stopping { turnSinceStop = false }
+        if live == .stopping {
+            stopGeneration += 1
+            loginWatch?.cancel()
+            turnSinceStop = false
+        }
         // A note about the last Stop lasts until the chat moves on: a new turn, or the newer turn ending.
         if busy, live != .stopping, !Self.running(old), stopNote == .alreadyFinished { stopNote = nil }
         if !busy, stopNote == .newerTurn { stopNote = nil }
@@ -1286,6 +1509,7 @@ final class ChatSender {
 
     func invalidate() {
         valid = false
+        loginWatch?.cancel()
         editing = nil
         again?.cancel()
         wake?.cancel()
@@ -1353,7 +1577,7 @@ extension ChatSender {
             return try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
         }
         return CloudPromptRequest(chatId: key.chatID, userMessageId: entry.id, agentId: upload.agent,
-                                  model: upload.model, effort: upload.effort, permissionMode: upload.permissionMode,
+                                  model: upload.model, effort: upload.effort, speed: upload.speed, permissionMode: upload.permissionMode,
                                   prompt: [], startedAt: Self.milliseconds(entry.createdAt))
     }
 
@@ -1474,7 +1698,8 @@ extension ChatSender {
                 continue
             }
             let content = SendContent(text: message.text, prompt: message.prompt, bubble: message.bubble, names: entry.attachments)
-            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort, permissionMode: upload.permissionMode)
+            var options = SendOptions(agent: upload.agent, model: upload.model, effort: upload.effort,
+                                      speed: upload.speed, permissionMode: upload.permissionMode)
             options.preamble = .fixed(upload.preamble.map { .saved($0, breaks: upload.sideChatBreaks) })
             guard let (pending, breaks) = try? pending(content, id: entry.id, options: options, at: entry.createdAt) else {
                 queue.settle(entry.id, .refused("payload_too_large"), at: now())

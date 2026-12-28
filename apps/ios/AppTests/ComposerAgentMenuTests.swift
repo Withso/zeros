@@ -61,7 +61,7 @@ struct ComposerAgentMenuTests {
         #expect(try menu(lastRun).otherAgents == [.init(id: "codex", name: "Codex", standing: .startsNewChat),
                                                   .init(id: "cursor", name: "Cursor", standing: .notSetUp)])
         let new = try menu(nil, saved: nil)
-        #expect(new.name == "Opus 5.6" && new.otherAgents.map(\.standing) == [.ready, .notSetUp])
+        #expect(new.name == "Agent" && new.otherAgents.map(\.standing) == [.ready, .ready, .notSetUp])
         // It begins with its own model and effort, and keeps the mode.
         let codex = try menu(new.pick(.agent("codex")), saved: nil)
         #expect(codex.now == AgentChoice(agent: "codex", model: "sol", effort: "max", permissionMode: "bypass"))
@@ -88,6 +88,23 @@ struct ComposerAgentMenuTests {
         let codex = AgentChoice(agent: "codex", model: "", permissionMode: "")
         let menu = ComposerAgentMenu(nil, wanted: codex, savedAgent: "codex")
         #expect(menu?.name == "Codex" && menu?.models == [])
-        #expect(ComposerAgentMenu(nil, wanted: nil, savedAgent: nil, couldntLoad: true) == nil)
+        let empty = ComposerAgentMenu(nil, wanted: nil, savedAgent: nil, couldntLoad: true)
+        #expect(empty?.name == "Agent" && empty?.couldntLoad == true)
+    }
+
+    @Test func fastOnlyFollowsAnExplicitChoiceOnASupportedModel() throws {
+        let options = try FixtureTransport.fieldOptions("workspace", scenario: "fast")
+        let initial = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        func show(_ choice: AgentChoice) throws -> ComposerAgentMenu {
+            try #require(ComposerAgentMenu(options, wanted: choice, savedAgent: "claude"))
+        }
+        let normal = try show(initial)
+        #expect(normal.fast == false)
+        let fast = try show(normal.pick(.fast(true)))
+        #expect(fast.fast == true)
+        #expect(try show(fast.pick(.effort("high"))).fast == true)
+        let other = try show(fast.pick(.model("claude-haiku-4-5")))
+        #expect(other.fast == nil)
+        #expect(try show(other.pick(.model(initial.model))).fast == false)
     }
 }

@@ -780,10 +780,15 @@ private val LocalCardAnchor = staticCompositionLocalOf<ZerosMenuAnchor?> { null 
 @Composable
 internal fun ChoiceList(
     modifier: Modifier = Modifier,
+    selectable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier.fillMaxWidth().selectableGroup().clip(RoundedCornerShape(14.dp)),
+        modifier
+            .fillMaxWidth()
+            .then(
+                if (selectable) Modifier.selectableGroup() else Modifier,
+            ).clip(RoundedCornerShape(14.dp)),
         Arrangement.spacedBy(2.dp),
         content = content,
     )
@@ -794,7 +799,7 @@ internal fun ChoiceList(
 internal fun ChoiceRow(
     text: String,
     isChosen: Boolean,
-    onChange: (Boolean) -> Unit,
+    onChange: ((Boolean) -> Unit)?,
     modifier: Modifier = Modifier,
     several: Boolean = false,
     isRecommended: Boolean = false,
@@ -802,23 +807,26 @@ internal fun ChoiceRow(
 ) {
     val quiet = if (isChosen) ZerosColors.fg2 else ZerosColors.fg3
     val touch =
-        if (several) {
+        if (onChange == null) {
+            Modifier
+        } else if (several) {
             Modifier.toggleable(isChosen, role = Role.Checkbox, onValueChange = onChange)
         } else {
             Modifier.selectable(isChosen, role = Role.RadioButton) { onChange(true) }
         }
+    val mark = @Composable {
+        if (several) {
+            TickBox(isChosen)
+        } else {
+            RadioButton(isChosen, null, colors = RadioButtonDefaults.colors(ZerosColors.fg1, ZerosColors.fg3))
+        }
+    }
     val recommended = stringResource(R.string.above_recommended)
     ChoiceGround(
         isChosen = isChosen,
         modifier = modifier.offOnItsWay(),
         touch = touch,
-        lead = {
-            if (several) {
-                TickBox(isChosen)
-            } else {
-                RadioButton(isChosen, null, colors = RadioButtonDefaults.colors(ZerosColors.fg1, ZerosColors.fg3))
-            }
-        },
+        lead = if (onChange == null) null else mark,
     ) {
         Text(
             buildAnnotatedString {
@@ -854,7 +862,7 @@ internal fun ChoiceGround(
     modifier: Modifier = Modifier,
     /** Makes the whole row take the tap. */
     touch: Modifier = Modifier,
-    lead: @Composable () -> Unit,
+    lead: (@Composable () -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
@@ -867,9 +875,13 @@ internal fun ChoiceGround(
             .padding(horizontal = 12.dp, vertical = 9.dp),
         Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.width(20.dp).height(with(LocalDensity.current) { 22.sp.toDp() }), Alignment.Center) {
-            // The button is higher than a line of small type.
-            Box(Modifier.wrapContentSize(unbounded = true)) { lead() }
+        if (lead !=
+            null
+        ) {
+            Box(Modifier.width(20.dp).height(with(LocalDensity.current) { 22.sp.toDp() }), Alignment.Center) {
+                // The button is higher than a line of small type.
+                Box(Modifier.wrapContentSize(unbounded = true)) { lead() }
+            }
         }
         Column(Modifier.weight(1f), content = content)
     }

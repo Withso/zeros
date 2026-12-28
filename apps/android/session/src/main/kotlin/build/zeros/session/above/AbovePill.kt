@@ -37,7 +37,7 @@ public fun abovePill(
     val send = state.send
     val deleted = send.deleted
     val asked = state.asks.notice
-    val stopped = send.stopNotice?.takeIf { it != above.shownStop }
+    val stopped = send.stopNotice?.let { send.stopNumber to it }?.takeUnless { it == above.shownStop }
     val said = above.said
     return when {
         state.isCloudOff -> {
@@ -67,7 +67,7 @@ public fun abovePill(
         }
 
         stopped != null -> {
-            { Passing(stopped, stopped.notice) { above.shownStop = stopped } }
+            { Passing(stopped, stopped.second.notice) { above.shownStop = stopped } }
         }
 
         send.isUpdating -> {
@@ -109,6 +109,7 @@ private val AskNotice.Kind.notice: AboveNotice
     get() =
         when (this) {
             AskNotice.Kind.AnsweredElsewhere -> AboveNotice.AnsweredElsewhere
+            AskNotice.Kind.Rule -> AboveNotice.Rule
             AskNotice.Kind.TooLate -> AboveNotice.TooLate
         }
 

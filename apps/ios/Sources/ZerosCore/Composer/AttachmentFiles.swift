@@ -260,6 +260,43 @@ public actor AttachmentFiles {
               members[workspace.account]?.contains(organization) ?? true else { throw ChatCacheError.workspacePurged }
     }
 
+    /// Before the rename only the workspace reads the opening. After it, SavedDraft reads the
+    /// chat and draft fields at the destination. A failed rename leaves the opening intact.
+    private struct Opening: Codable {
+        let opening: Data
+        var chat: ChatCacheKey?
+        var draft: ComposerDraft?
+    }
+
+    private func openingURL(_ workspace: ChatCacheKey.Workspace) -> URL {
+        folder(workspace).appending(path: "opening.json")
+    }
+
+    public func opening(_ workspace: ChatCacheKey.Workspace) throws -> Data? {
+        try admit(workspace)
+        do {
+            let file = try AttachmentFile(openingURL(workspace))
+            return try JSONDecoder().decode(Opening.self, from: file.read(at: 0, count: file.size)).opening
+        } catch AttachmentFilesError.notFound { return nil }
+    }
+
+    public func saveOpening(_ data: Data?, in workspace: ChatCacheKey.Workspace) throws {
+        try admit(workspace)
+        let url = openingURL(workspace)
+        guard let data else { return try Self.remove(url) }
+        try prepare(folder(workspace), of: workspace.account)
+        try JSONEncoder().encode(Opening(opening: data)).write(to: url, options: .atomic)
+    }
+
+    public func moveOpening(_ data: Data, draft: ComposerDraft, to chat: ChatCacheKey) throws {
+        guard try opening(chat.workspace) == data else { throw AttachmentFilesError.failed }
+        try prepare(folder(chat), of: chat.workspace.account)
+        let source = openingURL(chat.workspace), target = folder(chat).appending(path: Self.draftName)
+        let prepared = Opening(opening: data, chat: chat, draft: draft)
+        try JSONEncoder().encode(prepared).write(to: source, options: .atomic)
+        guard rename(source.path, target.path) == 0 else { throw AttachmentFilesError.failed }
+    }
+
     // MARK: Folders
 
     // Account, organization, workspace and chat, one inside the other. Ids are hashed: a server's id never becomes a
@@ -284,6 +321,7 @@ public actor AttachmentFiles {
     func chatFolders(of account: ChatCacheKey.Account) throws -> [URL] {
         try admit(account)
         return try Self.contents(folder(account)).flatMap(Self.contents).flatMap(Self.contents)
+            .filter { $0.pathExtension.isEmpty }
     }
 
     private static func hash(_ parts: [String]) -> String {

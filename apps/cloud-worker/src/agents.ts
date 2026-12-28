@@ -16,7 +16,7 @@ import { cloudFailureMessage, type CloudV2TurnFailure, type CloudMcpFailure, typ
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
-import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
+import { recordUser, userMessage, type CutGuard, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
 import { boundToolNotification } from "./sessions/tool-output";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
@@ -118,6 +118,7 @@ interface Runtime {
 /** An activated begin: the person the control plane chose for this dispatch and its context. */
 /** lease: begin-lease-v1, the new turn's lease from the begin reply (used once, instead of a turn-lease request). */
 export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer" | "follow-up"; lease?: CloudV2TurnLease }
+type OutboxStop = (chatId: string, throughEpoch: string, byPerson: boolean, expectedSequence?: string) => Promise<string>;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const matchesSpeed = (route: Runtime, entry: InboxEntry) => entry.speed === undefined || entry.speed === chatSpeed(route.speed, route.fast);
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
@@ -166,7 +167,8 @@ export class Agents {
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
   private personal?: PersonalEnvironments;
-  private outboxStop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>;
+  private outboxStop?: OutboxStop;
+  private commitCutStop?: OutboxStop;
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
@@ -372,8 +374,8 @@ export class Agents {
   /** Between an activated chat's turns no driver exists; selections apply at the next open. */
   private idle(route: Runtime): boolean { return this.acting && !route.context; }
 
-  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: (chatId: string, throughEpoch: string, byPerson: boolean) => Promise<string>): void {
-    this.outboxDispatch = dispatch; this.outboxStop = stop;
+  setOutboxDispatch(dispatch?: OutboxDispatch, stop?: OutboxStop, commitCutStop?: OutboxStop): void {
+    this.outboxDispatch = dispatch; this.outboxStop = stop; this.commitCutStop = commitCutStop;
   }
 
   private assertAdmission(signal?: AbortSignal): void {
@@ -437,23 +439,36 @@ export class Agents {
     return operation;
   }
 
-  mutateChat<T>(chatId: string, _resetContext: boolean, action: () => Promise<T>): Promise<T> {
+  mutateChat<T>(chatId: string, _resetContext: boolean, action: () => Promise<T>, guard?: CutGuard): Promise<T> {
     if (this.disposed || !this.store.metadata(chatId)?.chat)
       return Promise.reject(new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable."));
     const previous = this.chatMutations.get(chatId), route = this.chats.get(chatId);
     this.mutationEpochs.set(chatId, (this.mutationEpochs.get(chatId) ?? 0) + 1);
-    // Retire synchronously, before a held HTTP Stop or receipt can allow
-    // another provider action. New sends wait outside the entire mutation.
-    const retiring = route ? this.retire(route) : Promise.resolve();
-    void retiring.catch(() => {});
+    // Legacy resets retire synchronously. A guarded reset must win the
+    // conditional Stop before touching the driver, inbox or working tree.
+    let retiring = route && !guard ? this.retire(route) : undefined;
+    void retiring?.catch(() => {});
     const operation = (async () => {
       await previous?.catch(() => {});
+      let epoch: string | undefined;
+      if (guard) {
+        if (!await this.store.prepareCut(chatId, guard)) return action();
+        const through = this.store.deliveryEpoch(chatId), commit = this.commitCutStop;
+        if (this.outboxStop) epoch = await this.outboxStop(chatId, through, false, guard.expected.sequence);
+        else if (this.config.promptOutbox || guard.expected.sequence !== "0")
+          throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Cannot verify the send queue.");
+        // The provider may have emitted another row during the queue check.
+        await route?.events;
+        if (!await this.store.prepareCut(chatId, guard, async () => {
+          if (commit) epoch = await commit(chatId, through, false, guard.expected.sequence);
+          if (route) retiring = this.retire(route);
+          void retiring?.catch(() => {});
+        })) return action();
+      }
       try {
         await this.store.stop(chatId);
-        if (this.outboxStop) {
-          const epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
-          await this.store.stopOutbox(chatId, epoch);
-        }
+        if (!guard && this.outboxStop) epoch = await this.outboxStop(chatId, this.store.deliveryEpoch(chatId), false);
+        if (epoch !== undefined) await this.store.stopOutbox(chatId, epoch);
       } finally {
         await retiring;
         if (this.chats.get(chatId) === route) this.chats.delete(chatId);
@@ -464,6 +479,7 @@ export class Agents {
       if (this.disposed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "The workspace is stopping.");
       return action();
     })();
+    if (guard) void operation.finally(() => this.store.finishCut(chatId)).catch(() => {});
     this.chatMutations.set(chatId, operation);
     // Retiring the last route ends its MCP use without a driver callback.
     void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); this.activity(); }).catch(() => {});

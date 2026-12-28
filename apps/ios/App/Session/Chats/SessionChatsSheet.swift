@@ -70,11 +70,13 @@ private struct SessionOpenChat: View {
     let chat: WorkspaceChat
 
     var body: some View {
+        let draft = model.workspaces.hasDraft(model.chatKey(chat))
         Button {
             model.sheet = nil
             model.show(chat)
-        } label: { SessionChatRow(chat: chat, status: model.status(of: chat.id)) }
+        } label: { SessionChatRow(chat: chat, status: model.status(of: chat.id), draft: draft) }
             .buttonStyle(.plain)
+            .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
             .contextMenu { SessionChatActions(model: model, chat: chat) }
             .accessibilityAddTraits(chat.id == model.key.chatID ? .isSelected : [])
     }
@@ -98,6 +100,7 @@ private struct SessionChatActions: View {
 private struct SessionChatRow: View {
     let chat: WorkspaceChat
     let status: WorkspaceChatStatus
+    let draft: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var lead = 20.0
     /// As high as the name's line, which the mark stands beside.
@@ -115,6 +118,10 @@ private struct SessionChatRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if draft {
+                Image("lucide-pencil").font(.body).foregroundStyle(ZerosColor.secondary)
+                    .frame(height: line).accessibilityHidden(true)
+            }
         }
         .padding(.vertical, 10).frame(minHeight: 60)
         .contentShape(.rect)

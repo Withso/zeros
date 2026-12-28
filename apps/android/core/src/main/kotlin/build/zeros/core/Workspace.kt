@@ -162,6 +162,7 @@ public data class WorkspaceRepository(
     /** The one that is checked out, and the one it goes back into. */
     val branch: String? = null,
     val baseBranch: String? = null,
+    val setup: WorkspaceSetup? = null,
 )
 
 @Serializable

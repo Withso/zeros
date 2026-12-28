@@ -25,6 +25,7 @@ internal data class LinkedChat(
 internal class LinkSocket(
     private val outgoing: SendChannel<String>,
     private val clock: Clock,
+    private val explicit: () -> Boolean = { false },
 ) {
     /** By ID, with null once nobody waits for the answer any more. */
     private val asked = HashMap<String, CompletableDeferred<JsonObject>?>()
@@ -58,12 +59,17 @@ internal class LinkSocket(
         type: String,
         fields: JsonObject,
         timeout: Duration,
+        sent: (String) -> Unit = {},
     ): JsonElement {
+        if (type == LinkProtocol.OPERATION && fields.text("op") == "git.mergePreview" && !explicit()) {
+            throw CloudFailure(CloudFailure.Reason.Refused)
+        }
         val id = UUID.randomUUID().toString()
         val answer = CompletableDeferred<JsonObject>()
         asked[id] = answer
         try {
             send(type, fields, id)
+            sent(id)
             return withTimeoutOrNull(timeout) { answer.await() }?.let(::result)
                 ?: throw CloudFailure(CloudFailure.Reason.Unreachable)
         } finally {

@@ -213,7 +213,7 @@ import ZerosCore
         return SessionModel(store: store, scope: scope)
     }
 
-    enum UploadTap: CaseIterable { case send, resume, retryMessage, retryTile }
+    enum UploadTap: CaseIterable { case send, resume, retryMessage, retryTurn, retryTile }
 
     @Test(arguments: UploadTap.allCases)
     func aTapInTheChatClearsAnExpiredUploadPause(_ tap: UploadTap) async throws {
@@ -230,6 +230,8 @@ import ZerosCore
             session.send()
         case .resume: await sender.resume()
         case .retryMessage: await sender.retry(id)
+        case .retryTurn:
+            try await sender.tryAgain(continuing: false, original: "retry", options: SendOptions())
         case .retryTile:
             composer.show(ComposerText("retry"), [item("one", .failed)])
             composer.retry("one")

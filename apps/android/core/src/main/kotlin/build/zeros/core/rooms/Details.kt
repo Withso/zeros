@@ -74,7 +74,7 @@ public data class Details(
     val makerId: String?,
     val isMine: Boolean,
     val madeAt: Instant?,
-    val setup: SetupRun?,
+    val setups: List<SetupRun>,
     val rights: SessionRights,
 ) {
     public companion object {
@@ -97,7 +97,7 @@ public data class Details(
                 makerId = makerId,
                 isMine = makerId == viewerId,
                 madeAt = instant(workspace.createdAt),
-                setup = SetupRun.of(workspace),
+                setups = workspace.setupRepositories.mapNotNull { SetupRun.of(workspace, it) },
                 rights = SessionRights.of(workspace, viewerId),
             )
         }

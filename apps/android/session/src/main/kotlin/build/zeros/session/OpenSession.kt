@@ -54,6 +54,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,11 +118,8 @@ internal class OpenSession(
         scope.launch {
             desk.events.collect {
                 // Words come back also when nobody looks.
-                if (it is DeskEvent.Returned) {
-                    giveBack(Draft(Words(it.text), handoff = it.handoff))
-                } else {
-                    asking.send(it)
-                }
+                if (it is DeskEvent.Returned) giveBack(Draft(Words(it.text), handoff = it.handoff))
+                asking.send(it)
             }
         }
     }
@@ -130,7 +128,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState()
+    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -144,7 +142,15 @@ internal class OpenSession(
             compacting,
             stop,
             desk.state.flatMapLatest { desk ->
-                above.asksForWords(desk.asks.waiting.firstOrNull()).map { it to desk.send.isFull }
+                above
+                    .asksForWords(
+                        desk.asks.waiting
+                            .firstOrNull()
+                            ?.takeIf { it.mayAnswer },
+                    ).map {
+                        it to
+                            desk.send.isFull
+                    }
             },
         ) { state, commands, compact, stop, (asksForWords, isFull) ->
             news(state.room(chat.chatId), commands, compact, stop, asksForWords, isFull)
@@ -192,6 +198,7 @@ internal class OpenSession(
         val front =
             desk.asks.waiting
                 .firstOrNull()
+                ?.takeIf { it.mayAnswer }
                 ?.ask
         val waiting = desk.send.rows.filter { it.reason == WaitReason.Workspace }
         return when {
@@ -217,6 +224,7 @@ internal class OpenSession(
         asked: String?,
         unavailable: Boolean,
     ): suspend (Draft, String?) -> Boolean {
+        val stopNumber = desk.sender.state.value.stopNumber
         val target = if (unavailable) choice?.options else options(choice)
         return { message, rest ->
             var answered = false
@@ -226,7 +234,7 @@ internal class OpenSession(
                     val front =
                         desk.state.value.asks.waiting
                             .firstOrNull()
-                            ?.takeIf { it.ask.id == asked && it.delivery !is Delivery.Answering }
+                            ?.takeIf { it.mayAnswer && it.ask.id == asked && it.delivery !is Delivery.Answering }
                     val answer = content.answer
                     if (front != null && answer != null &&
                         above.take(answer, front) { desk.answer(front.ask.id, it) }
@@ -235,7 +243,7 @@ internal class OpenSession(
                         composers.letGo(message)
                         return@unlessLeft true
                     }
-                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest))
+                    isSent(content, target, unavailable = unavailable, submitted = SubmittedDraft(rest, stopNumber))
                 }
             if (!accepted) giveBack(message)
             // Answers bypass the send queue, so the normal draft writer still has to clear them.
@@ -279,7 +287,16 @@ internal class OpenSession(
      */
     suspend fun give(job: AgentJob): Boolean {
         val options = options() ?: return false
-        return hand(job.message, options) is SendResult.Saved
+        val id = job.messageId ?: return hand(job.message, options) is SendResult.Saved
+        // A tap on Send can still be waiting for files, or saving that message to this queue.
+        composers.awaitUploads(chat)
+        composers.drafts.awaitSubmission(chat)
+        // A chat deletion on another device can precede the next scheduled list refresh.
+        val room = rooms.state.value.room(chat.chatId) ?: return false
+        if (!room.isNew && !rooms.refresh()) return false
+        val sessions = rooms.state.value
+        if (!isCurrent || sessions.isGone || sessions.room(chat.chatId)?.isClosed != false) return false
+        return desk.sender.send(job.message, options, id = id) is SendResult.Saved
     }
 
     /** [otherwise] when the person went to another organization before there was an answer. */
@@ -309,7 +326,6 @@ internal class OpenSession(
             return true
         }
         // The card of the messages says when no more can wait.
-        if (result == SendResult.TooLarge) above.say(AboveNotice.TooLarge)
         if (result == SendResult.NotSaved) above.isNotSaved = true
         return false
     }
@@ -401,6 +417,16 @@ internal class OpenSession(
     }
 
     private suspend fun checkoutPath(): String? = home.workspace(workspaceId).first()?.sharedCheckoutPath
+
+    override suspend fun checkAfterUpload(): Boolean {
+        var wait = 2_000L
+        while (isCurrent && !rooms.refresh()) {
+            if (rooms.state.value.isGone) return false
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(60_000L)
+        }
+        return isCurrent && chat.chatId !in rooms.deleted.value && !rooms.state.value.isGone
+    }
 
     override fun stopAgent(): Unit = desk.stop()
 

@@ -5,6 +5,8 @@ import build.zeros.core.turns.Attachment
 
 /** What a person can do in a chat. */
 public interface ChatActions : ChatRequests {
+    public fun openWeb(url: String): Unit = Unit
+
     public fun loadOlder()
 
     public fun tryAgain()

@@ -40,10 +40,13 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 // Some requests also name the features specific to their route.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
                 case (_, "connect"): String(CloudBridge.connectFeatures.dropFirst("workspace-title-code-points".count))
+                case ("GET", "agent-options"): ", prompt-speed-v1, plan-usage-v1"
                 case ("POST", "github"): ", partial-checks-v1"
-                case ("POST", "history"): ", interaction-result-v1"
-                case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1"
-                case ("POST", "prompts"): ", prompt-wake-v1"
+                case ("POST", "history"): ", interaction-result-v1, context-compact-v1, chat-closed-at-v1"
+                case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1, prompt-stopper-v1, prompt-speed-v1"
+                case ("POST", "prompts"): ", prompt-speed-v1, prompt-wake-v1"
+                case ("POST", "edit"): ", chat-closed-at-v1"
+                case ("POST", "stop"): ", prompt-stop-target-v1"
                 default: ""
                 }
                 let features = "workspace-title-code-points" + extra
@@ -63,6 +66,16 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor @Suite(.serialized)
 struct LiveTransportTests {
+    @Test func theBridgeAsksForCompactionOnTheUpgradeAndKeepsExplicitWake() throws {
+        let url = try #require(URL(string: "wss://example.test/bridge"))
+        let request = WebSocketBridge.request(url: url, protocols: ["bridge", CloudBridge.explicitWake])
+        let features = try #require(request.value(forHTTPHeaderField: "X-Zeros-Client-Features"))
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(features.contains("context-compact-v1"))
+        #expect(features.contains("cut-revision-v1"))
+        #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "bridge, " + CloudBridge.explicitWake)
+    }
+
     private let list = "/v1/cloud-v2/workspaces"
     private let org = "22222222-2222-4222-8222-222222222222"
     private let ws = "44444444-4444-4444-8444-444444444444"

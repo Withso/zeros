@@ -40,6 +40,16 @@ class ApprovalTest {
     private fun selected(id: String) = """{"outcome":{"outcome":"selected","optionId":"$id"}}"""
 
     @Test
+    fun aMaskedInputCannotCreateAnApprovalKey() {
+        for (marker in listOf("[redacted]", "[REDACTED]", "<redacted>", "[omitted]", "[truncated]")) {
+            val input = """{"command":"pnpm test","env":{"value":"$marker"}}"""
+            val approval = approval(Frames.claude("Bash", input))
+            assertNull(approval.chatCommand)
+            assertTrue(approval.lasting.none { it.optionId == "allow_always" })
+        }
+    }
+
+    @Test
     fun `a command of Claude, with every way to say yes`() {
         val frame = Frames.claude("Bash", """{"command":"pnpm test","description":"Run the tests"}""")
         val approval = approval(frame)
@@ -51,8 +61,7 @@ class ApprovalTest {
         assertEquals(listOf("allow_once", "allow_always", "allow_project"), approval.choices.map { it.optionId })
         assertEquals("allow_once", approval.once?.optionId)
         assertEquals("reject_once", approval.deny.optionId)
-        // Only the Mac remembers what is allowed for one chat of Claude, so this one doesn't promise it.
-        assertEquals(listOf("allow_project"), approval.lasting.map { it.optionId })
+        assertEquals(listOf("allow_always", "allow_project"), approval.lasting.map { it.optionId })
         for (choice in approval.choices + approval.deny) {
             assertEquals(selected(choice.optionId.orEmpty()), sent(frame, choice))
         }

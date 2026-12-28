@@ -4,6 +4,7 @@ import build.zeros.core.AgentId
 import build.zeros.core.WireJson
 import build.zeros.core.auth.AuthFailure
 import build.zeros.core.auth.HttpException
+import build.zeros.core.isServerUpdate
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.IOException
@@ -98,6 +99,7 @@ internal sealed interface Posted {
                 "workspace_creator_required" -> Refused(SendProblem.CreatorMissing)
                 "chat_agent_mismatch" -> Refused(SendProblem.OtherAgent)
                 "conversation_deleted" -> Refused(SendProblem.SessionDeleted)
+                "workspace_archived" -> Refused(SendProblem.Archived)
                 "workspace_read_only" -> Refused(SendProblem.NoAccess)
                 else -> Refused(SendProblem.Refused)
             }
@@ -108,13 +110,10 @@ internal sealed interface Posted {
 
         private fun unavailable(answer: HttpException): Posted =
             when {
-                isUpdate(answer.code) -> NotNow(Hold.Update, answer.retryAfter)
+                isServerUpdate(answer.code) -> NotNow(Hold.Update, answer.retryAfter)
                 answer.code == "agent_credentials_unavailable" -> NotNow(Hold.Busy, answer.retryAfter)
                 else -> Lost
             }
-
-        /** The server says that it is being updated. */
-        fun isUpdate(code: String?): Boolean = code == "maintenance" || code == "controlled_migration_pending"
 
         private fun agent(name: String?): AgentId? =
             try {

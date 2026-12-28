@@ -23,10 +23,13 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftRevision
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
+import build.zeros.core.composer.PlanHints
+import build.zeros.core.composer.PlanLimits
 import build.zeros.core.composer.SendState
 import build.zeros.core.composer.Suggestion
 import build.zeros.core.composer.Tile
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.WaitingMessage
 import build.zeros.core.composer.Words
 import build.zeros.core.composer.act
 import build.zeros.core.composer.find
@@ -41,6 +44,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +56,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import java.time.Clock
 
 /**
  * The message field of one chat with everything behind it. [Composers.open] makes it, and it belongs to the main
@@ -66,6 +71,8 @@ public class Composer internal constructor(
     private val big: StateFlow<Set<String>>,
     private val work: CoroutineScope,
     ears: Ears,
+    private val hints: PlanHints,
+    private val clock: Clock,
 ) : ComposerActions {
     public val state: ComposerState = ComposerState(draft.now.words)
     public val dictation: Dictation = Dictation(ears, work, ::hear)
@@ -88,12 +95,22 @@ public class Composer internal constructor(
     private val tools = MutableStateFlow(ChatTools.State(waitsForAgent = true))
     private val use = MutableStateFlow<ContextUse?>(null)
 
+    private val currentHint = MutableStateFlow<String?>(null)
+    private val checkedAt = MutableStateFlow(clock.millis())
+
     private val mutableLook = MutableStateFlow(look())
     public val look: StateFlow<ComposerLook> = mutableLook.asStateFlow()
 
     /** As long as the field is on the screen. */
     internal fun start() {
         screen.launch { catchUp() }
+        screen.launch {
+            look.map { it.context.plan }.distinctUntilChanged().collectLatest { plan ->
+                val expires = plan?.limits?.mapNotNull { it.validUntil }?.minOrNull() ?: return@collectLatest
+                delay(expires - clock.millis())
+                checkedAt.value = maxOf(expires, clock.millis())
+            }
+        }
         screen.launch { draft.all.collect { takeWords(it.words) } }
         screen.launch { desk.place.collect { suggestions.place = it } }
         screen.launch {
@@ -122,6 +139,8 @@ public class Composer internal constructor(
         screen.launch {
             news().collect {
                 val shown = look()
+                // An interrupted reading ends this display. The cycle is already remembered.
+                if (shown.planHint == null) currentHint.value = null
                 mutableLook.value = shown
                 // A share or a file-only draft can arrive without a keystroke.
                 val agent = shown.agent.choice
@@ -152,7 +171,7 @@ public class Composer internal constructor(
         }
 
     /** The change was saved, and goes once its files are in the workspace. */
-    internal val isSaving: Boolean get() = message.changed != null && message in desk.waiting.value
+    internal val isSaving: Boolean get() = message.changed != null && message in desk.waiting.current
 
     /**
      * What was said until now still arrives. A message that is being changed stays as it was, unless it [isSaving] or
@@ -235,8 +254,31 @@ public class Composer internal constructor(
         state.over = Over.Tools
     }
 
+    /** Refresh while a turn is using the plan, and once more when it ends. */
+    public suspend fun followUsage() {
+        var working = false
+        session.news.map { it.stop != null }.distinctUntilChanged().collectLatest { active ->
+            if (working && !active) desk.agents.load()
+            working = active
+            while (active) {
+                delay(60_000)
+                desk.agents.load()
+            }
+        }
+    }
+
+    public fun showedHint(limit: PlanLimits.Limit) {
+        currentHint.value = limit.cycleId
+        hints.remember(limit)
+    }
+
+    public fun dismissHint() {
+        currentHint.value = null
+    }
+
     /** How full the chat is, and how much of the plan is left. */
     public fun showContext() {
+        desk.agents.load()
         state.over = Over.Context
     }
 
@@ -258,7 +300,7 @@ public class Composer internal constructor(
                 act(act)
             }
 
-            message in desk.waiting.value -> {
+            message in desk.waiting.current -> {
                 desk.stopWaiting(message)
             }
 
@@ -289,7 +331,7 @@ public class Composer internal constructor(
                     }
                 val send = { ready: Draft, left: Words -> go(tapped.changed, ready, left, deliver) }
                 if (now.sendState == SendState.Waiting) {
-                    desk.waitFor(tapped, draft, now, session::startWorkspace, send)
+                    desk.waitFor(tapped, draft, now, session, send)
                 } else {
                     send(now, Words())
                 }
@@ -611,8 +653,11 @@ public class Composer internal constructor(
             draft.changing,
             draft.moving,
             desk.uploads.waitsFor,
-            desk.waiting,
+            desk.waiting.changes,
             desk.agents.state,
+            hints.shown,
+            currentHint,
+            checkedAt,
             desk.choices.chats,
             desk.choices.last,
             session.news,
@@ -631,18 +676,20 @@ public class Composer internal constructor(
         val dictation = dictation.state.value
         val leftOut = attaching.leftOut
         val noDictation = (dictation as? DictationState.Off)?.problem
+        val available = desk.agents.state.value
+        val selected = agent
+        val provider = available.options?.agents?.find { it.id == selected && it.available }
+        val plan = hints.plan(provider, maxOf(checkedAt.value, clock.millis()))
         return ComposerLook(
             tiles = draft.tiles,
             photos = draft.tiles.mapNotNull { attaching.photos.value[it.id] },
             waitsFor = desk.uploads.waitsFor.value,
             hint = news.hint,
             send =
-                if (isFull || hasNoAgent ||
-                    this.draft.moving.value != null
-                ) {
-                    SendLook.Off
-                } else {
-                    draft.copy(words = state.words.words).sendLook
+                when {
+                    message in desk.waiting.current -> SendLook.Waits
+                    isFull || hasNoAgent || this.draft.moving.value != null -> SendLook.Off
+                    else -> draft.copy(words = state.words.words).sendLook
                 },
             stop = news.stop,
             isChanging = this.draft.changing.value != null,
@@ -668,7 +715,8 @@ public class Composer internal constructor(
             dictation = dictation,
             takesLong = draft.tiles.any { it.id in big.value },
             tools = tools.value,
-            context = ContextLook(use.value, news.compactLook),
+            context = ContextLook(use.value, news.compactLook, plan),
+            planHint = hints.next(plan, currentHint.value),
         )
     }
 
@@ -696,7 +744,6 @@ public class Composer internal constructor(
         get() =
             when (sendState) {
                 SendState.Empty, SendState.Blocked -> SendLook.Off
-                SendState.Ready -> SendLook.On
-                SendState.Waiting -> if (message in desk.waiting.value) SendLook.Waits else SendLook.On
+                SendState.Ready, SendState.Waiting -> SendLook.On
             }
 }

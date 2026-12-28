@@ -51,6 +51,7 @@ nonisolated extension SessionSample {
     /// The chat that those messages were written in, each with a short answer, to jump about in.
     private static var longChat: SessionSample {
         var sample = idleChat
+        for index in asked.indices { sample.senders["asked-\(index)"] = FixtureTransport.account.accountID }
         sample.messages = asked.enumerated().flatMap { index, message in
             [Message.user(message.text, id: "asked-\(index)"),
              .agent("Done, and checked on an iPhone. This is answer \(index + 1).\n\n" + (1...6).map { "- Step \($0) of it" }.joined(separator: "\n"))]
@@ -85,7 +86,7 @@ nonisolated extension SessionSample {
     private static var closedChat: SessionSample {
         var sample = idleChat
         sample.title = "Try the glass bar"
-        sample.chat = ["archived": true, "updatedAt": .integer(Int64(time(ago: day)))]
+        sample.chat = ["archived": true, "closedAt": .integer(Int64(time(ago: day))), "updatedAt": .integer(Int64(time(ago: day)))]
         return sample
     }
 
@@ -100,6 +101,7 @@ nonisolated extension SessionSample {
 
     private static func other(_ title: String, ago seconds: Double, closed: Bool = false) -> [String: CloudJSONValue] {
         ["id": .string(title.lowercased().replacing(" ", with: "-")), "title": .string(title), "archived": .bool(closed),
+         "closedAt": closed ? .integer(Int64(time(ago: seconds))) : .null,
          "agentId": "claude", "updatedAt": .integer(Int64(time(ago: seconds)))]
     }
 

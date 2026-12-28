@@ -13,6 +13,8 @@ public class HttpRequest(
     public val body: ByteArray? = null,
     /** How long the answer may take, for a request whose answer is known to take longer than others. */
     public val patience: Duration? = null,
+    /** The protocol actually selected on a socket upgrade, before its first message. */
+    public val onProtocol: ((String?) -> Unit)? = null,
 ) {
     override fun toString(): String = "$method request"
 }
@@ -59,6 +61,12 @@ public class StreamRefused(
     public val response: HttpResponse,
 ) : Exception("$response")
 
+internal fun isServerUpdate(code: String?): Boolean = code == "maintenance" || code == "controlled_migration_pending"
+
 public class SocketClosed(
     public val code: Int,
-) : Exception("closed $code")
+    reason: String = "",
+) : Exception("closed $code") {
+    public val restarting: Boolean =
+        (code == 1012 && reason == "restarting") || (code == 1013 && reason == "relay_restarting")
+}

@@ -62,6 +62,7 @@ internal class SamplePhone(
             savedChats = store,
             savedSends = queue,
             sends = canSend,
+            targetsStop = cloud.prompts.targetsStop,
             isOnline = cloud.online,
             scope = scope,
         )

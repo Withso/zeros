@@ -21,7 +21,9 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    @ObservationIgnored var nameFirst: (String) async -> Void = { _ in }
     @ObservationIgnored var missing: () -> Void = {}
+    let context: SessionContextReadings
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
@@ -39,7 +41,9 @@ final class ChatStore {
     private(set) var draft = "" { didSet { if draft != oldValue { drafted(draft, hasFiles) } } }
     /// The message you are writing in this chat, with its pills and uploads.
     let composer: ComposerModel
-    var editing: SessionEditing?
+    var editing: SessionEditing? {
+        didSet { if editing == nil { sender.editHistory = nil } }
+    }
     /// A live question or a change to sent history needs the current screen.
     @ObservationIgnored weak var screen: SessionModel?
     /// Files wait beside the words.
@@ -69,6 +73,7 @@ final class ChatStore {
          findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
          bridge: WorkspaceBridge? = nil, now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
+        context = SessionContextReadings(chat: key.chatID)
         self.cache = cache
         composer = ComposerModel(key: key, files: cache.attachments, bridge: bridge, now: now)
         self.transport = transport
@@ -85,9 +90,26 @@ final class ChatStore {
             let shown = isVisible ? shownRows() : nil
             return SessionStopLines.latest(shown ?? transcript.value?.read.snapshot ?? openingRows)
         }
+        sender.confirmScheduled = { [weak self] turn, timed in
+            guard let self else { return false }
+            if self.metadata == nil { await self.findSummary(self.key) }
+            let before = transcript.ended
+            await open(fresh: true)
+            guard transcript.ended > before, !transcript.failed, !requestedOlder,
+                  let snapshot = transcript.value?.read.snapshot, snapshot.revision >= wantedRevision else { return nil }
+            guard let latest = SessionTroubleTurn(snapshot), latest.id == turn, !latest.wentOn else { return false }
+            let ready = timed ? latest.isLimited : latest.manualCompact?.status == "completed"
+            return ready && self.metadata?.isClosed != true && sender.stopOpening()?.id == turn
+        }
+        sender.stopSteer = { [weak self] opening in
+            guard let self else { return nil }
+            let shown = isVisible ? shownRows() : nil
+            return SessionStopLines.latestSteer(shown ?? transcript.value?.read.snapshot ?? openingRows, into: opening)
+        }
         sender.refreshStopOpening = { [weak self] tapped in
             guard let self else { return .unavailable }
-            guard !isVisible else { return .current }
+            if isVisible, sender.stopOpening() != nil { return .current }
+            if self.metadata == nil { await self.findSummary(key) }
             // Home can still have the end of the turn the person last saw. A read in flight can be just as old.
             let before = transcript.ended
             await open(fresh: true)
@@ -96,15 +118,18 @@ final class ChatStore {
                   let opening = SessionStopLines.latest(history) else {
                 return .unavailable
             }
-            let started = history.rows.values.first { $0.msgId == opening.id }?.createdAt
+            let latest = SessionStopLines.latestSteer(history, into: opening.id) ?? opening.id
+            let started = history.rows.values.first { $0.msgId == latest }?.createdAt
                 ?? history.turnOpenings.values.first { $0.msgId == opening.id }?.createdAt
             if let started, started > tapped { return .newer }
             return .current
         }
-        sender.accepted = { [weak self] in
+        sender.accepted = { [weak self] receipt in
             guard let self else { return }
             if let id = sender.newest { planDecisions.accepted(id) }
-            summaryLookup = Task { await self.accepted() }
+            // The queue keeps the words shown in the bubble separately from the request's instructions and files.
+            let first = receipt?.id == sender.newest && receipt?.sequence == "1" ? receipt?.text : nil
+            summaryLookup = Task { await self.accepted(first: first) }
         }
         composer.mirrored = { [weak self] words, _ in
             guard let self else { return }
@@ -124,9 +149,15 @@ final class ChatStore {
 
     /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
     /// workspace's sessions, then its history if it is on screen.
-    func accepted() async {
+    func accepted(first: String? = nil) async {
         created = true
-        await lookUpSummary()
+        if let first, metadata?.chat.title == nil, let title = ChatNaming.title(first) {
+            await findSummary(key)
+            await nameFirst(title)
+            if isVisible, metadata != nil, transcript.value == nil { await open() }
+        } else {
+            await lookUpSummary()
+        }
     }
 
     /// Reads the summary of a session made here, then its history if it is on screen.
@@ -162,14 +193,31 @@ final class ChatStore {
         return value
     }
 
+    /// Normal must cancel a previous Fast run, even on a model which has no speed control.
+    func sending(_ choice: AgentChoice?) -> SendOptions? {
+        guard let choice, var send = SendOptions(choice) else { return nil }
+        if send.speed == nil, sender.deliveredChoice?.speed == .fast || field("speed") == "fast" || metadata?.fields["fast"] == .bool(true) {
+            send.speed = .off
+        }
+        return send
+    }
+
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
+        guard picked != nil || savedAgent != nil else { return nil }
         guard case .options(let options) = read else {
-            if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
-            if field("agentId") != nil { return SendOptions(continuing: metadata) }
-            return SendOptions(agent: savedAgent.flatMap(CloudAgentID.init(rawValue:)) ?? .claude)
+            if let picked, savedAgent == nil || savedAgent == picked.agent { return sending(picked) }
+            var choice = lastRun
+            choice?.permissionMode = ""
+            return sending(choice)
         }
         guard !options.offeredAgents.isEmpty else { return nil }
-        return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
+        return sending(options.requested(picked ?? lastRun, keeping: savedAgent))
+    }
+
+    var nextChatChoice: AgentChoice? {
+        var choice = picked ?? lastRun
+        choice?.speed = nil
+        return choice
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
@@ -199,7 +247,13 @@ final class ChatStore {
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
-            return await TranscriptPage.reading(next)
+            let page = await TranscriptPage.reading(next)
+            // Compact can finish after the sheet closes, when only the history is listening.
+            if !older, let before = self.transcript.value, let previous = before.read.snapshot,
+               let end = page.lastCompaction, end.index >= previous.messageCount || end.index == before.compacting {
+                self.context.compacted(end.call)
+            }
+            return page
         }
         if fresh { await transcript.reload(fetch) } else { await transcript.load(fetch) }
         if !older { missedLatest = transcript.missed }
@@ -232,6 +286,27 @@ final class ChatStore {
             await open()
             guard let reached = transcript.value?.read.snapshot?.revision, reached > held else { return }
         }
+    }
+
+    /// A turn summary records the model but not the speed. Find the opening receipt and
+    /// read only its payload, since other messages can contain large files.
+    func speedOfMessage(_ id: String) async -> CloudPromptSpeed? {
+        var receipt = queue.value?.everyoneInChat.first { $0.receipt.userMessageId == id }?.receipt
+        var after = queue.value?.nextAfter ?? "0"
+        for _ in 0..<100 {
+            if receipt != nil { break }
+            let query = CloudPromptListQuery(chatId: key.chatID, after: after, includePayload: .omitted)
+            guard !Task.isCancelled, let page = try? await transport.prompts(key, query: query) else { return nil }
+            receipt = page.items.first { $0.receipt.userMessageId == id }?.receipt
+            guard let next = page.nextAfter, next != after else { break }
+            after = next
+        }
+        guard let receipt, let place = Int64(receipt.sequence), place > 0 else { return nil }
+        let query = CloudPromptListQuery(chatId: key.chatID, after: String(place - 1), limit: 1)
+        guard let page = try? await transport.prompts(key, query: query), let item = page.items.first,
+              item.receipt == receipt, item.payload?.userMessageId == id,
+              case .known(let speed) = item.payload?.speed else { return nil }
+        return speed
     }
 
     func loadQueue(next: Bool = false) async {
@@ -276,6 +351,7 @@ final class ChatRegistry {
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
+    var nameFirst: (ChatCacheKey, String) async -> Void = { _, _ in }
     var chatMissing: (ChatCacheKey) -> Void = { _ in }
     private var recovery: Task<Void, Never>?
     private var recent: [ChatStore] = []
@@ -342,10 +418,12 @@ final class ChatRegistry {
         if store.sender.pathOnline != online { store.sender.pathOnline = online }
         recent.removeAll { $0 === store }
         recent.append(store)
-        // One whose message still waits for its files sends it first.
-        while recent.count > capacity, let oldest = recent.dropLast().firstIndex(where: {
-            !$0.composer.isLeaving && !$0.sender.queue.entries.contains(where: \.needsFiles)
-        }) { recent.remove(at: oldest) }
+        // A send waiting for its files, a reset or a login still needs its store.
+        while recent.count > capacity, let oldest = recent.firstIndex(where: {
+            $0 !== store && !$0.composer.isLeaving && !$0.sender.keepsStore
+        }) {
+            recent.remove(at: oldest)
+        }
         entries[key] = WeakStore(store: store)
         return store
     }
@@ -353,6 +431,7 @@ final class ChatRegistry {
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
+        store.nameFirst = { [weak self] title in await self?.nameFirst(key, title) }
         store.missing = { [weak self] in self?.chatMissing(key) }
         store.place = places[key]?.id
         store.asks.allowances = allowances

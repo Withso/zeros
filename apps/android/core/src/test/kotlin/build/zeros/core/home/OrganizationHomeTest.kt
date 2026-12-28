@@ -319,6 +319,26 @@ class OrganizationHomeTest {
         }
 
     @Test
+    fun `an earlier request from the field cannot start an archived workspace`() =
+        home { phone ->
+            phone.workspaces += workspace("a").at(WorkspaceState.Stopped)
+            phone.start()
+            phone.workspaces[0] = workspace("a", isArchived = true).at(WorkspaceState.Stopped)
+            phone.home.notice(LiveNotice.WorkspaceChanged(HomePhone.ORGANIZATION, id("a")))
+            runCurrent()
+            assertNotNull(
+                phone.home
+                    .workspace(id("a"))
+                    .first()
+                    ?.archivedAt,
+            )
+            phone.asked.clear()
+            phone.home.start(id("a"))
+            runCurrent()
+            assertEquals(emptyList(), phone.asked)
+        }
+
+    @Test
     fun `a workspace that no list has isn't started`() =
         home { phone ->
             phone.workspaces += workspace("a").at(WorkspaceState.Stopped)

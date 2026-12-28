@@ -6,14 +6,17 @@ import build.zeros.core.WireJson
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+// Redaction can replace different values with identical text anywhere in the input.
+private val MASK = Regex("""(?:\[|<)(?:redacted|omitted|truncated|hidden)(?:]|>)""", RegexOption.IGNORE_CASE)
+
 /** Reads `AGENT_PERMISSION_REQUEST`: something the agent wants to do, or Claude's plan. */
 internal class PermissionReader(
     private val frame: JsonObject,
     private val chatId: String,
     private val changesOf: (String) -> List<FileChange>,
+    private val call: JsonObject = frame.child("request")?.child("toolCall") ?: NOTHING,
 ) {
     private val request = frame.child("request") ?: NOTHING
-    private val call = request.child("toolCall") ?: NOTHING
     private val input = call.child("rawInput") ?: NOTHING
     private val name = call.words("title")
     private val toolCallId = call.words("toolCallId")
@@ -23,6 +26,16 @@ internal class PermissionReader(
     private val reason = input.words("description") ?: input.words("reason")
     private val folder = input.words("cwd")
     private val extras = request.texts("contextItems").filter { it.isNotBlank() }
+    private val chatCommand =
+        input
+            .words("command")
+            ?.takeIf {
+                agent == ServerValue.Known(AgentId.Claude) && name == "Bash" &&
+                    !isExplicit && request.flag("allowLocalPolicies") != false &&
+                    request.child("mcpTool") == null && outside() == null && network() == null
+            }?.let { input.toString() }
+            ?.takeUnless { MASK.containsMatchIn(it) }
+
     private val choices = request.children("options").mapNotNull(::choice).distinctBy { it.optionId }
 
     fun read(): AskFrame.Asked? {
@@ -81,7 +94,7 @@ internal class PermissionReader(
                 val isAlways = it.kind == ServerValue.Known(Approval.Kind.Always)
                 it != deny && (!isExplicit || it.isOnce || (isAlways && request.flag("offersAlways") == true))
             }
-        val action = tool() ?: outside() ?: network() ?: command() ?: changes() ?: other()
+        val action = action()
         val said =
             when (action) {
                 is Approval.Action.Tool -> extras.toSet()
@@ -100,17 +113,20 @@ internal class PermissionReader(
             choices = more,
             deny = deny,
             isExplicit = isExplicit,
+            chatCommand = chatCommand.takeIf { more.any { it.rememberedHere } },
         )
     }
+
+    fun action(): Approval.Action = tool() ?: outside() ?: network() ?: command() ?: changes() ?: other()
 
     private fun choice(option: JsonObject): Approval.Choice? {
         val id = option.text("optionId") ?: return null
         val raw = option.text("kind").orEmpty()
         val kind = WireJson.decodeFromJsonElement(KIND, JsonPrimitive(raw))
-        val onlyTheMacKeepsIt = agent == ServerValue.Known(AgentId.Claude) && request.child("mcpTool") == null
+        val needsLocalRule = agent == ServerValue.Known(AgentId.Claude) && request.child("mcpTool") == null
         val lasts =
             when ((kind as? ServerValue.Known)?.value) {
-                Approval.Kind.Always -> !onlyTheMacKeepsIt
+                Approval.Kind.Always -> !needsLocalRule || (chatCommand != null && id == "allow_always")
 
                 Approval.Kind.Workspace -> true
 
@@ -119,7 +135,10 @@ internal class PermissionReader(
 
                 Approval.Kind.Once, Approval.Kind.Deny, null -> false
             }
-        return Approval.Choice(id, option.words("name"), kind, lasts)
+        val rememberedHere =
+            chatCommand != null && lasts && id == "allow_always" &&
+                kind == ServerValue.Known(Approval.Kind.Always)
+        return Approval.Choice(id, option.words("name"), kind, lasts, rememberedHere)
     }
 
     private fun tool(): Approval.Action.Tool? {

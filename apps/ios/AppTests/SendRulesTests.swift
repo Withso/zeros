@@ -164,6 +164,74 @@ import ZerosCore
         Issue.record("The queue never got empty: \(sender.queue.entries.map { ($0.text, $0.state, $0.reason ?? "") })")
     }
 
+    private func speedChoice(_ fast: Bool) throws -> SendOptions {
+        let options = try FixtureTransport.fieldOptions(Self.key.workspace.workspaceID, scenario: "fast")
+        let agent = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        let menu = try #require(ComposerAgentMenu(options, wanted: agent, savedAgent: "claude"))
+        return try #require(SendOptions(menu.pick(.fast(fast))))
+    }
+
+    private func speed(_ body: Data) throws -> String? {
+        let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        return fields?["speed"] as? String
+    }
+
+    @Test func resumeKeepsTheSpeedOfEachWaitingMessage() async throws {
+        let phone = sender()
+        await phone.load()
+        phone.live = .working
+        try await phone.send("one", options: speedChoice(true))
+        try await phone.send("two", options: speedChoice(false))
+        await phone.drain()
+        #expect(try phone.queue.entries.map { try speed($0.plainBody) } == ["fast", "off"])
+        phone.inChat = { [server] in server.chat.shows($0) }
+        phone.live = nil
+        try await waitUntil { phone.queue.delivered?.text == "one" }
+        await phone.stopTurn()
+        await phone.resume()
+        try await runAll(phone)
+        let posts = await server.posts
+        #expect(try posts.map(speed) == ["fast", "fast", "off"])
+    }
+
+    @Test func aFailedTurnRetriesAtTheSpeedChosenForIt() async throws {
+        let phone = sender()
+        try await phone.send("first", options: speedChoice(true))
+        try await waitUntil { phone.queue.delivered != nil }
+        await server.end(try #require(phone.queue.delivered?.id), "failed", ["begun": true])
+        await phone.refreshDelivered()
+        try await phone.tryAgain(continuing: false, original: nil, options: speedChoice(false))
+        try await waitUntil { await server.accepted.count == 2 }
+        let posts = await server.posts
+        #expect(try posts.map(speed) == ["fast", "fast"])
+    }
+
+    @Test func anotherModelDoesNotChangeTheSpeedOfARetry() async throws {
+        let phone = sender()
+        try await phone.send("first", options: speedChoice(false))
+        try await waitUntil { phone.queue.delivered != nil }
+        await server.end(try #require(phone.queue.delivered?.id), "failed", ["begun": true])
+        await phone.refreshDelivered()
+        try await phone.tryAgain(continuing: false, original: nil, options: SendOptions(model: "other", speed: .fast))
+        try await waitUntil { await server.accepted.count == 2 }
+        let posts = await server.posts
+        #expect(try posts.map(speed) == ["off", "off"])
+    }
+
+    @Test func anUnavailableSpeedNeedsAnExplicitRetry() async throws {
+        let phone = sender()
+        await server.refuseNext(503, "prompt_speed_unavailable")
+        try await phone.send("first", options: speedChoice(true))
+        await phone.posting?.value
+        let entry = try #require(phone.queue.entries.first)
+        #expect(entry.state == .notSent && entry.reason == "prompt_speed_unavailable")
+        #expect(await server.posts.count == 1)
+        await phone.retry(entry.id)
+        try await waitUntil { await server.accepted.count == 1 }
+        let posts = await server.posts
+        #expect(try posts.map(speed) == ["fast", "fast"])
+    }
+
     // MARK: Changing a waiting message
 
     @Test func aChangedMessageKeepsItsPlaceAndGoesOnceWithTheNewWords() async throws {

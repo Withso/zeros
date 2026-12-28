@@ -20,6 +20,9 @@ import androidx.core.net.toUri
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry.getInstrumentation
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import build.zeros.android.access.SignInAnswerActivity
 import build.zeros.design.ZerosColors
 import org.junit.Assert.assertEquals
@@ -31,6 +34,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /** The app itself, on a phone where nobody is signed in. */
 @RunWith(AndroidJUnit4::class)
@@ -102,16 +107,25 @@ class LaunchTest {
         assumeTrue("Robolectric starts nothing", Build.FINGERPRINT != "robolectric")
         waitForTheWayIn()
         val screen = compose.activity
-        val again = getInstrumentation().addMonitor(MainActivity::class.java.name, null, false)
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val created = CompletableFuture<MainActivity>()
+        // The original screen can resume before the test thread sees the second activity.
+        val again =
+            ActivityLifecycleCallback { activity, stage ->
+                if (stage == Stage.CREATED && activity is MainActivity && activity !== screen) {
+                    created.complete(activity)
+                }
+            }
+        compose.runOnUiThread { monitor.addLifecycleCallback(again) }
         try {
             val icon = checkNotNull(screen.packageManager.getLaunchIntentForPackage(screen.packageName))
             screen.runOnUiThread { screen.startActivity(Intent(icon).setFlags(0)) }
-            val second = checkNotNull(again.waitForActivityWithTimeout(WAIT)) { "Android started nothing" }
+            val second = created.get(WAIT, TimeUnit.MILLISECONDS)
             compose.waitUntil(WAIT) { second.isDestroyed }
             assertFalse(screen.isFinishing)
             compose.onNodeWithText("Continue").assertIsDisplayed()
         } finally {
-            getInstrumentation().removeMonitor(again)
+            compose.runOnUiThread { monitor.removeLifecycleCallback(again) }
         }
     }
 

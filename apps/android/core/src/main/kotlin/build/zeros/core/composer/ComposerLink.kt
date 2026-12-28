@@ -10,7 +10,7 @@ public class ComposerLink(
     private val client: CloudClient,
     private val open: suspend () -> Unit,
 ) : SuggestionSource by LinkedSuggestions(link, client, workspaceId) {
-    public suspend fun agentOptions(): AgentOptions = client.agentOptions(workspaceId)
+    public suspend fun agentOptions(): AgentOptions = client.agentOptions(workspaceId, withUsage = true)
 
     /** Keeps the workspace connected until it is cancelled, also while no screen shows it. */
     public suspend fun stayOpen(): Unit = open()

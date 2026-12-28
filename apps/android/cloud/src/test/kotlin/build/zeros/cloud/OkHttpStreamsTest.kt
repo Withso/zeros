@@ -94,6 +94,23 @@ class OkHttpStreamsTest {
         }
 
     @Test
+    fun `only labelled restarts explain a socket interruption`() =
+        run {
+            for ((code, reason) in listOf(
+                1012 to "restarting",
+                1013 to "relay_restarting",
+                1012 to "",
+                1013 to "busy",
+            )) {
+                val outgoing = Channel<String>(Channel.UNLIMITED)
+                server.enqueue(socket(onMessage = { close(code, reason) }))
+                outgoing.send("hello")
+                val closed = assertFailsWith<SocketClosed> { messages(outgoing).collect {} }
+                assertEquals(reason.endsWith("restarting"), closed.restarting)
+            }
+        }
+
+    @Test
     fun `carries messages both ways and gives the code the server closed with`() =
         run {
             val outgoing = Channel<String>(Channel.UNLIMITED)

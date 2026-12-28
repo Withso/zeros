@@ -40,7 +40,7 @@ final class WorkspaceWork {
             }
         }
         changes = ChangesWork(workspaceID: workspace.workspaceID, saved: saved, saves: saves, document: document, ask: ask)
-        setup = SetupWork(workspaceID: workspace.workspaceID, document: document, ask: ask)
+        setup = SetupWork(workspaceID: workspace.workspaceID, saved: saved, document: document, ask: ask)
         for pull in pulls { pull.changes = changes }
     }
 

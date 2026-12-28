@@ -36,7 +36,27 @@ internal val Stopped.words: String
     @ReadOnlyComposable
     get() =
         when (this) {
-            Stopped.Here -> stringResource(R.string.above_stopped_here)
-            Stopped.Elsewhere -> stringResource(R.string.above_stopped_elsewhere)
-            Stopped.Unknown -> stringResource(R.string.chat_stopped)
+            Stopped.Here -> {
+                stringResource(R.string.above_stopped_here)
+            }
+
+            Stopped.Elsewhere -> {
+                stringResource(R.string.above_stopped_elsewhere)
+            }
+
+            Stopped.Unknown -> {
+                stringResource(R.string.chat_stopped)
+            }
+
+            is Stopped.By -> {
+                val person = writer
+                if (person == null) {
+                    stringResource(R.string.above_stopped_elsewhere)
+                } else {
+                    stringResource(
+                        R.string.above_stopped_by,
+                        person.name ?: stringResource(R.string.session_former_member),
+                    )
+                }
+            }
         }

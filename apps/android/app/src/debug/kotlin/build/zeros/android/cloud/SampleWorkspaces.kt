@@ -88,6 +88,13 @@ internal class SampleWorkspace(
     /** By path, the words in each. */
     val files: Map<String, String> = emptyMap(),
 ) {
+    private var writer: Boolean? = null
+    var canWrite: Boolean
+        get() = writer ?: !isViewOnly
+        set(value) {
+            writer = value
+        }
+
     var feed = SampleFeed()
     var historyReplacement = true
 
@@ -103,6 +110,7 @@ internal class SampleWorkspace(
 
     /** What is different about it, by the name of the field. */
     val fields = mutableMapOf<String, JsonElement>()
+    val setups = mutableMapOf<String, JsonObject>()
 
     val isArchived: Boolean get() = "archivedAt" in fields
 
@@ -110,11 +118,18 @@ internal class SampleWorkspace(
 
     private fun basics() =
         buildJsonObject {
+            setups[repository]?.let { put("setup", it) }
             putJsonArray("repositories") {
+                val folders = mutableSetOf<String>()
                 for ((name, commit) in repositories) {
+                    val short = name.substringAfter('/')
+                    val folder = if (folders.add(short.lowercase())) short else "$short-${name.substringBefore('/')}"
                     addJsonObject {
                         put("repository", name)
-                        put("checkoutPath", "/work/${name.substringAfter('/')}")
+                        put("checkoutPath", "/work/$folder")
+                        put("branch", branch)
+                        put("baseBranch", "main")
+                        setups[name]?.let { put("setup", it) }
                         putJsonObject("github") {
                             put(412)
                             put("headSha", commit)
@@ -144,7 +159,11 @@ internal class SampleWorkspace(
             put("teamSharing", 1)
             put("following", isViewOnly)
             put("pinned", false)
-            put("readOnly", isViewOnly)
+            put("readOnly", !canWrite)
+            writer?.let {
+                put("teamWriting", 1)
+                put("canExecute", it)
+            }
             put("canManage", !isViewOnly)
             putJsonObject("capabilities") {
                 listOf("design", "browser", "terminal", "files", "git").forEach { put(it, true) }
@@ -218,6 +237,7 @@ internal class SampleChat(
     var updatedAt = startedAt
         private set
     var isArchived = false
+    var closedAt: Long? = null
 
     var state = LiveState.Idle
         private set

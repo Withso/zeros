@@ -3,30 +3,17 @@ import ZerosCore
 
 extension SessionModel {
     /// The setup's place above the message field: a line while it runs, a card when it failed.
-    var setupStage: SetupWork.Stage? {
-        guard canWrite, let stage = work.setup.stage else { return nil }
-        return stage == .failed && wroteSinceSetup ? nil : stage
-    }
-
-    /// As every card about a trouble, the setup's goes with the next message. A chat started later never shows it.
-    private var wroteSinceSetup: Bool {
-        guard let ended = work.setup.endedAt else { return false }
-        if case .integer(let started)? = workspaces.session(key)?.fields["createdAt"], started > ended { return true }
-        // Until the chat is here nobody knows, and a card that comes and goes at once is worse than one that comes late.
-        guard let entries = page?.groups.reversed().lazy.flatMap(\.entries) else { return true }
-        return entries.contains { $0.isUser && ($0.createdAt ?? 0) > ended }
-    }
+    var setupStage: SetupWork.Stage? { canWrite ? work.setup.stage : nil }
 
     func showSetup() { present("setup") { SessionSetupSheet(model: self) } }
 
-    /// Gives the agent what the setup printed. The server runs a setup only once.
     func repairSetup() {
         let setup = work.setup
         guard !setup.giving else { return }
         setup.giving = true
         Task {
             defer { setup.giving = false }
-            if await hand(over: await setup.task()) { setup.handOver() }
+            if let task = await setup.retryTask() { _ = await hand(over: task) }
         }
     }
 }
@@ -39,7 +26,10 @@ struct SessionSetupLine: SessionDockCard {
 
     var body: some View {
         switch model.setupStage {
-        case .running(let since): running(since)
+        case .running(let since):
+            running(since).task(id: since) {
+                await model.work.setup.followRetry()
+            }
         case .failed: failed
         case nil: EmptyView()
         }
@@ -107,18 +97,19 @@ struct SessionSetupSheet: View {
                 }
             }
         }
-        .task(id: tries) { await setup.follow() }
+        .task(id: "\(setup.repository ?? "")/\(tries)") { await setup.follow() }
     }
 
     private var output: some View {
         ScrollView {
             // The lines never change once they are printed, only the last ones.
+            let lines = setup.lines
             LazyVStack(alignment: .leading, spacing: 3) {
                 if let command = setup.info?.command, !command.isEmpty {
                     line("$ " + command, ZerosColor.ink).padding(.bottom, 5)
                 }
-                ForEach(setup.lines.indices, id: \.self) { line(setup.lines[$0], ZerosColor.secondary) }
-                if setup.lines.isEmpty, setup.stage == .failed { line(String(localized: "Nothing was printed"), ZerosColor.secondary) }
+                ForEach(lines.indices, id: \.self) { line(lines[$0], ZerosColor.secondary) }
+                if lines.isEmpty, setup.stage == .failed { line(String(localized: "Nothing was printed"), ZerosColor.secondary) }
             }
             .padding(.horizontal, SessionMetrics.margin).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)

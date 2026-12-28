@@ -34,11 +34,11 @@ import type { CloudV2Capabilities } from "./contract.js";
 import type { CloudV2InstalledRepository, CloudV2Store, CloudV2Workspace } from "./store.js";
 import { cloudV2RetentionListSignal } from "./store.js";
 import { CloudV2DraftSchema, CloudV2RecipeSchema, type CloudV2Computers } from "./computer.js";
-import { wantsChatClosedAt } from "./chat-edits.js";
+import { ChatEditSchema, wantsChatClosedAt } from "./chat-edits.js";
 import { readCloudV2History } from "./history.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL } from "./relay.js";
 import { createCloudV2PromptRoutes } from "./prompt-routes.js";
-import { CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "./prompt-contract.js";
+import { CloudV2PromptIdSchema } from "./prompt-contract.js";
 import { ApiRenameSchema, apiInput } from "./api/contract.js";
 import { type CloudSourceTarget, type CloudSourceContinuation, type CloudSourceProof } from "./source-authority.js";
 import { CloudGithubPrService } from "./github-pr-service.js";
@@ -105,8 +105,6 @@ const WORKSPACE_NUMBER = /^[1-9][0-9]{0,9}$/;
 const MAX_WORKSPACE_NUMBER = 2_147_483_647;
 const ConnectSchema = z.object({ wake: z.boolean().default(true) }).strict();
 const WarmSchema = z.object({ repository: CloudWorkspaceRepositoryCreateSchema.shape.repository }).strict();
-const ChatEditSchema = z.object({ title: CloudV2SessionNameSchema.transform(value => value.trim()).optional(), archived: z.boolean().optional() })
-  .strict().refine(value => value.title !== undefined || value.archived !== undefined);
 
 export type CloudV2RouteDeps = {
   /** CLOUD_V2_AUTHORITY_REVISION_CACHE: a send's active-mode and creator checks in one statement (store.promptGate); shadow
@@ -344,14 +342,12 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const parsed = ChatEditSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid session edit");
     const user = c.get("user"), workspace = await deps.store.get(id.data, user.id);
-    const { title, archived } = parsed.data;
-    const patch = { ...(title === undefined ? {} : { title }), ...(archived === undefined ? {} : { archived }) };
-    const chat = await chatEdits.apply({ organizationId: workspace.organizationId, userId: user.id }, id.data, chatId.data, patch, async tx => {
+    const { applied, ...chat } = await chatEdits.apply({ organizationId: workspace.organizationId, userId: user.id }, id.data, chatId.data, parsed.data, async tx => {
       if (user.authentication && !await securityStreamAuthority(tx, user))
         throw new HttpError(401, "session_revoked", "Authentication is no longer current");
     }, wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
-    await personActivity(id.data);
-    return c.json({ chat });
+    if (applied !== false) await personActivity(id.data);
+    return c.json({ chat, applied });
   });
 
   const mergedPulls = (c: Context) => c.req.header("X-Zeros-Client-Features")?.split(",").some(value => value.trim() === "merged-pulls-v1") === true;

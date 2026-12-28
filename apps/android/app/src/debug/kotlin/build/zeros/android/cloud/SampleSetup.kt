@@ -41,7 +41,11 @@ internal class SampleSetup(
         var state = State.Running
     }
 
-    private val runs = mutableMapOf<SampleWorkspace, Run>()
+    var supportsRerun = false
+    var attempts = 0
+    val reran = mutableListOf<String>()
+    private val previous = mutableMapOf<Pair<SampleWorkspace, String>, Long>()
+    private val runs = mutableMapOf<Pair<SampleWorkspace, String>, Run>()
 
     /** What a computer says to whoever asks for its setup, as long as it is set. */
     var readRefusal: SampleRefusal? = null
@@ -62,6 +66,7 @@ internal class SampleSetup(
             put(State.Succeeded, exitCode = 0, at = createdAt + Duration.ofSeconds(48))
         }
         cloud.operations["workspace.setupInfo"] = ::info
+        cloud.operations["workspace.rerunSetup"] = ::rerun
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/archive"] = { archive(cloud.workspace(it)) }
         val start = cloud.routes.getValue(START)
         cloud.routes[START] = { request ->
@@ -77,22 +82,43 @@ internal class SampleSetup(
         }
     }
 
-    /** It runs [command] from now on. A real workspace does that only once. */
+    private fun rerun(
+        workspace: SampleWorkspace,
+        params: JsonObject,
+    ): JsonObject {
+        val name = params.text("repository") ?: throw SampleRefusal(400, "VALIDATION_FAILED")
+        val expected = params.text("expectedStartedAt")?.toLongOrNull() ?: throw SampleRefusal(400, "VALIDATION_FAILED")
+        val key = workspace to name
+        val last = runs[key] ?: throw SampleRefusal(400, "SETUP_CHANGED")
+        if (previous[key] == expected) return buildJsonObject { put("startedAt", last.startedAt.toEpochMilli()) }
+        if (last.state == State.Running) throw SampleRefusal(409, "SETUP_BUSY")
+        if (last.startedAt.toEpochMilli() != expected) throw SampleRefusal(409, "SETUP_CHANGED")
+        previous[key] = expected
+        val start = maxOf(expected + 1, System.currentTimeMillis())
+        workspace.put(Run(last.command, Instant.ofEpochMilli(start)), name)
+        reran += name
+        cloud.change(workspace, what = "document")
+        return buildJsonObject { put("startedAt", start) }
+    }
+
+    /** A first setup, or a setup started by another device. */
     fun begin(
         workspace: SampleWorkspace,
         command: String = INSTALL,
+        repository: String = workspace.repository,
     ) {
-        workspace.put(Run(command, Instant.now()))
-        cloud.change(workspace)
+        workspace.put(Run(command, Instant.now()), repository)
+        cloud.change(workspace, what = "document")
     }
 
     fun print(
         workspace: SampleWorkspace,
         vararg lines: String,
+        repository: String = workspace.repository,
     ) {
         lines.forEach {
             runs
-                .getValue(workspace)
+                .getValue(workspace to repository)
                 .log
                 .append(it)
                 .append("\r\n")
@@ -105,9 +131,10 @@ internal class SampleSetup(
         state: State,
         exitCode: Int? = null,
         reason: String? = null,
+        repository: String = workspace.repository,
     ) {
-        workspace.put(state, exitCode, Instant.now(), reason)
-        cloud.change(workspace)
+        workspace.put(state, exitCode, Instant.now(), reason, repository)
+        cloud.change(workspace, what = "document")
     }
 
     /** All of it at the pace of a real one. With [fails], it doesn't get to its end. */
@@ -124,9 +151,12 @@ internal class SampleSetup(
         if (fails) end(workspace, State.Failed, exitCode = 1) else end(workspace, State.Succeeded, exitCode = 0)
     }
 
-    private fun SampleWorkspace.put(run: Run) {
-        runs[this] = run
-        fields[SETUP] =
+    private fun SampleWorkspace.put(
+        run: Run,
+        name: String = repository,
+    ) {
+        runs[this to name] = run
+        setups[name] =
             buildJsonObject {
                 put("state", run.state.inDocument)
                 put("startedAt", run.startedAt.toEpochMilli())
@@ -138,10 +168,11 @@ internal class SampleSetup(
         exitCode: Int?,
         at: Instant,
         reason: String? = null,
+        name: String = repository,
     ) {
-        val run = runs.getValue(this)
+        val run = runs.getValue(this to name)
         run.state = state
-        fields[SETUP] =
+        setups[name] =
             buildJsonObject {
                 put("state", state.inDocument)
                 put("startedAt", run.startedAt.toEpochMilli())
@@ -156,7 +187,11 @@ internal class SampleSetup(
         parameters: JsonObject,
     ): JsonObject {
         readRefusal?.let { throw it }
-        val run = runs[workspace]
+        val requested = parameters.text("repository") ?: workspace.repository
+        val name =
+            (workspace.repositories.keys + workspace.repository).find { it.equals(requested, ignoreCase = true) }
+                ?: throw SampleRefusal(404, "WORKSPACE_NOT_FOUND")
+        val run = runs[workspace to name]
         val log = if (parameters.text("omitLog") == "true") "" else "${run?.log ?: ""}"
         return buildJsonObject {
             put("hasCommand", run != null)
@@ -207,7 +242,6 @@ internal class SampleSetup(
 
     private companion object {
         const val START = "POST /v1/cloud-v2/workspaces/{id}/start"
-        const val SETUP = "setup"
         const val ARCHIVED = "archivedAt"
         const val CONFLICT = 409
 

@@ -22,6 +22,7 @@ import build.zeros.core.asks.Approval
 import build.zeros.core.asks.Approval.Action
 import build.zeros.core.asks.Approval.Choice
 import build.zeros.core.asks.Approval.Kind
+import build.zeros.core.asks.Ask
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Form
 import build.zeros.core.asks.OnlyOnMac
@@ -106,7 +107,7 @@ public fun ApprovalCard(
             }
         },
     ) {
-        Subject(approval, root, openChanges.takeUnless { hasSeveral })
+        Subject(approval.action, approval.title, approval.extras, root, openChanges.takeUnless { hasSeveral })
         when {
             asked != null -> SmallText(asked.meaning(action))
 
@@ -192,8 +193,23 @@ private class Face(
 )
 
 @Composable
-private fun Approval.face(): Face =
-    when (val action = action) {
+private fun Approval.face(): Face = faceOf(action, title, isExplicit)
+
+@Composable
+internal fun ViewerApproval(action: Action) {
+    val face = faceOf(action, null, false)
+    CardTitle(face.title, icon = face.icon, note = face.note)
+    Subject(action, null, emptyList(), null, null)
+    face.explanation?.let { SmallText(it) }
+}
+
+@Composable
+private fun faceOf(
+    action: Action,
+    title: String?,
+    isExplicit: Boolean,
+): Face =
+    when (action) {
         is Action.Command -> {
             Face(
                 icon = R.drawable.ic_above_terminal,
@@ -219,7 +235,7 @@ private fun Approval.face(): Face =
         }
 
         is Action.Tool -> {
-            tool(action)
+            tool(action, title, isExplicit)
         }
 
         is Action.OutsideWrite -> {
@@ -259,7 +275,11 @@ private fun Approval.face(): Face =
     }
 
 @Composable
-private fun Approval.tool(action: Action.Tool): Face {
+private fun tool(
+    action: Action.Tool,
+    title: String?,
+    isExplicit: Boolean,
+): Face {
     val server = action.server?.let(::serverName)
     val name = action.name?.let(::plainName)
     val words = if (server == null || name == null) null else stringResource(R.string.above_approval_tool, server, name)
@@ -284,11 +304,13 @@ private fun Approval.tool(action: Action.Tool): Face {
 /** All that is allowed with a yes. None of it is ever left out or cut. */
 @Composable
 private fun Subject(
-    approval: Approval,
+    action: Action,
+    title: String?,
+    extras: List<String>,
     root: String?,
     onOpenChanges: (() -> Unit)?,
 ) {
-    when (val action = approval.action) {
+    when (action) {
         is Action.Command -> {
             CodeBox(action.command.asCommand)
         }
@@ -316,7 +338,7 @@ private fun Subject(
         is Action.Network -> {
             val address = listOfNotNull(action.protocol, action.host).joinToString("://")
             // The title names the host only where it is ours.
-            if (approval.title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
+            if (title != null || action.protocol !in listOf(null, "https")) CodeBox(address)
             action.command?.let { CodeBox(it.asCommand) }
         }
 
@@ -325,7 +347,7 @@ private fun Subject(
             Values(action.values)
         }
     }
-    for (extra in approval.extras) SmallText(extra, ALSO)
+    for (extra in extras) SmallText(extra, ALSO)
 }
 
 @Composable
@@ -491,14 +513,12 @@ private enum class Reach {
 
 private fun Choice.reach(action: Action): Reach =
     when {
-        kind.known == Kind.Always && optionId in FOR_THE_SESSION -> Reach.Chat
+        rememberedHere -> Reach.Chat
         kind.known == Kind.Always && optionId.orEmpty().startsWith(COMMAND_RULE) -> Reach.Rule
         kind.known == Kind.Workspace -> if (action is Action.Changes) Reach.AllEdits else Reach.Project
         else -> Reach.AsNamed
     }
 
-/** Codex keeps these for as long as its session lives, which is this chat. */
-private val FOR_THE_SESSION = setOf("acceptForSession", "accept_session")
 private const val COMMAND_RULE = "acceptWithExecpolicyAmendment"
 
 @Composable
@@ -559,3 +579,46 @@ private val Delivery.choice: Choice?
             is Delivery.NotDelivered -> answer
             Delivery.Waiting -> null
         }.let { (it as? Answer.Choose)?.choice }
+
+@Composable
+internal fun OtherTurn(
+    ask: Ask,
+    root: String?,
+) {
+    AboveCard(ask.id) {
+        when (ask) {
+            is Approval -> {
+                val face = ask.face()
+                CardTitle(face.title, icon = face.icon, note = face.note)
+                Subject(ask.action, ask.title, ask.extras, root, null)
+                face.explanation?.let { SmallText(it) }
+            }
+
+            is Question -> {
+                for (item in ask.items) {
+                    CardTitle(item.prompt, icon = R.drawable.ic_above_question)
+                    for (option in item.options) {
+                        SmallText(listOfNotNull(option.label, option.description).joinToString(" · "))
+                    }
+                }
+            }
+
+            is Form -> {
+                ask.message?.let { CardTitle(it) }
+                for (field in ask.fields) SmallText(field.label)
+            }
+
+            is Plan -> {
+                CardTitle(stringResource(R.string.above_plan_ready), icon = R.drawable.ic_above_plan)
+            }
+
+            is Unknown -> {
+                ask.title?.let { CardTitle(it) }
+            }
+
+            is OnlyOnMac -> {
+                ask.command?.let { SmallText(it) }
+            }
+        }
+    }
+}

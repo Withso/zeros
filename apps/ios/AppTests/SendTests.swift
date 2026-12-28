@@ -19,6 +19,34 @@ struct SendTests {
                           }, settleDelay: settleDelay)
     }
 
+    @Test func aWaitingFileKeepsFastAndTheStopCountThroughEditingAndDelivery() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        await server.stopsAt("0.24.0")
+        let sender = sender(server, journal: journal)
+        let item = ComposerItem(id: "photo", kind: .photo, name: "one.png", detail: "1 KB", mimeType: "image/png",
+                                size: 4, file: "photo", state: .waiting)
+        var upload = WaitingUpload(target: .message, text: ComposerText("first"), items: [item], agent: .claude,
+                                   model: "opus", effort: "high", speed: .fast, permissionMode: .plan, preamble: nil)
+        upload.stopCountAtTap = await sender.readStopCount()
+        try await sender.enqueue(upload)
+        await sender.drain()
+        #expect(sender.edit(upload.id)?.speed == .fast)
+        await sender.stopEditing()
+        #expect(sender.fileChanged("photo", state: .uploaded(path: "a/one.png", absolutePath: "/w/a/one.png"), wait: nil))
+        try await waitUntil { sender.queue.delivered?.id == upload.id }
+        await sender.connectivityReturned()
+        let posts = await server.posts
+        #expect(posts.map(\.savedID) == [upload.id])
+        let body = try #require(posts.first?.body)
+        let request = try JSONDecoder().decode(CloudPromptRequest.self, from: body)
+        #expect(request.speed == .fast && request.model == "opus" && request.effort == "high")
+        #expect(request.permissionMode == .plan && request.bubble?.displayText == "first")
+        #expect(request.bubble?.attachments?.first?.name == "one.png")
+        let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        #expect(fields?["expectedStopCount"] as? String == "0.24.0")
+    }
+
     @Test func theFirstCountAfterAnOfflineTapCannotAuthorizeTheMessage() async throws {
         let journal = GRDBChatCache.inMemory()
         let server = SendScript(journal: journal, key: Self.key)
@@ -242,6 +270,78 @@ struct SendTests {
         #expect(await transport.posts.count == 1)
     }
 
+    @Test(arguments: ["already_finished", "newer_turn"])
+    func aTargetedStopThatChangedNothingLeavesNoMark(_ result: String) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let sender = sender(script, journal: journal)
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        await script.stopReply(result)
+        await sender.stopTurn()
+        #expect(sender.stopNote == (result == "newer_turn" ? .newerTurn : .alreadyFinished))
+        #expect(sender.queue.stopTarget == nil && sender.queue.pendingStop == nil && sender.queue.stops == nil)
+        #expect(await script.stopAttempts == 1)
+    }
+
+    @Test(arguments: ["same", "newer", "finished", "lost"])
+    func onlyAnOlderServerStillOnThatTurnGetsOneLegacyStop(_ scenario: String) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let sender = sender(script, journal: journal)
+        try await sender.send("first", options: SendOptions())
+        try await waitUntil { sender.queue.delivered != nil }
+        await script.stopReply(scenario)
+        await sender.stopTurn()
+        let requests = try await script.attempts.map { try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode($0)) }
+        #expect(requests.first?["expectedSequence"] == "1")
+        #expect(requests.count == (scenario == "same" ? 2 : 1))
+        if scenario == "same" { #expect(requests.last == ["chatId": "chat", "throughEpoch": "0"]) }
+        if scenario == "newer" { #expect(sender.stopNote == .newerTurn) }
+        if scenario == "finished" { #expect(sender.stopNote == .alreadyFinished) }
+        if scenario == "lost" { #expect(sender.stop == .unconfirmed(throughEpoch: "0")) }
+    }
+
+    @Test(arguments: ["modern", "joined", "finished"])
+    func stopTargetsTheLatestSendNowReceipt(_ scenario: String) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let phone = sender(script, journal: journal)
+        try await phone.send("first", options: SendOptions())
+        try await waitUntil { phone.queue.delivered != nil }
+        phone.live = .working
+        try await phone.send("join", options: SendOptions())
+        let id = try #require(phone.queue.entries.first?.id)
+        await phone.sendNow(id)
+        try await waitUntil { phone.queue.joined?.last?.id == id }
+        if scenario != "modern" { await script.stopReply(scenario) }
+        await phone.stopTurn()
+        #expect(await script.attempts.count == (scenario == "joined" ? 2 : 1))
+        #expect(phone.stopNote == (scenario == "finished" ? .alreadyFinished : nil))
+        let target = try #require(await script.attempts.first)
+        #expect(target.expectedSequence == "2" && target.expectedUserMessageId == id)
+    }
+
+    @Test(arguments: [true, false])
+    func stopFromHomeReadsTheOpeningBeforeSending(changed: Bool) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let other = sender(script, journal: GRDBChatCache.inMemory())
+        try await other.send("other screen", options: SendOptions())
+        try await waitUntil { other.queue.delivered != nil }
+        let id = try #require(other.queue.delivered?.id)
+        let phone = sender(script, journal: journal, now: Date(timeIntervalSince1970: 1_800_000_000))
+        phone.live = .working
+        phone.refreshStopOpening = { _ in
+            phone.stopOpening = { (id, nil) }
+            return changed ? .newer : .current
+        }
+        await phone.stopTurn()
+        if changed {
+            #expect(await script.attempts.isEmpty)
+            #expect(phone.stopNote == .newerTurn)
+        } else {
+            let stop = try #require(await script.attempts.first)
+            #expect(stop.expectedUserMessageId == id && stop.expectedSequence == "1")
+        }
+    }
+
     @Test func stopEndsTheTurnAndKeepsWhatIsQueued() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -253,8 +353,12 @@ struct SendTests {
         #expect(await transport.posts.count == 1)
         #expect(sender.canStop)
 
+        let firstID = try #require(sender.queue.delivered?.id)
         await sender.stopTurn()
-        #expect(await transport.stops == [CloudPromptStopRequest(chatId: "chat", throughEpoch: "0")])
+        let stop = try #require(await transport.stops.first)
+        let target = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(stop))
+        #expect(target == ["chatId": "chat", "throughEpoch": "0", "expectedSequence": "1",
+                           "expectedUserMessageId": firstID])
         #expect(sender.queue.pausedAfterStop && sender.queue.delivered == nil)
         #expect(sender.queue.entries.map(\.text) == ["second"])
         // The chat marks where it stopped, at the time you tapped.
@@ -934,6 +1038,9 @@ private actor SendScript: ShellTransport {
     func stopsAt(_ count: String) { stopCount = count }
     private var otherStops = 0
     private var readsFail = false
+    private var stopResult: String?
+    private(set) var attempts: [CloudPromptStopRequest] = []
+    func stopReply(_ result: String) { stopResult = result }
     private var stopsLost = false
     private var stopsHeld = false
     private var heldStop: CheckedContinuation<Void, Never>?
@@ -1010,8 +1117,9 @@ private actor SendScript: ShellTransport {
         let after = Int(query.after) ?? 0
         let items = try receipts.filter { (Int($0.sequence) ?? 0) > after }.prefix(query.limit).map { receipt in
             let stopped = receipt.epoch != epoch
+            let finished = !attempts.isEmpty && (stopResult == "finished" || stopResult == "joined" && receipt.sequence == "2")
             return ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
-                    "state": stopped ? "cancelled" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
+                    "state": stopped ? "cancelled" : finished ? "completed" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
         }
         var page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
         page["stopCount"] = stopCount
@@ -1020,6 +1128,21 @@ private actor SendScript: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         stopAttempts += 1
+        attempts.append(stop)
+        if let result = stopResult, attempts.count == 1 {
+            if result == "lost" { throw URLError(.timedOut) }
+            if result == "newer_turn" || result == "already_finished" {
+                let reply = #"{"chatId":"chat","epoch":"0","result":"\#(result)"}"#
+                return stop.outcome(for: try JSONDecoder().decode(CloudPromptStopReply.self, from: Data(reply.utf8)))
+            }
+            if result == "newer" {
+                var next = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(receipts[0]))
+                next["sequence"] = "2"
+                next["userMessageId"] = "other"
+                receipts.append(try JSONDecoder().decode(CloudPromptReceipt.self, from: JSONEncoder().encode(next)))
+            }
+            throw CloudRefusal(status: 400, code: "invalid_request")
+        }
         if stopsLost { throw URLError(.timedOut) }
         stopSaved.append(try? await journal.sendQueue(key).pendingStop)
         stops.append(stop)

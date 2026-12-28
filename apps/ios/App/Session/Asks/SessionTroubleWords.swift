@@ -33,6 +33,10 @@ nonisolated extension SessionTrouble {
         case .stopped: String(localized: "The agent stopped")
         case .limit: String(localized: "Usage limit reached")
         case .signedOut(let agent): String(localized: "\(agent) is signed out")
+        case .creatorLogin(let agent): Self.creatorConnects(creator, agent)
+        case .missingCreator: Self.refusal("workspace_creator_required", agent: nil, creator: nil, mine: false)
+        case .planUsage(let percent, let weekly):
+            weekly ? String(localized: "\(percent)% of the weekly limit used") : String(localized: "\(percent)% of the 5-hour limit used")
         case .modelUnavailable(let model): String(localized: "\(model) isn’t available")
         case .tooLong: String(localized: "This chat is too long")
         case .noRoom: String(localized: "Couldn’t make room")
@@ -48,6 +52,7 @@ nonisolated extension SessionTrouble {
 
     /// Only a hint while the agent goes on: not red.
     var isHint: Bool {
+        if case .planUsage = kind { return true }
         if case .toolSignIn = kind { return true }
         return false
     }
@@ -60,7 +65,7 @@ nonisolated extension SessionTrouble {
         case .signedOut: String(localized: "Sign in again in Zeros on your Mac")
         case .workLost:
             String(localized: "The workspace was rebuilt. Work that was never pushed is gone. The chat is complete.")
-        case .limit, .modelUnavailable, .tooLong, .noRoom, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
+        case .creatorLogin, .missingCreator, .planUsage, .limit, .modelUnavailable, .tooLong, .noRoom, .cutOff, .asleep, .silent, .toolSignIn, .notSaved: nil
         }
     }
 
@@ -69,10 +74,10 @@ nonisolated extension SessionTrouble {
         switch kind {
         case .limit(let until?) where until > now: .continueThen(until)
         case .stopped, .limit, .notSaved: .tryAgain
-        case .signedOut: nil
+        case .signedOut, .creatorLogin, .missingCreator, .planUsage: nil
         case .modelUnavailable: .chooseModel
-        case .tooLong: .compact
-        case .noRoom: .compactAgain
+        case .tooLong: canCompact ? .compact : nil
+        case .noRoom: canCompact ? .compactAgain : nil
         case .cutOff, .asleep, .silent: .goOn
         case .toolSignIn(let server, _): .signIn(server: server)
         case .workLost: .gotIt
@@ -102,6 +107,8 @@ nonisolated extension SessionTrouble {
         case ChatSendQueue.stoppedEarly: String(localized: "Stopped before it began")
         case ChatSendQueue.changedTooLate: String(localized: "It went out before your change")
         case "creator_login_required" where !mine: creatorConnects(creator, agent)
+        case "agent_login_required" where mine, "creator_login_required" where mine:
+            String(localized: "\(agentName) is signed out") + "\n" + String(localized: "Sign in again in Zeros on your Mac")
         case "agent_login_required", "creator_login_required": String(localized: "\(agentName) isn’t connected")
         case "workspace_creator_required": String(localized: "An admin has to choose a new creator")
         case "agent_credentials_unavailable": String(localized: "\(agentName) isn’t set up")

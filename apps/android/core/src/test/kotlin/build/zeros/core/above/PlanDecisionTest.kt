@@ -45,6 +45,114 @@ class PlanDecisionTest {
     private val DeskPhone.Screen.front get() = asks.single()
 
     @Test
+    fun `restoring an accepted prompt offline keeps its decision until history catches up`() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            screen.desk.answer(PLAN, Answer.Approve())
+            phone.pass()
+            val decision = phone.sent.single()
+            phone.chat.prompts.begin(decision.text)
+            screen.desk.sender.readEnds()
+            phone.pass()
+            assertTrue(screen.asks.isEmpty())
+            phone.hasNetwork.value = false
+            phone.start()
+            phone.live(LiveState.Working)
+            val again = phone.opens()
+            phone.pass()
+            assertEquals(PLAN, again.state.planResults[PLAN]?.pendingAskId)
+            assertTrue(again.states.all { it.asks.cards.isEmpty() })
+        }
+
+    @Test
+    fun `a completed parked review survives reconnect and another visit before history catches up`() =
+        desk { phone ->
+            phone.parks()
+            val screen = phone.opens()
+            phone.connects()
+            screen.desk.answer(PLAN, Answer.Approve())
+            phone.pass()
+            val decision = phone.sent.single()
+            phone.chat.prompts.begin(decision.text)
+            phone.chat.prompts.end(decision.text)
+            phone.pass(2.minutes)
+            phone.machine.socket.end(java.io.IOException())
+            phone.pass(2.seconds)
+            phone.connects()
+            assertTrue(
+                screen.state.asks.cards
+                    .isEmpty(),
+            )
+            screen.leaves()
+            phone.pass(2.minutes)
+            val again = phone.opens()
+            assertTrue(again.states.all { it.asks.cards.isEmpty() })
+            again.desk.answer(PLAN, Answer.Reject())
+            phone.pass()
+            assertEquals(listOf("Approved the plan"), phone.chat.prompts.texts)
+        }
+
+    @Test
+    fun `once history showed the answer taking it back really reopens the plan`() =
+        desk { phone ->
+            phone.start()
+            phone.live(LiveState.Idle)
+            val plan: TroubledChat.() -> Unit = {
+                prompt("u1", agent = "codex")
+                codexPlan()
+            }
+            phone.shows(build = plan)
+            val screen = phone.opens()
+            screen.desk.answer("plan:c1", Answer.Approve())
+            phone.pass()
+            val message = phone.sent.single()
+            phone.chat.prompts.end(message.text)
+            phone.pass(2.minutes)
+            assertTrue(
+                screen.state.asks.cards
+                    .isEmpty(),
+            )
+            phone.shows {
+                plan()
+                prompt(message.id, agent = "codex")
+            }
+            phone.pass()
+            assertTrue(
+                screen.state.asks.cards
+                    .isEmpty(),
+            )
+            phone.shows(build = plan)
+            phone.pass()
+            assertEquals("plan:c1", screen.front.ask.id)
+            assertEquals(Delivery.Waiting, screen.front.delivery)
+        }
+
+    @Test
+    fun `a rejection with words cannot be sent again after restarting with old history`() =
+        desk { phone ->
+            phone.start()
+            phone.live(LiveState.Idle)
+            phone.shows {
+                prompt("u1", agent = "codex")
+                codexPlan()
+            }
+            val screen = phone.opens()
+            screen.desk.answer("plan:c1", Answer.Reject("Smaller"))
+            phone.pass()
+            phone.chat.prompts.end("Smaller")
+            phone.pass(2.minutes)
+            phone.start()
+            phone.live(LiveState.Idle)
+            val again = phone.opens()
+            again.desk.answer("plan:c1", Answer.Approve())
+            phone.pass()
+            assertEquals(listOf("Smaller"), phone.chat.prompts.texts)
+            assertTrue(again.states.all { it.asks.cards.isEmpty() })
+            assertEquals(false, again.state.planResults["c1"]?.approved)
+        }
+
+    @Test
     fun `a yes goes as the decision, and its note after the server took it`() =
         desk { phone ->
             phone.parks()

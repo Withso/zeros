@@ -29,6 +29,7 @@ internal class SampleChats(
 
     /** Whether an agent ends its turn when it is told to. */
     var isStopHeard = true
+    var supportsClosedAt = true
 
     /** The name for a new session. The real server has none for words that it can't name. */
     var suggestedTitle: String? = "Loader on both phones"
@@ -83,12 +84,18 @@ internal class SampleChats(
             throw SampleRefusal(CONFLICT, "session_busy", "Cancel the session's current turn before archiving it")
         }
         if (title != null) chat.title = title
-        if (archived != null) chat.isArchived = archived
+        if (archived != null && archived != chat.isArchived) {
+            chat.isArchived = archived
+            chat.closedAt = if (archived && supportsClosedAt) System.currentTimeMillis() else null
+        }
         return buildJsonObject {
             putJsonObject("chat") {
                 put("id", chat.id)
                 put("title", chat.title)
                 put("archived", chat.isArchived)
+                if (chat.isArchived && supportsClosedAt && request.hasFeature("chat-closed-at-v1")) {
+                    chat.closedAt?.let { put("closedAt", it) }
+                }
             }
         }
     }

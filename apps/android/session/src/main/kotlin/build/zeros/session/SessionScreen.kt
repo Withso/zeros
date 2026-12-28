@@ -32,6 +32,8 @@ import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Plan
+import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.viewerAsk
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Writer
@@ -43,7 +45,6 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
-import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
@@ -54,11 +55,16 @@ import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.send.StopState
 import build.zeros.core.send.asked
 import build.zeros.core.transcripts.sideChat
+import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
 import build.zeros.core.turns.Author
-import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Said
 import build.zeros.core.turns.TurnEnd
+import build.zeros.session.above.AboveMenuLayer
+import build.zeros.session.above.QueueCard
+import build.zeros.session.above.QueueNames
+import build.zeros.session.above.ViewerCard
+import build.zeros.session.above.abovePill
 import build.zeros.session.chat.ChatBackground
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.ChatFacts
@@ -73,11 +79,14 @@ import build.zeros.session.workspace.WorkspaceDesk
 import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /** One open workspace, with the session that needs the person, or else the one that was looked at last. */
 @Composable
@@ -114,7 +123,7 @@ public fun SessionScreen(
     val mayWrite = rights?.mayWrite == true
     val room = sessions.current
     if (mayWrite && room != null) StayConnected(home, workspaceId, room)
-    KeepUnsent(fields, home, rooms, workspaceId)
+    KeepUnsent(fields, home, rooms)
     val front = remember(home, workspaceId) { SessionInFront() }
     val links = remember(home, host) { DetailsLinks(host, home.slug) }
     val drafts = remember(fields, workspaceId) { fields.drafts(workspaceId) }
@@ -148,10 +157,26 @@ public fun SessionScreen(
         val desk = remember(home, chat) { home.desk(workspaceId, room.id) }
         val sending by desk.sender.state.collectAsState()
         val known by desk.state.collectAsState()
-        val changing = remember(home, fields, chat) { fields.session(home, chat.address) }.above.changing
+        val session = remember(home, fields, chat) { fields.session(home, chat.address) }
+        val changing = session.above.changing
         val canWrite = mayWrite && (!room.isClosed || sessions.rights.canEdit)
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
+        val reading = rights?.isViewOnly == true && !room.isClosed
+        val otherPlan = known.asks.cards.any { !it.mayAnswer && it.ask is Plan }
+        val viewerAsk =
+            if (reading || otherPlan) {
+                val asks =
+                    remember(chat, desk) {
+                        val history = chat.state.map { it.transcript }.distinctUntilChanged()
+                        combine(history, desk.hiddenPlans) { transcript, hidden ->
+                            transcript?.viewerAsk(hidden)
+                        }.flowOn(Dispatchers.Default)
+                    }
+                asks.collectAsState(initial = null).value
+            } else {
+                null
+            }
         val writers by remember(home, chat) { home.writers(chat) }.collectAsState(emptyMap())
         val live =
             rememberLiveChat(
@@ -175,24 +200,41 @@ public fun SessionScreen(
                         changing = changing ?: sending.rows.firstNotNullOfOrNull { it.message.replaces },
                         canBranch = canWrite,
                         canChange = canWrite,
-                        // Nobody else asks who it was.
-                        stopped = known.stopped.takeIf { canWrite },
+                        stopped = if (canWrite) stopped(home, known.stopped) else null,
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
-                        inCards = remember(known.asks) { known.asks.messageIds },
-                        merges = around.merged()?.let { listOf(Merge(it.number, it.at.toEpochMilli())) }.orEmpty(),
+                        planResults = known.planResults,
+                        viewerPlan = viewerAsk as? ViewerAsk.Review,
+                        inCards =
+                            if (reading) {
+                                setOfNotNull(viewerAsk?.id)
+                            } else {
+                                remember(known.asks) { known.asks.messageIds }
+                            },
+                        merges = around.merges(),
                     ),
                 requests = requests,
             )
         val field =
             if (canWrite) {
-                rememberField(home, fields, chat.address, workspace, sessions, room, live)
+                rememberField(home, fields, chat.address, workspace, sessions, room, live, connection)
             } else {
                 null
+            }
+        val archived =
+            if (rights?.mayUnarchive == true) {
+                remember(session, live) { SessionQueue(session, live) }
+            } else {
+                null
+            }
+        val undo =
+            archived?.takeIf { sending.deleted != null }?.let {
+                abovePill(known.copy(send = sending), it.above, it)
             }
         SideEffect {
             requests.field = field
             requests.opened = live
+            requests.review = around::openReview
         }
         if (field != null) ShowOpened(field, live, around)
         front.Follow(live, field?.composer)
@@ -221,15 +263,27 @@ public fun SessionScreen(
                     onBack = onBack,
                     onSessions = around.onSessions?.takeIf { missing == null },
                     onMore = around.onMore?.takeIf { missing == null },
-                    isCovered = field?.isCovered == true || around.isCovered,
+                    isCovered = field?.isCovered == true || archived?.above?.menu?.isOpen == true || around.isCovered,
                     veil = field?.let { Modifier.dropVeil(it.composer.state.drop) } ?: Modifier,
                     // What passes comes before what lasts, or its Undo is gone before anybody saw it.
-                    notice = field?.notice ?: noticeOf(live) ?: deskNotice,
+                    notice = field?.notice ?: undo ?: noticeOf(live) ?: deskNotice,
                     above = {
                         // It gets what the others and the field leave.
-                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
+                        around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.cards.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
+                        if (archived != null) {
+                            QueueCard(
+                                state = sending,
+                                isTyping = false,
+                                isOpen = archived.above.isQueueOpen,
+                                onOpen = { archived.above.isQueueOpen = it },
+                                actions = archived,
+                                names = QueueNames(),
+                                menu = archived.above.menu,
+                            )
+                        }
+                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },
@@ -237,6 +291,7 @@ public fun SessionScreen(
                     isWriting = field?.composer?.state?.run { isFocused || hasPhotos } == true,
                     over = {
                         field?.Over()
+                        if (archived != null) AboveMenuLayer(archived.above.menu)
                         around.Over()
                     },
                 ) { padding ->
@@ -314,6 +369,30 @@ private class SessionInFront {
     }
 }
 
+@Composable
+private fun stopped(
+    home: OrganizationHome,
+    stops: Map<String, Stopped>,
+): Map<String, Stopped> {
+    val ids =
+        remember(home, stops) {
+            stops.values
+                .filterIsInstance<Stopped.By>()
+                .map { it.id }
+                .toSet() - home.viewerId
+        }
+    val others by remember(home, ids) { home.stopperNames(ids) }.collectAsState(emptyMap())
+    return remember(home, stops, others) {
+        stops.mapValues { (_, stop) ->
+            when {
+                stop !is Stopped.By -> stop
+                stop.id == home.viewerId -> Stopped.Here
+                else -> stop.copy(writer = others[stop.id])
+            }
+        }
+    }
+}
+
 /** What another app holds over the session can be dropped anywhere on it. */
 @Composable
 private fun Dropping(
@@ -335,14 +414,32 @@ private fun KeepUnsent(
     fields: SessionFields,
     home: OrganizationHome,
     rooms: WorkspaceRooms,
-    workspaceId: String,
 ) {
     LaunchedEffect(fields, home, rooms) {
         val drafts = fields.composers.drafts
         // Until both are read, a session only seems to have none.
         drafts.restored()
         home.senders.restored()
-        val here = { chat: ChatAddress -> chat.workspace.workspaceId.equals(workspaceId, ignoreCase = true) }
+        val here = { chat: ChatAddress ->
+            chat.workspace.placement == rooms.address.placement &&
+                chat.workspace.workspaceId.equals(rooms.address.workspaceId, ignoreCase = true) &&
+                chat.workspace.organizationId.equals(rooms.address.organizationId, ignoreCase = true)
+        }
+        launch {
+            // A deleted chat cannot accept a draft, even after a restart. Move it before opening its replacement.
+            combine(rooms.deleted, drafts.all) { deleted, words ->
+                words.keys.filter { here(it) && it.chatId in deleted && words[it]?.revision?.isInSession != false }
+            }.distinctUntilChanged().collect { lost ->
+                for (chat in lost) {
+                    fields.composers.awaitImports(chat)
+                    drafts.awaitSubmission(chat)
+                    val draft = drafts[chat]
+                    if (draft.isEmpty || draft.revision?.isInSession == false) continue
+                    val next = chat.copy(chatId = UUID.randomUUID().toString())
+                    if (drafts.move(chat, next).await()) rooms.recovered(chat.chatId, next.chatId)
+                }
+            }
+        }
         launch {
             rooms.dropped.collect { dropped ->
                 val chats = drafts.unsent.value.keys
@@ -402,20 +499,8 @@ private fun OpenedChat.show(
         }
 
         is Pill.PullRequest -> {
-            val place = desk.workspace?.pullRequestPlace()
-            val pull =
-                desk.around
-                    ?.pullRequest
-                    ?.value
-                    ?.state
-                    ?.value
-                    ?.pull
-            val number = pull?.number ?: place?.known?.number
-            val repository = pull?.repository ?: place?.repository
-            val here =
-                number == pill.number &&
-                    "https://github.com/$repository/pull/$number".equals(pill.url, ignoreCase = true)
-            if (here) desk.openPullRequest() else phone.open(pill.url)
+            val here = desk.openReview(pill.url)
+            if (!here) phone.open(pill.url)
             here
         }
 
@@ -433,6 +518,9 @@ private class Requests(
 ) : ChatRequests {
     var field: SessionField? = null
     lateinit var opened: OpenedChat
+    var review: (String) -> Boolean = { false }
+
+    override fun openReview(url: String): Boolean = review(url)
 
     override fun change(asked: Asked) {
         field?.change(asked)

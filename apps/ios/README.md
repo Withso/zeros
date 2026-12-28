@@ -243,9 +243,10 @@ xcrun simctl install booted Zeros.app
 xcrun simctl launch booted build.zeros.ios.alpha
 ```
 
-It runs on `main` after each change to the app and before a TestFlight upload, not on pull requests: it takes over an
-hour there, on three runners at once. Before merging, run the same steps on a Mac, or this workflow on the branch, whole
-or for some tests only:
+The full workflow runs on five runners after each change to the app on `main` and before a TestFlight upload.
+Each runner uses one simulator so keyboard and clipboard tests can run in isolation.
+The `rest` runner covers all tests outside `composer`, `chat`, `questions` and `flows` and builds both release channels.
+Before merging, run the same steps on a Mac or start the workflow on the branch. To run selected tests on one runner, use
 
 ```sh
 gh workflow run ios.yml --ref <branch> -f tests="ZerosUITests/LaunchTests ZerosTests"

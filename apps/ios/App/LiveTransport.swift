@@ -72,8 +72,9 @@ actor LiveTransport: ShellTransport {
     func agentOptions(_ key: ChatCacheKey.Workspace) async throws -> CloudAgentOptions? {
         let options: CloudAgentOptions
         do {
-            options = try await read(.agentOptions, URLRequest(url: workspace(key).appending(component: "agent-options")),
-                                     key.account)
+            var request = URLRequest(url: try workspace(key).appending(component: "agent-options"))
+            request.setValue("prompt-speed-v1, plan-usage-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+            options = try await read(.agentOptions, request, key.account)
         } catch let error as AuthHTTPError where error.status == 404 {
             // A server before this route answers 404, as one does for a workspace you can't reach; either way the chat
             // keeps its own agent and a send is judged by the server.
@@ -158,18 +159,17 @@ actor LiveTransport: ShellTransport {
     /// Posts the saved bytes as they are. Nothing here retries: the caller decides from what the answer proved.
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
         do {
-            var request = try URLRequest(url: workspace(key.workspace).appending(component: "prompts"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var request = try CloudPendingSend.request(to: workspace(key.workspace).appending(component: "prompts"), body: body)
             if let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any], fields["expectedStopCount"] != nil {
-                request.setValue("prompt-wake-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+                request.addValue("prompt-wake-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
             }
-            request.httpBody = body
             let data = try await auth.cloudRead(request, owner: key.workspace.account, route: .send)
             guard let reply = try? JSONDecoder().decode(CloudPromptReply.self, from: data),
                   reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }
             return .accepted(reply.receipt)
         } catch let error as AuthHTTPError {
+            // The queue knows whether this ID is shared with another device or belongs to a local edit.
+            if error.status == 409, error.code == "prompt_conflict" { return .refused("prompt_conflict") }
             return CloudSendOutcome(status: error.status, code: error.code, waitsForCreator: error.waitsForCreator)
         } catch let error as URLError {
             return CloudSendOutcome(error.code)
@@ -193,10 +193,15 @@ actor LiveTransport: ShellTransport {
         var request = try URLRequest(url: workspace(key.workspace).appending(path: "prompts/stop"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if stop.expectedSequence != nil {
+            request.setValue("prompt-stop-target-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        }
         request.httpBody = try JSONEncoder().encode(stop)
         do {
             let reply: CloudPromptStopReply = try await read(.stop, request, key.workspace.account)
             return stop.outcome(for: reply)
+        } catch let error as AuthHTTPError where error.status == 400 && error.code == "invalid_request" {
+            throw CloudRefusal(status: 400, code: "invalid_request")
         } catch let refusal as CloudRefusal where refusal.code == CloudErrorCode.promptEpochChanged.rawValue {
             return .readEpochAndOfferStop
         }
@@ -205,7 +210,7 @@ actor LiveTransport: ShellTransport {
     func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))
-        request.setValue("interaction-result-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        request.setValue("interaction-result-v1, context-compact-v1, chat-closed-at-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(op)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

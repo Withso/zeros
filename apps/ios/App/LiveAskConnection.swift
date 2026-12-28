@@ -39,10 +39,18 @@ final class LiveAskConnection {
     @ObservationIgnored private var chat: ChatCacheKey?
     /// Asks an earlier "Allow for this chat" answers: no card for them unless that answer doesn't arrive.
     private var quiet: Set<String> = []
-    /// The next message for an answer the agent didn't wait on, until the workspace takes the answer.
-    @ObservationIgnored private var followUps: [String: String] = [:]
+    private struct Reply {
+        let id: String
+        let words: [String: String]
+        let followUp: String?
+    }
+    /// A changed retry can lose to an earlier answer. Keep only non-secret words until settlement.
+    @ObservationIgnored private var replies: [String: [Reply]] = [:]
+    @ObservationIgnored private var recentIDs: [String] = []
     /// Answers out when the socket closed.
     @ObservationIgnored private var interrupted: Set<String> = []
+    /// A replay can settle with the ID sent on a previous socket.
+    @ObservationIgnored private var previousReplies: [String: Set<String>] = [:]
     /// Asks on screen when the socket closed. One that the workspace doesn't repeat on the next socket has ended.
     @ObservationIgnored private var missing: [String: LiveAsk] = [:]
     /// Requests about the session itself, by frame id: how each ended.
@@ -157,7 +165,7 @@ final class LiveAskConnection {
                 guard !Task.isCancelled, owner == run else { break }
                 self.socket = socket
                 chat = key
-                session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted)
+                session = LiveAskSession(chatId: key.chatID, agentId: agentId, interrupted: interrupted, replyIDs: previousReplies)
                 // A socket's receive doesn't end on cancel by itself: closing it does.
                 try await withTaskCancellationHandler {
                     try await pump(socket, run: run) { delay = .seconds(1) }
@@ -200,7 +208,10 @@ final class LiveAskConnection {
             guard let frame = try? BridgeServerFrame.parse(data) else { continue }
             if frame == .rejected { throw BridgeRefused() }
             if case .ready = frame { connected() }
-            if case let .settled(chat, askID, _) = frame, chat == nil || chat == session?.chatId {
+            if case let .settled(chat, askID, _, result) = frame, chat == nil || chat == session?.chatId {
+                if let result, let ask = missing.removeValue(forKey: askID) {
+                    finish(.init(ask: ask, how: historyEnding(result), replyID: result.replyId))
+                }
                 if let key = self.chat, case .approval(let approval) = asks.first(where: { $0.id == askID }) {
                     allowances.keep(nil, for: approval, in: key)
                 }
@@ -213,7 +224,10 @@ final class LiveAskConnection {
             tellEndings()
             for reply in replies { try await socket.send(reply.encoded(id: nextID(), at: now())) }
             if case .loaded = frame { settleMissing(run: run) }
-            if case .ask(let ask) = frame { forgetDrafts(before: ask) }
+            if case .ask(let ask) = frame, asks.contains(ask) {
+                missing[ask.id] = nil
+                forgetDrafts(before: ask)
+            }
             if case .ask(.approval(let approval)) = frame, let chat, asks.contains(.approval(approval)) {
                 let id = LiveAsk.approval(approval).id
                 if let option = allowances.manual(approval, in: chat) {
@@ -234,39 +248,54 @@ final class LiveAskConnection {
         }
     }
 
-    private func tellEndings() {
-        for ending in session?.takeEndings() ?? [] {
-            if case .approval(let approval) = ending.ask, let chat {
-                allowances.keep(nil, for: approval, in: chat)
-            }
-            if let text = followUps.removeValue(forKey: ending.ask.id), ending.how == .answeredHere { says(text) }
-            ended(ending)
-            over.insert(ending.ask.id)
-        }
-        // Taken, and its end is still to come: the message goes now.
-        guard let session else { return }
-        for (askID, text) in followUps where session.isTaken(askID) {
-            followUps[askID] = nil
-            says(text)
-        }
+    func historyEnding(_ result: InteractionResult) -> LiveAskSession.Ending.How {
+        result.ending(replies: Set(recentIDs))
     }
 
-    /// An answer that was out when the socket closed, to a question that didn't come back: the workspace took it, or
-    /// stopped asking. Either way the agent should still read it.
+    private func tellEndings() {
+        for ending in session?.takeEndings() ?? [] { finish(ending) }
+    }
+
+    private func finish(_ ending: LiveAskSession.Ending) {
+        let id = ending.ask.id
+        if case .approval(let approval) = ending.ask, let chat {
+            allowances.keep(nil, for: approval, in: chat)
+        }
+        if ending.how == .answeredHere, let winner = ending.replyID,
+           let text = replies[id]?.first(where: { $0.id == winner })?.followUp {
+            says(text)
+        }
+        ended(ending)
+        replies[id] = nil
+        last[id] = nil
+        over.insert(id)
+    }
+
+    /// Return each distinct losing edit once, without repeating unchanged parts of a multi-part answer.
+    func unsentWords(_ question: LiveQuestion, ending: LiveAskSession.Ending) -> [String] {
+        let attempts = replies[ending.ask.id] ?? []
+        let winner = attempts.first { ending.how == .answeredHere && $0.id == ending.replyID }?.words ?? [:]
+        let draft = kept(for: question), initial = LiveAskDraft(question)
+        var seen: [String: Set<String>] = [:], words: [String] = []
+        for attempt in attempts.map(\.words) + [draft.words] {
+            for item in question.items where !item.secret {
+                guard let text = attempt[item.id], !text.isEmpty, text != winner[item.id],
+                      text != initial.words[item.id], seen[item.id, default: []].insert(text).inserted else { continue }
+                words.append(text)
+            }
+        }
+        return words
+    }
+
+    /// A missing card proves neither acceptance nor who answered it.
     private func settleMissing(run: Int) {
-        let away = interrupted
         interrupted = []
-        guard !away.isEmpty || !missing.isEmpty else { return }
+        guard !missing.isEmpty else { return }
         Task {
-            // The workspace sends again what it still waits on right after it opened the session.
             try? await Task.sleep(for: .seconds(2))
             guard owner == run, session?.ready == true else { return }
-            for askID in away where !asks.contains(where: { $0.id == askID }) {
-                if let text = followUps.removeValue(forKey: askID) { says(text) }
-            }
-            for (askID, ask) in missing where !asks.contains(where: { $0.id == askID }) {
-                ended(LiveAskSession.Ending(ask: ask, how: away.contains(askID) ? .answeredHere : .ended))
-                over.insert(askID)
+            for (id, ask) in missing where !asks.contains(where: { $0.id == id }) {
+                finish(.init(ask: ask, how: .ended))
             }
             missing = [:]
         }
@@ -306,10 +335,15 @@ final class LiveAskConnection {
             if case .approve(let approval, let option) = frame, let chat, !quiet.contains(askID) {
                 allowances.keep(option, for: approval, in: chat)
             }
-            if case let .answer(question, answers) = frame, !question.blocking {
-                followUps[askID] = question.followUp(answers)
-            } else {
-                followUps[askID] = nil
+            recentIDs.append(requestId)
+            if recentIDs.count > 256 { recentIDs.removeFirst() }
+            if case let .answer(question, answers) = frame {
+                var words: [String: String] = [:]
+                for item in question.items where !item.secret {
+                    words[item.id] = answers.first { $0.questionId == item.id }?.freeText
+                }
+                replies[askID, default: []].append(Reply(id: requestId, words: words,
+                                                         followUp: question.blocking ? nil : question.followUp(answers)))
             }
         }
         let text = outgoing.encoded(id: requestId, at: now())
@@ -353,8 +387,10 @@ final class LiveAskConnection {
         if let chat { allowances.forget(chat) }
         chat = nil
         quiet = []
-        followUps = [:]
+        replies = [:]
+        recentIDs = []
         interrupted = []
+        previousReplies = [:]
         missing = [:]
         for request in requests.values { request.resume(returning: false) }
         requests = [:]
@@ -366,7 +402,8 @@ final class LiveAskConnection {
         guard owner == run, let closing, closing === socket else { return }
         socket = nil
         interrupted.formUnion(session?.outstanding ?? [])
-        for ask in session?.asks ?? [] { missing[ask.id] = ask }
+        for ask in (session?.asks ?? []) + (session?.awaitingReceipt ?? []) { missing[ask.id] = ask }
+        previousReplies = session?.replyIDs.filter { missing[$0.key] != nil } ?? [:]
         session?.reset()
         for request in requests.values { request.resume(returning: false) }
         requests = [:]

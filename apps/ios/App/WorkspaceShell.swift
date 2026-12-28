@@ -13,6 +13,7 @@ struct WorkspaceShell: View {
     @State private var path: [Route] = []
     /// A link put the workspace in the place of a screen that was open.
     @State private var replaces = false
+    @State private var writing: ChatCacheKey?
     @State private var place = HomePlace.home
     @State private var home = HomeState()
     @State private var sheet: Sheet?
@@ -115,6 +116,9 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             await scope.shared?.send()
             #if DEBUG
+            if FixtureTrouble.chosen == .reconnecting {
+                scope.chats.setLive([FixtureTransport.writableID: ["chat-1": .working]], workspaceID: { $0 })
+            }
             if FixtureTransport.openingNews {
                 scope.chats.setLive([FixtureTransport.writableID: ["chat-7": .waiting]], workspaceID: { $0 })
             }
@@ -181,9 +185,9 @@ extension WorkspaceShell {
     fileprivate func open(_ sample: SessionSample) async {
         let workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
         let chat = ChatCacheKey(workspace: workspace, chatID: SessionSample.chatID)
-        path = [.workspace(workspace)]
-        for _ in 0..<100 where scope.workspaces.session(chat) == nil { try? await Task.sleep(for: .milliseconds(50)) }
-        guard scope.authorizes(.chat(chat)) else { return }
+        // Prepare the sample before navigating. The workspace route would also choose a chat.
+        await scope.workspaces.openWorkspace(workspace)
+        guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
         for live in sample.stream { scope.apply(.live([workspace.workspaceID: live]), visibleChat: nil) }
         if !sample.draft.isEmpty { scope.chats.store(for: chat)?.composer.adopt(sample.draft) }
         path = [.chat(chat)]
@@ -247,8 +251,9 @@ extension WorkspaceShell {
                     return true
                 }
             case .workspace(let key):
-                SessionOpener(scope: scope, key: key, waits: replaces) { chat in
+                SessionOpener(scope: scope, key: key, waits: replaces) { chat, focused in
                     guard path.last == .workspace(key), scope.authorizes(.chat(chat)) else { return }
+                    writing = focused ? chat : nil
                     // The chat takes this screen's place where it stands, as one screen.
                     var swap = Transaction()
                     swap.disablesAnimations = true
@@ -261,9 +266,9 @@ extension WorkspaceShell {
                         guard path.last == .chat(key), scope.authorizes(.chat(next)) else { return }
                         path[path.count - 1] = .chat(next)
                     }
-                    SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select)
+                    SessionScreen(store: store, scope: scope, showStatus: showStatus, select: select, focused: writing == key)
                         // Inside the identity: another chat chosen in the title's menu appears too.
-                        .onAppear { scope.chats.shown(key) }
+                        .onAppear { writing = nil; scope.chats.shown(key) }
                         .id(key)
                 }
             }

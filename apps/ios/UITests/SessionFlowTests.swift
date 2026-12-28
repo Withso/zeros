@@ -354,7 +354,7 @@ final class SessionFlowTests: SessionAsksCase {
     }
 
     @MainActor func testSendNowJoinsTheRunningTurn() throws {
-        let app = try open("Planning session")
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-finished")
         say("Run the parity tests", app)
         XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
         say("Also check the iOS build", app)
@@ -363,6 +363,8 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["Send now"])
         goes(app, "queue-card")
         XCTAssertTrue(message(app, "Also check the iOS build").waitForExistence(timeout: 5))
+        press(app.buttons["stop"])
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
     }
 
     /// The server makes a chat with its first message.
@@ -384,6 +386,70 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(message(app, "Check the notebook").waitForExistence(timeout: 10))
         press(app.buttons["stop"])
         return app
+    }
+
+    @MainActor private func editWhileWorking(_ scenario: String) throws -> XCUIApplication {
+        let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+        say("Check the notebook", app)
+        XCTAssertTrue(app.buttons["stop"].waitForExistence(timeout: 5))
+        let original = message(app, "What changed in the notebook?")
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        original.press(forDuration: 1)
+        press(app.buttons["Edit and send again"])
+        XCTAssertTrue(words(app, "Editing your message").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.typeText(" again")
+        press(app.buttons["composer-send"])
+        return app
+    }
+
+    @MainActor func testAnEditGoesThroughWhileTheAnswerGrows() throws {
+        let app = try editWhileWorking("writing")
+        XCTAssertTrue(message(app, "again").waitForExistence(timeout: 10))
+        XCTAssertFalse(words(app, "Editing your message").exists)
+    }
+
+    @MainActor func testANewerTurnLeavesTheEditInTheField() throws {
+        let app = try editWhileWorking("newer")
+        let original = message(app, "What changed in the notebook?")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Editing your message").exists)
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue((app.textViews["composer-text"].value as? String)?.contains("again") == true)
+    }
+
+    @MainActor func testStopDoesNotReachANewerTurn() throws {
+        let app = try stopRun("newer")
+        XCTAssertTrue(words(app, "A newer turn runs").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testAlreadyFinishedAtTheServer() throws {
+        let app = try stopRun("finished")
+        XCTAssertTrue(words(app, "Already finished").waitForExistence(timeout: 5))
+        XCTAssertFalse(words(app, "Stopped by you").exists)
+    }
+
+    @MainActor func testWhoStoppedTheSharedTurn() throws {
+        for (scenario, line) in [("teammate", "Stopped by Maya"), ("mine", "Stopped on another device"),
+                                 ("unnamed", "Stopped on another device")] {
+            let app = try open("Planning session", in: Self.own, "-fixture-stop-" + scenario)
+            XCTAssertTrue(words(app, line).waitForExistence(timeout: 10))
+            XCTAssertFalse(words(app, "Stopped by you").exists)
+            app.terminate()
+        }
+    }
+
+    @MainActor func testClosedChatsKeepUnknownDatesBelowKnownClosures() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-closed-dates")
+        press(title(app))
+        press(app.buttons["All chats"].firstMatch)
+        press(words(app, "Closed chats"))
+        let known = words(app, "Try the glass bar"), old = words(app, "Icon sizes")
+        XCTAssertTrue(known.waitForExistence(timeout: 5) && old.waitForExistence(timeout: 5))
+        XCTAssertTrue(known.label.contains("Closed yesterday"), known.label)
+        XCTAssertTrue(old.label.contains("Today") && !old.label.contains("Closed"), old.label)
+        XCTAssertLessThan(known.frame.minY, old.frame.minY)
     }
 
     @MainActor func testStopWaitsForTheWorker() throws {
@@ -534,6 +600,35 @@ final class SessionFlowTests: SessionAsksCase {
         say("Continue with the rows", app)
         XCTAssertTrue(message(app, "Continue with the rows").waitForExistence(timeout: 10))
         goes(app, "ask-plan", within: 10)
+    }
+
+    @MainActor func testAnApprovalAnsweredElsewhereShowsTheNotice() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-permission-elsewhere")
+        press(app.buttons["ask-allow"])
+        XCTAssertTrue(words(app, "Answered on another device").waitForExistence(timeout: 5))
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testMissingQuestionReturnsWordsInsteadOfSendingANewMessage() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-lost-question")
+        XCTAssertTrue(words(app, "Which route?").waitForExistence(timeout: 10))
+        say("the coast", app)
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(10) { app.textViews["composer-text"].value as? String == "the coast" })
+        XCTAssertFalse(message(app, "Answering your question").exists)
+    }
+
+    @MainActor func testAnExpiredQuestionReturnsBothAnswersToTheField() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-question-expired")
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        say("Vitest", app)
+        XCTAssertTrue(words(app, "Which suite?").waitForExistence(timeout: 5))
+        say("Parity", app)
+        XCTAssertTrue(words(app, "Too late, it has ended").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(5) { app.textViews["composer-text"].value as? String == "Vitest\nParity" })
     }
 
     @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {

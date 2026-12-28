@@ -35,6 +35,7 @@ public data class TroubleFacts(
     val stoppedHere: Set<String> = emptySet(),
     /** The [Trouble.Dismissible.key] of what the person put away in this chat. */
     val dismissed: Set<String> = emptySet(),
+    val canCompact: Boolean? = null,
 )
 
 /**
@@ -168,16 +169,34 @@ private class TroubleRules(
         val reason = turn?.stopReason?.known?.takeIf { it in UNFINISHED }
         val failure = turn?.failure?.takeIf { hasFailed || it.isOfBackground }
         return when {
-            turn != null && reason != null -> unfinished(turn, reason)
+            turn?.roomFailed == true || turn?.contextFull == true -> {
+                tooLong(turn, turn.endedAt)
+            }
 
-            turn != null && failure != null -> failed(turn, failure)
+            turn != null && end?.modelOverloaded == true && hasFailed -> {
+                Trouble.ModelUnavailable(turn.id, turn.model, sending(Action.ChooseModel))
+            }
 
-            isUndelivered -> notDelivered(id)
+            turn != null && reason != null -> {
+                unfinished(turn, reason)
+            }
+
+            turn != null && failure != null -> {
+                failed(turn, failure)
+            }
+
+            isUndelivered -> {
+                notDelivered(id)
+            }
 
             // The transcript that is about to come may say more.
-            !hasFailed || facts.transcript == null -> null
+            !hasFailed || facts.transcript == null -> {
+                null
+            }
 
-            else -> stoppedWorking(id)
+            else -> {
+                stoppedWorking(id)
+            }
         }
     }
 
@@ -234,10 +253,9 @@ private class TroubleRules(
         // The answer to the message is there. Only what ran behind it is missing.
         val again = if (notice.isOfBackground) sending(Action.Continue) else tryingAgain(turn.id)
         val cause = notice.cause as? TurnNotice.Cause.Provider
+        if (notice.code == CONTEXT_FULL) return tooLong(turn, turn.endedAt ?: notice.at)
         if (cause == null) {
             return when (notice.code) {
-                CONTEXT_FULL -> tooLong(turn, turn.endedAt ?: notice.at)
-
                 // Someone has to change a budget or a policy first.
                 in POLICIES -> Trouble.StoppedWorking(turn.id, notice.words, emptyList())
 
@@ -299,8 +317,11 @@ private class TroubleRules(
         if (room?.state == Compaction.State.Done) return stoppedWorking(turn.id)
         // Only where several people can write does the server say who may.
         val isAlone = workspace != null && workspace.canExecute == null
-        val canCompact = isAlone && turn.agent?.known.let { it == AgentId.Claude || it == AgentId.Codex }
-        return Trouble.TooLong(turn.id, canCompact, sending(if (canCompact) Action.Compact else Action.NewChat))
+        val supported = turn.agent?.known.let { it == AgentId.Claude || it == AgentId.Codex }
+        val canCompact = isAlone && (facts.canCompact ?: supported)
+        val failed = turn.roomFailed
+        val action = if (canCompact) Action.Compact else Action.NewChat
+        return Trouble.TooLong(turn.id, canCompact, sending(action), failed)
     }
 
     /** The next message can use the tool, so this also shows after a turn that ended well. */

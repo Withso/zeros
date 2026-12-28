@@ -53,7 +53,7 @@ internal class Github(
     ) {
         val pull = seen.result
         val params = GithubParams(pull.number, headSha = pull.headSha, baseSha = pull.baseSha, method = method)
-        ask("gh.prMerge", params, GithubMerge.serializer(), expected = seen.authority)
+        ask("gh.prMerge", params, GithubMerge.serializer(), expected = seen.authority, feature = MERGED_PULLS)
     }
 
     private suspend fun <T> ask(

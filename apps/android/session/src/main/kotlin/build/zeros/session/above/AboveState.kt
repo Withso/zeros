@@ -21,9 +21,11 @@ import kotlinx.coroutines.flow.flowOf
 
 /** What a person has open and half done above the message field of one session. It lives as long as that is kept. */
 @Stable
-public class AboveState {
+public class AboveState(
+    giveBack: (String) -> Unit = {},
+) {
     public val menu: AboveMenu = AboveMenu()
-    public val drafts: AskDrafts = AskDrafts()
+    public val drafts: AskDrafts = AskDrafts(giveBack)
 
     /** The list of the messages that wait. */
     public var isQueueOpen: Boolean by mutableStateOf(false)
@@ -41,7 +43,7 @@ public class AboveState {
     internal var said: Said? by mutableStateOf(null)
 
     /** The one that was shown. It stays true in the queue until the next message or the next Stop. */
-    internal var shownStop: StopNotice? by mutableStateOf(null)
+    internal var shownStop: Pair<Int, StopNotice>? by mutableStateOf(null)
 
     internal fun say(notice: AboveNotice) {
         said = Said(notice)
@@ -71,7 +73,10 @@ public class AboveState {
                 val draft = drafts.of(ask)
                 val page = draft.page
                 val answer = draft.write(words)
-                answer?.let(onAnswer)
+                if (answer != null) {
+                    draft.submitted()
+                    onAnswer(answer)
+                }
                 answer != null || draft.page != page
             }
 
@@ -108,7 +113,7 @@ internal fun DeskState.cards(isNotSaved: Boolean): Set<AboveCard> {
     val urgency =
         buildMap {
             if (isNotSaved) put(AboveCard.NotSaved, 0)
-            if (asks.waiting.isNotEmpty()) put(AboveCard.Asks, 1)
+            if (asks.cards.isNotEmpty()) put(AboveCard.Asks, 1)
             if (send.stop == StopState.Unsure) put(AboveCard.NotSureIfStopped, 2)
             val trouble = trouble
             if (trouble != null && trouble != Trouble.CloudIsOff && !send.says(trouble)) {

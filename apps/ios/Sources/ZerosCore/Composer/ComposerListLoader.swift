@@ -30,6 +30,7 @@ public final class ComposerListLoader: Sendable {
     private let pullRequests: ListLane<String, [RepositoryPullRequest], [RepositoryPullRequest]>
     private let tools: ListLane<ToolsQuestion, SessionToolList, SessionToolList>
     private let firstRepository: String
+    private let folderFiles: @Sendable (String) async throws -> [PathMention]
 
     /// `live` is one WORKSPACE_REQUEST over this workspace's live connection. It throws a `WorkspaceRefusal` when the
     /// workspace says no, and anything else when there is no answer. `fetch` is one signed request to the server, which
@@ -44,6 +45,25 @@ public final class ComposerListLoader: Sendable {
         let repositories = Self.repositories(of: workspace)
         let first = repositories.first?.name ?? workspace.repository
         firstRepository = first
+        folderFiles = { folder in
+            var params: [String: CloudJSONValue] = ["workspaceId": .string(id), "includeIgnored": true, "limit": .integer(100_000)]
+            var prefix = ""
+            if repositories.count > 1 {
+                guard let repository = repositories.first(where: { folder == $0.folder || folder.hasPrefix($0.folder + "/") })
+                else { return [] }
+                params["repository"] = .string(repository.name)
+                prefix = repository.folder + "/"
+            }
+            let answer = try await live("file.tree", params, .seconds(10))
+            guard let files = answer["files"]?.array else { throw UnreadableList() }
+            let start = folder + "/"
+            return files.compactMap { file in
+                guard let path = file.string, !path.hasSuffix("/") else { return nil }
+                let full = prefix + path
+                guard full.hasPrefix(start) else { return nil }
+                return PathMention(entry: WorkspacePath(full), matches: [])
+            }
+        }
 
         // The freshness of each kind is the Mac's.
         files = ListLane(freshFor: .seconds(2), now: now, sleep: sleep, load: { query in
@@ -89,6 +109,11 @@ public final class ComposerListLoader: Sendable {
     /// already told about.
     public func files(_ query: String) async -> AsyncStream<ComposerListState<[PathMention]>> {
         await files.open(PathRanking.normalized(query))
+    }
+
+    /// The folder's whole subtree in the workspace's order. The ranked list for typing stops at eight.
+    public func contents(of folder: String) async throws -> [PathMention] {
+        try await folderFiles(folder)
     }
 
     /// The skills for `SlashCommands.list`, which has its other commands without them.

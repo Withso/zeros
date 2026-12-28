@@ -18,6 +18,9 @@ actor FixtureTransport: ShellTransport {
     static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
+    var listScenario = FixtureTransport.listExample
+    var listsAfterSend = 0
+    var listNames: [String: String] = [:]
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
@@ -106,6 +109,7 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if let trouble = FixtureTrouble.chosen { trouble.configure(&revisited) }
         if Self.uploadAfterNext { revisited["chatEdits"] = 1 }
         if Self.sharedActor != nil {
             revisited["teamWriting"] = 1
@@ -118,6 +122,7 @@ actor FixtureTransport: ShellTransport {
         revisited["createdAt"] = "2025-09-01T00:00:00.000Z"
         revisited["activeAt"] = "2026-02-01T00:00:00.000Z"
         if Self.changeCount { revisited["github"] = nil }
+        listWorkspace(&revisited)
         var archived = template
         archived["id"] = Self.archivedID
         archived["name"] = "Archived workspace"
@@ -285,6 +290,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.workspaceID == Self.writableID { try await Self.openingRequest(list: false) }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
         let list = try rows(owner)
@@ -319,14 +325,34 @@ actor FixtureTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
-        if workspace.workspaceID == Self.writableID { try await Self.openingRequest(list: true) }
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
+        if workspace.workspaceID == Self.writableID {
+            if listScenario == "opening", Self.openingCache != nil {
+                try await seedListDraft(in: workspace)
+            }
+            try await Self.openingRequest(list: true)
+            if listScenario == "move-failure", Self.openingCache != nil {
+                let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+                if let folder = GRDBChatCache().attachments.url("probe", in: key)?.deletingLastPathComponent() {
+                    try FileManager.default.createDirectory(at: folder.appending(path: "draft.json"), withIntermediateDirectories: true)
+                }
+            }
+        }
         return try sessionList(workspace)
     }
 
     private var closedChats: Set<ChatCacheKey> = []
 
-    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) throws -> CloudChatEditReply.Chat {
-        guard ownsChat(key), case .closed(let closed) = edit else { throw ShellError.missingFixture }
+    func members(_ owner: OrganizationKey) async throws -> [CloudMember] {
+        guard Self.remoteStop || FixtureTrouble.chosen != nil else { throw ShellError.missingFixture }
+        let id = Self.remoteStop ? "99999999-9999-4999-8999-999999999999" : FixtureTrouble.creatorID
+        let reply: CloudMembers = try decode(["members": [["id": id, "display_name": "Maya"]]])
+        return reply.members
+    }
+
+    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
+        guard ownsChat(key) else { throw ShellError.missingFixture }
+        guard case .closed(let closed) = edit else { return try editListTitle(key, edit) }
         if closed { closedChats.insert(key) } else { closedChats.remove(key) }
         return try decode(["id": key.chatID, "archived": closed] as [String: Any])
     }
@@ -351,9 +377,27 @@ actor FixtureTransport: ShellTransport {
                  "agentId": "claude", "model": "claude-opus-5-5", "historyCache": ["revision": 1, "messageCount": 2]]
             }
         }
+        if Self.slow.contains("-fixture-closed-dates") {
+            let today = Calendar.current.startOfDay(for: Date())
+            let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
+            chats = Array(chats.prefix(2))
+            chats.append(["id": "glass", "title": "Try the glass bar", "archived": true,
+                          "closedAt": Int(yesterday.timeIntervalSince1970 * 1000), "updatedAt": 1700000000000])
+            chats.append(["id": "icons", "title": "Icon sizes", "archived": true, "updatedAt": Int(today.timeIntervalSince1970 * 1000)])
+        }
+        if workspace.workspaceID == Self.writableID, let scenario = Self.fieldCase {
+            chats = ["empty", "retry"].contains(scenario) ? [] : chats.filter { $0["id"] as? String == "chat-5" }
+        }
         openingChats(&chats)
+        if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
+            chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
+        }
         for key in closedChats where key.workspace == workspace {
             if let index = chats.firstIndex(where: { $0["id"] as? String == key.chatID }) { chats[index]["archived"] = true }
+        }
+        listChats(&chats)
+        if Self.stopScenario == .newer || Self.stopScenario == .writing, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-1" }) {
+            chats[index]["historyCache"] = ["messageCount": 2, "revision": 1]
         }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
@@ -370,7 +414,9 @@ actor FixtureTransport: ShellTransport {
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
-        let listed = (started.map { ["id": $0, "title": ""] } + chats).map { chat -> [String: Any] in
+        if !started.isEmpty { listsAfterSend += 1 }
+        let named = listScenario == "named" || (listScenario == "renamed" && listsAfterSend > 1)
+        let listed = (started.map { ["id": $0, "title": listNames[$0] ?? (named ? "My title" : "")] } + chats).map { chat -> [String: Any] in
             let more = written.count { $0.workspace == workspace.workspaceID && $0.chat == chat["id"] as? String }
             guard more > 0 else { return chat }
             let held = chat["historyCache"] as? [String: Int] ?? [:]
@@ -397,6 +443,10 @@ actor FixtureTransport: ShellTransport {
     }
 
     func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        if FixtureTrouble.chosen?.cause != nil, let actor = Self.sharedActor, messages.contains("request") {
+            return ["request": actor]
+        }
+        if ["mine", "held"].contains(listScenario ?? "") { return try listSenders(messages) }
         guard Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
         return messages.contains("opening") ? ["opening": actor] : [:]
     }
@@ -432,8 +482,10 @@ actor FixtureTransport: ShellTransport {
             }
         }
         let data = try JSONSerialization.data(withJSONObject: fields)
-        return ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
-                "payload": String(decoding: data, as: UTF8.self)]
+        var row: [String: Any] = ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
+                                  "payload": String(decoding: data, as: UTF8.self)]
+        if answered { row["result"] = ["reason": "answered", "replyId": "other-device"] }
+        return row
     }
 
     private static var codexPlanID: String? {
@@ -445,6 +497,7 @@ actor FixtureTransport: ShellTransport {
     private var missedNews = false
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
@@ -456,6 +509,11 @@ actor FixtureTransport: ShellTransport {
         let longTurn = key.chatID == "chat-2" && Self.slow.contains("-fixture-recorded-files")
         let own = written.filter { $0.workspace == key.workspace.workspaceID && $0.chat == key.chatID }
         func row(_ index: Int) throws -> [String: Any] {
+            if Self.remoteStop, key.chatID == "chat-1", index == 0 {
+                return ["index": 0, "msgId": "plan-1", "kind": "text", "createdAt": 1700000000000,
+                        "payload": #"{"role":"user","text":"What changed in the notebook?","turnSummary":{"status":"cancelled","endedAt":1700000000020}}"#]
+            }
+            if key.chatID == "chat-1", let item = try listRow(index) { return item }
             if let steerStatus, key.chatID == "chat-7" {
                 if index == 0, steerStatus == "disconnected" { throw URLError(.networkConnectionLost) }
                 if index == 500 {
@@ -484,6 +542,7 @@ actor FixtureTransport: ShellTransport {
             if key.chatID == "retry" || key.chatID == "model" {
                 return try failedTurn(index, missingModel: key.chatID == "model")
             }
+            if key.chatID == "chat-1", let trouble = FixtureTrouble.chosen { return try trouble.row(index) }
             if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
                 let payload = switch index {
                 case 0: #"{"role":"user","text":"Plan this","turnSummary":{"status":"completed","agentId":"codex"}}"#
@@ -515,6 +574,14 @@ actor FixtureTransport: ShellTransport {
                 let payload = try JSONSerialization.data(withJSONObject: fields)
                 return ["index": index, "msgId": "turn-\(index)", "kind": "text", "createdAt": start,
                         "payload": String(decoding: payload, as: UTF8.self)]
+            }
+            if key.chatID == "chat-5", index == 0, ProcessInfo.processInfo.arguments.contains("-fixture-context-kept") {
+                return ["index": index, "msgId": "run-1", "kind": "text", "createdAt": 1700000000000,
+                        "payload": #"{"role":"user","text":"Check the servers","turnSummary":{"agentId":"claude","status":"completed","run":{"model":"claude-opus-5-5"}}}"#]
+            }
+            if Self.fieldCase == "side", key.chatID == "chat-5", index == 8 {
+                return ["index": index, "msgId": "run-9", "kind": "text", "createdAt": index,
+                        "payload": #"{"role":"agent","text":"The notebook is ready."}"#]
             }
             if Self.quoteBack, key.chatID == "chat-5", index == 8 {
                 let text = "Beginning of the answer.\n\n" + String(repeating: "Another paragraph in the answer.\n\n", count: 32) + "End of the answer."
@@ -593,6 +660,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if Self.openingNews || Self.openingDeleted, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         if Self.slow.contains("-fixture-chat-retry"), key.chatID == "chat-1", revision == 1 {
@@ -641,15 +709,48 @@ actor FixtureTransport: ShellTransport {
         if Self.asleep && started {
             return SessionSampleBridge(SessionSample(answers: ["file.tree": ["files": ["App/ActivityLead.swift"]]]))
         }
-        return FixtureBridge(answered: answeredAsks)
+        if Self.stopScenario == .writing {
+            let rows: [CloudJSONValue] = try decode("FixtureTranscript")
+            return SessionSampleBridge(SessionSample(answers: [
+                "messages.window": ["cutRevision": true, "historyState": ["revision": 1],
+                                    "userRevision": 0, "messages": .array(rows)],
+                "expectedHistory": ["revision": 1, "lastMsgId": "plan-6", "userRevision": 0, "sequence": "1"],
+                "turns.reset": ["resetId": "reset-1", "applied": [], "conflicts": [], "skipped": []],
+            ]))
+        }
+        if ProcessInfo.processInfo.arguments.contains("-fixture-pill-open") {
+            return SessionSampleBridge(SessionSample(answers: [
+                "file.tree": ["files": ["App/Design/ReviewTiming.swift", "App/DesignOld/Outside.swift"]],
+                "file.read": ["kind": "text", "content": "let timing = 95"],
+            ]))
+        }
+        guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
+        return FixtureBridge(answered: answeredAsks, upgrade: WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake]))
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
     private let answeredAsks = FixtureBridge.Answered()
+    private var lostReceiptPage = false
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
+        if key.chatID == "chat-1", let cause = FixtureTrouble.chosen?.cause, mine.isEmpty {
+            if FixtureTrouble.chosen == .silent, query.after == "1", !lostReceiptPage {
+                lostReceiptPage = true
+                throw URLError(.networkConnectionLost)
+            }
+            return try decode(FixtureTrouble.receipts(key, query: query, cause: cause))
+        }
+        if Self.remoteStop, key.chatID == "chat-1" {
+            let receipt = ["workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": "plan-1",
+                           "sequence": "1", "epoch": "0", "acceptedAt": "2026-01-01T00:00:00.000Z", "workspaceState": "running"]
+            var item: [String: Any] = ["receipt": receipt, "state": "cancelled", "payload": NSNull(),
+                                       "cancelRequested": true, "cancelCause": "user", "stoppedByUserId": NSNull()]
+            if Self.stopScenario == .mine { item["stoppedByUserId"] = Self.account.accountID }
+            if Self.stopScenario == .teammate { item["stoppedByUserId"] = "99999999-9999-4999-8999-999999999999" }
+            return try decode(["epoch": "1", "items": [item], "nextAfter": NSNull(), "queueRevision": 2])
+        }
         if mine.isEmpty && epoch == 0 {
             guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
             if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
@@ -667,11 +768,29 @@ actor FixtureTransport: ShellTransport {
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
     }
 
+    private var refusedForLogin: Data?
+    private var reportedMissingLogin = false
+
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if listScenario == "refused" { return .refused("model_unavailable") }
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
+        if Self.fieldCase == "refusal" {
+            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+            if fields?["speed"] as? String == "fast" { return CloudSendOutcome(status: 503, code: "prompt_speed_unavailable") }
+        }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        if FixtureTrouble.chosen == .refused || FixtureTrouble.chosen == .mineRefused {
+            guard let refusedForLogin else {
+                self.refusedForLogin = body
+                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: FixtureTrouble.chosen == .refused)
+            }
+            guard body == refusedForLogin else { return .refused("prompt_conflict") }
+        }
+        if let trouble = FixtureTrouble.chosen, !trouble.accepts(prompt, compacted: answeredAsks.contains("compact")) {
+            return .refused("invalid_request")
+        }
         if Self.slow.contains("-fixture-move-edit"), prompt.agentId == .codex { return .neverLeft }
         if Self.fullPhoto, prompt.bubble?.attachments?.map(\.name) != ["Photo.jpg"] { return .refused("attachment_missing") }
         if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
@@ -690,12 +809,21 @@ actor FixtureTransport: ShellTransport {
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))
         }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
-        return .accepted(receipt)
+        return listScenario == "lost" ? .lost : .accepted(receipt)
     }
+
+    private var fieldOptionsFailed = false
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         guard key.account == Self.account, key.organizationID == organizationID,
               key.workspaceID == workspaceID || writable(key.workspaceID) else { throw ShellError.mismatchedOwner }
+        if key.workspaceID == Self.writableID, let scenario = Self.fieldCase {
+            if scenario == "retry", !fieldOptionsFailed {
+                fieldOptionsFailed = true
+                throw URLError(.timedOut)
+            }
+            return try Self.fieldOptions(key.workspaceID, scenario: scenario)
+        }
         func model(_ id: String, _ label: String, _ levels: [String], _ effort: String? = nil) -> [String: Any] {
             ["id": id, "label": label, "effortLevels": levels, "defaultEffort": effort ?? NSNull()] as [String: Any]
         }
@@ -704,12 +832,17 @@ actor FixtureTransport: ShellTransport {
              "models": models] as [String: Any]
         }
         let levels = ["low", "medium", "high", "xhigh", "max"]
-        let agents: [[String: Any]] = [
+        var agents: [[String: Any]] = [
             agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium"),
                                        model("claude-sonnet-5-5", "Claude Sonnet 5.5", levels)]),
             agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
             agent("cursor", "Cursor", []),
         ]
+        FixtureTrouble.chosen?.options(&agents)
+        if refusedForLogin != nil, !reportedMissingLogin {
+            reportedMissingLogin = true
+            agents[0] = agent("claude", "Claude", [])
+        }
         let modes: [[String: Any]] = [["id": "bypass", "label": "Full access"], ["id": "plan", "label": "Plan"]]
         let options: CloudAgentOptions = try decode(["workspaceId": key.workspaceID, "agents": agents,
                                                      "permissionModes": modes, "defaultPermissionMode": "bypass"])
@@ -718,6 +851,14 @@ actor FixtureTransport: ShellTransport {
 
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         guard ownsChat(key), stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        if Self.stopScenario == .newer || Self.stopScenario == .finished {
+            let body = try JSONDecoder().decode([String: String].self, from: JSONEncoder().encode(stop))
+            guard let receipt = sent.last, body["expectedSequence"] == receipt.sequence,
+                  body["expectedUserMessageId"] == receipt.userMessageId else { throw ShellError.missingFixture }
+            let reply: CloudPromptStopReply = try decode(["chatId": key.chatID, "epoch": String(epoch),
+                                                          "result": Self.stopScenario == .newer ? "newer_turn" : "already_finished"])
+            return stop.outcome(for: reply)
+        }
         if Self.stopScenario == .disconnected { throw URLError(.cannotConnectToHost) }
         epoch = max(epoch, (Int(stop.throughEpoch) ?? 0) + 1)
         if Self.stopScenario == .lost { throw URLError(.timedOut) }
@@ -750,7 +891,11 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private var frames: AsyncStream<Data>.Iterator
     private let answered: Answered
 
-    init(answered: Answered) {
+    private let features: Set<String>
+
+    init(answered: Answered, upgrade: URLRequest? = nil) {
+        let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
+        features = Set(names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let (stream, feed) = AsyncStream<Data>.makeStream()
         self.feed = feed
         frames = stream.makeAsyncIterator()
@@ -809,7 +954,11 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
+        let lostQuestion = ProcessInfo.processInfo.arguments.contains("-fixture-lost-question")
+        let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
+        let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
+        if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
             guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }
@@ -822,14 +971,47 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
                 : ["relativePath": path, "absolutePath": "/workspace/" + path]
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
+        case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
+                  "result": ["messages": []]])
         case "WORKSPACE_REQUEST" where Self.liveRows && frame["op"] as? String == "messages.window":
             guard (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-7", !answered.contains("checks") else { return }
             answered.insert("checks")
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && FixtureTrouble.chosen != nil:
+            if let trouble = FixtureTrouble.chosen { push(trouble.loaded(request: frame["id"] as? String ?? "")) }
+        case "AGENT_COMPACT" where FixtureTrouble.chosen?.canCompact == true:
+            answered.insert("compact")
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
+            if elsewhere {
+                if !answered.contains("p:delete-runner") { push(Self.approval) }
+                return
+            }
+            if lostQuestion {
+                push(["type": "AGENT_SESSION_LOADED", "agentId": "codex", "sessionId": "exec-7",
+                      "executionId": "exec-7", "promptActive": true])
+                guard !answered.contains("q:runner-question") else { return }
+                var question = Self.question
+                var request = question["request"] as? [String: Any] ?? [:]
+                request["blocking"] = false
+                request["questions"] = [["id": "route", "prompt": "Which route?", "allowOther": true, "options": []]]
+                question["request"] = request
+                push(question)
+                return
+            }
+            if expired {
+                guard !answered.contains("q:runner-question") else { return }
+                var question = Self.question
+                var request = question["request"] as? [String: Any] ?? [:]
+                request["questions"] = [["id": "first", "prompt": "Which runner?", "allowOther": true, "options": []],
+                                        ["id": "second", "prompt": "Which suite?", "allowOther": true, "options": []]]
+                question["request"] = request
+                push(question)
+                return
+            }
             if repeatApproval {
                 var approval = Self.approval
                 if answered.contains("p:delete-runner") { approval["permissionId"] = "next-run" }
@@ -847,10 +1029,33 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             }
             if !answered.contains("q:runner-question") { push(Self.question) }
             if !answered.contains("p:delete-runner") { push(Self.approval) }
+        case "AGENT_LOAD_SESSION" where chat == "chat-5" && ProcessInfo.processInfo.arguments.contains("-fixture-context-kept"):
+            push(["type": "AGENT_SESSION_LOADED", "requestId": frame["id"] as? String ?? "", "agentId": "claude",
+                  "executionId": "run", "sessionId": "run", "promptActive": false, "response": ["executionId": "run", "sessionId": "run"]])
+            if !answered.contains("context") {
+                answered.insert("context")
+                Task {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    push(["type": "AGENT_SESSION_UPDATE", "chatId": chat, "agentId": "claude", "executionId": "run",
+                          "notification": ["sessionId": "run", "update": ["sessionUpdate": "usage_update", "used": 124000, "size": 200000]]])
+                }
+            }
         case "AGENT_QUESTION_RESPONSE", "AGENT_PERMISSION_RESPONSE":
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
             answered.insert((question ? "q:" : "p:") + id)
+            if question && lostQuestion { feed.finish(); return }
+            if elsewhere {
+                push(["type": "AGENT_PERMISSION_SETTLED", "agentId": "claude", "chatId": chat, "permissionId": id,
+                      "sessionId": "exec-7", "executionId": "exec-7", "permission": ["state": "denied"],
+                      "result": ["reason": "answered", "replyId": "other-device"]])
+                return
+            }
+            if expired {
+                push(["type": "AGENT_QUESTION_SETTLED", "agentId": "claude", "chatId": chat, "questionId": id,
+                      "outcome": ["outcome": "dismissed"], "result": ["reason": "expired"]])
+                return
+            }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
                   "result": ["accepted": true]])
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]
