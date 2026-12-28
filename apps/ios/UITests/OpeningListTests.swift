@@ -58,6 +58,29 @@ final class OpeningListTests: SessionAsksCase {
         XCTAssertTrue(eventually { field.exists && field.value as? String == "Keep through restart" })
     }
 
+    @MainActor func testAFailedMoveKeepsTheOpeningFieldAndWordsVisible() {
+        let app = home("move-failure", cache: UUID().uuidString)
+        let event = waiting(app)
+        write("Only for this chat", in: app)
+        press(event)
+        XCTAssertTrue(app.buttons["Try again"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textViews["composer-text"].firstMatch.value as? String, "Only for this chat")
+        XCTAssertFalse(words(app, "You said: What changed in the notebook?").exists)
+    }
+
+    @MainActor func testStoppedSetupRetrySurvivesRelaunch() {
+        let cache = UUID().uuidString
+        let app = home("retry-stop", cache: cache)
+        press(app.buttons["setup-again"].firstMatch)
+        press(app.buttons["setup-show"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Stopped retry"].waitForExistence(timeout: 10))
+        app.terminate()
+        let next = home("retry-stopped", cache: cache)
+        XCTAssertTrue(next.buttons["setup-again"].waitForExistence(timeout: 10))
+        press(next.buttons["setup-show"].firstMatch)
+        XCTAssertTrue(next.staticTexts["Stopped retry"].waitForExistence(timeout: 10))
+    }
+
     @MainActor func testAViewerHasNoFieldWhileChoosingAChat() {
         let app = home("viewer")
         let event = waiting(app)

@@ -128,6 +128,53 @@ import ZerosCore
         #expect(composer.text.isBlank)
     }
 
+    @Test func aFailedMoveCannotGiveTheWordsToAnotherChatEvenAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory(), files = cache.attachments
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "first")
+        let first = ComposerModel(key: key, files: files)
+        await first.load()
+        let draft = OpeningDraft(workspace, files: files)
+        await draft.restore()
+        draft.text = ComposerText("Only for the first")
+        let folder = try #require(files.url("probe", in: key)).deletingLastPathComponent()
+        let blocked = folder.appending(path: "draft.json")
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        await draft.move(to: first)
+        await draft.settled()
+        #expect(draft.text.copied == "Only for the first")
+        try FileManager.default.removeItem(at: blocked)
+        let next = OpeningDraft(workspace, files: files)
+        await next.restore()
+        let other = ComposerModel(key: ChatCacheKey(workspace: workspace, chatID: "second"), files: files)
+        await other.load()
+        await next.move(to: other)
+        #expect(other.text.isBlank)
+        #expect(next.text.copied == "Only for the first")
+        await next.move(to: first)
+        #expect(first.text.copied == "Only for the first")
+        #expect(try await files.opening(workspace) == nil)
+    }
+
+    @Test func aWordTypedDuringAPasteIsOnDiskWhenTheChatOpens() async throws {
+        let files = GRDBChatCache.inMemory().attachments
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "first")
+        let composer = ComposerModel(key: key, files: files, pause: .seconds(60))
+        await composer.load()
+        let draft = OpeningDraft(workspace, files: files)
+        await draft.restore()
+        draft.text = ComposerText("Last")
+        draft.paste(String(repeating: "a", count: 4_000))
+        draft.didWritePaste = { [weak draft] in draft?.text = ComposerText("Last word") }
+        await draft.move(to: composer)
+        #expect(composer.text.copied == "Last word")
+        let saved = try #require(try await files.draft(key))
+        #expect(saved.text.copied == "Last word")
+        #expect(saved.items.count == 1)
+        #expect(try await files.opening(workspace) == nil)
+    }
+
     @Test func theFirstSendCannotNameARefusedOrAlreadyNamedChat() async throws {
         #expect(try await first("Must not win", example: "named") == nil)
         #expect(try await first("Never accepted", example: "refused") == nil)

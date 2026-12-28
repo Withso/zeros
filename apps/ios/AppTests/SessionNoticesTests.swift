@@ -6,11 +6,11 @@ import ZerosCore
 /// The line under a session's title, what you may do there, and the repository's setup above the message field.
 @MainActor struct SessionNoticesTests {
     /// The sample `name`, opened as the app opens it.
-    private func open(_ name: String, chat: String = SessionSample.chatID, _ change: (inout SessionSample) -> Void = { _ in }) async throws -> SessionModel {
+    private func open(_ name: String, chat: String = SessionSample.chatID, cache: GRDBChatCache = .inMemory(), _ change: (inout SessionSample) -> Void = { _ in }) async throws -> SessionModel {
         var sample = try #require(SessionSample.chats(name))
         change(&sample)
         let app = AppDependencies(transport: SessionSampleTransport(sample, base: FixtureTransport()), credentials: { FixtureTransport.account },
-                                  cache: GRDBChatCache.inMemory(), now: { .now }, uuid: UUID.init)
+                                  cache: cache, now: { .now }, uuid: UUID.init)
         await app.session.open()
         let scope = try #require(app.session.scope), workspace = scope.key.workspace(SessionSampleTransport.workspaceID)
         await scope.workspaces.load()
@@ -455,6 +455,26 @@ import ZerosCore
         #expect(calls == 1)
         #expect(model.store.sender.queue.isEmpty)
         #expect(model.setupStage == nil)
+    }
+
+    @Test func aStoppedRetryIsStillAFailureAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let model = try await open("setup-failed", cache: cache)
+        let start = try #require(model.row?.setup?.startedAt) + 1000
+        model.workspaces.ask = { _, op, _ in
+            if op == "workspace.rerunSetup" { return ["startedAt": .integer(Int64(start))] }
+            return ["hasCommand": true, "state": "stopped"]
+        }
+        _ = await model.work.setup.retryTask()
+        #expect(model.setupStage == .failed)
+        for state in ["interrupted", "running", "succeeded"] {
+            let next = try await open("setup-failed", cache: cache) {
+                $0.workspace["setup"] = ["state": .string(state), "startedAt": .integer(Int64(start))]
+            }
+            next.workspaces.ask = { _, _, _ in ["hasCommand": true, "state": "stopped"] }
+            await next.work.setup.read()
+            #expect(next.setupStage == (state == "succeeded" ? nil : .failed))
+        }
     }
 
     @Test func aSuccessMovesToTheNextFailedRepository() async throws {

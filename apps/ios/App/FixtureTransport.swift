@@ -320,6 +320,12 @@ actor FixtureTransport: ShellTransport {
                 try await seedListDraft(in: workspace)
             }
             try await Self.openingRequest(list: true)
+            if listScenario == "move-failure", Self.openingCache != nil {
+                let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+                if let folder = GRDBChatCache().attachments.url("probe", in: key)?.deletingLastPathComponent() {
+                    try FileManager.default.createDirectory(at: folder.appending(path: "draft.json"), withIntermediateDirectories: true)
+                }
+            }
         }
         return try sessionList(workspace)
     }

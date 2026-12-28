@@ -20,6 +20,9 @@ final class OpeningDraft {
     private let saves = SerialSaves()
     private var restored = false
     private var moving = false
+    #if DEBUG
+    @ObservationIgnored var didWritePaste: (() -> Void)?
+    #endif
     private var saved: Data?
     private var pastes: [Paste] = [] { didSet { save() } }
     var selection = NSRange()
@@ -86,6 +89,9 @@ final class OpeningDraft {
         moving = true
         do {
             for paste in brought { try await files.write(Data(paste.words.utf8), as: paste.item.id, in: composer.key) }
+            #if DEBUG
+            if !brought.isEmpty { didWritePaste?() }
+            #endif
             try Task.checkCancellation()
             try await files.moveOpening(saved, draft: draft, to: composer.key)
         } catch {
