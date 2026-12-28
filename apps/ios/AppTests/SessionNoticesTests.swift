@@ -26,6 +26,19 @@ import ZerosCore
     @MainActor private final class Held { var apps: [AppDependencies] = []; func append(_ app: AppDependencies) { apps.append(app) } }
     private let held = Held()
 
+    @Test func anotherDeviceStartingTheWorkspaceKeepsListsAsleepUntilRunning() async throws {
+        let model = try await open("asleep")
+        let server = try #require(model.store.transport as? SessionSampleTransport)
+        let picking = try #require(model.makePicking())
+        #expect(picking.asleep)
+        for state in ["starting", "running"] {
+            await server.changeWorkspaceState(state)
+            await model.workspaces.refresh(model.workspace)
+            #expect(model.row?.state == .known(state == "starting" ? .starting : .running))
+            #expect(picking.asleep == (state == "starting"))
+        }
+    }
+
     // MARK: Notices
 
     @Test func aFinishedChatSaysNothing() async throws {
@@ -236,4 +249,8 @@ import ZerosCore
         let task = await setup.task()
         #expect(task.text.contains("two") && task.bubble == "Try the setup again")
     }
+}
+
+private extension SessionSampleTransport {
+    func changeWorkspaceState(_ state: String) { changes["state"] = .string(state) }
 }

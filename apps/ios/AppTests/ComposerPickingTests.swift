@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import Synchronization
 import Testing
 import ZerosCore
 @testable import Zeros
@@ -36,7 +37,8 @@ private actor Desk {
     {"id":"zeros-workspaces","name":"zeros-workspaces","description":"Local and Cloud workspaces"}]}
     """#
 
-    private func picking(agent: String = "claude", live: [SlashCommand] = [], asleep: @escaping () -> Bool = { false }) throws -> ComposerPicking {
+    private func picking(agent: String = "claude", live: [SlashCommand] = [],
+                         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }, asleep: @escaping () -> Bool = { false }) throws -> ComposerPicking {
         let document = #"""
         {"id":"44444444-4444-4444-8444-444444444444",
          "organizationId":"22222222-2222-4222-8222-222222222222","name":"w","repository":"example/zeros","branch":"b",
@@ -49,7 +51,7 @@ private actor Desk {
             api: try #require(URL(string: "https://api.example.com")),
             workspace: try JSONDecoder().decode(CloudWorkspaceDocument.self, from: Data(document.utf8)),
             live: { [desk] op, _, _ in try JSONDecoder().decode(CloudJSONValue.self, from: await desk.ask(op)) },
-            fetch: { [desk] request in try await desk.ask(request.httpMethod ?? "GET") })
+            fetch: { [desk] request in try await desk.ask(request.httpMethod ?? "GET") }, now: now)
         return ComposerPicking(loader: loader, agent: { agent }, live: { live }, repository: nil, asleep: asleep)
     }
 
@@ -80,6 +82,29 @@ private actor Desk {
     }
 
     // MARK: What is in it
+
+    @Test(arguments: [false, true])
+    func wakeDropsDeletedFilesEvenWhenTheReadFails(_ fails: Bool) async throws {
+        final class Workspace { var asleep = false }
+        let workspace = Workspace()
+        final class Clock: Sendable { let time = Mutex(ContinuousClock.now) }
+        let clock = Clock()
+        let picking = try picking(now: { clock.time.withLock { $0 } }, asleep: { workspace.asleep })
+        await desk.answer("file.tree", #"{"files":["Gone.swift"]}"#)
+        type("@", picking)
+        try await until("first file") { self.names(picking) == ["Gone.swift"] }
+        workspace.asleep = true
+        picking.retry()
+        #expect(picking.rows.isEmpty)
+        if fails { clock.time.withLock { $0 += .seconds(60) } }
+        await desk.answer("file.tree", fails ? nil : #"{"files":["Current.swift"]}"#)
+        workspace.asleep = false
+        picking.retry()
+        try await until("a fresh answer or a failure") { !picking.rows.isEmpty || picking.state == .failed }
+        #expect(picking.state == .failed || names(picking) == ["Current.swift"])
+        #expect((picking.state == .failed) == fails)
+        #expect(await desk.requests == ["file.tree", "file.tree"])
+    }
 
     @Test func asleepTypingStaysOnThePhoneUntilStart() async throws {
         final class Workspace { var asleep = true }
