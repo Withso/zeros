@@ -21,6 +21,7 @@ import path from "node:path";
 
 import { GitError } from "./errors";
 import { classifyGitTransportError, runGit } from "./git-exec";
+import { fetchLfsFiles } from "./lfs-files";
 
 /** Templates available in the Quick Start dialog. v1 ships only "empty"
  *  — adding Next.js / gstack later means dropping a tarball into a
@@ -199,6 +200,7 @@ export async function cloneRepo(opts: CloneRepoOptions): Promise<CloneRepoResult
     });
   }
   await mkdir(opts.parentFolder, { recursive: true });
+  const since = Date.now();
   await runGit(opts.parentFolder, ["clone", opts.url, dirName], {
     timeoutMs: 120_000,
     mapErrorCode: (stderr) => {
@@ -210,6 +212,7 @@ export async function cloneRepo(opts: CloneRepoOptions): Promise<CloneRepoResult
       return "GIT_COMMAND_FAILED";
     },
   });
+  fetchLfsFiles(repoRoot, { since });
   // Read the resulting branch (whatever the upstream's HEAD pointed at).
   let defaultBranch = "main";
   try {

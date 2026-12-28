@@ -363,6 +363,7 @@ import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import { repoPathOverlapsDesignRoot as sharedRepoPathOverlapsDesignRoot } from "../design/path-authority";
 import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
+import { fetchLfsFiles, lfsFileState } from "../git/lfs-files";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
 import { answerGithubHttpsOffer } from "../git/github-https-fallback";
@@ -876,6 +877,30 @@ const SERIALIZED_GIT_MUTATION_OPS = new Set<string>([
   "workspace.continueOnNewBranch",
   "workspace.proposeBranchName",
   "detach.start",
+]);
+
+/** Serialized ops that write files into the checkout, also when they stop halfway. Git LFS files follow after them. */
+const FILE_WRITING_GIT_OPS = new Set<string>([
+  "git.discard",
+  "git.discardHunk",
+  "git.pull",
+  "git.rebase",
+  "git.stashSave",
+  "git.stashPop",
+  "git.stashApply",
+  "git.checkoutBranch",
+  "git.createBranch",
+  "git.reset",
+  "git.restore",
+  "git.merge",
+  "git.cherryPick",
+  "git.revert",
+  "git.continue",
+  "git.abort",
+  "turns.reset",
+  "turns.undoReset",
+  "workspace.continueOnNewBranch",
+  "workspace.setWorkingDirectories",
 ]);
 
 /** These handlers write the active document or its canvas context. Resolve
@@ -2877,6 +2902,7 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
+      const since = Date.now();
       return withWorkspaceGitMutation(
         workspacePath,
         () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
@@ -2885,7 +2911,9 @@ export class WorkspaceService {
             ? "worktree"
             : "repository",
         },
-      );
+      ).finally(() => {
+        if (FILE_WRITING_GIT_OPS.has(op)) fetchLfsFiles(workspacePath, { since, left: op === "git.pull" });
+      });
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
       return this.withDesignReadWorkspace(
@@ -4835,6 +4863,11 @@ export class WorkspaceService {
             ? { ...read, designPath: true } : read;
         }
       }
+      case "file.lfsState": {
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Git LFS files are only fetched on this computer." });
+        const file = normalizeRepoMutationPath(reqStr(params, "path"));
+        return { state: file ? await lfsFileState(this.resolveReadCwd(reqStr(params, "workspaceId"), remote), file, optBool(params, "retry") ?? false) : "ready" };
+      }
       case "file.readRange": {
         const cwd = this.resolveReadCwd(reqStr(params, "workspaceId"), remote);
         return readWorkspaceMediaRange(cwd, params, remote);
@@ -5892,13 +5925,13 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           mergedSha: optStr(params, "mergedSha"),
         });
-      case "workspace.restore": {
-        const workspaceId = reqStr(params, "workspaceId");
-        const restored = await restoreWorkspace(workspaceId);
+      case "workspace.restore":
+      case "workspace.recover": {
+        const workspaceId = reqStr(params, "workspaceId"), since = Date.now();
+        const restored = await (op === "workspace.restore" ? restoreWorkspace : recoverMissingWorkspace)(workspaceId);
+        fetchLfsFiles(restored.path, { since });
         return restored;
       }
-      case "workspace.recover":
-        return recoverMissingWorkspace(reqStr(params, "workspaceId"));
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
       case "workspace.locate":
