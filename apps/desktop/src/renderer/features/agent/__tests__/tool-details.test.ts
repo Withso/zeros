@@ -393,3 +393,18 @@ it("keeps a stopped command quiet in the row, details and folded group while pre
   const failed = tool({ status: "failed", rawOutput: "Permission denied" });
   expect(groupShowsFailure([failed, command], true)).toBe(true);
 });
+
+it("keeps the command in a stopped row without a description", () => {
+  const row = tool({ rawInput: { command: "sleep 60" }, rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(metaForEvent(row)).toMatchObject({ target: "sleep 60", trailing: "Stopped" });
+});
+
+it("labels a stopped child group quietly even when folded", () => {
+  const ctx = { subagentChildren: new Map(), pendingQuestionToolCallIds: new Set() } as unknown as RendererContext;
+  const message = tool({ toolKind: "subagent", title: "Agent", rawInput: { description: "Run tests" },
+    rawOutput: { _zerosToolCompletion: "stopped", status: "stopped" } });
+  const html = renderToStaticMarkup(createElement(SubagentCard, { message, ctx }));
+  expect(html).toContain(">Stopped<");
+  expect(html).not.toContain("text-red-text");
+  expect(groupShowsFailure([message], true)).toBe(false);
+});

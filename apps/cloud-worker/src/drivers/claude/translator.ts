@@ -321,12 +321,13 @@ export function mapClaudeTerminalReason(
     case "background_requested":
     case "completed":
       return "end_turn";
+    case "aborted_tools":
+      return "cancelled";
     case "image_error":
     case "model_error":
     case "api_error":
     case "malformed_tool_use_exhausted":
     case "aborted_streaming":
-    case "aborted_tools":
     case "stop_hook_prevented":
     case "hook_stopped":
     case "structured_output_retry_exhausted":
@@ -616,6 +617,7 @@ export class ClaudeStreamTranslator {
       nativeParent: string;
       pendingToolCallIds: Set<string>;
       status: "in_progress" | "completed" | "failed";
+      stopped?: boolean;
       model?: string;
       subagentType?: string;
       effort?: string;
@@ -631,7 +633,7 @@ export class ClaudeStreamTranslator {
   // and tool_use_id is optional. Preserve its outcome until the task id binds.
   private readonly agentTaskEnds = new Map<
     string,
-    { status: "completed" | "failed"; error?: string }
+    { status: "completed" | "failed"; stopped?: boolean; error?: string }
   >();
 
   private lastStopReason: string = "end_turn";
@@ -999,19 +1001,15 @@ export class ClaudeStreamTranslator {
   /** Stop/EOF releases process-owned activity, independently of the already
    * settled prompt. Buffered frames cannot resurrect it before the next send. */
   endActivity(): void {
-    this.stopRunningCommands();
     this.feedback.stop();
     this.finishUnconfirmedCompaction();
-    for (const [taskId, agent] of this.agentTasks) {
-      if (agent.status === "in_progress")
-        this.settleAgentTask(
-          taskId,
-          "failed",
-          "Agent ended before reporting completion.",
-        );
-    }
+    this.stopRunningTools();
     for (const [taskId, record] of [...this.taskRecords]) {
       if (!record.settlement) {
+        if (this.agentTasks.has(taskId)) {
+          this.settleTaskRecord(taskId, { status: "completed", providerStatus: "stopped" });
+          continue;
+        }
         this.settleTaskRecord(taskId, {
           status: "failed", providerStatus: "stopped",
           error: "Background task ended before reporting completion.",
@@ -1555,9 +1553,10 @@ export class ClaudeStreamTranslator {
     const agent = this.agentTasks.get(taskId);
     if (agent && agent.status !== "in_progress") {
       agent.status = "in_progress";
+      agent.stopped = false;
       agent.error = undefined;
       for (const tool of this.scopedTools.values()) {
-        if (tool.id === agent.toolCallId) tool.status = "in_progress";
+        if (tool.id === agent.toolCallId) { tool.status = "in_progress"; tool.stopped = false; }
       }
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "tool_call_update", toolCallId: agent.toolCallId,
@@ -1577,7 +1576,7 @@ export class ClaudeStreamTranslator {
       });
     const priorEnd = this.agentTaskEnds.get(event.task_id);
     if (priorEnd)
-      this.settleAgentTask(event.task_id, priorEnd.status, priorEnd.error);
+      this.settleAgentTask(event.task_id, priorEnd.stopped ? "stopped" : priorEnd.status, priorEnd.error);
     if (this.terminalTaskIds.has(event.task_id)) return;
     addBoundedSet(this.taskStartedIds, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
     if (event.skip_transcript) addBoundedSet(this.skippedTaskRecords, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
@@ -2176,8 +2175,8 @@ export class ClaudeStreamTranslator {
     if (terminal) {
       this.settleAgentTask(
         event.task_id,
-        status === "failed" || status === "killed" ? "failed" : "completed",
-        event.patch?.error,
+        status === "killed" ? "stopped" : status === "failed" ? "failed" : "completed",
+        status === "failed" ? event.patch?.error : undefined,
       );
       addBoundedSet(
         this.terminalTaskIds,
@@ -2284,10 +2283,8 @@ export class ClaudeStreamTranslator {
     this.bindAgentTask(event.task_id, event.tool_use_id, event);
     this.settleAgentTask(
       event.task_id,
-      event.status === "failed" || event.status === "stopped"
-        ? "failed"
-        : "completed",
-      event.status === "completed" ? undefined : event.summary,
+      event.status === "stopped" ? "stopped" : event.status === "failed" ? "failed" : "completed",
+      event.status === "failed" ? event.summary : undefined,
     );
     if (this.workflows.has(event.task_id)) {
       this.onWorkflowTaskUpdated({
@@ -2416,8 +2413,9 @@ export class ClaudeStreamTranslator {
       } });
   }
 
-  private agentMetadata(agent: { agentId?: string; model?: string; subagentType?: string; effort?: string }) {
+  private agentMetadata(agent: { stopped?: boolean; agentId?: string; model?: string; subagentType?: string; effort?: string }) {
     return {
+      ...(agent.stopped && { _zerosToolCompletion: "stopped" }),
       ...(agent.agentId ? { agentId: agent.agentId } : {}),
       ...(agent.model ? { resolvedModel: agent.model } : {}),
       ...(agent.subagentType ? { subagentType: agent.subagentType } : {}),
@@ -2427,25 +2425,28 @@ export class ClaudeStreamTranslator {
 
   private settleAgentTask(
     taskId: string,
-    status: "completed" | "failed",
+    outcome: "completed" | "failed" | "stopped",
     error?: string,
   ): void {
+    const stopped = outcome === "stopped";
+    const status = outcome === "failed" ? "failed" : "completed";
     if (this.agentTaskEnds.get(taskId)?.status !== "failed") {
       setBoundedMap(
         this.agentTaskEnds,
         taskId,
-        { status, error },
+        { status, stopped, error },
         MAX_BACKGROUND_TASK_LIFECYCLE,
       );
     }
     const agent = this.agentTasks.get(taskId);
     if (!agent || agent.status === "failed" || agent.status === status) return;
     agent.status = status;
+    agent.stopped = stopped;
     agent.error = error;
     const toolCallIds = new Set([agent.toolCallId, ...agent.pendingToolCallIds]);
     agent.pendingToolCallIds.clear();
     for (const tool of this.scopedTools.values()) {
-      if (toolCallIds.has(tool.id)) tool.status = status;
+      if (toolCallIds.has(tool.id)) { tool.status = status; tool.stopped = stopped; }
     }
     for (const toolCallId of toolCallIds) this.emit({
       sessionId: this.sessionId,
@@ -2775,7 +2776,9 @@ export class ClaudeStreamTranslator {
       const key = JSON.stringify([event.parent_tool_use_id ?? "", tool.tool_use_id]);
       if (this.retractedTools.has(key)) continue;
       const previous = this.scopedTools.get(key);
-      if (previous?.stopped) continue;
+      // A cancellation error cannot replace Stop. A real result already in
+      // flight can, even when the interruption arrived here first.
+      if (previous?.stopped && tool.is_error) continue;
       if (nativeTool?.name === "Monitor" && !tool.is_error && previous?.status !== "failed" &&
           resultCount === 1 && isObj(event.tool_use_result) && typeof event.tool_use_result.taskId === "string") {
         this.rememberMonitorTask(event.tool_use_result.taskId);
@@ -2790,9 +2793,11 @@ export class ClaudeStreamTranslator {
         !tool.is_error &&
         agentResult?.status === "async_launched" &&
         typeof agentResult.agentId === "string";
+      // A late launch receipt can enrich an existing child, never start one.
+      if (asyncAgent && previous?.stopped && !this.agentTasks.has(agentResult.agentId as string)) continue;
       if (
         (previous?.status === "failed" && !asyncAgent) ||
-        (previous?.status === "completed" && !tool.is_error && !agentResult)
+        (previous?.status === "completed" && !previous.stopped && !tool.is_error && !agentResult)
       )
         continue;
       // Since SDK 0.3.287 this envelope means the call is still running. Only
@@ -2822,7 +2827,7 @@ export class ClaudeStreamTranslator {
           ? (agent?.status ?? "in_progress")
           : "completed";
       if (typeof agentResult?.agentId === "string" && status !== "in_progress")
-        this.settleAgentTask(agentResult.agentId, status, agent?.error);
+        this.settleAgentTask(agentResult.agentId, agent?.stopped ? "stopped" : status, agent?.error);
       if (typeof agentResult?.agentId === "string")
         setBoundedMap(
           this.agentTasks,
@@ -2845,6 +2850,7 @@ export class ClaudeStreamTranslator {
         {
           id: toolCallId,
           announced: previous?.announced ?? false,
+          stopped: previous?.stopped && asyncAgent,
           inputComplete: previous?.inputComplete,
           resultFrameId: event.uuid,
           resultRetracted: false,
@@ -3000,7 +3006,10 @@ export class ClaudeStreamTranslator {
 
   /** An interruption can end the query without any tool results. Settle only
    * this turn's open commands, before a late result can turn them red. */
-  private stopRunningCommands(): void {
+  private stopRunningTools(): void {
+    for (const [taskId, agent] of this.agentTasks) {
+      if (agent.status === "in_progress") this.settleAgentTask(taskId, "stopped");
+    }
     for (const [key, tool] of this.scopedTools) {
       if (tool.commandTurn !== this.commandTurn || tool.status !== "in_progress" ||
           this.retractedTools.has(key) || this.detachedToolKeys.has(key)) continue;
@@ -3023,7 +3032,7 @@ export class ClaudeStreamTranslator {
     const kind = mapToolKind(block.name);
     setBoundedMap(this.scopedTools, key, {
       ...previous, id: toolCallId, announced: true, inputComplete: !partial, status: previous?.status ?? "in_progress",
-      ...(kind === "execute" ? { commandTurn: previous?.commandTurn ?? this.commandTurn } : {}),
+      ...(kind === "execute" || kind === "subagent" ? { commandTurn: previous?.commandTurn ?? this.commandTurn } : {}),
     }, 4_000);
     if (!claudeParentId || !this.toolCallIds.has(block.id)) this.toolCallIds.set(block.id, toolCallId);
     if (claudeParentId && !parentToolId) this.transcript.trackParent(claudeParentId, toolCallId);
@@ -3059,6 +3068,8 @@ export class ClaudeStreamTranslator {
         ...(parentToolId ? { parentToolId } : {}),
       },
     });
+    // An already queued tool announcement can follow the interruption.
+    if (this.activityStopped && (kind === "execute" || kind === "subagent")) this.stopRunningTools();
     this.transcript.attachParent(block.id, toolCallId);
     if (block.name === "OfferChromeSetup" && !previous?.announced) {
       const message = "Set up Claude in Chrome in Settings to let Claude use your browser.";
@@ -3077,6 +3088,7 @@ export class ClaudeStreamTranslator {
     const hasNativeErrors = Array.isArray(event.errors) && event.errors.some((error) => typeof error === "string" && error.trim());
     const terminalReason = typeof event.terminal_reason === "string" ? event.terminal_reason : null;
     const mappedTerminalReason = mapClaudeTerminalReason(terminalReason);
+    if (mappedTerminalReason === "cancelled" && !preserveTurnActivity) this.stopRunningTools();
     const uncheckedAuto = claudeUncheckedAutoDenials(event.permission_denials);
     // From 0.3.337 an otherwise successful run whose only problem is an action
     // Auto mode could not check ends with is_error and the reply as result.

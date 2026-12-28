@@ -4945,12 +4945,12 @@ describe("ClaudeSdkAdapter", () => {
     },
   );
 
-  it("keeps an explicit No when Stop arrives before Claude sends the denial result", async () => {
+  it.each([false, true])("keeps an explicit No when Stop arrives before Claude sends the denial result (host %s)", async onHost => {
     const emitted: SessionNotification[] = [], perms: PermCapture[] = [];
     const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), {
       type: "assistant", message: { content: [{ type: "tool_use", id: "test", name: "Bash", input: { command: "pnpm test" } }] },
     }]]);
-    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, perms), { queryFn });
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, perms), ...(onHost && { onHost: true as const }) }, { queryFn });
     const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
     try {
       const turn = adapter.prompt({ sessionId, prompt: [textBlock("test")] as never });
@@ -4959,6 +4959,8 @@ describe("ClaudeSdkAdapter", () => {
       const decision = ask("Bash", { command: "pnpm test" }, { signal: new AbortController().signal, toolUseID: "test" });
       adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
       expect((await decision).behavior).toBe("deny");
+      // The host stops forwarding activity as soon as cancellation begins.
+      if (onHost) expect(emitted.at(-1)?.update).toMatchObject({ sessionUpdate: "tool_call_update", status: "failed" });
       await adapter.cancel({ sessionId });
       await turn;
       expect(emitted.map(n => n.update).filter(u => u.sessionUpdate === "tool_call_update")).toMatchObject([{ status: "failed" }]);

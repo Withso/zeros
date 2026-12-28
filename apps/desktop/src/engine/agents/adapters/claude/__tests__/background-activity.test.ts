@@ -201,9 +201,10 @@ describe("Claude parent activity across background continuations", () => {
             u.sessionUpdate === "tool_call") &&
           u.kind !== "background_task",
       );
+    expect(updates.some(({ update }) => update.sessionUpdate === "tool_call_update" && update.status === "failed")).toBe(false);
     expect(groupUpdates.at(-1)).toMatchObject({
-      status: "failed",
-      rawOutput: { message: "Agent ended before reporting completion." },
+      status: "completed",
+      rawOutput: { _zerosToolCompletion: "stopped" },
     });
   });
   it("correlates a completion without tool_use_id when the late launch supplies the child task id", () => {

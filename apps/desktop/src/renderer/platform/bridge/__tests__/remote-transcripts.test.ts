@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A host that records each entry in the step that publishes it, as the real one does, and pages its history the same way. `files`: what each message came with, on one that takes files. */
-function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
+function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: string; goesBack?: boolean; files?: Record<string, MessageFile[]> } = {}) {
   const chats = new Map<string, Entry[]>();
   /** What somebody took back, in order. */
   const taken = new Map<string, { from: number; to: number; by?: object }[]>();
@@ -88,7 +88,8 @@ function setup({ goesBack = false, files }: { goesBack?: boolean; files?: Record
     stream += 1;
     sent = 0;
     bridge.apply({ kind: "sync", hostId: HOST, stream: STREAM(stream), seq: 0, mode, requests: [], snapshot: mode === "replayed" ? null : {
-      order: { bootId: BOOT, sequence: 1 }, workspaces: [], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
+      order: { bootId: BOOT, sequence: 1 }, workspaces: [{ workspaceId: WS, title: "Project", branch: "main", status: "active",
+        repository: { repositoryId: "web", name: "web" }, chats: [{ chatId: CHAT, title: "Test", updatedAt: 1, agentId }] }], requests: [], transcripts: [], transcriptsTruncated: false, workspacesTruncated: false,
     } });
   };
   sync();
@@ -359,7 +360,8 @@ it("says how a turn ended and how long it took, and ends what Stop cut off", asy
   host.record(3, prompt("and again")); host.say(3, tool("d", "pending")); host.say(3, { kind: "done", stopReason: "interrupted" });
   const rows = await host.afresh();
   expect(rows.slice(3).map(row => [row.status, summary([row])])).toEqual([[undefined, expect.objectContaining({ status: "completed", stopReason: "end_turn" })], ["pending", undefined],
-    [undefined, expect.objectContaining({ status: "failed", stopReason: null })], ["failed", undefined]]);
+    [undefined, expect.objectContaining({ status: "cancelled", stopReason: "interrupted" })], ["completed", undefined]]);
+  expect(rows.at(-1)).toMatchObject({ rawOutput: { _zerosToolCompletion: "stopped" } });
 });
 
 it("reads the history when a turn ended without saying so", async () => {
@@ -775,4 +777,16 @@ it("shows older messages with their files too", async () => {
     found = rows.map(({ payload }) => JSON.parse(payload) as { text?: string }).find(row => row.text === "Look");
   }
   expect(found).toMatchObject({ attachments: [{ name: "plan.png" }] });
+});
+
+it.each(["claude", "codex", "cursor"])("limits interrupted command rows to Claude chats (%s)", async agentId => {
+  const host = setup({ agentId });
+  host.record(1, prompt("go"));
+  host.say(1, tool("cmd", "pending"));
+  host.say(1, { kind: "update", update: { sessionUpdate: "tool_call", toolCallId: "file", title: "Read", kind: "read", status: "in_progress" } });
+  await host.show();
+  host.say(1, { kind: "done", stopReason: "cancelled" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows.slice(1).map(row => row.status)).toEqual([agentId === "claude" ? "completed" : "failed", "failed"]);
+  }
 });

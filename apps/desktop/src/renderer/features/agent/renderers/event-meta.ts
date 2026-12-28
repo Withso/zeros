@@ -161,7 +161,7 @@ export function metaForEvent(message: AgentMessage, options: { streaming?: boole
   if (message.kind === "tool") {
     const meta = metaForTool(message);
     if (message.status === "completed" && objectRecord(message.rawOutput)._zerosToolCompletion === "stopped") {
-      return { ...meta, ...(message.toolKind === "execute" && displayCommand(message.rawInput) ? { target: undefined } : {}), trailing: "Stopped" };
+      return { ...meta, ...(message.toolKind === "execute" && pickString(objectRecord(message.rawInput).description)?.trim() ? { target: undefined } : {}), trailing: "Stopped" };
     }
     return meta;
   }

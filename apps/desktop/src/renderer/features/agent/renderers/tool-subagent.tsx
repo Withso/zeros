@@ -57,6 +57,8 @@ export const SubagentCard = memo(
       (tool.status === "pending" || tool.status === "in_progress") &&
       !unreported;
     const failed = tool.status === "failed";
+    const stopped = tool.status === "completed" && output._zerosToolCompletion === "stopped";
+    const status = stopped && <span className="shrink-0 text-xs text-fg2">Stopped</span>;
     const sequence = useTurnSequence(children, running, ctx.chatId);
     const tailId = sequence.at(-1)?.events.at(-1)?.id ?? null;
     const childCtx = useMemo(
@@ -98,7 +100,7 @@ export const SubagentCard = memo(
           className={cn("min-w-0 transition-colors", linkedHeader ? LIST_ROW_IN_GROUP : "group/subagent-row")}
           onClick={toggleOpen}
           aria-label={`Agent ${headerText}`.trim()}
-          aria-description={[failed ? "Agent failed" : undefined, modelLabel, effortText].filter(Boolean).join(" · ") || undefined}
+          aria-description={[failed ? "Agent failed" : stopped ? "Stopped" : undefined, modelLabel, effortText].filter(Boolean).join(" · ") || undefined}
           aria-expanded={open}
           aria-controls={bodyId}
         >
@@ -150,6 +152,7 @@ export const SubagentCard = memo(
           >
             {headerText}
           </span>}
+          {!linkedHeader && status}
         </ListRow>
     );
     const headerWithLinks = linkedHeader ? (
@@ -157,6 +160,7 @@ export const SubagentCard = memo(
         {header}
         {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
         <span data-tool-preview="" data-find-part="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
+        {status}
       </ListRowGroup>
     ) : header;
     // Local binds a native child session; cloud has the child's transcript
