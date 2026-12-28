@@ -1,3 +1,5 @@
+import { DEFAULT_BINARY_READ_BYTES } from "../../../shared/remote-checkout-contract";
+import { TransferPacer, RELAY_TRANSFER_PACE, wireBytes } from "./transfer-pace";
 import type { StoredChatHistory } from "../host/stored-history";
 // ──────────────────────────────────────────────────────────
 // Remote host controller transport: a private Unix socket
@@ -263,7 +265,7 @@ export interface RemoteHostTransportDeps {
   /** First admitted session and last disconnect of each device. */
   connectionChanged?(controllerId: string, connected: boolean): void;
   directory?: Pick<import("../host/host-directory").HostDirectory, "frame" | "refusal">;
-  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
+  adapter: Pick<HostAdapter, "operate" | "status" | "read" | "answer" | "pendingRequests" | "promptLive" | "prepareSnapshot"> & Partial<Pick<HostAdapter, "relaySlow" | "viewsChanged" | "supportsAuthority" | "eventAllowed" | "promptRecipient" | "keepsApprovals" | "mayPrepareRepositories" | "operationCatalog" | "workspaceRevision" | "openHistory" | "openHandouts">>;
   /** The host administrator's repository approval, checked again at every delivery. */
   repositoryApproved(repositoryId: string): boolean;
   /** The host's current binding for a remote workspace id. */
@@ -334,6 +336,7 @@ const destinationOf = (request: ControllerFrame): unknown =>
 /** The direct host owns sessions and replay. An optional private listener
  * authenticates devices and supplies the channel-bound termination proof. */
 export interface ControllerSessionHost {
+  relaySlow?(slow: boolean): void;
   hostId: string;
   profileId: string;
   bootId: string;
@@ -439,6 +442,7 @@ export class RemoteHostTransport {
   private unsubscribe: (() => void) | null = null;
   private readonly now: () => number;
   private readonly replayLimit: number;
+  private transfers?: TransferPacer;
   private readonly handshakeTimeoutMs: number;
   private readonly closeFlushMs: number;
 
@@ -488,6 +492,10 @@ export class RemoteHostTransport {
       try {
         await device.relay.listen({
           hostId, profileId, bootId, runtimeDir, signer: device.signer, now: this.now,
+          relaySlow: slow => {
+            this.transfers = slow ? new TransferPacer(RELAY_TRANSFER_PACE, Date.now, undefined, () => true) : undefined;
+            this.deps.adapter.relaySlow?.(slow);
+          },
           admitted: (socket, principal, accessEnded) => {
             if (!this.admitting || socket.destroyed || principal.hostId !== hostId || principal.profileId !== profileId ||
                 !remoteGrantStanding(this.deps.authority.grant(principal.controllerId), principal, this.now()).ok)
@@ -971,7 +979,19 @@ export class RemoteHostTransport {
   }
 
   /** Every request reaches the host adapter, which authorizes it again; the session's principal is the authenticated one. */
-  private route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" }>): Promise<HostResult> {
+  private async route(session: Session, request: Exclude<ControllerFrame, { type: "resume" | "snapshot" | "chat-focus" }>): Promise<HostResult> {
+    if (this.transfers && "writeControl" in session.socket && (request.type === "operate" || request.type === "read")) {
+      const call = request.request as { operation?: string; params?: { maxBytes?: number; encoding?: string } } | null;
+      const upload = request.type === "operate" && (call?.operation === "checkout.upload" || call?.operation === "chats.attach");
+      const download = request.type === "read" && (call?.operation === "checkout.read" || call?.operation === "chats.attachment");
+      const chunk = upload ? (request.params as { base64?: string } | null)?.base64 : undefined;
+      const asked = download ? call?.params?.maxBytes ?? (call?.params?.encoding === "base64" ? DEFAULT_BINARY_READ_BYTES : 0) : 0;
+      const bytes = typeof chunk === "string" ? chunk.length + 4096 : typeof asked === "number" && asked > 0 ? wireBytes(asked) : 0;
+      if (bytes) {
+        await this.transfers.take(bytes);
+        if (!this.admitting || session.ended || session.socket.destroyed || !this.standing(session)) return { ok: false, reason: "not-available" };
+      }
+    }
     switch (request.type) {
       case "relay-pass": {
         const { admission } = this.deps;
@@ -1278,14 +1298,22 @@ export class RemoteHostTransport {
     // An event this session's version has no form for is skipped like one it can't see.
     const event = eventForSession(entry.event, session.structuredRefusals, session.agentSessions, session.authority, this.requestForms(session));
     if (!event) return false;
-    if (session.focused) {
+    // On a slow line the host records the whole batch before its final marker.
+    // An older viewer needs the original events. Replay has its own policy.
+    const delivery = session.live && session.chatFocus ? entry.routing.delivery : undefined;
+    if (delivery === "history") return false;
+    if (session.focused || delivery === "deferred") {
       const { workspaceId, chatId } = entry.event, key = workspaceId + "/" + chatId;
       if (entry.event.kind === "done" || entry.event.kind === "rewound") session.deferred?.delete(key);
-      if ((entry.event.kind === "text" || entry.event.kind === "update") && (!session.live || !session.focused.has(key))) {
-        const { turnId } = entry.event, deferred = session.deferred ??= new Map();
-        if (deferred.get(key) === turnId) return false;
-        if (deferred.size >= REMOTE_REPLAY_LIMIT) deferred.delete(deferred.keys().next().value!);
-        deferred.set(key, turnId);
+      const hidden = !session.live || session.focused?.has(key) === false;
+      if ((entry.event.kind === "text" || entry.event.kind === "update") && (hidden || delivery === "deferred")) {
+        const { turnId } = entry.event;
+        if (hidden) {
+          const deferred = session.deferred ??= new Map();
+          if (deferred.get(key) === turnId) return false;
+          if (deferred.size >= REMOTE_REPLAY_LIMIT) deferred.delete(deferred.keys().next().value!);
+          deferred.set(key, turnId);
+        }
         this.noteShown(session, null, workspaceId);
         return this.send(session, { type: "event", cursor: this.cursor(principal, entry.sequence),
           event: { kind: "deferred", workspaceId, chatId, turnId } });

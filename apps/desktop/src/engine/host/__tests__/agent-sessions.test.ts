@@ -3106,3 +3106,79 @@ it("accounts for only the unattended gathering time before a prompt cuts it shor
   h.gateway.question(id);
   expect(h.events.filter(e => e.kind === "update").map(e => e.replayUnits)).toEqual([10, 3]);
 });
+
+it("slows visible writing to one second while letting a permission through immediately", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  h.gateway.text(id, "first");
+  vi.advanceTimersByTime(999);
+  expect(h.texts(turnId)).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(h.texts(turnId)).toEqual(["first"]);
+  h.gateway.text(id, "next");
+  const request = h.gateway.permission(id);
+  expect(h.events.at(-1)?.kind).toBe("permission");
+  expect(h.texts(turnId)).toEqual(["first", "next"]);
+  h.sessions.answer(request, "permission", { decision: "allow" });
+  h.gateway.text(id, "back");
+  h.sessions.relaySlow(false);
+  // The permission just pushed an extra update through the normal shared budget.
+  vi.advanceTimersByTime(150);
+  expect(h.texts(turnId).at(-1)).toBe("back");
+});
+
+it("records an hour of writing faster than slow delivery without ending the turn", async () => {
+  const h = harness(), { turnId } = h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  const piece = "x".repeat(500);
+  for (let tick = 0; tick < 7200; tick++) {
+    h.gateway.text(id, piece);
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(tick), title: "Step", kind: "other" } as SessionUpdate);
+    vi.advanceTimersByTime(500);
+  }
+  h.gateway.finish(id);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
+  expect(h.texts(turnId).join("") === piece.repeat(7200)).toBe(true);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates).toHaveLength(14400);
+  expect(updates.filter(e => e.delivery === "deferred")).toHaveLength(3600);
+  expect(updates.filter(e => !e.delivery)).toHaveLength(0);
+});
+
+it("records a slow burst before it fills the outbox and signals it before a question", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (let i = 0; i < 500; i++) {
+    h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Build", kind: "other" } as SessionUpdate);
+  }
+  expect(h.events.length).toBeGreaterThan(0);
+  expect(h.events.every(e => e.kind === "update" && e.delivery === "history")).toBe(true);
+  h.gateway.question(id);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  expect(h.events.at(-2)).toMatchObject({ kind: "update", delivery: "deferred" });
+  expect(h.events.filter(e => e.kind === "update")).toHaveLength(500);
+});
+
+it("shares ten slow updates per second fairly among thirty visible chats", async () => {
+  const h = harness();
+  const turns = Array.from({ length: 30 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: () => "visible" }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (const id of ids) h.gateway.text(id, "hello");
+  vi.advanceTimersByTime(999);
+  for (let i = 1; i <= 3; i++) {
+    vi.advanceTimersByTime(1000);
+    expect(h.events.filter(e => e.kind === "update")).toHaveLength(10 * i);
+  }
+  for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
+});
