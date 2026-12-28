@@ -8,11 +8,10 @@ nonisolated struct SessionNewestRows: Equatable, Sendable {
     /// The workspace tells of each change. Without that the history overtakes these rows.
     var isHeard = false
 
-    /// What the chat shows. Words that stand already never go back to fewer: once nothing is heard any more, the rows stay
-    /// until the history has as much.
+    /// Keep the last words through disconnects while accepting saved corrections and later turns.
     func over(_ history: TranscriptSnapshot) -> TranscriptSnapshot {
-        guard let window, isHeard || !history.covers(window) else { return history }
-        return history.showing(window)
+        guard let window else { return history }
+        return history.showing(window, isHeard: isHeard)
     }
 }
 
@@ -21,14 +20,17 @@ extension SessionChat {
     func followRows(_ model: SessionModel) async {
         guard case .listen = model.taskWatch else { return newest.isHeard = false }
         let bridge = model.bridge
-        await followRows(await bridge.news(), chatID: model.key.chatID, calls: bridge)
+        await followRows(await bridge.news(), chatID: model.key.chatID, calls: bridge) { [weak model] in
+            model?.store.transcript.value?.read.snapshot
+        }
     }
 
-    func followRows(_ news: AsyncStream<WorkspaceNews>, chatID: String, calls: any SessionTaskCalls) async {
+    func followRows(_ news: AsyncStream<WorkspaceNews>, chatID: String, calls: any SessionTaskCalls,
+                    history: @escaping () -> TranscriptSnapshot? = { nil }) async {
         // What changes while a read is on its way is read with the next one.
         let (wishes, wish) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         let reading = Task { [weak self] in
-            for await _ in wishes { await self?.readRows(chatID, calls: calls) }
+            for await _ in wishes { await self?.readRows(chatID, calls: calls, history: history) }
         }
         defer {
             wish.finish()
@@ -46,7 +48,7 @@ extension SessionChat {
     }
 
     /// Reads what changed since the last read, and all of the newest rows at first or when the two don't fit together.
-    private func readRows(_ chatID: String, calls: any SessionTaskCalls) async {
+    private func readRows(_ chatID: String, calls: any SessionTaskCalls, history: () -> TranscriptSnapshot?) async {
         do {
             var next: TranscriptLiveWindow?
             if let window = newest.window {
@@ -57,7 +59,7 @@ extension SessionChat {
                 next = TranscriptLiveWindow(result, after: newest.window)
             }
             guard !Task.isCancelled, let next else { return }
-            let rows = SessionNewestRows(window: next, isHeard: true)
+            let rows = SessionNewestRows(window: next.anchored(to: history()), isHeard: true)
             if newest != rows { newest = rows }
         } catch {
             // The connection broke, or this workspace doesn't tell: the history goes on by itself.

@@ -88,17 +88,25 @@ struct TranscriptLiveWindowTests {
         #expect(history(["x"], from: 3).showing(long).turnOpenings[3]?.msgId == "w")
     }
 
-    @Test func theHistoryCoversWhatItHasInFull() throws {
-        #expect(history(["a", "b"]).covers(try #require(window([row("b")]))))
-        #expect(!history(["a", "b"]).covers(try #require(window([row("b", "longer")]))))
-        #expect(!history(["a"]).covers(try #require(window([row("b")]))))
-    }
-
-    @Test func theHistoryCanFinishTheSameAnswer() throws {
+    @Test func theHistoryCanFinishOrCorrectTheSameAnswer() throws {
         let answer = CloudIndexedMessage(index: 0, msgId: "a", kind: "text", payload: #"{"role":"agent","text":"one more"}"#, createdAt: 1)
         let saved = TranscriptSnapshot(revision: 34, messageCount: 1, rows: [0: answer], historyState: nil)
-        #expect(saved.covers(try #require(window([row("a", #"{"role":"agent","text":"one","phase":"commentary"}"#)]))))
-        #expect(!saved.covers(try #require(window([row("a", #"{"role":"agent","text":"two"}"#)]))))
+        for text in ["one", "one more", "two"] {
+            let old = try #require(window([row("a", #"{"role":"agent","text":"\#(text)","phase":"commentary"}"#)]))
+            #expect(saved.showing(old, isHeard: false) == saved)
+        }
+        let newer = try #require(window([row("a", #"{"role":"agent","text":"one more thing"}"#)]))
+        #expect(saved.showing(newer, isHeard: false).rows[0]?.payload == newer.rows.first?.payload)
+    }
+
+    @Test func aWindowMovesWithTheLastSavedRow() throws {
+        let first = try #require(window([row("a"), row("b"), row("c")]))
+        let next = try #require(first.taking(.object(["messageFeed": feed(2), "ids": ["c", "d"], "messages": .array([row("d")])])))
+        let saved = history(["a", "b"])
+        let joined = next.anchored(to: saved)
+        #expect(joined.rows.map(\.msgId) == ["b", "c", "d"])
+        #expect(ids(saved.showing(joined, isHeard: false)) == ["a", "b", "c", "d"])
+        #expect(history(["x"]).showing(joined, isHeard: false) == history(["x"]))
     }
 
     @Test func theLastTaskCanFinishWhileDisconnected() throws {
@@ -108,7 +116,7 @@ struct TranscriptLiveWindowTests {
         let task = CloudIndexedMessage(index: 0, msgId: "t", kind: "tool", payload: done, createdAt: 1)
         let answer = CloudIndexedMessage(index: 1, msgId: "a", kind: "text", payload: "Done", createdAt: 2)
         let saved = TranscriptSnapshot(revision: 4, messageCount: 2, rows: [0: task, 1: answer], historyState: nil)
-        #expect(saved.covers(live), "The old task would hide the answer that followed")
+        #expect(saved.showing(live, isHeard: false) == saved, "The old task would hide the answer that followed")
     }
 
     @Test func aFullReadCannotGoBackBehindTheLastEdit() throws {
