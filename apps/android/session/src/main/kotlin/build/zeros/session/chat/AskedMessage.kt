@@ -255,7 +255,7 @@ private fun DrawWords(
                 overflow = TextOverflow.Ellipsis,
                 maxLines = lines,
                 style = style,
-                inlineContent = sentPills(visible, maxWidth),
+                inlineContent = sentPills(visible, maxWidth, style.lineHeight),
             )
         }
     }

@@ -8,6 +8,7 @@ import build.zeros.core.composer.fileName
 import build.zeros.core.composer.label
 import build.zeros.core.composer.written
 import build.zeros.core.turns.Asked
+import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.NamedPart
 import kotlinx.serialization.Serializable
 import java.util.UUID
@@ -18,13 +19,20 @@ public class SentNames internal constructor(
     private val fingerprint: String,
     private val names: List<NamedPart>,
     private val chats: Map<Int, SentChat>,
+    private val flat: MarkedWords? = null,
 ) {
     internal val encoded: String by lazy { WireJson.encodeToString(this) }
 
     internal val bytes: Int by lazy { encoded.encodeToByteArray().size }
 
-    internal fun inText(text: String): List<NamedPart> =
-        names.takeIf { it.isNotEmpty() && text.fingerprint() == fingerprint }.orEmpty()
+    internal fun inText(text: String): List<NamedPart> {
+        val key = text.fingerprint()
+        return when (key) {
+            fingerprint -> names
+            flat?.fingerprint -> flat.names
+            else -> emptyList()
+        }
+    }
 
     internal fun applyTo(asked: Asked): Asked {
         val marked = inText(asked.text)
@@ -40,7 +48,7 @@ public class SentNames internal constructor(
             } else {
                 asked.attachments.mapIndexed { index, file ->
                     val chat = chats[index]
-                    if (chat != null && file.attachmentId == chat.id && file.name == chat.tile.fileName) {
+                    if (chat != null && chat.matches(file)) {
                         file.copy(chat = chat.tile)
                     } else {
                         file
@@ -55,7 +63,12 @@ public class SentNames internal constructor(
 internal class SentChat(
     val id: String,
     val tile: TileContent.Chat,
-)
+) {
+    fun matches(file: Attachment): Boolean {
+        if (file.name != tile.fileName) return false
+        return file.attachmentId?.let { it == id } ?: (file.path?.endsWith("/$id/${file.name}") == true)
+    }
+}
 
 private fun String.fingerprint(): String = UUID.nameUUIDFromBytes(encodeToByteArray()).toString()
 
@@ -73,11 +86,23 @@ internal fun MessageContent.names(inHistory: Boolean): SentNames? {
             }.toMap()
     if (chats.isEmpty() && words.pills.isEmpty()) return null
     val mentions = inHistory && bubble?.segments?.any { it is PromptSegment.Mention } == true
+    val shown = words.marked(mentions)
+    if (shown.names.isEmpty() && chats.isEmpty() && !mentions) return null
+    return SentNames(shown.fingerprint, shown.names, chats, if (mentions) words.marked(false) else null)
+}
+
+@Serializable
+internal class MarkedWords(
+    val fingerprint: String,
+    val names: List<NamedPart>,
+)
+
+private fun Words.marked(mentions: Boolean): MarkedWords {
     val names = mutableListOf<NamedPart>()
     val shown =
         buildString {
-            for (letter in words.text.trim()) {
-                val pill = words.pills[letter]
+            for (letter in text.trim()) {
+                val pill = pills[letter]
                 when {
                     pill == null -> {
                         if (letter !in Words.Marks) append(letter)
@@ -95,8 +120,7 @@ internal fun MessageContent.names(inHistory: Boolean): SentNames? {
                 }
             }
         }
-    if (names.isEmpty() && chats.isEmpty()) return null
-    return SentNames(shown.fingerprint(), names, chats)
+    return MarkedWords(shown.fingerprint(), names)
 }
 
 /** Until history takes over, the message shows the words of the outgoing prompt. */

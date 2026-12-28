@@ -23,6 +23,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.zeros.core.composer.label
@@ -35,26 +36,25 @@ import build.zeros.design.ZerosType
 public fun sentPills(
     names: List<NamedPart>,
     room: Dp,
+    lineHeight: TextUnit,
 ): Map<String, InlineTextContent> {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val signs = rememberSigns(measurer)
-    val style = ZerosType.body.copy(fontSize = 14.5.sp)
-    return remember(names, room, signs, density) {
+    val style = ZerosType.body.copy(fontSize = 14.5.sp, lineHeight = 18.sp)
+    return remember(names, room, signs, density, style, lineHeight) {
         names.associate { part ->
             val label = part.pill.label
             val sign = signs.of(part.pill)
             val placeholder =
                 with(density) {
-                    val width =
-                        measurer
-                            .measure(label, style, maxLines = 1, softWrap = false)
-                            .size.width
-                            .toDp()
+                    val measured = measurer.measure(label, style, maxLines = 1, softWrap = false).size
+                    val width = measured.width.toDp()
+                    val height = maxOf(measured.height.toFloat(), lineHeight.toPx())
                     val full = (width + sign.startRoom + 8.dp).coerceAtMost(minOf(220.dp, room))
                     Placeholder(
                         full.toSp(),
-                        maxOf(20.dp, style.fontSize.toDp()).toSp(),
+                        height.toSp(),
                         PlaceholderVerticalAlign.TextCenter,
                     )
                 }
