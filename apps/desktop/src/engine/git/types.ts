@@ -352,6 +352,8 @@ export interface CreateWorkspaceOptions {
 }
 
 export interface CreatedWorkspace {
+  /** Optional Local engine receipt, valid only for this create. */
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;
@@ -430,6 +432,9 @@ export interface RestoreResult {
 }
 
 export interface DeleteOptions {
+  expectedRepoRoot?: string;
+  registeredRoot?: string;
+  expectedUncommitted?: number | null;
   workspaceId: string;
   /** Retire an unavailable workspace record without mutating its Git checkout. */
   missingOnly?: boolean;

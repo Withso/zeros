@@ -16,6 +16,8 @@ import path from "node:path";
 
 import {
   detectRemoteDefaultBranch,
+  downloadDefaultBase,
+  claimBaseWarning,
   fetchRemote,
   resetFetchFreshness,
 } from "../default-branch";
@@ -148,4 +150,16 @@ describe("fetchRemote freshness memo", () => {
     expect(await fetchRemote(otherClone, "origin")).toBe(true);
     expect(await originMainSha(otherClone)).toBe(newTip);
   });
+});
+
+it("keeps the real fetch alive after create returns, then clears the outage for the next create", async () => {
+  const next = await advanceRemote("delayed");
+  expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(true);
+  expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(false);
+  // The entire foreground budget was spent discovering the branch.
+  const download = await downloadDefaultBase(repoRoot, "origin", "main", true, Date.now());
+  expect(download.refreshed).toBe(false);
+  expect(await download.result).toEqual({ branch: "main", refreshed: true });
+  expect(await originMainSha(repoRoot)).toBe(next);
+  expect(claimBaseWarning(repoRoot, "origin", "main")).toBe(true);
 });

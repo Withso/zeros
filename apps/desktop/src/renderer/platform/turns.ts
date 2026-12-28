@@ -5,6 +5,7 @@ import {
   bridgeTurnsList,
   bridgeTurnsCommits,
   bridgeTurnsGet,
+  workspaceOp,
   bridgeTurnsDiff,
   bridgeTurnsReset,
   bridgeTurnsUndoReset,
@@ -78,6 +79,11 @@ export async function turnCommitLinks(
 ): Promise<TurnCommitLink[]> {
   if (!workspaceId || shas.length === 0) return [];
   return bridgeTurnsCommits(requireBridge("read commit chats"), workspaceId, shas);
+}
+
+export async function turnResetCount(chatId: string, turnId: string) {
+  const result = await workspaceOp(requireBridge("read the turn"), "turns.get", { chatId, turnId, resetScope: true });
+  return (result as { resetCount?: number } | undefined)?.resetCount;
 }
 
 export async function turnGet(

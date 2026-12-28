@@ -73,6 +73,7 @@ import { latestForkableTurn, turnInFlight } from "./fork-chat-tab";
 import { useForkToWorkspace } from "./fork-to-workspace";
 import { useWorkspaceStore } from "@/renderer/state/workspace-store";
 import { filesFromTurnOnward, resetFilesLabel } from "./turn-reset-files";
+import { useResetFileCount } from "./use-reset-file-count";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import type { AgentMessage } from "./use-agent-session";
@@ -606,6 +607,7 @@ export const TurnFooter = memo(function TurnFooter({
   // Resetting rewinds the chat only, unless files are asked for each time.
   const [resetFiles, setResetFiles] = useState(false);
   const [resetScope, setResetScope] = useState<ReturnType<typeof filesFromTurnOnward>>({ count: 0 });
+  const resetCount = useResetFileCount(confirmOpen && !rewinds, chatId, turnId, resetScope.count);
   const resettable = !readOnly || rewinds;
   const forkSelectedRef = useRef(false);
   const changesId = useId();
@@ -1061,7 +1063,7 @@ export const TurnFooter = memo(function TurnFooter({
                 checked={resetFiles}
                 disabled={resetting}
                 onChange={() => setResetFiles((on) => !on)}
-                label={resetFilesLabel(resetScope.count)}
+                label={resetFilesLabel(resetCount)}
                 hint={resetScope.hint}
               />}
             </DialogBody>

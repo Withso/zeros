@@ -5,6 +5,7 @@ import type { OrganizationMcpStatus } from "../agents/gateway/organization-runti
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import { workspaceBaseRefresh } from "../git/workspace-base-refresh";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
 import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
@@ -50,7 +51,7 @@ import {
   turnHistoryCursorSchema,
 } from "@zeros/protocol/changes-history";
 import { historyDiff, listHistoryCommitLinks, listHistoryTurns } from "../git/history-diff";
-import { resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
+import { skippedIdentities, resetCount, resettableSpan, isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT } from "@zeros/protocol/turns";
 import {
   getPrInlineReview,
   getPrReviewDiff,
@@ -292,8 +293,11 @@ import {
   getWorkspaceRecoveryInfo,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
+  repositoryRemovalWorkspaces,
+  verifyRemovalOwner,
 } from "../git/worktree";
 import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
+import { removalChangeCount } from "../git/diff";
 import { readWorkspaceFile, isSensitiveRepoPath } from "../files/read-file";
 import { readWorkspaceMediaRange } from "../files/file-media";
 import { searchFiles } from "../files/file-search";
@@ -435,6 +439,7 @@ import {
   deleteTurnsFrom,
   deleteTurnsForChat,
   getRawTurnsFrom,
+  toTurnRow,
   reinsertTurns,
 } from "../db/turns";
 import {
@@ -705,6 +710,7 @@ const WRITE_OPS = new Set<string>([
  * WRITE_OPS is a remote-security allowlist, and widening it would accidentally
  * expose local-only Git controls to relay clients. */
 const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
+  "workspace.baseRefresh",
   "design.directory.change",
   "design.page.create",
   "design.page.rename",
@@ -3076,7 +3082,9 @@ export class WorkspaceService {
             runRepoScripts: true,
             allowAutoSetup: true,
           });
-          return created;
+          const reply = { ...created };
+          delete reply.baseRefresh;
+          return reply;
         }
         const fork = localCreateFork(params);
         const input: CreateWorkspaceInput = {
@@ -3421,6 +3429,35 @@ export class WorkspaceService {
         return listHostDirectories(optStr(params, "path"), remote);
       }
 
+      case "project.removalWorkspaces": {
+        const repoRoot = reqStr(params, "repoRoot");
+        const workspaces = await repositoryRemovalWorkspaces(repoRoot, optStr(params, "registeredRoot"));
+        if (!workspaces) return { workspaces: [], entryOnly: true };
+        const aliases = [...new Set(workspaces.map(row => row.repoRoot))].filter(root => root !== repoRoot);
+        // The live sidebar index omits archived rows. Protect their saved
+        // folders too, even when they are descendants of a removed checkout.
+        const ids = new Set(workspaces.map(ws => ws.id));
+        const retainedRoots = new Set<string>(), retainedChatIds: string[] = [];
+        const roots = new Set([repoRoot, ...workspaces.map(ws => ws.path)].map(WorkspaceService.normalizeFolder));
+        const overlaps = (folder: string) => {
+          for (let path = WorkspaceService.normalizeFolder(folder); path.startsWith("/"); path = path.slice(0, path.lastIndexOf("/")))
+            if (roots.has(path)) return true;
+          return false;
+        };
+        const owners = openZerosDb().prepare<[], { id: string; path: string; chat: string | null; folder: string | null }>(
+          "SELECT w.id, w.path, c.id AS chat, c.folder FROM workspaces w LEFT JOIN chats c ON c.workspace_id = w.id",
+        );
+        for (const row of owners.iterate()) {
+          if (ids.has(row.id)) continue;
+          if (overlaps(row.path)) retainedRoots.add(row.path);
+          if (row.chat && row.folder && overlaps(row.folder)) retainedChatIds.push(row.chat);
+        }
+        return { workspaces, aliases, retainedRoots: [...retainedRoots], retainedChatIds };
+      }
+      case "project.removalChanges": {
+        const ws = await verifyRemovalOwner(reqStr(params, "workspaceId"), reqStr(params, "repoRoot"));
+        return { uncommitted: await removalChangeCount(ws) };
+      }
       case "project.list": {
         // Projects come from the repos table — populated ONLY by explicit user
         // actions (desktop "open folder" → project.upsert write-through). We do
@@ -4667,6 +4704,9 @@ export class WorkspaceService {
         }
         return { ok: true, title };
       }
+      case "workspace.baseRefresh":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Base refresh is only available on this computer." });
+        return workspaceBaseRefresh(reqStr(params, "workspaceId"), reqStr(params, "receipt"), optBool(params, "retry") ?? false, optBool(params, "shown"));
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));
       case "workspace.createFromBranchStatus":
@@ -5884,16 +5924,21 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteFromRepository":
       case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
         const missingOnly = op === "workspace.deleteMissing";
+        const fromRepository = op === "workspace.deleteFromRepository";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            includeBranch: !fromRepository && !missingOnly && (optBool(params, "includeBranch") ?? false),
             missingOnly,
+            expectedRepoRoot: fromRepository ? reqStr(params, "expectedRepoRoot") : undefined,
+            registeredRoot: fromRepository ? optStr(params, "registeredRoot") : undefined,
+            expectedUncommitted: params.expectedUncommitted === null ? null : optNum(params, "expectedUncommitted"),
           },
           async () => {
             // Same single-flight + ownership rule as archive.
@@ -6038,10 +6083,13 @@ export class WorkspaceService {
           throw new GitError({ code: "VALIDATION_FAILED", message: "turns.commits requires full commit SHAs" });
         return { commits: await listHistoryCommitLinks(reqStr(params, "workspaceId"), shas) };
       }
-      case "turns.get":
-        return {
-          turn: getTurn(reqStr(params, "chatId"), reqStr(params, "turnId")),
-        };
+      case "turns.get": {
+        const chatId = reqStr(params, "chatId");
+        const turn = getTurn(chatId, reqStr(params, "turnId"));
+        return turn && params.resetScope === true
+          ? { turn, resetCount: resetCount(listTurnsForChat(chatId, { resettableOnly: true }), turn.ord) }
+          : { turn };
+      }
       case "turns.diff": {
         const turn = getTurn(
           reqStr(params, "chatId"),
@@ -6135,6 +6183,7 @@ export class WorkspaceService {
                   preSnapshot: item.preSnapshot,
                   postSnapshot: item.postSnapshot,
                 })),
+              skippedIdentities(span),
             );
           }
           // Stash everything undo needs under a fresh id, then cap per chat.
@@ -6155,7 +6204,7 @@ export class WorkspaceService {
               folder: folder || null,
               snapshot: fileResult.preResetSnapshot,
               postSnapshot: fileResult.postResetSnapshot,
-              resetPaths: fileResult.applied.map(file => file.path),
+              resetPaths: fileResult.undoPaths ?? [],
               cutOrd: captured?.cutOrd ?? null,
               messages: captured?.rows ?? [],
               turns: capturedTurns,
@@ -6230,6 +6279,8 @@ export class WorkspaceService {
                   rec.snapshot,
                   rec.resetPaths,
                   rec.postSnapshot,
+                  skippedIdentities(rec.turns.length ? rec.turns.map(row => toTurnRow(row, true))
+                    : listTurnsForChat(rec.chatId, { resettableOnly: true })),
                 )
               : [];
           // 2) Transcript — re-insert the stashed messages + turns ONLY when the

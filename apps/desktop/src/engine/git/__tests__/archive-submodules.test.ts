@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archiveWorkspace, changeCounts, closeState, createWorkspace, setStateRootForTesting, status } from "..";
+import { removalChangeCount } from "../diff";
 import { opSettingsWrite } from "../../settings/ops";
 import * as files from "../files-to-copy";
 import * as listings from "../nested-repositories";
@@ -43,6 +44,21 @@ function withOwnData(folder: string, sub: string) {
   cpSync(data, path.join(sub, ".git"), { recursive: true });
   git(folder, "config", "--file", path.join(sub, ".git", "config"), "--unset", "core.worktree");
 }
+
+local("counts a new file inside a submodule for repository removal on a fresh read", async () => {
+  const { workspaceId, path: folder } = await createWorkspace({ repoRoot });
+  git(folder, "submodule", "--quiet", "update", "--init");
+  const ws = getWorkspace(workspaceId);
+  writeFileSync(path.join(folder, "sub/.gitignore"), "*.tmp\n");
+  git(path.join(folder, "sub"), "add", ".gitignore");
+  git(path.join(folder, "sub"), "commit", "-q", "-m", "ignore");
+  git(folder, "add", "sub");
+  git(folder, "commit", "-q", "-m", "update");
+  writeFileSync(path.join(folder, "sub/ignored.tmp"), "ignored");
+  expect(await removalChangeCount(ws)).toBe(0);
+  writeFileSync(path.join(folder, "sub/new"), "new");
+  expect(await removalChangeCount(ws)).toBe(1);
+});
 
 local.each(["fetched", "not fetched", "with Git data of its own"])("shows a submodule's changes, and after a merge archives none that may hold unsaved work: %s", async kind => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot });

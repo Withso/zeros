@@ -75,6 +75,55 @@ describe("turns-git", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("captures ordinary files beside a non-UTF8 name and a literal replacement character", async () => {
+    await writeFile(Buffer.concat([Buffer.from(root + "/"), Buffer.from([0xff])]), "odd");
+    await writeFile(path.join(root, "�"), "literal");
+    await writeFile(path.join(root, "ok"), "normal");
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles: [] });
+    expect(pre).toBeTruthy();
+    expect(await blobOid(root, pre!, "ok")).toBeTruthy();
+    expect(await blobOid(root, pre!, "�")).toBeTruthy();
+  });
+
+  it("blocks earlier deletions across a failed turn even when it has no attributed files", async () => {
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles: [] });
+    await writeFile(path.join(root, "added"), "mine");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: [] });
+    const result = await applyTurnSpanReset(root, "c", [
+      { paths: ["added"], preSnapshot: pre, postSnapshot: post },
+      { paths: [], preSnapshot: null, postSnapshot: post },
+    ]);
+    expect(result.applied).toEqual([]);
+    expect(await read(root, "added")).toBe("mine");
+  });
+
+  it("skips a file that grows past the limit and is staged in the same turn", async () => {
+    const git = (...args: string[]) => exec("git", args, { cwd: root });
+    const largeFiles: SkippedFile[] = [];
+    const movie = path.join(root, "clip.mov");
+    await writeFile(movie, "small");
+    await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles });
+    await truncate(movie, 50_000_001);
+    await git("add", "clip.mov");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles, after: true });
+    expect(await blobOid(root, post!, "clip.mov")).toBeNull();
+    expect(largeFiles).toMatchObject([{ path: "clip.mov" }]);
+  });
+
+  it("follows a skipped inode through a rename and shrink", async () => {
+    const movie = path.join(root, "movie.mov"), clip = path.join(root, "clip.mov");
+    await writeFile(movie, "video");
+    await truncate(movie, 51_000_000);
+    const largeFiles: SkippedFile[] = [];
+    await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles });
+    await rename(movie, clip);
+    await writeFile(clip, "small");
+    const saved: SkippedFile[] = JSON.parse(JSON.stringify(largeFiles));
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: saved, after: true });
+    expect(await blobOid(root, post!, "clip.mov")).toBeNull();
+    expect(saved).toContainEqual(expect.objectContaining({ path: "clip.mov", identity: expect.any(String) }));
+  });
+
   it("skips a new 51 MB file before Git reads it, including warm-up and the nested repository retry", async () => {
     const file = path.join(root, "[movie].mov");
     await writeFile(file, "small");
@@ -708,6 +757,29 @@ PATCH"`;
     }));
     // Asserting the whole table at once names the offending adapter in the diff.
     expect(got).toEqual(want);
+  });
+
+  it("does not offer an inverse for a path missing from the post-reset copy", async () => {
+    const file = path.join(root, "added");
+    await writeFile(file, "initial");
+    const pre = await snapshotWorkingTree(root, snapshotRef("c", "one", "pre"), { largeFiles: [] });
+    const before = await fs.lstat(file);
+    await writeFile(file, "changed");
+    const post = await snapshotWorkingTree(root, snapshotRef("c", "one", "post"), { largeFiles: [] });
+    const stat = fs.lstat;
+    let failed = false;
+    vi.spyOn(fs, "lstat").mockImplementation(async (name, options) => {
+      const result = await stat(name, options);
+      if (!failed && name === file && result?.ino !== before.ino) {
+        failed = true;
+        throw new Error("transient failure");
+      }
+      return result;
+    });
+    const reset = await applyTurnSpanReset(root, "c", [{ paths: ["added"], preSnapshot: pre, postSnapshot: post }]);
+    expect(failed).toBe(true);
+    expect(reset.applied).toHaveLength(1);
+    expect(reset.undoPaths).toEqual([]);
   });
 
   it("leaves a file alone when only its pre-reset check failed", async () => {

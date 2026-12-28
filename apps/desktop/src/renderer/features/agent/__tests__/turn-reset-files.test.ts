@@ -21,8 +21,15 @@ describe("files from a turn onward", () => {
     });
     messages.push(prompt("second", { turnSummary: { files: [movie("x.ts"), movie("filter-demo.mov"), movie("z.mov")] } as never }));
     expect(filesFromTurnOnward("chat", "first", messages)).toEqual({
-      count: 1, hint: "filter-demo.mov and 2 more are too large to reset. They stay as they are.",
+      count: 1, hint: "3 files are too large to reset. They stay as they are.",
     });
+  });
+
+  it("shortens a long name without hiding its extension", () => {
+    const movie = { ...file("folder/a-very-long-video-filename-from-the-camera.mov"), tooLarge: true };
+    const messages = [prompt("first", { turnSummary: { files: [movie] } as never })];
+    expect(filesFromTurnOnward("chat", "first", messages).hint)
+      .toBe("a-very-long-…mera.mov is too large to reset. It stays as it is.");
   });
 
   it("counts each file once across this turn and every later one", () => {

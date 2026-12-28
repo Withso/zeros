@@ -174,8 +174,9 @@ describe("workspace rows", () => {
     });
     expect(localRow?.detail).toContain("fix-login · Example · Local");
 
-    const [cloudRow] = workspacePaletteEntries([cloud], [project], "active");
-    expect(cloudRow?.workspace).toMatchObject({ project, placement: "Cloud", pulls: [] });
+    const cloudProject = { ...project, id: "cloud-project", repoRoot: cloud.repoRoot };
+    const [cloudRow] = workspacePaletteEntries([cloud], [project, cloudProject], "active");
+    expect(cloudRow?.workspace).toMatchObject({ project: cloudProject, placement: "Cloud", pulls: [] });
     // The branch is the label already: it is not repeated.
     expect(cloudRow?.workspace?.branch).toBeUndefined();
   });

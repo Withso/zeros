@@ -40,6 +40,8 @@ import {
 } from "./github-https-fallback";
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
+import { withGitActivity } from "./temporary-packs";
+import { runGitTransfer } from "./git-transfer";
 import { gitProcessOptions } from "./git-process-options";
 import { gitUserHome, hostGitEnvironment } from "./host-git-environment";
 import { effectiveGitDirectory, withWorkspaceCeiling } from "./workspace-ceiling";
@@ -103,6 +105,7 @@ export function runGitProbeSync(
 }
 
 export interface RunFileOptions {
+  backgroundFetch?: boolean;
   beforeSpawn?: () => void;
   cwd?: string;
   maxBufferBytes?: number;
@@ -246,6 +249,11 @@ export async function runFile(
   args: string[],
   opts: RunFileOptions = {},
 ): Promise<RunFileResult> {
+  return withGitActivity(() => runFileInner(command, args, opts),
+    () => findWorktreeTerritory(effectiveGitDirectory(opts.cwd, args) ?? process.cwd())?.metadata.at(-1));
+}
+
+async function runFileInner(command: string, args: string[], opts: RunFileOptions): Promise<RunFileResult> {
   const childEnv = opts.env ?? process.env;
   if (hasLocalDevelopmentEnvironment(childEnv)) {
     opts = { ...opts, env: withoutLocalDevelopment(childEnv) };
@@ -276,6 +284,7 @@ export async function runFile(
       : new DOMException("The operation was aborted", "AbortError");
   }
   opts.beforeSpawn?.();
+  if (opts.backgroundFetch && opts.signal) return runGitTransfer(command, args, opts.cwd, opts.env, opts.signal);
   const bun = bunSubprocessRuntime();
   if (bun) {
     const maxBufferBytes = opts.maxBufferBytes ?? 16 * 1024 * 1024;
@@ -394,6 +403,9 @@ export async function runFile(
 }
 
 export interface RunGitOptions {
+  retryLock?: false;
+  binary?: boolean;
+  backgroundFetch?: boolean;
   /** Revalidate at each dispatch, including retries after index lock contention. */
   beforeSpawn?: () => void;
   /** Treat the named git error categories as "expected" — they're
@@ -545,6 +557,7 @@ export function assertSafeGitRef(value: unknown, label: string): string {
 }
 
 export interface RunGitResult {
+  bytes?: Buffer;
   stdout: string;
   stderr: string;
   /** Present when an "expected" outcome was matched. Allows pull/rebase
@@ -2088,6 +2101,7 @@ export async function runGit(
       ...parsedCommand.globalArgs,
       "--no-pager",
       ...policyArgs,
+      ...(opts.backgroundFetch ? ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"] : []),
       ...(networkTarget.githubHttps ? githubHttpsRewriteArgs() : []),
       ...(credentialInvocation?.gitConfigArgs ?? []),
       parsedCommand.command,
@@ -2095,6 +2109,7 @@ export async function runGit(
     ];
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
+      ...(opts.backgroundFetch ? { LC_ALL: "C" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
       ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
@@ -2111,6 +2126,7 @@ export async function runGit(
         const result = await runFile("git", childArgs, {
           cwd,
           beforeSpawn: opts.beforeSpawn,
+          backgroundFetch: opts.backgroundFetch,
           maxBufferBytes: opts.maxBufferBytes,
           timeoutMs: opts.timeoutMs,
           // The caller is filtered first; the engine-owned broker coordinates
@@ -2120,6 +2136,7 @@ export async function runGit(
           // Only the caller's own scratch index is passed on: in a host
           // profile an index inherited from the engine's environment is dropped.
           ...(opts.env?.GIT_INDEX_FILE ? { gitIndexFile: opts.env.GIT_INDEX_FILE } : {}),
+          binary: opts.binary,
           input: opts.input,
           signal: opts.signal,
         });
@@ -2152,7 +2169,7 @@ export async function runGit(
         // couldn't take the lock), so re-running is safe. Checked BEFORE the
         // expected-error / mapErrorCode handling so a lock blip never surfaces.
         if (
-          isGitLockContention(stderr) &&
+          opts.retryLock !== false && isGitLockContention(stderr) &&
           lockAttempt < GIT_LOCK_RETRY_BACKOFF_MS.length
         ) {
           await sleep(GIT_LOCK_RETRY_BACKOFF_MS[lockAttempt]);

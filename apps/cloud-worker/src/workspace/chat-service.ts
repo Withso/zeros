@@ -85,7 +85,7 @@ export class ChatService {
               if (mode === "transcriptOnly") return;
               result = await this.turns.reset(id, resetUuid, span);
               if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
-              reset.paths = result.applied.map(file => file.path);
+              reset.paths = result.undoPaths ?? [];
               reset.snapshot = result.preResetSnapshot;
               reset.postSnapshot = result.postResetSnapshot;
             };
@@ -107,7 +107,8 @@ export class ChatService {
           const { record, chatId: id } = current;
           let restored: Awaited<ReturnType<TurnService["undo"]>> = [];
           const result = await this.store.undoReset(id, resetId, async () => {
-            if (record.snapshot) restored = await this.turns.undo(record.snapshot, record.paths, record.postSnapshot);
+            if (record.snapshot) restored = await this.turns.undo(record.snapshot, record.paths, record.postSnapshot,
+              record.turns.length ? record.turns : this.store.turnRecords(id, { resettableOnly: true }));
           });
           await this.turns.prune(id).catch(() => {});
           return { restored, ...result, chatId: id };

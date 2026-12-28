@@ -29,7 +29,7 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { checkTurnFiles, TURN_FILE_LIMIT, type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { turnListing, newlyTracked, turnAdd, checkTurnFiles, TURN_FILE_LIMIT, type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
@@ -211,19 +211,27 @@ export async function snapshotWorkingTree(
   try {
     const skipped = opts.largeFiles;
     // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
+    const raw: Buffer[] = [];
     const listing = skipped === "keep" ? undefined : runGit(cwd,
       ["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z"],
-      { signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ stdout, stderr }) => {
-        if (stderr || stdout.includes("\uFFFD")) return;
+      { binary: true, signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ bytes, stderr }) => {
+        if (stderr || !bytes) return;
         const tracked: string[] = [], others: string[] = [];
-        for (const entry of stdout.split("\0")) {
+        for (const entry of turnListing(bytes, raw)) {
           if (entry) (entry.startsWith("? ") ? others : tracked).push(entry.slice(2));
         }
         return { tracked, others };
       }).catch(() => undefined);
-    const checking = listing && skipped !== "keep" ? listing.then(files => files
-      ? checkTurnFiles(files.others, skipped, opts.after ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)))
-      : null) : [];
+    const checking = listing && skipped !== "keep" ? listing.then(async files => {
+      if (!files) return null;
+      if (ref.startsWith("refs/zeros/turns/")) {
+        const key = cwd + "\0" + ref.slice(0, ref.lastIndexOf("__"));
+        const added = newlyTracked(key, files.tracked, !!opts.after)
+          ?? (await runGit(cwd, ["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z"], { signal: opts.signal })).stdout.split("\0");
+        for (const name of added) files.others.push(name);
+      }
+      return checkTurnFiles(files.others, skipped, opts.after ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)));
+    }).catch(() => null) : [];
     const dir = await gitDir(cwd);
     if (!dir) return null;
     const scratch = nodePath.join(
@@ -294,11 +302,12 @@ export async function snapshotWorkingTree(
       if (!excluded) return null;
       // A small untracked file can still be present in the warmed index after growing.
       await updateIndex(["--force-remove"], excluded);
-      const omit = [...opts.omitPaths ?? [], ...excluded].map(name => `:(exclude,literal)${name}`);
-      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length ? ["--", ".", ...omit] : [])];
+      const omit = [...opts.omitPaths ?? [], ...excluded];
+      const { args, input } = turnAdd(omit, raw);
+      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length || raw.length ? args : [])];
       let blocked: string | undefined;
       try {
-        await runGit(cwd, add, { env, signal: opts.signal, mapErrorCode: stderr => {
+        await runGit(cwd, add, { env, input, signal: opts.signal, mapErrorCode: stderr => {
           blocked = snapshotObstacle(stderr);
           return undefined;
         } });
@@ -306,7 +315,8 @@ export async function snapshotWorkingTree(
         // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
         if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
         if (skipped !== "keep") skipped.push({ path: blocked });
-        await runGit(cwd, ["add", "-A", "--", ".", ...omit, `:(exclude,literal)${blocked}`], { env, signal: opts.signal, timeoutMs: 3_000 });
+        const retry = turnAdd([...omit, blocked], raw);
+        await runGit(cwd, ["add", "-A", ...retry.args], { env, input: retry.input, signal: opts.signal, timeoutMs: 3_000 });
       }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
@@ -1040,7 +1050,7 @@ async function mergeText(
 
 // ── Reset (per-path restore) ─────────────────────────────
 
-function resetHost(cwd: string, chatId: string): TurnResetHost {
+function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>): TurnResetHost {
   const available = new Map<string, Promise<boolean>>();
   return {
     snapshotAvailable: revision => {
@@ -1052,6 +1062,7 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
     canReset: async path => {
       try {
         const info = await fs.lstat(turnPath(cwd, path));
+        if (identities?.has(`${info.dev}:${info.ino}`)) return false;
         return info.size <= TURN_FILE_LIMIT || !!await indexBlobOid(cwd, path);
       } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     },
@@ -1089,10 +1100,10 @@ export function applyTurnReset(cwd: string, chatId: string, paths: string[], tar
   return applySharedTurnReset(resetHost(cwd, chatId), paths, targetCommit, baseCommit);
 }
 
-export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[]) {
-  return applySharedTurnSpanReset(resetHost(cwd, chatId), steps);
+export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[], identities?: ReadonlySet<string>) {
+  return applySharedTurnSpanReset(resetHost(cwd, chatId, identities), steps);
 }
 
-export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null) {
-  return undoSharedTurnReset(resetHost(cwd, ""), snapshot, paths, mergeBase);
+export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null, identities?: ReadonlySet<string>) {
+  return undoSharedTurnReset(resetHost(cwd, "", identities), snapshot, paths, mergeBase);
 }
