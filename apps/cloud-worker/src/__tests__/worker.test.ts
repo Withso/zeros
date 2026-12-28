@@ -547,6 +547,11 @@ describe("worker bridge routing through a fake relay", () => {
     const blocked = new Promise<void>(resolve => { unblock = resolve; });
     relay.send = async frame => { if (frame.t === "history") { writing = true; await blocked; } return original(frame); };
     drivers[0].emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "durable before stop" } });
+    drivers[0].emit({ sessionUpdate: "tool_call", toolCallId: "build", title: "Build", kind: "execute", status: "in_progress" });
+    const output = { sessionUpdate: "tool_call_update", toolCallId: "build", status: "in_progress" } as const;
+    drivers[0].emit({ ...output, rawOutput: "first" });
+    drivers[0].emit({ ...output, rawOutput: "first and last" });
+    await new Promise<void>(resolve => setImmediate(resolve));
     const id = randomUUID(), stopping = relay.receive({ t: "stop", id });
     await expect.poll(() => writing).toBe(true);
     expect(relay.frames.some(frame => frame.t === "stop-ack")).toBe(false);
@@ -554,6 +559,9 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers[0].disposed).toBe(true);
     expect(relay.frames.at(-1)).toEqual({ t: "stop-ack", id });
     expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("durable before stop")))).toBe(true);
+    expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("first and last")))).toBe(true);
+    expect(relay.bridge("AGENT_SESSION_UPDATE").filter(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+      frame.notification.update.sessionUpdate === "tool_call_update" && frame.notification.update.rawOutput === "first and last")).toHaveLength(1);
   });
   it.each([[undefined, 6_000], ["turn-30s", 30_000]] as const)("gathers a running turn's server copy at the configured cadence %s, without reconfiguring", async (historyCadence, gather) => {
     const { worker, relay, drivers, chat, prompt } = await setup();
