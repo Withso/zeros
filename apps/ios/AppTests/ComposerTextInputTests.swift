@@ -233,6 +233,11 @@ struct ComposerTextInputTests {
         #expect(abs(pill.width - style.width(of: cut)) < 1, "\(pill.width) instead of \(style.width(of: cut))")
         #expect(style.shortened(long.label, to: pill.width - 34) == cut.label)
         #expect(page.input.held.pills == [long])
+        page.layOut(width: 640)
+        let wide = try #require(page.input.frame(ofPillAt: 8))
+        #expect(abs(wide.width - style.width(of: long)) < 1)
+        page.layOut(width: 370)
+        #expect(page.input.frame(ofPillAt: 8)?.width == pill.width)
     }
 
     @Test func aPartialWordDoesNotFillTheSpaceBeforeTheEllipsis() {

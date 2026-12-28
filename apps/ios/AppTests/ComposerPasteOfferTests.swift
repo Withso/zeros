@@ -37,14 +37,14 @@ import Testing
         await offer.look().value
         // What was there before Zeros first looked is nothing new.
         #expect(!offer.isShown)
-        await offer.leave().value
+        await offer.checkForReplacement().value
         clipboard.copy(picture: true)
         await offer.look().value
         #expect(offer.isShown)
         offer.close()
         #expect(!offer.isShown)
         // Coming back doesn't offer the same picture again.
-        await offer.leave().value
+        await offer.checkForReplacement().value
         await offer.look().value
         #expect(!offer.isShown)
     }
@@ -65,7 +65,7 @@ import Testing
         clipboard.copy(picture: true)
         await offer.look().value
         // Another chat, or a glance at the notifications.
-        await offer.leave().value
+        await offer.checkForReplacement().value
         await offer.look().value
         #expect(offer.isShown)
     }
@@ -76,7 +76,7 @@ import Testing
         clipboard.copy(picture: true)
         await first.look().value
         #expect(first.isShown)
-        await first.leave().value
+        await first.checkForReplacement().value
         let next = offer()
         await next.look().value
         #expect(next.isShown)
@@ -91,7 +91,7 @@ import Testing
         await offer.look().value
         let (gate, open) = AsyncStream.makeStream(of: Void.self)
         clipboard.wait = Task { for await _ in gate {} }
-        let departure = offer.leave()
+        let departure = offer.checkForReplacement()
         clipboard.copy(picture: true)
         let returned = offer.look()
         open.finish()
@@ -107,7 +107,7 @@ import Testing
         await offer.look().value
         #expect(offer.isShown)
         clipboard.copy(picture: false)
-        await offer.leave().value
+        await offer.checkForReplacement().value
         await offer.look().value
         #expect(!offer.isShown)
     }
@@ -116,7 +116,7 @@ import Testing
         let offer = offer()
         await offer.look().value
         clipboard.copies += 1
-        await offer.leave().value
+        await offer.checkForReplacement().value
         await offer.look().value
         #expect(!offer.isShown)
     }
@@ -124,7 +124,7 @@ import Testing
     @Test func aPictureIsOfferedAfterZerosWasClosed() async {
         let before = offer()
         await before.look().value
-        await before.leave().value
+        await before.checkForReplacement().value
         clipboard.copy(picture: true)
         let after = offer()
         await after.look().value

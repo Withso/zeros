@@ -46,6 +46,8 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
     /// It stands under your finger with its menu, so its place among the words is empty.
     var isLifted = false
     private let style: ComposerTextStyle
+    /// TextKit asks for the same bounds as you type. The pill and its text size are fixed for this attachment.
+    private var measured: (limit: CGFloat, label: String, width: CGFloat)?
 
     init(_ pill: ComposerPill, style: ComposerTextStyle) {
         self.pill = pill
@@ -60,13 +62,20 @@ nonisolated final class ComposerPillAttachment: NSTextAttachment {
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        let width = max(style.line, style.width(of: pill, limit: (proposedLineFragment.width * 0.82).rounded(.down)))
-        return CGRect(x: 0, y: -style.below, width: width, height: style.line)
+        let limit = (proposedLineFragment.width * 0.82).rounded(.down)
+        let size = measured.flatMap { $0.limit == limit ? $0 : nil } ?? style.measure(pill, limit: limit)
+        measured = size
+        return CGRect(x: 0, y: -style.below, width: max(style.line, size.width), height: style.line)
     }
 
     override func image(for bounds: CGRect, attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                         textContainer: NSTextContainer?) -> UIImage? {
-        isLifted ? UIImage() : style.image(of: pill, width: bounds.width)
+        isLifted ? UIImage() : picture(width: bounds.width)
+    }
+
+    func picture(width: CGFloat, selected: Bool = false) -> UIImage {
+        let label = measured.flatMap { $0.width == width ? $0.label : nil } ?? style.measure(pill, limit: width).label
+        return style.image(of: pill, label: label, width: width, selected: selected)
     }
 }
 
@@ -83,14 +92,19 @@ nonisolated extension ComposerTextStyle {
     private var pillFont: UIFont { .systemFont(ofSize: 15 * scale) }
 
     func width(of pill: ComposerPill, limit: CGFloat = .infinity) -> CGFloat {
+        measure(pill, limit: limit).width
+    }
+
+    fileprivate func measure(_ pill: ComposerPill, limit: CGFloat) -> (limit: CGFloat, label: String, width: CGFloat) {
         let around = (6 + ComposerPillIcon(pill).side + 5 + 8) * scale
-        let name = (shortened(pill.label, to: limit - around) as NSString).size(withAttributes: [.font: pillFont])
-        return min(limit, around + name.width.rounded(.up))
+        let label = shortened(pill.label, to: limit - around)
+        let name = (label as NSString).size(withAttributes: [.font: pillFont])
+        return (limit, label, min(limit, around + name.width.rounded(.up)))
     }
 
     /// Light with dark words when it is selected. A name that doesn't fit loses its middle: the beginning and the kind
     /// of file stay.
-    func image(of pill: ComposerPill, width: CGFloat, selected: Bool = false) -> UIImage {
+    fileprivate func image(of pill: ComposerPill, label: String, width: CGFloat, selected: Bool) -> UIImage {
         let ground = CGRect(x: 0, y: 0, width: width, height: line)
         let ink = color("fg1"), dark = color("bg1")
         let format = UIGraphicsImageRendererFormat(for: traits)
@@ -115,7 +129,7 @@ nonisolated extension ComposerTextStyle {
                               height: pillFont.lineHeight.rounded(.up))
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingMiddle
-            (shortened(pill.label, to: name.width) as NSString).draw(in: name, withAttributes: [
+            (label as NSString).draw(in: name, withAttributes: [
                 .font: pillFont, .foregroundColor: selected ? dark : ink, .paragraphStyle: paragraph,
             ])
         }
