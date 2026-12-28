@@ -128,6 +128,9 @@ public class WorkspaceChanges(
 
     /** The open file as the list named it last. */
     private var file: ChangedFile? = null
+
+    /** The reader and its arrows stay on their original turn while the list behind them moves on. */
+    private var fileTurn: TurnChanges? = null
     private val contents = LinkedHashMap<FileKey, ReadContent>()
     private var fileFailure: CloudFailure? = null
     private var readingFile: Job? = null
@@ -259,7 +262,13 @@ public class WorkspaceChanges(
                 }
             if (!followsLatest || turn == latest) return@withContext
             turn = latest
-            if (comparison == Comparison.ThisTurn) {
+            if (comparison == Comparison.ThisTurn && fileTurn != null) {
+                if (latest == null) {
+                    comparison = Comparison.WholeBranch
+                    read(restarts = true)
+                }
+                publish()
+            } else if (comparison == Comparison.ThisTurn) {
                 show(if (latest == null) Comparison.WholeBranch else Comparison.ThisTurn)
             } else {
                 publish()
@@ -296,6 +305,7 @@ public class WorkspaceChanges(
 
     public fun openFile(file: ChangedFile): Unit =
         here {
+            if (this.file == null) fileTurn = turn.takeIf { comparison == Comparison.ThisTurn }
             this.file = file
             fileFailure = null
             readFile()
@@ -306,6 +316,7 @@ public class WorkspaceChanges(
     public fun closeFile(): Unit =
         here {
             file = null
+            fileTurn = null
             readingFile?.cancel()
             publish()
         }
@@ -443,6 +454,7 @@ public class WorkspaceChanges(
     private fun show(comparison: Comparison) {
         this.comparison = comparison
         file = null
+        fileTurn = null
         // It is read again now, so nobody knows yet that it fails.
         failures -= comparison
         publish()
@@ -464,7 +476,9 @@ public class WorkspaceChanges(
         wasAwake = isAwake
         if (!same) {
             // A new target changes the lines of the same file. Another checkout can have a different file there.
-            file = if (checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
+            if (fileTurn == null) {
+                file = if (checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
+            }
             fileFailure = null
             if (refusal != PullRequestRefusal.NotVerified) refusal = null
             lists.clear()
@@ -547,7 +561,9 @@ public class WorkspaceChanges(
     ) {
         lists[asked] = files
         if (asked == Comparison.WholeBranch) hasChanges = files.files.isNotEmpty()
-        file = file?.let { open -> files.files.find { it.path == open.path } ?: open.withoutCounts() }
+        if (fileTurn == null) {
+            file = file?.let { open -> files.files.find { it.path == open.path } ?: open.withoutCounts() }
+        }
         publish()
     }
 
@@ -562,14 +578,14 @@ public class WorkspaceChanges(
         if (key == null) return
         val known = contents[key]
         // A turn that ended stays as it is.
-        val isNew = known != null && (known.revision == revision || comparison == Comparison.ThisTurn)
+        val isNew = known != null && (known.revision == revision || key.comparison == Comparison.ThisTurn)
         if (!isAwake || isNew) return
         askedFile = key
         val began = revision
         val next =
             scope.launch {
                 try {
-                    val content = git.content(file, comparison, baseBranch, turn)
+                    val content = git.content(file, key.comparison, baseBranch, fileTurn)
                     contents -= key
                     contents[key] = ReadContent(content, began)
                     if (contents.size > MAX_CONTENTS) contents -= contents.keys.first()
@@ -588,8 +604,12 @@ public class WorkspaceChanges(
     }
 
     private fun key(file: ChangedFile): FileKey {
-        val turnId = if (comparison == Comparison.ThisTurn) turn?.turnId else null
-        return FileKey(comparison, turnId, file.path)
+        val pinned = fileTurn
+        return if (pinned == null) {
+            FileKey(comparison, null, file.path)
+        } else {
+            FileKey(Comparison.ThisTurn, pinned.turnId, file.path)
+        }
     }
 
     private fun mayOffer(hasChanges: Boolean?): Boolean =
@@ -619,7 +639,7 @@ public class WorkspaceChanges(
             isLoading = comparison != Comparison.ThisTurn && reading?.isActive == true,
             failure = failures[comparison],
             opensFiles = hasGit,
-            file = file?.let { open(it, files?.files.orEmpty()) },
+            file = file?.let { open(it, (fileTurn?.files ?: files)?.files.orEmpty()) },
             offersPullRequest = mayOffer(hasChanges),
             isAskingForPullRequest = isAsking,
             refusal = refusal,

@@ -229,6 +229,24 @@ class ChangesAppTest {
     }
 
     @Test
+    fun joinedLaterTurnChangesOnlyTheListBehindTheReader() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        tap("This turn")
+        tap(LEAD)
+        waitForLine("easing: .desktop,")
+        val chat = running.chats.first()
+        app.cloud.say(chat, SampleMessages.person("later"))
+        app.cloud.git.endTurn(chat, SampleChanges.redesign.drop(1))
+        compose.mainClock.advanceTimeBy(5_000)
+        line("easing: .desktop,").assertIsDisplayed()
+        compose.pressBack()
+        waitForLine("4 files")
+        text(LEAD).assertDoesNotExist()
+    }
+
+    @Test
     fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {
         open()
         waitForLine("Working rows use the run stream")
