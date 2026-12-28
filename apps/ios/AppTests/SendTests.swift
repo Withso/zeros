@@ -342,6 +342,33 @@ struct SendTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func stopWithoutHistoryUsesTheNewestUnfinishedReceipt(startedAfterTap: Bool) async throws {
+        let journal = GRDBChatCache.inMemory(), script = SendScript(journal: journal, key: Self.key)
+        let other = sender(script, journal: GRDBChatCache.inMemory())
+        try await other.send("opened elsewhere", options: SendOptions())
+        try await waitUntil { other.queue.delivered != nil }
+        other.live = .working
+        try await other.send("next", options: SendOptions())
+        let next = try #require(other.queue.entries.first?.id)
+        await other.sendNow(next)
+        try await waitUntil { other.queue.joined?.last?.id == next }
+
+        let phone = sender(script, journal: journal, now: Date(timeIntervalSince1970: startedAfterTap ? 1 : 1_800_000_000))
+        phone.live = .working
+        phone.stopOpening = { ("stale", .completed) }
+        phone.refreshStopOpening = { _ in .unavailable }
+        await phone.stopTurn()
+        if startedAfterTap {
+            #expect(await script.attempts.isEmpty)
+            #expect(phone.stopNote == .newerTurn)
+        } else {
+            let attempts = await script.attempts
+            #expect(attempts == [.init(chatId: "chat", throughEpoch: "0", expectedSequence: "2", expectedUserMessageId: next)])
+            #expect(phone.queue.stopTarget?.id == next)
+        }
+    }
+
     @Test func stopEndsTheTurnAndKeepsWhatIsQueued() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
