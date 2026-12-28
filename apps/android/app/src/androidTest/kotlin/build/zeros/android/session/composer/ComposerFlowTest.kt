@@ -542,6 +542,24 @@ class ComposerFlowTest {
         assertTrue(window.isOpen)
         assertEquals(before, close.getUnclippedBoundsInRoot())
         assertEquals(listOf("hide"), requests)
+        val second = picture("two.png")
+        onMain { window.tap(second) }
+        waitFor { names == listOf("one.png", "two.png") && tiles.all { it.state is TileState.Ready } }
+        assertEquals(listOf("hide"), requests)
+        rule.tellKeyboard(true, 600)
+        rule.tellKeyboard(false)
+        assertEquals(listOf("hide", "hide"), requests)
+        assertTrue(window.isOpen)
+        assertEquals(before, close.getUnclippedBoundsInRoot())
+        onMain { window.tap(second) }
+        waitFor { names == listOf("one.png") }
+        repeat(2) {
+            rule.tellKeyboard(true, 600)
+            rule.tellKeyboard(false)
+        }
+        assertEquals(listOf("hide", "hide", "hide"), requests)
+        assertTrue(window.isOpen)
+        assertEquals(before, close.getUnclippedBoundsInRoot())
         rule.onNode(hasSetTextAction()).performTouchInput { click() }
         rule.waitForIdle()
         assertFalse(composer.state.hasPhotos)
@@ -549,6 +567,11 @@ class ComposerFlowTest {
         assertEquals("show", requests.last())
         rule.tellKeyboard(true, 600)
         waitFor { !window.isOpen }
+        requests.clear()
+        tap("Remove one.png")
+        waitFor { tiles.isEmpty() }
+        rule.waitForIdle()
+        assertTrue(requests.isEmpty())
     }
 
     @Test

@@ -1,5 +1,6 @@
 package build.zeros.composer.field
 
+import android.net.Uri
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
@@ -129,7 +130,7 @@ private fun Field(
         return
     }
     val isOpen = state.isFocused || state.isWanted || state.hasPhotos || look.tiles.isNotEmpty() || look.isChanging
-    CloseWithTheKeyboard(state)
+    CloseWithTheKeyboard(state, look.photos)
     CloseBeforeTheChat(state, look.list != null, actions)
     LaunchedEffect(state.isWanted) {
         if (state.isWanted) {
@@ -214,7 +215,10 @@ private fun Field(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CloseWithTheKeyboard(state: ComposerState) {
+private fun CloseWithTheKeyboard(
+    state: ComposerState,
+    photos: List<Uri>,
+) {
     // Where the keyboard goes, so the field moves with it and not after it.
     val insets = WindowInsets.imeAnimationTarget
     val density = LocalDensity.current
@@ -235,16 +239,20 @@ private fun CloseWithTheKeyboard(state: ComposerState) {
             if (state.isFocused && !state.hasPhotos) focus.clearFocus()
         }
     }
-    LaunchedEffect(state, insets, density, keyboard) {
-        snapshotFlow { state.hasPhotos }.dropWhile { !it }.collectLatest { hasPhotos ->
+    LaunchedEffect(state, keyboard) {
+        snapshotFlow { state.hasPhotos }.dropWhile { !it }.collect { hasPhotos ->
             if (hasPhotos) {
                 keyboard?.hide()
-                // Android can restart input when the picker grants a photo. Hide it once more, never in a loop.
-                snapshotFlow { insets.getBottom(density) > 0 }.dropWhile { it }.first { it }
-                if (state.hasPhotos) keyboard?.hide()
             } else if (state.isFocused) {
                 keyboard?.show()
             }
+        }
+    }
+    if (state.hasPhotos) {
+        // Android can restart input after each selection change. Hide it once per change to avoid a loop.
+        LaunchedEffect(photos) {
+            snapshotFlow { insets.getBottom(density) > 0 }.dropWhile { it }.first { it }
+            if (state.hasPhotos) keyboard?.hide()
         }
     }
 }
