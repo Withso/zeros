@@ -23,12 +23,7 @@ nonisolated struct SessionQueueWords: Equatable {
         isReason = full || face.wait != .agent
         loads = face.loads && !full
         isBad = face.isBad
-        button = face.action.map { action in
-            if case .chooseAgent = action, face.wait != .refused("agent_credentials_unavailable") {
-                return String(localized: "Choose agent")
-            }
-            return Self.button(action)
-        }
+        button = face.wait == .refused(ChatSendQueue.missingModel) ? String(localized: "Choose a model") : face.action.map(Self.button)
     }
 
     private static func reason(_ wait: SendQueueFace.Wait, why: String?) -> String {

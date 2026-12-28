@@ -111,8 +111,7 @@ nonisolated extension SessionTrouble {
             String(localized: "\(agentName) is signed out") + "\n" + String(localized: "Sign in again in Zeros on your Mac")
         case "agent_login_required", "creator_login_required": String(localized: "\(agentName) isn’t connected")
         case "workspace_creator_required": String(localized: "An admin has to choose a new creator")
-        case ChatSendQueue.missingAgent: String(localized: "\(agentName) isn’t available")
-        case "agent_credentials_unavailable": String(localized: "\(agentName) isn’t set up")
+        case ChatSendQueue.missingAgent, "agent_credentials_unavailable": String(localized: "\(agentName) isn’t set up")
         case "workspace_archived": String(localized: "The workspace is archived")
         case "conversation_deleted": String(localized: "This chat was deleted")
         case "workspace_read_only", "http_403", "http_404", "mismatched_owner":

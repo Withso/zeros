@@ -68,7 +68,7 @@ final class SessionTroubleCardTests: SessionAsksCase {
         press(app.buttons["composer-send"])
         let queue = app.buttons["queue-card"]
         XCTAssertTrue(eventually(10) { queue.exists && queue.label.contains("Maya has to connect Claude Code") })
-        XCTAssertTrue(app.buttons["choose-agent"].exists)
+        XCTAssertEqual(app.buttons["choose-agent"].label, "Choose an agent")
         XCTAssertFalse(element(app, "trouble-card").exists)
         goes(app, "queue-card", within: 30)
         XCTAssertTrue(bubble("Read the notes", app).waitForExistence(timeout: 10))
@@ -101,7 +101,7 @@ final class SessionTroubleCardTests: SessionAsksCase {
                 && queue.label.contains("Sign in again in Zeros on your Mac")
         })
         let choose = app.buttons["choose-agent"]
-        XCTAssertEqual(choose.label, "Choose agent")
+        XCTAssertEqual(choose.label, "Choose an agent")
         press(choose)
         press(app.buttons["Codex"])
         press(app.buttons["GPT-5.5"])
