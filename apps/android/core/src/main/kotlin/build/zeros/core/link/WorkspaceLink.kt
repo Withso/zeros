@@ -68,14 +68,21 @@ public interface WorkspaceLink {
         timeout: Duration = 10.seconds,
     ): JsonElement
 
-    /** An interaction can settle before its receipt. Keep the envelope ID of every attempt. */
+    /**
+     * An interaction can settle before its receipt. Keep the envelope ID of every attempt.
+     * If supplied, [currentConnection] is the exact ready frame on which the reply was authorized.
+     */
     public suspend fun reply(
         type: String,
         fields: JsonObject,
-        currentConnection: Boolean,
+        currentConnection: LinkFrame?,
         sent: (String) -> Unit,
     ): JsonElement {
-        if (currentConnection && state.value != LinkState.Open) throw CloudFailure(CloudFailure.Reason.Unreachable)
+        if (currentConnection != null &&
+            state.value != LinkState.Open
+        ) {
+            throw CloudFailure(CloudFailure.Reason.Unreachable)
+        }
         return ask(type, fields)
     }
 

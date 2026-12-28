@@ -8,8 +8,8 @@ import { chooseOpenApp, detectOpenApps, openInApp, removeOpenApp, undoRemoveOpen
 import { setCloudItemFolderResolver } from "../ipc/commands/shell";
 
 const mac = vi.hoisted(() => ({
-  bundles: new Map<string, string>(), registered: new Map<string, string>(),
-  slowArtwork: false, spotlight: "", slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
+  bundles: new Map<string, string>(), registered: new Map<string, string>(), missingFolders: new Set<string>(),
+  cli: "", slowArtwork: false, spotlight: "", slowStarted: vi.fn(), stalled: "", unreadable: "", folderQueries: 0, picker: vi.fn(), exit: 0 as number | null,
 }));
 vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: mac.picker } }));
 vi.mock("node:fs", async original => {
@@ -23,11 +23,14 @@ vi.mock("node:fs/promises", async original => {
     mkdtemp: async () => "/tmp/mock-icon",
     rm: async () => {},
     readFile: async () => Buffer.from("icon"),
+    stat: async (p: string) => ({ isFile: () => p === mac.cli }),
     access: async (p: string) => {
       if (mac.slowArtwork && p.endsWith(".icns")) return;
       if (mac.slowArtwork && p === "/Applications/Rider.app") await new Promise(resolve => setTimeout(resolve, 2000));
       if (p === mac.stalled) { mac.slowStarted(); return new Promise(() => {}); }
-      if (!mac.bundles.has(p)) throw Object.assign(Error("missing"), { code: "ENOENT" });
+      if (mac.missingFolders.has(p) || (p.endsWith(".app") && !mac.bundles.has(p))) {
+        throw Object.assign(Error("missing"), { code: "ENOENT" });
+      }
     },
   };
 });
@@ -46,6 +49,9 @@ vi.mock("node:child_process", async original => ({
       mac.folderQueries++;
       const parents = args.slice(4, -1);
       const match = [...mac.bundles].find(([location, id]) => parents.includes(dirname(location)) && id === last);
+      if (!match && parents.some(parent => mac.missingFolders.has(parent) || parent === mac.unreadable)) {
+        return queueMicrotask(() => done(Error("Incomplete folder lookup"), ""));
+      }
       return queueMicrotask(() => done(null, match?.[0] ?? ""));
     }
     const id = path === mac.unreadable ? undefined : mac.bundles.get(path);
@@ -55,7 +61,8 @@ vi.mock("node:child_process", async original => ({
     queueMicrotask(() => done(value || cmd.endsWith("osascript") ? null : Error("missing"), value ?? ""));
   }),
   spawn: vi.fn(() => {
-    const child = Object.assign(new EventEmitter(), { kill: vi.fn() });
+    const child = Object.assign(new EventEmitter(), { kill: vi.fn(), unref: vi.fn() });
+    queueMicrotask(() => child.emit("spawn"));
     if (mac.exit !== null) queueMicrotask(() => child.emit("close", mac.exit));
     return child;
   }),
@@ -83,6 +90,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   mac.bundles.clear();
   mac.registered.clear();
+  mac.missingFolders.clear();
+  mac.cli = "";
   mac.stalled = "";
   mac.slowArtwork = false;
   mac.spotlight = "";
@@ -267,12 +276,36 @@ it("refuses a different bundle at a known app's chosen path", async () => {
   expect((await list()).some(row => row.id === "rider")).toBe(false);
 });
 
-it("uses only the chosen bundle ID even when another edition is installed", async () => {
-  const { app } = await pick("/Volumes/Disk/Zed.app", "dev.zed.Zed-Preview");
-  mac.bundles.delete("/Volumes/Disk/Zed.app");
-  mac.bundles.set("/Applications/Zed.app", "dev.zed.Zed");
-  await expect(launch(app.id)).rejects.toMatchObject({ code: "appGone" });
+it("uses the automatic installation only while the chosen edition is missing", async () => {
+  const automatic = "/Applications/Rider.app";
+  mac.bundles.set(automatic, "com.jetbrains.rider.eap");
+  const { app } = await pick(path, "com.jetbrains.rider");
+  mac.bundles.delete(path);
+  expect((await list()).filter(row => row.id === app.id)).toEqual([expect.objectContaining({ name: "Rider" })]);
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", automatic, root], expect.anything());
+  expect(saved()[0]).toMatchObject({ path, bundleId: "com.jetbrains.rider" });
+  mac.bundles.set(path, "com.jetbrains.rider");
+  await launch(app.id);
+  expect(spawn).toHaveBeenLastCalledWith("open", ["-a", path, root], expect.anything());
+});
+
+it("falls back to the built-in CLI when the chosen desktop app is gone", async () => {
+  const { app } = await pick(path, "ai.opencode.desktop");
+  mac.bundles.delete(path);
+  mac.cli = "/opt/homebrew/bin/opencode";
+  await launch(app.id);
+  expect(spawn).toHaveBeenCalledWith("osascript", ["-e", expect.stringContaining(mac.cli)], expect.anything());
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, kind: "cli" }));
+});
+
+it("never switches copies on an inconclusive lookup", async () => {
+  const { app } = await pick(path, "com.jetbrains.rider");
+  mac.unreadable = path;
+  mac.bundles.set("/Applications/Rider.app", "com.jetbrains.rider.eap");
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "openFailed" });
   expect(spawn).not.toHaveBeenCalled();
+  expect(await list()).toContainEqual({ id: app.id, uncertain: true });
 });
 
 it("prefers the chosen copy after its drive comes back", async () => {
@@ -404,7 +437,7 @@ it("searches both folders in one call when a moved app is renamed", async () => 
   expect(saved()[0]).toMatchObject({ path, foundPath: "/Other/Renamed.app" });
 });
 
-it("marks only unpicked built-ins as uncertain on a stalled lookup", async () => {
+it("marks both added and built-in apps as uncertain on a stalled lookup", async () => {
   await pick();
   const data = saved();
   data[0].path = "/Volumes/slow/Old.app";
@@ -414,7 +447,7 @@ it("marks only unpicked built-ins as uncertain on a stalled lookup", async () =>
   const rows = list();
   await vi.advanceTimersByTimeAsync(5100);
   expect(await rows).toContainEqual({ id: "rider", uncertain: true });
-  expect((await rows).some(row => row.id === data[0].id)).toBe(false);
+  expect(await rows).toContainEqual({ id: data[0].id, uncertain: true });
 });
 
 it("reuses the exact named installation when the picker finds an early-access ID", async () => {
@@ -440,4 +473,58 @@ it("verifies Spotlight hits through the 32nd result and stops there", async () =
   mac.bundles.delete(hits[31]);
   await expect(launch("rider")).rejects.toMatchObject({ code: "openFailed" });
   expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it("drops an added app when its parent folder is deleted", async () => {
+  const { app } = await pick();
+  mac.bundles.delete(path);
+  mac.missingFolders.add(dirname(path));
+  expect((await list()).some(row => row.id === app.id)).toBe(false);
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "appGone" });
+});
+
+it("uses the usual copy when the chosen folder disappears on a mounted disk", async () => {
+  const chosen = "/Volumes/Disk/Apps/Rider.app";
+  const usual = "/Applications/Rider.app";
+  const { app } = await pick(chosen, "com.jetbrains.rider");
+  mac.bundles.delete(chosen);
+  mac.missingFolders.add(dirname(chosen));
+  mac.bundles.set(usual, "com.jetbrains.rider.eap");
+  expect(await list()).toContainEqual(expect.objectContaining({ id: app.id, name: "Rider" }));
+  await launch(app.id);
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", usual, root], expect.anything());
+});
+
+it("keeps the lookup uncertain when the parent exists but cannot be read", async () => {
+  const { app } = await pick();
+  mac.bundles.delete(path);
+  mac.unreadable = dirname(path);
+  expect(await list()).toContainEqual({ id: app.id, uncertain: true });
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "openFailed" });
+});
+
+it("never evicts an app on an unmounted disk", async () => {
+  const chosen = "/Volumes/Disk/Apps/Example.app";
+  const { app } = await pick(chosen);
+  mac.bundles.delete(chosen);
+  mac.missingFolders.add(dirname(chosen));
+  mac.missingFolders.add("/Volumes/Disk");
+  expect(await list()).toContainEqual({ id: app.id, uncertain: true });
+  await expect(launch(app.id)).rejects.toMatchObject({ code: "openFailed" });
+  for (let i = 1; i < 50; i++) await pick("/App" + i + ".app", "org.app." + i);
+  await expect(pick("/Extra.app", "org.example.extra")).rejects.toMatchObject({ code: "appLimit" });
+  expect(saved()[0].id).toBe(app.id);
+});
+
+it("reuses the known row when picking the usual copy after the saved copy is gone", async () => {
+  const { app } = await pick(path, "com.jetbrains.rider");
+  mac.bundles.delete(path);
+  const usual = "/Applications/Rider.app";
+  const choice = await pick(usual, "com.jetbrains.rider.eap");
+  expect(choice.app.id).toBe(app.id);
+  expect(saved()).toHaveLength(1);
+  expect(saved()[0].path).toBe(path);
+  expect((await list()).filter(row => row.name === "Rider")).toHaveLength(1);
+  await launch(choice.app.id);
+  expect(spawn).toHaveBeenCalledWith("open", ["-a", usual, root], expect.anything());
 });

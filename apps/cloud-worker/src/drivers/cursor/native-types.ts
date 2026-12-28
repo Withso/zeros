@@ -22,6 +22,7 @@ export interface NativeSend {
 }
 export interface NativeAgent {
   agentId: string;
+  summarize?(): Promise<NativeRun>;
   send(message: SDKUserMessage, options: NativeSend, native?: NativeCallOptions): Promise<NativeRun>;
   close(): void;
   getUsage(): Promise<unknown>;

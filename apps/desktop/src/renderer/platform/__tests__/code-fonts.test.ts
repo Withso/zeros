@@ -14,9 +14,12 @@ it("reads again on each open even while an earlier lookup is still pending", asy
     const reopened = readCodeFonts(null);
     expect(reopened).not.toBe(first);
     expect(await reopened).toEqual(["Menlo"]);
-    const failed = expect(first).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(10_000);
-    await failed;
+    const failed = vi.fn();
+    void first.catch(failed);
+    await vi.advanceTimersByTimeAsync(15_999);
+    expect(failed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toHaveBeenCalledExactlyOnceWith(new Error("Font discovery timed out"));
     expect(await readCodeFonts(null)).toEqual(["Menlo", "Monaco"]);
     expect(invoke).toHaveBeenCalledTimes(3);
   } finally {

@@ -11,8 +11,9 @@ vi.mock("electron", () => ({ shell: {}, dialog: { showOpenDialog: picker } }));
 
 it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet, then forgets the unavailable row", async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "zeros-open-")));
-  const path = join(root, "Receiver.app");
-  const moved = join(root, "Moved.app");
+  const originalFolder = join(root, "Original");
+  const path = join(originalFolder, "Receiver.app");
+  const moved = join(originalFolder, "Moved.app");
   const folder = join(root, "A workspace");
   const receipt = join(root, "received");
   const event = { sender: { id: 1 } } as never;
@@ -20,6 +21,7 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
   vi.stubEnv("ZEROS_DATA_DIR", root);
   try {
     mkdirSync(folder);
+    mkdirSync(originalFolder);
     execFileSync("/usr/bin/osacompile", ["-o", path, "-e", `on open theItems
       set output to open for access POSIX file "${receipt}" with write permission
       repeat with theItem in theItems
@@ -46,6 +48,9 @@ it.skipIf(process.platform !== "darwin")("opens a folder in a moved Mac droplet,
     execFileSync(register, ["-u", moved]);
     rmSync(moved, { recursive: true });
     expect(await find()).toBeUndefined();
+    rmSync(originalFolder, { recursive: true });
+    expect(await find()).toBeUndefined();
+    await expect(openInApp({ appId: app.id, path: folder }, event)).rejects.toMatchObject({ code: "appGone" });
   } finally {
     vi.unstubAllEnvs();
     rmSync(root, { recursive: true, force: true });

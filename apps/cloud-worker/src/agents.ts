@@ -33,7 +33,7 @@ import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-t
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
-import { nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
+import { isModelOverload, nativeFailure, programError, providerAvailability, providerFailure, type NativeFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
 import type { WorkspaceApiEnvironment } from "./credentials/workspace-api";
@@ -50,7 +50,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "./activity";
 type TurnFailureClass = "begin_failed" | "lease_refused" | "driver_failed" | "prompt_failed";
 
 export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
-export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
+export interface AppClient { id: string; contextCompact?: boolean; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
@@ -74,6 +74,8 @@ interface Runtime {
   /** The native session was not on disk and a fresh one opened: the client replays the
    * conversation to it (resumedFresh), once, on the load reply or the next binding update. */
   resumedFresh?: boolean;
+  /** Survives delivery of the one-shot notice until this provider session has accepted a turn. */
+  needsCompactHistory?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
   active?: InboxEntry; activeSpeed?: ChatSpeed; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
   workflowRunning?: boolean;
@@ -762,7 +764,7 @@ export class Agents {
             ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}) });
           return;
         }
-        case "AGENT_COMPACT": return await this.compact(message);
+        case "AGENT_COMPACT": return await this.compact(message, client);
         case "AGENT_STOP_BACKGROUND_TASK": {
           const route = this.route(message);
           // Background tasks live in the driver's process; without one none remain.
@@ -1005,9 +1007,12 @@ export class Agents {
     const chat = this.store.metadata(chatId)!.chat!;
     const session = { sessionId: route.id, executionId: route.id, ...(this.config.agentInteractions === 1 ? { modes: cloudSessionModes(agentId, route.permissionMode ?? "bypass") } : {}), ...(chat.providerBinding ? { providerBinding: chat.providerBinding } : {}), ...(route.background ? { backgroundTasks: route.background } : {}),
       ...(route.resumedFresh && message.type !== "AGENT_NEW_SESSION" ? { resumedFresh: true } : {}) };
-    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, initialize: this.initialized(agentId) }));
+    const compact = client.contextCompact ? { canCompact: !this.acting && !!route.driver?.compact && !route.compacting &&
+      !route.interactions?.runtimeBusy && !this.store.hasQueued(route.chatId) && !this.compactBusy(route) && this.hasCompactSession(route) &&
+      this.store.history(route.chatId).some(row => row.kind === "text") } : {};
+    if (message.type === "AGENT_NEW_SESSION") await client.send(createMessage({ type: "AGENT_SESSION_CREATED", source: "engine", requestId: message.id, agentId, session, ...compact, initialize: this.initialized(agentId) }));
     else await client.send(createMessage({ type: "AGENT_SESSION_LOADED", source: "engine", requestId: message.id, agentId,
-      sessionId: route.id, executionId: route.id, response: session, promptActive: !!route.active,
+      sessionId: route.id, executionId: route.id, response: session, ...compact, promptActive: !!route.active,
       ...(route.active ? { activeTurnStartedAt: route.active.startedAt, promptId: route.active.promptId } : {}) }));
     // Delivered once: a later binding update must not ask for the replay again.
     if ("resumedFresh" in session) route.resumedFresh = false;
@@ -1277,7 +1282,7 @@ export class Agents {
           ...("oauthToken" in login ? { oauthToken: login.oauthToken } : "apiKey" in login
             ? { apiKey: login.apiKey } : { proxy: { baseUrl: login.baseUrl, token: login.token } }) });
         if (route.closed) { await driver.dispose(); throw new WorkspaceError("session-expired", "This execution has ended."); }
-        if (native.resumedFresh) route.resumedFresh = true;
+        if (native.resumedFresh) { route.resumedFresh = true; route.needsCompactHistory = true; }
         route.idleClosed = false;
         this.markUsed(route);
         // Codex and Cursor can reserve a native session during open. Until a
@@ -1326,22 +1331,35 @@ export class Agents {
     } finally { route.admitting--; }
   }
 
+  private compactBusy(route: Runtime): boolean {
+    return !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
+      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
+  }
+
+  private hasCompactSession(route: Runtime): boolean {
+    if (route.needsCompactHistory) return false;
+    const metadata = this.store.metadata(route.chatId);
+    return !!(metadata?.nativeSessionId || metadata?.chat?.providerBinding?.resumeId);
+  }
+
   /** Compact now between turns. The reply is only an AGENT_ERROR; the compaction
    * row reaches every device as ordinary history. */
-  private async compact(message: AgentCompactMessage): Promise<void> {
+  private async compact(message: AgentCompactMessage, client: AppClient): Promise<void> {
     const route = this.route(message);
     // Activated: no driver or credential exists between leased turns.
     if (this.acting) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Compact now is not available in shared cloud workspaces yet.");
     if (route.compacting) return;
-    const busy = () => !!(route.admitting || route.active || route.pumping || route.nativeRunning || route.cancelling || route.stopInFlight ||
-      route.outboxSteering || route.steers.size || route.workflowRunning || this.hasBackgroundOrPending(route));
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
-    const metadata = this.store.metadata(route.chatId);
-    if (!metadata?.nativeSessionId && !metadata?.chat?.providerBinding?.resumeId) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (client.contextCompact && (route.interactions?.runtimeBusy || this.store.hasQueued(route.chatId)))
+      throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (route.agentId === "cursor" && !client.contextCompact)
+      throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     await this.ensureDriver(route);
     this.assertCurrent(route);
     if (route.compacting) return;
-    if (busy()) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
+    if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
     const driver = route.driver;
     if (!driver?.compact) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     const accepted = driver.compact();
@@ -1744,7 +1762,10 @@ export class Agents {
                   // Release mode admission immediately; a live turn still accepts mode controls.
                   return { completion };
                 });
+                const prompted = route.driver;
                 response = await admission.completion;
+                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
+                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
               }
             }
           }
@@ -1801,7 +1822,7 @@ export class Agents {
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,
-            failure && error ? { ...failure, message: error } : failure);
+            failure && error ? { ...failure, message: error } : failure, isModelOverload(failure, native));
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
           if (context && (context === reusedContext || context.id === begun &&
