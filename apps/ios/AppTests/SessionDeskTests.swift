@@ -646,6 +646,45 @@ import ZerosCore
         try await screen(codexPlan + rows, agent: "codex", mode: "plan", writes: writes)
     }
 
+    @Test func approvingAPlanLeavesTheWaitingMessageAndItsFileAlone() async throws {
+        let screen = try await codex(), shown = try plan(screen), composer = screen.store.composer
+        screen.desk.hooks.clear = { composer.clear() }
+        let file = ComposerItem(id: "photo", kind: .photo, name: "photo.png", detail: "4 bytes",
+                                mimeType: "image/png", size: 4, file: "photo", state: .uploading(sent: 2))
+        composer.show(ComposerText("With the photo"), [file])
+        composer.send { content in try await screen.sender.send(content, options: SendOptions(agent: .codex)) }
+        screen.desk.approveFromField(shown)
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.said == SessionPlan.goAhead)
+        #expect(composer.isLeaving && composer.text.copied == "With the photo" && composer.items == [file])
+    }
+
+    @Test(arguments: [true, false])
+    func aLiveAnswerOrWithdrawalRetiresThePlanBeforeHistoryCatchesUp(answered: Bool) async throws {
+        let screen = try await codex(), chat = SessionChat()
+        screen.desk.chat = chat
+        defer { withExtendedLifetime(chat) {} }
+        let shown = try plan(screen)
+        let rows = answered ? codexPlan + [.said("Approved elsewhere", id: "mac"), .agent("Done")]
+            : [codexPlan[0], .codexPlan("p1", "Withdrawn", more: #","retracted":true"#)]
+        let messages = rows.map { row in
+            CloudJSONValue.object(["msgId": .string(row.id), "kind": .string(row.kind),
+                                   "payload": .string(row.payload), "createdAt": 1])
+        }
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messages": .array(messages), "messageFeed": ["epoch": "run", "sequence": 4],
+        ])))
+        chat.newest = SessionNewestRows(window: live, isHeard: true)
+        #expect(screen.desk.front == nil)
+        screen.store.composer.text = ComposerText("Keep me")
+        screen.desk.hooks.clear = { [weak screen] in screen?.store.composer.clear() }
+        screen.desk.approveFromField(shown)
+        screen.desk.answer(shown, .approve)
+        await sessionSettle()
+        #expect(screen.store.composer.text.copied == "Keep me")
+        #expect(await server.accepted.isEmpty)
+    }
+
     @Test func editingARefusedGoAheadCannotApproveThePlan() async throws {
         let screen = try await codex()
         await server.refuseNext(503, "agent_credentials_unavailable")

@@ -518,11 +518,19 @@ final class ChatRegistry {
         let saved = try await cache.attachments.draft(key)
         var field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
         var edit = edit
-        if let upload = queue.upload {
+        if let upload = composer?.removedSend?.upload ?? queue.upload {
             if case .queued(let id, _) = upload.target {
                 if edit == nil { edit = .init(id: id, text: upload.text, items: upload.items) }
-            } else if field.isEmpty {
-                field = ComposerDraft(text: upload.text, items: upload.items, changedAt: now())
+            } else {
+                field = composer?.removedSend?.rest ?? field
+                // A sent edit had a separate draft. A regular send usually still stands at the
+                // front of the field, unless the person replaced those words during the upload.
+                let separate: Bool = if case .sent = upload.target { true } else { field.text.behind(upload.text) == nil }
+                if separate, !upload.text.isBlank {
+                    field.text = field.text.isBlank ? upload.text : ComposerText(upload.text.parts + [.words("\n\n")] + field.text.parts)
+                }
+                let sent = Set(upload.items.map(\.id))
+                field.items = upload.items + field.items.filter { !sent.contains($0.id) }
             }
         }
         let waiting = queue.entries.filter { !$0.wasStopped }

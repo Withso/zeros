@@ -430,7 +430,6 @@ final class ChatSender {
         stopNote = nil
         queue.enqueue(QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created, notBefore: time,
                                  replaced: replaced, sideChatBreaks: breaks), first: first)
-        if queue.upload?.id == id { queue.upload = nil }
         do { try await persist() } catch {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
@@ -740,7 +739,7 @@ final class ChatSender {
         waitingForIdle = atWork || delivered != nil || opening != nil
         // What is queued at the tap is what the Stop covers: a message sent while it gets under way means "go on". One
         // on its way then that comes back to wait is not a new one.
-        let fence = queue.entries.map(\.id)
+        let fence = queue.stopIDs
         var missingHistory = false
         if delivered == nil, opening?.result != nil {
             switch await refreshStopOpening(Self.milliseconds(tapped)) {
@@ -1168,7 +1167,8 @@ final class ChatSender {
             turnSinceStop = true
             waitingForIdle = false
         }
-        if live == .stopping, !queue.pausedAfterStop, queue.entries.contains(where: { $0.state == .waiting }) {
+        if live == .stopping, !queue.pausedAfterStop,
+           queue.uploadingMessage != nil || queue.entries.contains(where: { $0.state == .waiting }) {
             queue.stopSeen()
             Task { try? await persist() }
         }

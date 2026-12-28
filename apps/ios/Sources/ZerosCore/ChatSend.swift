@@ -293,6 +293,16 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     /// is not new. Nil for a Stop seen from another device, or saved before this was kept: then everything waiting
     /// pauses.
     public private(set) var stopFence: [String]?
+    /// Stop can settle before the file arrives. Its eventual enqueue is still the earlier tap.
+    private var stoppedUpload: String?
+
+    public var uploadingMessage: String? {
+        guard let upload, case .message = upload.target else { return nil }
+        return upload.id
+    }
+
+    public var stopIDs: [String] { entries.map(\.id) + [uploadingMessage].compactMap { $0 } }
+
     /// The message this Stop was meant for. The epoch can advance before its final receipt or summary arrives.
     public struct StopTarget: Codable, Sendable, Equatable {
         public let id: String
@@ -402,7 +412,9 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         } else {
             entries.append(send)
         }
-        pausedAfterStop = false
+        pausedAfterStop = stoppedUpload == send.id
+        stoppedUpload = nil
+        if upload?.id == send.id { upload = nil }
         pausedAfterError = nil
         lastEnd = nil
     }
@@ -568,7 +580,7 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     public mutating func requestStop(through epoch: String, at date: Date? = nil, fence: [String]? = nil) {
         pendingStop = epoch
         pendingStopAt = date
-        stopFence = fence ?? entries.map(\.id)
+        stopFence = fence ?? stopIDs
     }
 
     /// Takes back a Stop whose save failed, unless an answer has settled it since.
@@ -587,9 +599,11 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
     private mutating func pauseWaiting(fence given: [String]? = nil) {
         let waiting = entries.filter { $0.state == .waiting }.map(\.id)
         pausedAfterError = nil
-        if let fence = given ?? stopFence, waiting.contains(where: { !fence.contains($0) }) {
-            pausedAfterStop = false
+        let fence = given ?? stopFence
+        if let fence, waiting.contains(where: { !fence.contains($0) }) {
+            resume()
         } else {
+            stoppedUpload = uploadingMessage.flatMap { id in fence?.contains(id) == false ? nil : id }
             pausedAfterStop = !waiting.isEmpty || entries.contains(where: \.wasStopped)
         }
     }
@@ -623,12 +637,14 @@ public struct ChatSendQueue: Codable, Sendable, Equatable {
         unsteer()
         if pendingStop != nil || fence != nil {
             pauseWaiting(fence: fence)
-        } else if entries.contains(where: { $0.state == .waiting }) {
-            pausedAfterStop = true
+        } else {
+            stoppedUpload = uploadingMessage
+            if entries.contains(where: { $0.state == .waiting }) { pausedAfterStop = true }
         }
     }
 
     public mutating func resume() {
+        stoppedUpload = nil
         pausedAfterStop = false
         pausedAfterError = nil
     }

@@ -130,6 +130,40 @@ struct AccessTests {
         #expect(try copy.read(at: 0, count: 4) == Data("data".utf8))
     }
 
+    @Test(arguments: [true, false])
+    func deletionKeepsTheFrozenSendAndTheRestOfTheFieldOnce(editing: Bool) async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        let scope = await launch(server, cache)
+        let old = try #require(scope.chats.store(for: Self.writing))
+        await old.sender.load()
+        await old.composer.load()
+        let model = SessionModel(store: old, scope: scope)
+        let photo = ComposerItem(id: "photo", kind: .photo, name: "photo.png", detail: "4 bytes",
+                                 mimeType: "image/png", size: 4, file: "photo", state: .uploading(sent: 2))
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: photo.id, in: Self.writing)
+        if editing {
+            old.composer.text = ComposerText("Set aside")
+            model.edit(.sent(id: "original"), text: "Revised")
+        }
+        old.composer.show(ComposerText("Revised"), [photo])
+        model.send()
+        try #require(old.composer.isLeaving)
+        old.composer.text = ComposerText("Revised later")
+        try #require(old.composer.hold(ComposerItem(id: "other", kind: .file, name: "other.txt", detail: "4 bytes",
+                                                    mimeType: "text/plain", size: 4, file: "other", state: .waiting)))
+        try await cache.attachments.write(Data([5, 6, 7, 8]), as: "other", in: Self.writing)
+        await old.composer.settled()
+        await server.omit(Self.writing.chatID, deleted: true)
+        await scope.workspaces.loadSessions(in: Self.writable, fresh: true)
+        await scope.accessSettled()
+        let new = try #require(scope.workspaces.startSession(in: Self.writable))
+        let draft = try #require(try await cache.attachments.draft(new))
+        #expect(draft.text.copied == (editing ? "Revised\n\nSet aside later" : "Revised later"))
+        #expect(draft.items.map(\.id) == ["photo", "other"])
+        #expect(try await cache.sendQueue(Self.writing).isEmpty)
+        #expect(await server.posted.isEmpty)
+    }
+
     @Test func deletionKeepsTheEditInItsQueuePositionAndTheDraftAfterIt() async throws {
         let cache = GRDBChatCache.inMemory(), server = AccessScript()
         let scope = await launch(server, cache)

@@ -217,8 +217,13 @@ final class ComposerModel {
         await recording?.value
     }
 
+    /// Deletion can arrive before the upload is journalled. Capture the remaining draft before
+    /// clearing the pending send, while its tiles and any later typing are still distinguishable.
+    @ObservationIgnored private(set) var removedSend: (upload: WaitingUpload, rest: ComposerDraft?)?
+
     /// Access to the chat ended.
     func invalidate(keepingDraft: Bool = false) {
+        if keepingDraft, let waiting { removedSend = (waiting, lastDraft) }
         ended = true
         listening?.cancel()
         pending = nil

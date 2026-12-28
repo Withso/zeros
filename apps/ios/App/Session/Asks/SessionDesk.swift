@@ -73,13 +73,14 @@ final class SessionDesk {
     var asks: LiveAskConnection { store.asks }
     /// The words in the field.
     var words: String { store.composer.text.sent }
+    var planNote: String { store.composer.isLeaving ? "" : words }
 
     // MARK: The chat around it
 
     /// The same rights as the message field, including the chat and the seat.
     var canAct: Bool { hooks.canWrite?() ?? workspaces.canStartSession(in: key) }
 
-    private var snapshot: TranscriptSnapshot? { store.transcript.value?.read.snapshot }
+    private var snapshot: TranscriptSnapshot? { read().snapshot }
 
     private var agentOptions: CloudAgentOptions? {
         if case .options(let options) = workspaces.agentOptions(key)?.value { return options }
@@ -98,7 +99,7 @@ final class SessionDesk {
     var listening: String? {
         guard canAct, let agent = store.savedAgent else { return nil }
         let running = sender.shownLive == .working || sender.shownLive == .waiting
-        return running || store.transcript.value?.asksQuestion == true || trouble?.kind == .tooLong ? agent : nil
+        return running || read().asksQuestion || trouble?.kind == .tooLong ? agent : nil
     }
 
     /// The server took a message of yours that the chat doesn't show yet: what stands last in it is of an older turn.
@@ -244,8 +245,8 @@ final class SessionDesk {
 
     /// A plan that waits though its turn is over.
     private var setAside: Plan? {
-        guard !isBehind, let page = store.transcript.value, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
-        if let plan = page.parkedPlan {
+        guard !isBehind, !sender.atWork, outgoing.isEmpty, !sender.submitting else { return nil }
+        if let plan = read().parkedPlan {
             guard let review = plan.reviewID, !sender.queue.entries.contains(where: { $0.state == .waiting }) else { return nil }
             return Plan(plan: SessionPlan(markdown: plan.text), source: .parked(review))
         }
@@ -312,6 +313,13 @@ final class SessionDesk {
     }
 
     // MARK: A plan's answer
+
+    func approveFromField(_ plan: Plan) {
+        guard front == .plan(plan) else { return }
+        let note = planNote
+        if !store.composer.isLeaving { hooks.clear() }
+        answer(plan, .approve, note: note)
+    }
 
     /// `note`: words from the field that go along with a yes.
     func answer(_ plan: Plan, _ answer: SessionPlanAnswer, note: String? = nil) {
@@ -535,24 +543,52 @@ final class SessionDesk {
             let lostWork: String?
         }
 
-        let revision: Int?
-        let count: Int
-        let written: (id: String, markdown: String)?
+        let history: TranscriptSnapshot?
+        let newest: SessionNewestRows
+        let cut: String?
+        let snapshot: TranscriptSnapshot?
+        lazy var written = SessionPlan.written(in: snapshot)
         var trouble: (asked: Asked, found: SessionTrouble?)?
 
-        init(_ snapshot: TranscriptSnapshot?) {
-            revision = snapshot?.revision
-            count = snapshot?.rows.count ?? 0
-            written = SessionPlan.written(in: snapshot)
+        init(_ history: TranscriptSnapshot?, newest: SessionNewestRows, cut: String?) {
+            self.history = history
+            self.newest = newest
+            self.cut = cut
+            // The page inputs themselves ask the desk about plans. Join just the rows here.
+            snapshot = history.map { SessionPageSource(history: $0, newest: newest, cut: cut, inputs: SessionPageInputs()).snapshot }
         }
+
+        /// Only the last turn can still be asking. Stop at its opening instead of decoding the whole chat.
+        private lazy var lastTurn: [TranscriptEntry] = {
+            guard let snapshot else { return [] }
+            var entries: [TranscriptEntry] = []
+            for index in snapshot.rows.keys.sorted(by: >) {
+                guard let row = snapshot.rows[index] else { continue }
+                let entry = TranscriptEntry(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)
+                if entry.parent == nil {
+                    if entry.isUser { break }
+                    entries.append(entry)
+                }
+                if snapshot.turnOpenings[index] != nil { break }
+            }
+            return entries.reversed()
+        }()
+
+        lazy var parkedPlan = TranscriptPage.parkedPlan(lastTurn)
+        lazy var asksQuestion = TranscriptPage.asksQuestion(lastTurn)
     }
 
     @ObservationIgnored private var seen: Seen?
 
     private func read() -> Seen {
-        let snapshot = snapshot
-        if let seen, seen.revision == snapshot?.revision, seen.count == snapshot?.rows.count ?? 0 { return seen }
-        let fresh = Seen(snapshot)
+        let history = store.transcript.value?.read.snapshot ?? store.openingRows
+        let newest = chat?.newest ?? SessionNewestRows(), cut = chat?.change.cut
+        if let seen, seen.history == history, seen.newest == newest, seen.cut == cut { return seen }
+        let fresh = Seen(history, newest: newest, cut: cut)
+        if let page = store.transcript.value, page.read.snapshot == fresh.snapshot {
+            fresh.parkedPlan = page.parkedPlan
+            fresh.asksQuestion = page.asksQuestion
+        }
         seen = fresh
         return fresh
     }
