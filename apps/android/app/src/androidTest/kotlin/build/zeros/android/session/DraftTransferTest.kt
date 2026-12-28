@@ -202,6 +202,24 @@ class DraftTransferTest {
     }
 
     @Test
+    fun restartingOnBothSidesOfTheMoveRestoresOneEditorThenOneDestination() {
+        refuse()
+        app.resetPhone()
+        enter()
+        app.waitUntil { button("Save").isDisplayed() }
+        field.assertTextContains("Continue here")
+        assertOnlySourceRevision("Continue here")
+        assertEquals(1, runBlocking { disk.messages(account) }.size)
+        allow.complete(Unit)
+        switch()
+        app.waitUntil { committed.isCompleted }
+        assertTrue(runBlocking { disk.messages(account) }.isEmpty())
+        restore()
+        assertEquals(1, prompts.size)
+        sendToCursor("Continue here")
+    }
+
+    @Test
     fun theQueueTransferIncludesTheChoiceBeforeTheScreenHearsAboutIt() {
         allow.complete(Unit)
         refuse()
