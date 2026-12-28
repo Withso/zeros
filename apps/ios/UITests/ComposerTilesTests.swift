@@ -119,7 +119,12 @@ final class ComposerTilesTests: XCTestCase {
         XCTAssertTrue(app.buttons["Use as pictures"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Open"].exists && app.buttons["Remove"].exists)
         shoot("38-menu")
-        app.buttons["Use as pictures"].tap()
+        let pictures = app.buttons["Use as pictures"]
+        pictures.tap()
+        // The simulator can leave the menu open without delivering the tap.
+        if !pictures.waitForNonExistence(timeout: 3), !events(app).contains(where: { $0.hasPrefix("pictures ") }) {
+            pictures.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
         waitFor("pictures and their times", seconds: 30) {
             events(app).contains {
                 $0.hasPrefix("made Loader-frame-1.jpg Loader-frame-2.jpg") && $0.hasSuffix("Loader-timeline.txt")

@@ -1,7 +1,7 @@
 import XCTest
 
 /// The message field in a chat, frame by frame: `composer-NN` is the approved frame's number.
-final class SessionComposerTests: SessionCase {
+final class SessionComposerTests: SessionUploadCase {
     override func setUp() { continueAfterFailure = false }
 
     // MARK: Finding things
@@ -196,11 +196,25 @@ final class SessionComposerTests: SessionCase {
     }
 
     @MainActor func testSendWaitsForAnUpload() {
-        let app = open(10)
-        waitFor("Send is the loader") { send(app).label.hasPrefix("Waiting for your files") }
+        let app = sendWithHeldFile(), card = app.buttons["queue-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
+        goes(app, "composer-tile")
+        if closed(app).exists { press(closed(app)) }
+        waitFor("the field is empty") { words(app).isEmpty }
+        type("n", into: text(app))
+        waitFor("Send is ready for another message") { send(app).label == "Send" && send(app).isEnabled }
+        let sent = message(app, "Check this")
+        XCTAssertTrue(card.exists)
+        XCTAssertFalse(sent.exists)
         shoot(app, "composer-10-send-waits", settled: composer(app))
-        send(app).tap()
-        waitFor("a tap stops the waiting") { send(app).label == "Send" }
+
+        // The fixture releases the file when the next draft reads “next”.
+        type("ext", into: text(app))
+        XCTAssertTrue(sent.waitForExistence(timeout: 20))
+        goes(app, "queue-card")
+        XCTAssertEqual(words(app), "next")
     }
 
     @MainActor func testTakingOneAwayAndBack() {

@@ -1,11 +1,50 @@
 import XCTest
 
+class SessionUploadCase: SessionAsksCase {
+    /// The workspace you may write in.
+    static let own = "33333333-aaaa-4333-8333-333333333333"
+
+    @MainActor func title(_ app: XCUIApplication) -> XCUIElement { app.buttons["session-title"].firstMatch }
+
+    @MainActor func message(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'message-text' AND label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Chooses a chat in the title's menu.
+    @MainActor func choose(_ chat: String, _ app: XCUIApplication) {
+        press(title(app))
+        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch)
+        XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
+    }
+
+    @MainActor func sendWithHeldFile(_ arguments: String...) -> XCUIApplication {
+        // Another chat looks up the selected workspace in Home's list.
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
+        app.launch()
+        let workspace = app.buttons["workspace-" + Self.own]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
+        press(workspace)
+        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
+        choose("Planning session", app)
+        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        type("Check this", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Another chat"])
+        press(app.buttons["chat-chat-6"].firstMatch)
+        press(app.buttons["chats-done"])
+        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
+        press(send)
+        return app
+    }
+}
+
 /// Whole ways through a session of the example app, whose server takes messages, holds them and stops as the real one
 /// does. How each card and row looks is tested on samples, in the other classes of the session.
-final class SessionFlowTests: SessionAsksCase {
+final class SessionFlowTests: SessionUploadCase {
     private static let organization = "22222222-2222-4222-8222-222222222222"
-    /// The workspace you may write in.
-    private static let own = "33333333-aaaa-4333-8333-333333333333"
     /// The one you may only read.
     private static let readOnly = "44444444-4444-4444-8444-444444444444"
     private static let archived = "22222222-aaaa-4222-8222-222222222222"
@@ -13,13 +52,6 @@ final class SessionFlowTests: SessionAsksCase {
     override func setUp() { continueAfterFailure = false }
 
     // MARK: Finding things
-
-    @MainActor private func title(_ app: XCUIApplication) -> XCUIElement { app.buttons["session-title"].firstMatch }
-
-    @MainActor private func message(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier == 'message-text' AND label CONTAINS %@", text)).firstMatch
-    }
 
     private func link(_ workspace: String) throws -> URL {
         try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/\(Self.organization)/\(workspace)"))
@@ -34,13 +66,6 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertTrue(title(app).waitForExistence(timeout: 20), "The workspace’s chat didn’t open")
         if let chat { choose(chat, app) }
         return app
-    }
-
-    /// Chooses a chat in the title's menu.
-    @MainActor private func choose(_ chat: String, _ app: XCUIApplication) {
-        press(title(app))
-        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", chat)).firstMatch)
-        XCTAssertTrue(app.buttons["All chats"].waitForNonExistence(timeout: 5), "The menu stayed open")
     }
 
     @MainActor private func say(_ text: String, _ app: XCUIApplication) {
@@ -124,28 +149,6 @@ final class SessionFlowTests: SessionAsksCase {
         choose(chat, app)
         check()
         shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
-    }
-
-    @MainActor private func sendWithHeldFile(_ arguments: String...) -> XCUIApplication {
-        // Another chat looks up the selected workspace in Home's list.
-        let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
-        app.launch()
-        let workspace = app.buttons["workspace-" + Self.own]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 20))
-        press(workspace)
-        XCTAssertTrue(title(app).waitForExistence(timeout: 20))
-        choose("Planning session", app)
-        let field = app.textViews["composer-text"], send = app.buttons["composer-send"]
-        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
-        type("Check this", into: field)
-        press(app.buttons["composer-add"])
-        press(app.buttons["Another chat"])
-        press(app.buttons["chat-chat-6"].firstMatch)
-        press(app.buttons["chats-done"])
-        XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
-        press(send)
-        return app
     }
 
     @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
