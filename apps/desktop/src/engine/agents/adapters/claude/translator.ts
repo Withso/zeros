@@ -2154,15 +2154,20 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskUpdated(event: ClaudeSystemEvent): void {
-    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id)) return;
-    // Level and edge ordering is unspecified. Once either terminal bookend has
-    // won, no later task_updated edge may mutate or reopen that lifecycle.
-    if (this.terminalTaskIds.has(event.task_id)) return;
     const status = event.patch?.status;
     const terminal =
       status === "completed" || status === "failed" || status === "killed";
+    // A surviving shell can finish before its first start or list arrives.
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, terminal && this.followInterruptedCommands)) return;
+    // Level and edge ordering is unspecified. Once either terminal bookend has
+    // won, no later task_updated edge may mutate or reopen that lifecycle.
+    if (this.terminalTaskIds.has(event.task_id)) return;
     if (this.activityStopped && !this.backgroundTasks.has(event.task_id) &&
-        !(terminal && this.taskRecords.has(event.task_id))) return;
+        !(terminal && this.taskRecords.has(event.task_id))) {
+      if (terminal && this.followInterruptedCommands)
+        addBoundedSet(this.terminalTaskIds, event.task_id, MAX_BACKGROUND_TASK_LIFECYCLE);
+      return;
+    }
     if (this.taskIsAmbient(event)) {
       if (terminal) this.endAmbientTask(event);
       else if (event.patch?.is_backgrounded === true && this.acceptsBackgroundEdge(event.task_id)) {
@@ -2350,7 +2355,7 @@ export class ClaudeStreamTranslator {
   }
 
   private onTaskNotification(event: ClaudeSystemEvent): void {
-    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id)) return;
+    if (!event.task_id || !this.acceptTaskRun(event.task_id, event.run_id, this.followInterruptedCommands)) return;
     // The SDK joins these links to the originating MCP call by tool_use_id.
     // Never guess a parent or revive a retracted call. Background completion
     // enriches that existing row, including after foreground settlement.
@@ -2392,7 +2397,9 @@ export class ClaudeStreamTranslator {
     // row even if this completion bookend arrives without task_started (for
     // example after a transiently missed edge).
     const activeTask = this.backgroundTasks.get(event.task_id);
-    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id);
+    // A preceding killed patch already retired the live metadata. The saved
+    // row still owns the command when this notification adds output details.
+    const task = activeTask ?? this.backgroundTaskMetadata.get(event.task_id) ?? this.taskRecords.get(event.task_id)?.task;
     const wasBackground =
       !!activeTask ||
       this.taskRecords.has(event.task_id) ||

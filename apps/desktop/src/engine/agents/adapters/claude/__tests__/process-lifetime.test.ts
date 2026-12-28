@@ -325,6 +325,43 @@ describe("Claude process-owned work across turn boundaries", () => {
     ).toMatchObject({ status: "completed" });
   });
 
+  it.each(["notification", "update", "legacy update"])("remembers a terminal %s before a late shell start and list after Stop", end => {
+    const { t, system, start, background, updates } = session();
+    t.endActivity({ keepCommands: true });
+    const id = { task_id: "server", ...(end === "legacy update" ? {} : { run_id: "run-a" }) };
+    if (end === "notification") system("task_notification", { ...id, status: "completed" });
+    else system("task_updated", { ...id, patch: { status: "completed" } });
+    const shell = { ...id, task_type: "local_bash" };
+    start("server", shell);
+    system("background_tasks_changed", { tasks: [shell] });
+    expect(background().tasks).toEqual([]);
+    expect(t.hasProcessWork).toBe(false);
+    expect(updates.map(n => n.update)).not.toContainEqual(expect.objectContaining({ kind: "background_task", status: "in_progress" }));
+    if (id.run_id) {
+      t.beginTurn();
+      start("server", { ...shell, run_id: "run-b" });
+      expect(background().tasks).toMatchObject([{ taskId: "server" }]);
+    }
+  });
+
+  it("keeps the saved command when row Stop is followed by a notification without text", () => {
+    const { t, system, start, background, updates } = session();
+    t.feed({ type: "assistant", message: { id: "launch", role: "assistant", content: [
+      { type: "tool_use", id: "bash", name: "Bash", input: { command: "npm run dev" } },
+    ] } });
+    start("server", { task_type: "local_bash", tool_use_id: "bash" });
+    t.endActivity({ keepCommands: true });
+    system("task_updated", { task_id: "server", patch: { status: "killed" } });
+    system("task_notification", { task_id: "server", status: "stopped", duration_ms: 42 });
+    const rows = updates.map(n => n.update).filter(u =>
+      (u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "tool_call") && u.kind === "background_task");
+    expect(rows.filter(u => "rawInput" in u).at(-1)).toMatchObject({
+      rawInput: { command: "npm run dev", taskType: "local_bash" },
+    });
+    expect(rows.at(-1)).toMatchObject({ rawOutput: { status: "stopped", durationMs: 42 } });
+    expect(background().tasks).toEqual([]);
+  });
+
   it.each(["start", "membership"])("accepts the first shell %s after Stop on the surviving query", first => {
     const { t, system, updates, background, start } = session();
     t.feed({ type: "assistant", message: { id: "launch", role: "assistant", content: [
