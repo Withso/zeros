@@ -91,6 +91,7 @@ export function planAllowsMachine(plan: PlanId, cpus: number): boolean {
 }
 
 export function cloudMinutes(cpus: number, minutes: number): number {
+  if (!Number.isFinite(minutes) || minutes < 0) throw new RangeError("Invalid elapsed minutes");
   const size = MACHINE_SIZES.find(machine => machine.cpus === cpus);
   if (!size) throw new RangeError(`Unknown machine size: ${cpus} CPUs`);
   return minutes * size.cloudMinutesPerMinute;
