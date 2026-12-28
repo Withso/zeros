@@ -464,7 +464,7 @@ public class WorkspaceChanges(
         wasAwake = isAwake
         if (!same) {
             // A new target changes the lines of the same file. Another checkout can have a different file there.
-            if (checkout.copy(baseBranch = next.baseBranch) != next) file = null
+            file = if (checkout.copy(baseBranch = next.baseBranch) == next) file?.withoutCounts() else null
             fileFailure = null
             if (refusal != PullRequestRefusal.NotVerified) refusal = null
             lists.clear()
@@ -547,9 +547,11 @@ public class WorkspaceChanges(
     ) {
         lists[asked] = files
         if (asked == Comparison.WholeBranch) hasChanges = files.files.isNotEmpty()
-        file = file?.let { open -> files.files.find { it.path == open.path } ?: open }
+        file = file?.let { open -> files.files.find { it.path == open.path } ?: open.withoutCounts() }
         publish()
     }
+
+    private fun ChangedFile.withoutCounts() = copy(additions = null, deletions = null)
 
     private fun readFile() {
         val key = file?.let(::key)

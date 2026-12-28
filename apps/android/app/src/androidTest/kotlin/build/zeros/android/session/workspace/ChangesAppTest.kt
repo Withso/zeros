@@ -204,6 +204,31 @@ class ChangesAppTest {
     }
 
     @Test
+    fun joinedRetargetDropsOldCountsInTheOpenFile() {
+        open()
+        openChanges()
+        tap(LEAD)
+        waitFor("1 of 5 · +6 −2")
+        compose.runOnIdle {
+            app.cloud.operations["git.diff"] = { _, _ ->
+                buildJsonObject {
+                    putJsonArray("files") {}
+                    putJsonArray("hunks") {}
+                    put("patch", "")
+                }
+            }
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", running.branch)
+                    put("baseBranch", "release")
+                }
+            app.cloud.change(running)
+        }
+        waitFor("No textual changes")
+        line("+6 −2").assertDoesNotExist()
+    }
+
+    @Test
     fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {
         open()
         waitForLine("Working rows use the run stream")
