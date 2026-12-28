@@ -1136,7 +1136,8 @@ export async function workspaceRecover(args: {
 }
 
 export interface WorkspaceRecoveryInfo {
-  action: "restore" | "locate" | "none";
+  action: "restore" | "locate" | "repository" | "none";
+  disk?: string;
   snapshotAt: number | null;
   /** Older Local engines omit this; only an explicit true enables deletion. */
   deletable?: boolean;
@@ -1149,6 +1150,18 @@ export function workspaceRecoveryInfo(
     requireBridge("check workspace recovery"),
     workspaceId,
   );
+}
+
+export type ReconnectedRepository = {
+  status: "repaired";
+  project: import("../state/projects-store").Project;
+  workspaces: Workspace[];
+  count: number;
+};
+
+export async function workspaceReconnectRepository(workspaceId: string, path: string) {
+  return await workspaceOp(requireBridge("locate the workspace"), "workspace.reconnectRepository",
+    { workspaceId, path }, 60_000) as ReconnectedRepository | { status: "different" } | { status: "working"; workspace: Workspace };
 }
 
 export function workspaceLocate(args: {

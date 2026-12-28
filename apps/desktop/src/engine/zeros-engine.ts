@@ -1544,7 +1544,7 @@ export class ZerosEngine {
     );
     const agentsAtWork = (workspaceId: string) =>
       [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
-    this.workspace.setAgentsAtWork(agentsAtWork);
+    this.workspace.setAgentsAtWork(id => !!this.workspaceAgentAdmissions.get(id)?.size || agentsAtWork(id));
     const archiveInUse = (workspaceId: string, root: string) => {
       if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
           this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
