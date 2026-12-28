@@ -161,12 +161,16 @@ internal class SampleCloud(
             if (!value) streams.forEach { it.end(IOException(NO_NETWORK)) }
         }
 
+    var holdHistory = false
+    var takesPlanReviews = false
+
     /** Stores [messages] in one step and announces it. One with the ID of a stored message replaces that. */
     fun say(
         chat: SampleChat,
         vararg messages: SampleMessage,
         at: Instant = Instant.now(),
     ) {
+        if (holdHistory) return
         if (messages.isEmpty()) {
             chat.store(emptyList(), at)
         } else {
@@ -774,7 +778,7 @@ internal class SampleCloud(
             put("protocolVersion", PROTOCOL)
             put("minProtocolVersion", PROTOCOL)
             put("instanceId", "start-$starts")
-            putJsonArray("capabilities") { }
+            putJsonArray("capabilities") { if (takesPlanReviews) add("plan-review-v1") }
         }
     }
 

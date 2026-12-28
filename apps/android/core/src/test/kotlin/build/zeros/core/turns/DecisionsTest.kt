@@ -142,6 +142,19 @@ class DecisionsTest {
     }
 
     @Test
+    fun `a parked review matches its exact reply and a later server outcome wins`() {
+        val chat = Saved()
+        chat.person("plan it")
+        chat.plan("pending", """{"zerosPlanReview":"review"}""")
+        val state = LiveState(planResults = mapOf("permission:review" to PlanResult(true, "ask-2")))
+        assertTrue(chat.sketch(state).none { it.startsWith("plan ") })
+        chat.person("Go ahead")
+        assertEquals("plan Run stream: Yes", chat.sketch(state)[1])
+        chat.plan("failed", """{"message":"Denied"}""")
+        assertEquals("plan Run stream: No", chat.sketch(state)[1])
+    }
+
+    @Test
     fun `only the recorded response folds a Codex plan`() {
         val chat = Saved()
         chat.person("plan it")

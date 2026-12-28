@@ -108,7 +108,7 @@ public class ChatDesk internal constructor(
     public val hiddenPlans: Flow<List<String>> =
         putAway.state
             .filterNotNull()
-            .map { it.of(chat.chatId).plans }
+            .map { it.of(chat.chatId).run { plans + pendingPlans } }
             .distinctUntilChanged()
 
     private val mutableEvents = Channel<DeskEvent>(Channel.UNLIMITED)
@@ -222,16 +222,12 @@ public class ChatDesk internal constructor(
 
     private suspend fun visit(): Visit {
         visit?.let { return it }
-        val hidden =
-            putAway
-                .restored()
-                .of(chat.chatId)
-                .plans
-                .toSet()
+        val kept = putAway.restored().of(chat.chatId)
         // Another screen can have been faster.
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
-        val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, viewerId, commands, newId)
+        val asks = AskSession(chat.chatId, link, visitScope, clock, kept.plans.toSet(), viewerId, commands, newId)
+        asks.decided(kept.pendingPlans)
         asks.restrict { _, _ -> false }
         visitScope.launch { followRights(asks) }
         asks.takeOver(undelivered)
@@ -317,7 +313,15 @@ public class ChatDesk internal constructor(
             null
         }
 
-    private fun shows(messageIds: Set<String>) {
+    private suspend fun shows(messageIds: Set<String>) {
+        if (putAway
+                .restored()
+                .of(chat.chatId)
+                .pendingPlans
+                .isNotEmpty()
+        ) {
+            putAway.change { it.shown(chat.chatId, messageIds) }
+        }
         shown = messageIds
         if (isQueueRead) sender.shows(messageIds)
     }
@@ -679,6 +683,7 @@ public class ChatDesk internal constructor(
         latest = visit?.options ?: latest
         agent.value = visit?.turn?.agent?.wireName ?: owner
             ?: options(null, joinsTurn = false)?.let { ServerValue.Known(it.agent).wireName }
+        putAway.state.value?.let { visit?.asks?.decided(it.of(chat.chatId).pendingPlans) }
         val asks = shownAsks()
         val asked = asks.cards.mapTo(HashSet()) { it.ask.id }
         val isCloudOff = signs.isCloudOff.value

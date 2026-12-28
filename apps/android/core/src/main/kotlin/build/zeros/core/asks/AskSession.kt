@@ -93,6 +93,7 @@ public class AskSession(
 
     private val build = FollowUps(newId)
     private val entries = LinkedHashMap<String, Entry>()
+    private var decidedPlans = emptySet<String>()
     private var front: Entry? = null
 
     /** The last one that ended. An answer to it can still be on its way from the screen. */
@@ -182,6 +183,13 @@ public class AskSession(
                 if (state == LinkState.Asleep || state == LinkState.Refused) isComplete()
             }
         }
+    }
+
+    /** A stale transcript or replay must not reopen an accepted decision. */
+    internal fun decided(ids: Set<String>) {
+        if (ids == decidedPlans) return
+        decidedPlans = ids
+        if (entries.values.removeAll { it.ask is Plan && it.ask.id in ids }) publish()
     }
 
     /** Does nothing for an ask that is gone, that has an answer on its way, or that doesn't take [answer]. */
@@ -374,6 +382,7 @@ public class AskSession(
         actor: String?,
     ) {
         val id = asked.ask.id
+        if (asked.ask is Plan && id in decidedPlans) return
         heard += id
         if (listing != null) waitForMore()
         // It was thought to be over.
@@ -499,7 +508,11 @@ public class AskSession(
         val now = clock.instant()
         val hidden = state.value.hiddenPlans
         val listed =
-            transcript.waiting.filter { it.id !in hidden && (it !is OnlyOnMac || now < it.until) }.map(::possible)
+            transcript.waiting
+                .filter {
+                    it.id !in hidden && it.id !in decidedPlans &&
+                        (it !is OnlyOnMac || now < it.until)
+                }.map(::possible)
         for (ask in listed) {
             val entry = entries.getOrPut(ask.id) { Entry(ask, route = null) }
             if (entry.route != null) park(entry)
