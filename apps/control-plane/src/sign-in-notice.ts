@@ -16,11 +16,22 @@ function suggestedName(header?: string): string {
   catch { return ""; }
 }
 
+/** Neither sign-in nor a mail claim depends on the optional notification. */
+async function withNoticeSavepoint(tx: Tx, action: "queue" | "publish", write: () => Promise<void>): Promise<void> {
+  await tx.query("SAVEPOINT sign_in_notice");
+  try {
+    await write();
+  } catch {
+    await tx.query("ROLLBACK TO SAVEPOINT sign_in_notice");
+    console.warn(`[notifications] Could not ${action} a sign-in message.`);
+  }
+  await tx.query("RELEASE SAVEPOINT sign_in_notice");
+}
+
 /** One outbox id per session. Delivery gives the device time to register its name. */
 export async function queueSignIn(tx: Tx, userId: string, session: { id: string; clientKind: AuthClientKind }, header?: string) {
   if (!announced.has(session.clientKind)) return;
-  await tx.query("SAVEPOINT sign_in_notice");
-  try {
+  await withNoticeSavepoint(tx, "queue", async () => {
     await tx.query(
       `INSERT INTO security_notification_outbox (id, user_id, destination_email, template, payload, next_attempt_at)
        SELECT s.id, u.id, u.email, 'signed_in',
@@ -30,11 +41,7 @@ export async function queueSignIn(tx: Tx, userId: string, session: { id: string;
        WHERE s.provider='workos' AND s.provider_session_id=$1 AND s.user_id=$2
        ON CONFLICT (id) DO NOTHING`,
       [session.id, userId, suggestedName(header)]);
-  } catch {
-    await tx.query("ROLLBACK TO SAVEPOINT sign_in_notice");
-    console.warn("[notifications] Could not queue a sign-in message.");
-  }
-  await tx.query("RELEASE SAVEPOINT sign_in_notice");
+  });
 }
 
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
@@ -50,20 +57,22 @@ export function signInWords(payload: Record<string, unknown>) {
   };
 }
 
-/** The first claim and the account event commit together. Retries use the same name and time. */
+/** Offer the account event only on the first mail claim. A failed event leaves the claim intact. */
 export async function publishSignIn(tx: Tx, id: string, payload: Record<string, unknown>): Promise<void> {
-  const found = await tx.query<{ name: string }>(
-    `SELECT d.name FROM security_notification_outbox n JOIN local_command_devices d
-       ON d.user_id=n.user_id AND d.provider_session_id=n.payload->>'sessionId'
-     WHERE n.id=$1 ORDER BY d.updated_at DESC,d.device_id LIMIT 1`, [id]);
-  const name = computerName(found.rows[0]?.name);
-  if (name) {
-    payload.name = name;
-    await tx.query("UPDATE security_notification_outbox SET payload=$2 WHERE id=$1", [id, payload]);
-  }
-  const { title, body } = signInWords(payload);
-  await tx.query(
-    `INSERT INTO security_events (user_id, kind, payload)
-     SELECT user_id, 'account.signed_in', $2 FROM security_notification_outbox WHERE id=$1 AND user_id IS NOT NULL`,
-    [id, { title, body, sessionId: payload.sessionId }]);
+  await withNoticeSavepoint(tx, "publish", async () => {
+    const found = await tx.query<{ name: string }>(
+      `SELECT d.name FROM security_notification_outbox n JOIN local_command_devices d
+         ON d.user_id=n.user_id AND d.provider_session_id=n.payload->>'sessionId'
+       WHERE n.id=$1 ORDER BY d.updated_at DESC,d.device_id LIMIT 1`, [id]);
+    const name = computerName(found.rows[0]?.name);
+    if (name) {
+      payload.name = name;
+      await tx.query("UPDATE security_notification_outbox SET payload=$2 WHERE id=$1", [id, payload]);
+    }
+    const { title, body } = signInWords(payload);
+    await tx.query(
+      `INSERT INTO security_events (user_id, kind, payload)
+       SELECT user_id, 'account.signed_in', $2 FROM security_notification_outbox WHERE id=$1 AND user_id IS NOT NULL`,
+      [id, { title, body, sessionId: payload.sessionId }]);
+  });
 }

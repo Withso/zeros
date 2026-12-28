@@ -336,6 +336,28 @@ d("sign-in messages", () => {
     expect(send.mock.calls[0][0].subject).toBe("Zeros was signed in on a computer");
   });
 
+  it("sends the sign-in mail and the next mail when the account event cannot be written", async () => {
+    const { login, person } = await account();
+    await login(hint("Studio"));
+    await due();
+    await enqueueSessionsRevokedNotification(pool, person.providerSubject);
+    const send = vi.fn().mockResolvedValue({ providerMessageId: "sent" });
+    await pool.query("ALTER TABLE security_events ADD CONSTRAINT paused CHECK (kind <> 'account.signed_in') NOT VALID");
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await new SecurityNotificationProcessor(pool, send).tick()).toBe(2);
+      expect(send.mock.calls.map(([mail]) => mail.subject)).toEqual([
+        "Zeros was signed in on Studio", "Your Zeros sessions were signed out",
+      ]);
+      expect(log).toHaveBeenCalledExactlyOnceWith("[notifications] Could not publish a sign-in message.");
+      expect(await events()).toEqual([]);
+      expect((await pool.query("SELECT id FROM security_notification_outbox WHERE state='sent'")).rowCount).toBe(2);
+    } finally {
+      log.mockRestore();
+      await pool.query("ALTER TABLE security_events DROP CONSTRAINT paused");
+    }
+  });
+
   it("keeps the sign-in when the queue is unavailable", async () => {
     const { login } = await account();
     const log = vi.spyOn(console, "warn").mockImplementation(() => {});
