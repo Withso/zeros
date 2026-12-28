@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -348,7 +349,7 @@ function idleShells() {
   vi.useFakeTimers();
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
-  const shells: { print(text: string): void; idle: ReturnType<typeof vi.fn<() => Promise<boolean>>>; exit(): void; kill: ReturnType<typeof vi.fn> }[] = [];
+  const shells: { print(text: string): void; idle: ReturnType<typeof vi.fn<() => Promise<boolean>>>; exit(): void; kill: ReturnType<typeof vi.fn<() => void>> }[] = [];
   const pool = new HostTerminals(() => {
     const shell: typeof shells[number] = { print() {}, idle: vi.fn(async () => true), exit() {}, kill: vi.fn(() => shell.exit()) };
     shells.push(shell);
@@ -509,7 +510,6 @@ it("does not evict a shell that printed while another candidate was being inspec
 
 it.skipIf(process.platform !== "linux")("keeps a detached marked program busy even after it has lost the shell as parent", async () => {
   const { spawn } = await import("node:child_process");
-  const { once } = await import("node:events");
   const { shellIdle, terminalMark } = await import("../terminal-activity");
   const { spawnPty } = await import("../host-pty");
   const marker = terminalMark();
