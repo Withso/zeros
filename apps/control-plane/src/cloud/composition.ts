@@ -83,6 +83,7 @@ import { LiveRecoverySignals } from "./live-recovery-signals.js";
 import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
+import { CloudStartRecords, START_CHANNEL } from "./start-records.js";
 import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2SandboxUnclaimed, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
@@ -213,6 +214,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
+  const starts = new CloudStartRecords(pool);
   const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
@@ -820,6 +822,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
+    starts,
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}), ...(deployDrain ? { drain: deployDrain } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), commandOffers: id => localCommands.offers(id), handoversOffered: async id => await agentHandovers?.offered(id) ?? false, historyBatch: true, turnEvents: v2.promptOutbox === true,
     liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
@@ -1195,6 +1198,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
+    starts,
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),
     executionActivations: new CloudExecutionActivations(pool, execution),
@@ -1313,12 +1317,16 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Lifecycle rows notify on change; a notice's sweep probes which categories are due. Reconnecting sweeps every
   // category once, covering any notice lost meanwhile; the shared LISTEN session carries the channel.
   const lifecycleChanges = lifecycle ? postgresNotificationSubscription(listenerPool, {
-    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL],
-    onReady: () => { lifecycle.wake(); recovery?.wake(); },
+    channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL, START_CHANNEL],
+    onReady: () => { lifecycle.wake(); recovery?.wake(); void starts.reconnect(); },
     // Event scheduling: recovery's scan at rest trusts this session, so it must be proven to hear (deliveryProof); losing
     // proof or the session returns that scan to each minute, and proof returning replays through onReady.
     ...(config.workerEventScheduling ? { deliveryProof: { pool }, onDisconnect: () => recovery?.wake() } : {}),
-    onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.notice(); },
+    onNotification: notice => {
+      if (notice.channel === START_CHANNEL) starts.notice(notice.payload);
+      else if (notice.channel === RECOVERY_CHANNEL) recovery?.wake();
+      else lifecycle.notice();
+    },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
