@@ -773,6 +773,13 @@ export async function runQueueSmoke({ page, check }) {
       await expect(backgroundTasks).toHaveText("Background verification");
       check("Claude completes an ordinary follow-up while background verification remains active", true);
 
+      await send("Stop this reply");
+      await expect(page.locator("#queue-status")).toHaveText("streaming");
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      check("Stopping a Claude reply keeps its running command until the engine removes it", true);
+
       await page.evaluate(() => window.__queueRequireProviderRestart());
       await send("Follow up with new settings");
       await expect(row("Follow up with new settings")).toBeVisible();

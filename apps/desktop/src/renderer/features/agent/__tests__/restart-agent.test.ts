@@ -7,7 +7,7 @@ import { legacyProviderBinding } from "@zeros/protocol/identities";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import type { ChatThread } from "../../../state/store";
 import { useWorkspaceStore } from "../../../state/workspace-store";
-import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState } from "../background-task-state";
 import { classifyRpcError } from "../../../platform/bridge/failure";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
 import { QueueHolds, SendQueue } from "../send-queue";
@@ -56,7 +56,7 @@ function harness(slot: Partial<AgentSessionState>, { chat = {}, queued = [] }: {
   const sending = new Map<string, symbol>();
   const map = () => ({ current: new Map() });
   const context: Record<string, unknown> = {
-    ...lifecycle, ...admission, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0], BLANK, legacyProviderBinding, isCloudWorkspace, parseCloudScopedId, backgroundBlocksPrompt, hasBackgroundAgentWork,
+    ...lifecycle, ...admission, ENSURE_SESSION_ATTEMPTS: 1, ENSURE_SESSION_BACKOFF_MS: [0], BLANK, legacyProviderBinding, isCloudWorkspace, parseCloudScopedId, backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand,
     loadedBackgroundTaskState, classifyRpcError, closeActivityForSession, closeRouteForSession, useWorkspaceStore,
     getStore: useSessionsStore.getState,
     bridge: {

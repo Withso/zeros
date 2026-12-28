@@ -781,6 +781,7 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(app.staticTexts["Archived"].waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, "composer").exists)
         press(app.buttons["More"].firstMatch)
+        openDetailsMenu(app)
         XCTAssertTrue(app.buttons["Workspace details"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Archive"].exists, "It is archived already")
         app.terminate()
@@ -843,6 +844,7 @@ final class SessionFlowTests: SessionUploadCase {
             XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 36, button.label)
         }
         press(more)
+        openDetailsMenu(app)
         let details = app.buttons["Workspace details"]
         for _ in 0..<4 where !details.isHittable { app.collectionViews.firstMatch.swipeUp() }
         press(details)

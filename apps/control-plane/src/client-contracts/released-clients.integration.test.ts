@@ -180,6 +180,10 @@ for (const { name, contract } of clientContracts("ios")) {
     afterAll(() => pool.end());
 
     it.each(contract.entries.map(entry => [entry.id, entry] as const))("%s", async (_id, entry) => {
+      if (entry.id === "chats.tools") await f.cp.routes.chatTools!.put(f.organizationId, f.creator.id, crypto.randomUUID(), {
+        kind: "mcp", owner: "organization", expectedRevision: null, repository: null,
+        config: { name: "Calendar", transport: "http", url: "https://mcp.example.test/calendar", auth: "none", enabled: true },
+      });
       if (entry.id === "workspaces.archived") await pool.query("UPDATE cloud_v2_workspaces SET archived_at=now(), archive_reason='manual' WHERE id=$1", [f.workspace.id]);
       if (entry.id === "prompts.recover") await pool.query(
         "UPDATE cloud_v2_workspaces SET state='failed', error_code='provider_request_failed', running_at=now() WHERE id=$1", [f.workspace.id]);

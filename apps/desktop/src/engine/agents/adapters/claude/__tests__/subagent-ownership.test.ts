@@ -94,7 +94,10 @@ describe("Claude stable subagent ownership and metadata", () => {
       finish();
     }
     t.endActivity();
-    const status = outcome === "completed" ? "completed" : "failed";
+    const status = outcome === "failed" ? "failed" : "completed";
+    if (outcome === "stopped") for (const id of ["launch", "resume"]) {
+      expect(row(id).rawOutput).toMatchObject({ _zerosToolCompletion: "stopped" });
+    }
     expect(row("launch")).toMatchObject({ toolCallId: groupId, status, rawOutput: { resolvedModel: "claude-sonnet-5" } });
     expect(row("resume")).toMatchObject({ status, rawOutput: { resolvedModel: "claude-sonnet-5" } });
     expect(t.hasProcessWork).toBe(false);
@@ -133,8 +136,8 @@ describe("Claude stable subagent ownership and metadata", () => {
     t.feed({ type: "system", subtype: "task_notification", task_id: "child", run_id: "run-002", status: "failed" });
     expect(row("launch").status).toBe("in_progress");
     t.endActivity();
-    expect(row("launch").status).toBe("failed");
-    expect(row("third").status).toBe("failed");
+    expect(row("launch").rawOutput).toMatchObject({ _zerosToolCompletion: "stopped" });
+    expect(row("third").rawOutput).toMatchObject({ _zerosToolCompletion: "stopped" });
     expect(row("resume").status).toBe("completed");
   });
 
@@ -208,4 +211,18 @@ describe("Claude Chrome setup engine presentation", () => {
       message: "Set up Claude in Chrome in Settings to let Claude use your browser.",
     }]);
   });
+});
+
+it.each(["stopped", "killed"])("keeps the child group quiet when Claude reports it %s around Stop", signal => {
+  const { t, tool, start, row } = session();
+  tool("launch", { description: "Audit source" });
+  start("child", "launch");
+  if (signal === "stopped") {
+    t.endActivity({ keepCommands: true });
+    t.feed({ type: "system", subtype: "task_notification", task_id: "child", status: "stopped" });
+  } else {
+    t.feed({ type: "system", subtype: "task_updated", task_id: "child", patch: { status: "killed" } });
+    t.endActivity();
+  }
+  expect(row("launch")).toMatchObject({ status: "completed", rawOutput: { _zerosToolCompletion: "stopped" } });
 });

@@ -1,3 +1,4 @@
+import { linuxWorkload } from "./linux-workload";
 import { shellIdle, terminalMark } from "./terminal-activity";
 import { withoutInheritedRights } from "./inherited-rights";
 import { createPrivateDirectory } from "../env/private-directory";
@@ -103,10 +104,10 @@ export function linuxWorkspaceShell(bwrap: string | (() => string)): IsolatedShe
     if (!authorized()) throw new Error("terminal-access-changed");
     const [program, args] = sandboxed(executable);
     const mark = terminalMark();
-    const pty = spawnPty(program, [
+    const pty = spawnPty(...linuxWorkload(program, [
       ...args,
       "/usr/bin/python3", "-I", "-S", "-c", bootstrap, identity, mark.ZEROS_TERMINAL,
-    ], { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
+    ]), { cwd: root, env: { PATH: "/usr/bin:/bin" }, cols, rows });
     return { ...readyShell(pty), idle: shellIdle(pty.pid, "/bin/bash", mark.ZEROS_TERMINAL, true) };
   };
 }
@@ -125,7 +126,7 @@ export function linuxWorkspaceCommand(bwrap: string): (root: string, ...args: Pa
   if (process.platform !== "linux" || process.getuid?.() === 0 || !isAbsolute(bwrap)) throw new Error("command-unavailable");
   return boundedCommand((root, identity) => {
     const [program, args] = sandboxed(bwrap);
-    return spawnCommand(program, [...args, "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity],
+    return spawnCommand(...linuxWorkload(program, [...args, "/usr/bin/python3", "-I", "-S", "-c", commandBootstrap, identity]),
       { cwd: root, env: { PATH: "/usr/bin:/bin" }, stdio: "pipe" });
   });
 }

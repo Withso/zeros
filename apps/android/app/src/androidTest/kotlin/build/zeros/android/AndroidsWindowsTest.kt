@@ -208,13 +208,14 @@ class AndroidsWindowsTest {
         repeat(PHOTOS) { keepPicture("photo-$it.png", samples.photo(it)) }
         keepPicture("Screenshot.png", samples.screenshot)
         openPlus("Photos")
-        val photos = phone.waitForAll(PHOTO)
-        phone.tap(photos[0])
+
+        fun tapPhoto(index: Int) = phone.tap(phone.waitForAll(PHOTO)[index])
+        tapPhoto(0)
         phone.waitFor("Remove .*")
         phone.save("windows-016")
-        phone.tap(photos[2])
+        tapPhoto(2)
         phone.waitUntil { phone.waitForAll("Remove .*").size == 2 }
-        phone.tap(photos[4])
+        tapPhoto(4)
         phone.waitUntil { phone.waitForAll("Remove .*").size == 3 }
         phone.save("windows-017")
     }

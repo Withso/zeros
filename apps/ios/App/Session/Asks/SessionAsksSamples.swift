@@ -108,7 +108,7 @@ extension SessionSample {
 extension SessionSampleTransport {
     func recoverWorkspace(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
     func dismissLostWork(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await detail(key) }
-    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+    func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String]) async throws -> URL {
         guard let page = URL(string: "https://example.invalid/sign-in") else { throw ShellError.missingFixture }
         return page
     }

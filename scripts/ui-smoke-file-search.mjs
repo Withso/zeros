@@ -7,6 +7,8 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
   page.on("pageerror", (error) => errors.push(error.message));
   const popup = page.getByRole("dialog", { name: "Search text in files", exact: true });
   const field = popup.getByRole("combobox", { name: "Search text in files" });
+  // The result line is unnamed. A slow search adds a second status named "Searching".
+  const resultLine = popup.getByRole("status", { name: "", exact: true });
   const palette = page.getByRole("combobox", { name: "Search commands" });
   const selected = popup.locator('[aria-selected="true"]');
   const composer = page.locator(".composer-pm:visible").last();
@@ -26,7 +28,7 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
 
     await open();
     await page.keyboard.type("cookie");
-    await expect(popup.getByRole("status")).toHaveText("8 matches in 3 files");
+    await expect(resultLine).toHaveText("8 matches in 3 files");
     await expect(popup.locator("mark")).toHaveText(["cookie", "cookie", "cookie", "cookie", "Cookie", "cookie", "COOKIE", "COOKIE"]);
     check(`${theme}: typing lists every line, and one search was made for the word`, (await searches()).join() === "cookie", await searches());
 
@@ -60,7 +62,7 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
     await editor.getByText("serializeSession").dblclick();
     await open();
     await expect(field).toHaveValue("serializeSession");
-    await expect(popup.getByRole("status")).toHaveText("2 matches in 2 files");
+    await expect(resultLine).toHaveText("2 matches in 2 files");
 
     // A click on a line opens it.
     await popup.getByText("const cookie = serializeSession(session);").click();
@@ -95,19 +97,19 @@ export async function runFileSearchSmoke({ page, check, harnessBase }) {
   const before = (await searches()).length;
   await open();
   await page.keyboard.type("cookie");
-  await expect(popup.getByRole("status")).toHaveText("This cloud workspace is sleeping.");
+  await expect(resultLine).toHaveText("This cloud workspace is sleeping.");
   await page.keyboard.press("Enter");
   await expect(popup.getByRole("button", { name: "Start workspace" })).toBeVisible();
   check("a sleeping workspace isn't asked", (await searches()).length === before);
   await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "waking"), cloud);
-  await expect(popup.getByRole("status")).toHaveText("Starting the cloud workspace…");
+  await expect(resultLine).toHaveText("Starting the cloud workspace…");
   await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "ready", {
     root: "/home/user/store",
     repositories: ["web", "api"].map((folder) => ({
       repository: `example/${folder}`, checkoutPath: `/home/user/store/${folder}`, branch: "cloud-one", baseBranch: "main",
     })),
   }), cloud);
-  await expect(popup.getByRole("status")).toHaveText("16 matches in 6 files");
+  await expect(resultLine).toHaveText("16 matches in 6 files");
   await expect(selected).toHaveAttribute("data-row", "web/docs/sign-in.md:3");
   await expect(popup.locator('[aria-level="1"]')).toHaveText(["Wweb8 matches in 3 files", "Aapi8 matches in 3 files"]);
   for (let file = 0; file < 4; file += 1) await page.keyboard.press("Meta+ArrowDown");

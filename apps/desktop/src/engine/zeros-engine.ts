@@ -601,6 +601,7 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.adoptExisting",
   "workspace.archive",
   "workspace.delete",
+  "workspace.deleteFromRepository",
   "workspace.deleteMissing",
   "workspace.restore",
   "workspace.recover",
@@ -6067,7 +6068,12 @@ export class ZerosEngine {
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
           this.stoppingLocalPlans.add(msg.sessionId);
           try {
-            await this.agents.cancel(msg.agentId, msg.sessionId);
+            const prompt = this.activePromptContexts.get(msg.sessionId);
+            if (prompt?.agentId === "claude" && !prompt.adapterSettled) {
+              await this.agents.cancel(msg.agentId, msg.sessionId, { foregroundPrompt: true });
+            } else {
+              await this.agents.cancel(msg.agentId, msg.sessionId);
+            }
             this.sessionUpdateBatcher.flush(msg.sessionId);
             this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId, pending);
           } finally {
@@ -6123,11 +6129,12 @@ export class ZerosEngine {
             return;
           }
           const attemptId = msg.attemptId ?? msg.userMessageId ?? msg.id;
+          const knownAttempt = this.steeringReceipts.has(msg.sessionId, attemptId);
           // Replay is a read. Admit only new deliveries, before recording an
           // attempt, so a transient admission rejection can be retried later.
           if (
             this.sessionAgent.has(msg.sessionId) &&
-            !this.steeringReceipts.has(msg.sessionId, attemptId)
+            !knownAttempt && !msg.receiptOnly
           ) {
             this.assertAgentSessionProcessStartAllowed(
               msg.sessionId,
@@ -6135,12 +6142,11 @@ export class ZerosEngine {
             );
           }
           const acceptingTurn = this.activeTurnSnapshots.get(msg.sessionId);
-          // Receipts are bounded to live executions. Once a route is retired
-          // (or the engine restarts), a missing receipt cannot prove that an
-          // earlier attempt was never delivered. Do not make it resendable or
-          // allocate a new ledger for arbitrary historical execution ids.
-          const receipt = !this.sessionAgent.has(msg.sessionId)
-            ? { outcome: "interrupted" as const }
+          // Restored Local Codex messages without a read receipt stay in
+          // the paused queue. A lookup must never inject into a later turn.
+          const missing = msg.receiptOnly && !knownAttempt;
+          const receipt = !this.sessionAgent.has(msg.sessionId) || missing
+            ? { outcome: missing && msg.agentId === "codex" ? "queued" as const : "interrupted" as const }
             : await this.steeringReceipts
                 .run(
                   msg.sessionId,
@@ -6337,9 +6343,13 @@ export class ZerosEngine {
               }));
 
             const settlements = await Promise.all(
-              executions.map(({ executionId }) =>
-                this.cancelLiveAgentSessions([executionId]),
-              ),
+              executions.map(async ({ executionId, agentId }) => {
+                const settled = await this.cancelLiveAgentSessions([executionId]);
+                // Claude settles surviving shell records during disposal. Keep
+                // their exact transcript route until its final updates arrive.
+                if (agentId === "claude") await this.agents.endSession(agentId, executionId);
+                return settled;
+              }),
             );
             for (const [index, execution] of executions.entries()) {
               const { executionId, conversationId } = execution;
@@ -6381,7 +6391,7 @@ export class ZerosEngine {
               }
             }
             await Promise.all(
-              executions.map(({ agentId, executionId }) =>
+              executions.filter(({ agentId }) => agentId !== "claude").map(({ agentId, executionId }) =>
                 this.agents.endSession(agentId, executionId),
               ),
             );
@@ -8770,6 +8780,7 @@ export class ZerosEngine {
         if (
           op !== "workspace.archive" &&
           op !== "workspace.delete" &&
+          op !== "workspace.deleteFromRepository" &&
           op !== "workspace.deleteMissing" &&
           op !== "workspace.restore" &&
           op !== "workspace.recover"
