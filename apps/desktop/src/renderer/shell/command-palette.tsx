@@ -450,7 +450,7 @@ export function CommandPalette({
                     className="min-h-9 gap-2.5 rounded-md px-2.5 py-2 data-[selected=true]:bg-[var(--selected-glass)]"
                   >
                     <EntryIcon entry={entry} />
-                    <span className="text-fg1 min-w-0 flex-1 truncate text-sm">
+                    <span title={entry.target.type === "open-in" ? entry.label : undefined} className="text-fg1 min-w-0 flex-1 truncate text-sm">
                       <MatchedText
                         text={entry.label}
                         from={hintFrom}
