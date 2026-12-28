@@ -51,15 +51,17 @@ async function open(...chats: ChatThread[]) {
     store().dispatch({ type: "SET_CHAT_DRAFT", chatId: id, draft: draft(id) });
     store().dispatch({ type: "SET_EDIT_DRAFT", chatId: id, messageId: "m",
       stash: { text: "edited", newAttachments: draft(`edit-${id}`).attachments, keptOriginals: [] } });
+    store().dispatch({ type: "SET_QUEUED_EDIT", chatId: id, edit: { messageId: `${id}-1`, said: `waiting in ${id}`, from: null, draft: draft(`changed-${id}`) } });
     await journal.write(id, waiting(id));
   }
 }
 const kept = async (id: string) => ({
   draft: id in store().chatComposerDrafts, edit: `${id}:m` in store().editComposerDrafts, send: id in store().pendingAutoSend,
   parked: id in store().parkedTurns, waiting: (await journal.read(id)).entries.length > 0,
+  changing: id in store().queuedEdits,
 });
-const everything = { draft: true, edit: true, send: true, parked: true, waiting: true };
-const nothing = { draft: false, edit: false, send: false, parked: false, waiting: false };
+const everything = { draft: true, edit: true, send: true, parked: true, waiting: true, changing: true };
+const nothing = { draft: false, edit: false, send: false, parked: false, waiting: false, changing: false };
 
 function receive(snapshot: ChatSnapshotWire) {
   const mirror = new ChatEngineMirror({ persist: async () => {}, hasPendingEdit: () => false, canSyncCloud: () => true, metrics: { pushed: () => {} }, warn: () => {} });
@@ -87,10 +89,11 @@ it("drops the draft, the waiting messages and their saved files of a chat that t
   expect(store().chats.map(item => item.id)).toEqual(["kept"]);
   await vi.waitFor(async () => expect(await kept("gone")).toEqual(nothing));
   expect(await kept("kept")).toEqual(everything);
-  expect(io.discard.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([source("edit-gone"), source("gone"), source("parked-gone")]);
+  expect(io.discard.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([source("changed-gone"), source("edit-gone"), source("gone"), source("parked-gone")]);
   // What the closing editor still hands over does not come back.
   store().dispatch({ type: "SET_CHAT_DRAFT", chatId: "gone", draft: draft("gone") });
-  expect((await kept("gone")).draft).toBe(false);
+  store().dispatch({ type: "SET_QUEUED_EDIT", chatId: "gone", edit: { messageId: "gone-1", said: "", from: null, draft: draft("gone") } });
+  expect(await kept("gone")).toEqual(nothing);
 });
 
 it("does the same for a chat that a removed repository takes along", async () => {
@@ -99,7 +102,7 @@ it("does the same for a chat that a removed repository takes along", async () =>
   store().dispatch({ type: "DELETE_CHAT", id: "gone" });
   await vi.waitFor(async () => expect(await kept("gone")).toEqual(nothing));
   expect(await kept("kept")).toEqual(everything);
-  expect(io.discard.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([source("edit-gone"), source("gone"), source("parked-gone")]);
+  expect(io.discard.mock.calls.flatMap(([ids]) => ids).sort()).toEqual([source("changed-gone"), source("edit-gone"), source("gone"), source("parked-gone")]);
 });
 
 it("keeps everything of a chat that is only missing from the list, and of a Cloud chat", async () => {

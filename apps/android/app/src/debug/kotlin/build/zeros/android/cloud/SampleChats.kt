@@ -61,6 +61,11 @@ internal class SampleChats(
         cloud.routes["POST /v1/chat-titles"] = { buildJsonObject { put("title", suggestedTitle) } }
     }
 
+    fun exists(request: SampleRequest): Boolean {
+        val id = request.ids.last()
+        return id !in deleted && cloud.workspace(request).chats.any { it.id == id }
+    }
+
     /** Another device deletes it. */
     fun delete(chat: SampleChat) {
         deleted += chat.id

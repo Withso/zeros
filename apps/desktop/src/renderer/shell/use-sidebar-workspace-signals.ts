@@ -10,6 +10,7 @@ import { awaitingKindOfChat, useSessionsStore, type ChatAwaitingKind } from "../
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
+import { useWorkspaceStore } from "../state/workspace-store";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
 import { useCloudAsleepWorkspaceIds, useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
@@ -45,6 +46,12 @@ export function useSidebarWorkspaceSignals(
     for (const [id, chats] of draftIdsByWorkspace) if (chats.some((chat) => ids.has(chat))) out += `${id}\u0001`;
     return out;
   });
+  const edits = useWorkspaceStore((state) => {
+    if (!enabled) return "";
+    let out = "";
+    for (const [id, chats] of unreadIdsByWorkspace) if (chats.some((chat) => state.queuedEdits[chat])) out += `${id}\u0001`;
+    return out;
+  });
   return useMemo(() => {
     const signals = new Map<string, SidebarWorkspaceSignal>();
     const get = (id: string) => signals.get(id) ?? { ...NO_SIGNAL };
@@ -56,8 +63,9 @@ export function useSidebarWorkspaceSignals(
     }
     for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
+    for (const id of edits.split("\u0001")) if (id) signals.set(id, { ...get(id), editing: true });
     return (id: string) => signals.get(id) ?? NO_SIGNAL;
-  }, [agents, unread, drafts]);
+  }, [agents, unread, drafts, edits]);
 }
 
 export const NO_CHAT_IDS = EMPTY;

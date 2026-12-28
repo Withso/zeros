@@ -3,7 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
-import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, QueueHolds, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
@@ -58,11 +58,13 @@ const names = new Set([
   "holdQueue",
   "releaseQueue",
   "editQueued",
+  "onItsWay",
   "removeQueued",
   "sendPrompt",
   "isLocalQueueChat",
   "publishQueue",
   "saveLocalQueue",
+  "showWaiting",
   "restoreLocalQueue",
   "discardLocalQueue",
   "persistAuthPrompt",
@@ -136,7 +138,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
   const flush = new Map<string, QueuedPromptDispatch>();
   const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
-    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}), handOverToCloud: vi.fn(async () => true), cloudHandoffRef: { current: { mayChange: () => false } },
     providerFollowUpPolicy,
     sessionOptionsBlockSend,
     acceptsProvisionalLocalSend,
@@ -146,6 +148,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     restoredLocalQueue,
     parseCloudScopedId: () => null,
     localQueueReadRef: { current: new Set<string>() },
+    settleQueuedEditRef: { current: vi.fn() },
     ...lifecycle,
     backgroundBlocksPrompt,
     hasBackgroundAgentWork, hasRunningBackgroundCommand,
@@ -185,7 +188,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     sendQueueRef: { current: queue },
     queuedMessagesInSendOrder,
     withoutQueueSkillMetadata,
-    queueHeldRef: { current: new Set() },
+    queueHeldRef: { current: new QueueHolds() },
     cancelGenerationsRef: { current: new Map() },
     cloudSendPreparationRef: { current: new CloudSendPreparation() },
     cloudSendWaitRef: { current: { cancel: vi.fn() } },
@@ -1414,7 +1417,7 @@ describe("Local queued follow-ups across a restart", () => {
     expect((await journal.read("chat")).entries).toEqual([]);
   });
 
-  it("erases a closed chat's saved follow-ups even when they were never read back", async () => {
+  it("erases a reset chat's saved follow-ups even when they were never read back", async () => {
     const journal = createMemoryLocalQueueJournal();
     await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);
     const h = restart(journal);

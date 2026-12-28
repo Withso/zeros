@@ -26,7 +26,7 @@ const code = ts.transpileModule(`globalThis.closeTab = ${callback};`, {
 function harness(local = false, running = false, pristine = false) {
   const chat = { id: "chat-a", folder: local ? "/personal/project" :
     "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", title: pristine ? "Untitled" : "A saved chat", kind: "chat", agentName: "Codex" };
-  const state = { chats: [chat], activeChatId: chat.id, chatComposerDrafts: {}, navigationVersion: 0, pendingAutoSend: {}, parkedTurns: {} };
+  const state = { chats: [chat], activeChatId: chat.id, chatComposerDrafts: {}, queuedEdits: {} as Record<string, object>, navigationVersion: 0, pendingAutoSend: {}, parkedTurns: {} };
   const actions: Array<{ type: string; id?: string }> = [];
   const dispatch = vi.fn((action: { type: string; id?: string }) => {
     actions.push(action);
@@ -78,6 +78,11 @@ describe("cloud tab close is instant", () => {
     expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
     expect(h.deleteUnused).not.toHaveBeenCalled();
     expect(h.deleteChat).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps an untitled chat whose waiting message is being changed (Local: %s)", local => {
+    const h = harness(local, false, true); h.state.queuedEdits = { [h.chat.id]: {} }; h.close();
+    expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
   });
 
   it("archives an idle shared cloud chat and releases only the view at once", () => {

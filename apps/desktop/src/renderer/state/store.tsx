@@ -83,6 +83,17 @@ export interface EditDraftStash {
   json?: object | null;
 }
 
+/** A queued message being changed. While it stands here that message waits, so
+ *  it goes with the edit: on save, on cancel, with its message or its chat. */
+export interface QueuedEdit {
+  messageId: string;
+  /** What the message said when the edit began. */
+  said: string;
+  /** The message as it came into the composer, to tell an edit that changed nothing. */
+  from: object | null;
+  draft: ComposerDraft;
+}
+
 export type ProjectConnection = {
   name: string;
   devServerUrl: string;
@@ -320,6 +331,9 @@ export type WorkspaceState = {
   // Edit drafts keyed `${chatId}:${messageId}`, so chat deletion cleans up with a
   // prefix scan.
   editComposerDrafts: Record<string, EditDraftStash>;
+  /** The queued message being changed in each chat, on screen or not. Persisted
+   *  with the drafts. */
+  queuedEdits: Record<string, QueuedEdit>;
   /** In memory only: chats just deleted or pruned with their workspace. A
    *  composer that unmounts after the removal must not write their drafts
    *  back. Chat ids are never reused. */

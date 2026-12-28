@@ -117,10 +117,17 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
 
 type QueueHolder = "edit" | "restart";
 
-/** Chats whose follow-ups wait while someone edits one, or while the chat's
+/** Chats where someone has an edit of a queued message open on screen, or whose
  * agent restarts. Each holder lets go on its own; no holder named lets go of all. */
 export class QueueHolds {
   private readonly holders: Record<QueueHolder, Set<string>> = { edit: new Set(), restart: new Set() };
+  /** `edited` names the message being changed in a chat, on screen or not. */
+  constructor(private readonly edited: (chatId: string) => string | undefined = () => undefined) {}
+
+  /** Whether this message may not go out yet. An edit holds its own message and, by their order, those after it. */
+  waits(chatId: string, messageId: string): boolean {
+    return this.holders.restart.has(chatId) || this.edited(chatId) === messageId;
+  }
 
   has(chatId: string): boolean {
     return this.holders.edit.has(chatId) || this.holders.restart.has(chatId);
