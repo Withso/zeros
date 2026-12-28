@@ -1,11 +1,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { get, type IncomingMessage } from "node:http";
 import { get as getSecure } from "node:https";
 import { setTimeout as pause } from "node:timers/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
@@ -108,10 +108,12 @@ function parseBootstrap(contents: unknown, newer: boolean) {
 }
 
 // Services retain this executable path across host updates and rollback.
-function bootstrap(dir: string, release: () => Buffer, manager: Buffer) {
+// A new installation must match the signed release. After replacement the
+// bootstrap belongs to a later build, which can itself age out or roll back.
+function bootstrap(dir: string, release: (() => Buffer) | null, manager: Buffer) {
   const { record, newer, contents } = signed(read(join(dir, "bootstrap.json")));
   const { first, program, files } = parseBootstrap(contents, newer);
-  if ((first && first !== digest(release())) || program !== digest(manager)) throw unavailable();
+  if ((first && release && first !== digest(release())) || program !== digest(manager)) throw unavailable();
   return [{ name: "bootstrap.json", data: record }, ...files.map(file => ({ name: file.name, data: checked(dir, file) }))];
 }
 
@@ -704,13 +706,12 @@ async function installNewest(root: string, pressed: boolean) {
   removeOlder(root);
 }
 
-/** Keeps the one before and the newest, and the first where `bootstrap.json` names it: an update by itself would fill the disk in time. */
+/** A standalone installation needs only the current build and the one before it. */
 function removeOlder(root: string) {
   try {
     const { lock, owned } = lockHostInstallation(root, false);
     try {
-      const named = !standalone || !signed(read(join(root, "bootstrap.json"))).newer;
-      for (const n of installedVersions(root).versions.slice(named ? 1 : 0, -2)) {
+      for (const n of installedVersions(root).versions.slice(standalone ? 0 : 1, -2)) {
         const retired = join(root, ".stage-" + randomUUID());
         owned();
         renameSync(join(root, "build-" + n), retired);
@@ -808,8 +809,8 @@ function installUser() {
     try {
       check(base, true);
       check(root, true);
-      const { versions, latest } = installedVersions(root);
-      bootstrap(root, () => read(join(root, "build-" + versions[0], "release.json"), RECORD_LIMIT), read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
+      const { latest } = installedVersions(root);
+      bootstrap(root, null, read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
       current = latest;
     } catch {
       throw new UpdateRefused(`Installation in progress or existing folder unverified. Check ${HOME} before retrying.`);
@@ -873,8 +874,7 @@ function tryInstallationHere(root: string) {
     const build = inspect(folder, true);
     if (build.version !== version) throw unavailable();
     if (version !== latest && version !== versions.at(-2)) continue;
-    // Check the same path as build-version, including the fallback version.
-    if (!called(root, version) || build.compatibility?.node !== Number(process.versions.node.split(".")[0])) throw unavailable();
+    if (build.compatibility?.node !== Number(process.versions.node.split(".")[0])) throw unavailable();
     for (const name of ["sqlite.node", windows ? "terminal.exe" : "pty.node"]) {
       if (!build.files.some(item => item.name === name)) throw unavailable();
       const file = join(folder, name);
@@ -883,6 +883,19 @@ function tryInstallationHere(root: string) {
         if (spawnSync(file, [], { timeout: 5000, windowsHide: true }).status !== 2) throw unavailable();
       } else if (!Object.keys(createRequire(__filename)(file)).length) throw unavailable();
     }
+    // Run the version's own entry point, including its launcher and host bundle.
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), "zeros-trial-")));
+    try {
+      const result = spawnSync(process.execPath, ["--no-global-search-paths", join(folder, "zeros.cjs"), "agents", "--help"], {
+        cwd: home, encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
+        env: {
+          HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, TMP: home, TEMP: home, TMPDIR: home,
+          XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_DATA_HOME: home, XDG_STATE_HOME: home,
+          ...(windows ? { SystemRoot: process.env.SystemRoot } : { PATH: "/usr/bin:/bin" }),
+        },
+      });
+      if (result.error || result.status !== 0 || !result.stdout.includes("agents list")) throw unavailable();
+    } finally { rmSync(home, { recursive: true, force: true }); }
   }
   console.log(JSON.stringify({ versions }));
 }
@@ -1012,7 +1025,7 @@ function runInstalled(root: string, args: string[], manualStop = false, held = l
       ? nothingRuns(root) : undefined;
     try {
       if (action === "uninstall" && args.length === 1) {
-        const support = standalone ? bootstrap(root, () => read(join(root, "build-" + versions[0], "release.json"), RECORD_LIMIT), read(__filename, 8 * 1024 * 1024)) : [];
+        const support = standalone ? bootstrap(root, null, read(__filename, 8 * 1024 * 1024)) : [];
         // Every version is checked before any is removed.
         for (const n of versions) if (inspect(join(root, "build-" + n), true).version !== n) throw unavailable();
         const ready = join(root, READY);
