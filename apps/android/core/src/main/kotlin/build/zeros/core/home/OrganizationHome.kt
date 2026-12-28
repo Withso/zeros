@@ -210,10 +210,11 @@ public class OrganizationHome internal constructor(
                     },
                     clock = clock,
                 ),
-            takeOut = { chat, messageId ->
+            takeOut = { chat, messageId, history, check ->
                 val workspaceId = chat.workspace.workspaceId
-                links.open(workspaceId).takeOut(chat.chatId, messageId)
-                chats.open(workspaceId, chat.chatId).removed(messageId)
+                val removed = links.open(workspaceId).takeOut(chat.chatId, messageId, history, check)
+                if (removed) chats.open(workspaceId, chat.chatId).removed(messageId)
+                removed
             },
             sends = sends,
             chats = chats,

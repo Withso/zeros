@@ -8,6 +8,7 @@ import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.chat.Chats
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -36,7 +37,12 @@ public class ChatSenders internal constructor(
     private val saved: SavedSends,
     private val files: MessageFiles,
     /** Takes a message of a session and all after it out of it, and ends what runs there. Throws [CloudFailure]. */
-    private val takeOut: suspend (ChatAddress, messageId: String) -> Unit,
+    private val takeOut: suspend (
+        ChatAddress,
+        messageId: String,
+        history: CutHistory?,
+        check: suspend (guarded: Boolean) -> Boolean,
+    ) -> Boolean,
     private val sends: Boolean,
     private val chats: Chats,
     private val isOnline: StateFlow<Boolean>,
@@ -137,7 +143,7 @@ public class ChatSenders internal constructor(
                 saved = lasting,
                 signs = signs,
                 files = files,
-                takeOut = { takeOut(address, it) },
+                takeOut = { id, history, check -> takeOut(address, id, history, check) },
                 sends = sends,
                 scope = scope,
                 clock = clock,

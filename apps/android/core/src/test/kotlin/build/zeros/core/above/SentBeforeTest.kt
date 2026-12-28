@@ -29,6 +29,21 @@ class SentBeforeTest {
     }
 
     @Test
+    fun retryKeepsEachAttachmentOnceById() {
+        val first = """{"name":"a.png","kind":"image","mimeType":"image/png","diskPath":"a","attachmentId":"a"}"""
+        val part = """{"type":"attachment","name":"a.png","kind":"image",
+            "mimeType":"image/png","diskPath":"b","attachmentId":"b"}"""
+        val saved = sent(""""text":"Look","attachments":[$first],"segments":[$part,$part]""")
+        assertEquals(
+            listOf("a", "b"),
+            saved.content
+                ?.bubble
+                ?.attachments
+                ?.map { it.attachmentId },
+        )
+    }
+
+    @Test
     fun aSegmentOnlyPhotoSurvivesAChangeOfModel() {
         val photo =
             """{"type":"attachment","name":"a.png","kind":"image","mimeType":"image/png","diskPath":".context/a.png"}"""

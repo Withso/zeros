@@ -622,15 +622,18 @@ public class WorkspaceRooms internal constructor(
         words: String,
     ) {
         val name = names.name(id, messageId, words) ?: return
-        try {
-            // Someone may have named it in the meantime, here or on another device.
-            patiently { if (!reading.fromNow()) throw CloudFailure(CloudFailure.Reason.Unreachable) }
-        } catch (_: CloudFailure) {
-            return
+        // Older servers reject the extra field. Read the list again before using their ordinary edit.
+        for (guarded in listOf(true, false)) {
+            try {
+                patiently { if (!reading.fromNow()) throw CloudFailure(CloudFailure.Reason.Unreachable) }
+            } catch (_: CloudFailure) {
+                return
+            }
+            val chat = chats?.get(id) ?: sent[id] ?: return
+            if (!canEdit || titleOf(chat) != null) return
+            val failure = edits.rename(id, name, isPatient = true, onlyIfUntitled = guarded) ?: return
+            if (failure.status != 400 || failure.code != "invalid_request") return
         }
-        val chat = chats?.get(id) ?: sent[id] ?: return
-        // It keeps its first words as its line, so a name that couldn't be saved needs no words of its own.
-        if (canEdit && titleOf(chat) == null) edits.rename(id, name, isPatient = true)
     }
 
     /** Nothing happens for a name that is empty, too long or the one it has. */

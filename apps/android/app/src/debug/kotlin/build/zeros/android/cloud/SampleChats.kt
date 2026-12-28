@@ -30,6 +30,7 @@ internal class SampleChats(
     /** Whether an agent ends its turn when it is told to. */
     var isStopHeard = true
     var supportsClosedAt = true
+    var supportsTitleGuard = true
 
     /** The name for a new session. The real server has none for words that it can't name. */
     var suggestedTitle: String? = "Loader on both phones"
@@ -83,12 +84,16 @@ internal class SampleChats(
         if (archived == true && chat.isBusy) {
             throw SampleRefusal(CONFLICT, "session_busy", "Cancel the session's current turn before archiving it")
         }
-        if (title != null) chat.title = title
+        val guarded = request.body["onlyIfUntitled"] == JsonPrimitive(true)
+        if (guarded && !supportsTitleGuard) throw SampleRefusal(INVALID, "invalid_request", "Invalid session edit")
+        val apply = !guarded || chat.title.trim() in listOf("", "Untitled", "New chat")
+        if (title != null && apply) chat.title = title
         if (archived != null && archived != chat.isArchived) {
             chat.isArchived = archived
             chat.closedAt = if (archived && supportsClosedAt) System.currentTimeMillis() else null
         }
         return buildJsonObject {
+            if (guarded) put("applied", apply)
             putJsonObject("chat") {
                 put("id", chat.id)
                 put("title", chat.title)

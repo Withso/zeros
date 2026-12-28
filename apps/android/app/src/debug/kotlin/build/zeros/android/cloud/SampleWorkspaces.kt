@@ -97,6 +97,7 @@ internal class SampleWorkspace(
 
     var feed = SampleFeed()
     var historyReplacement = true
+    var supportsCutRevision = false
 
     val creatorId: String get() = if (isViewOnly) SampleAccount.COLLEAGUE else SampleAccount.ID
 
@@ -292,6 +293,17 @@ internal class SampleChat(
 
     val lastQuestion: SampleMessage get() = current.last { it.isFromPerson }.message
 
+    fun checkCut(
+        id: String,
+        expected: JsonObject,
+    ): Boolean {
+        if (current.none { it.message.id == id }) return false
+        if (expected["revision"] != history["revision"] || expected.text("lastMsgId") != current.last().message.id) {
+            throw SampleRefusal(409, "CHAT_HISTORY_CHANGED")
+        }
+        return true
+    }
+
     fun takeOut(
         id: String,
         epoch: Int? = null,
@@ -376,8 +388,9 @@ internal class SampleChat(
             put("fromIndex", start)
             put("toIndex", end)
             putRows(start until end)
-            val opening = rows.take(start).indexOfLast { it.isFromPerson }
-            if (start < end && opening >= 0 && !rows[start].isFromPerson) put("turnOpening", rows[opening].stored)
+            val earlier = rows.take(start)
+            val opening = earlier.lastOrNull { it.beginsTurn } ?: earlier.lastOrNull { it.isFromPerson }
+            if (start < end && opening != null && !rows[start].beginsTurn) put("turnOpening", opening.stored)
         }
     }
 

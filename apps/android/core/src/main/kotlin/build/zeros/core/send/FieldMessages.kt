@@ -28,6 +28,7 @@ import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.ChatReader
 import build.zeros.core.turns.LiveState
 import build.zeros.core.turns.Said
+import build.zeros.core.turns.editable
 import java.time.Clock
 import java.time.LocalDateTime
 import build.zeros.core.composer.PromptAttachment as FieldAttachment
@@ -133,7 +134,7 @@ public val OutgoingMessage.asked: Asked
 public val Asked.asDraft: Draft
     get() =
         Draft(
-            words = Words(text),
+            words = editText?.let { Words(it) } ?: editable,
             handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->

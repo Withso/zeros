@@ -155,10 +155,10 @@ public class OpenedChat internal constructor(
 
     override fun change(asked: Asked) {
         val current = state as? ChatContentState.Messages ?: return
-        if (current.canChange && asked.canChange && asked.author == null &&
+        if (current.canChange && asked.canGoAgain && asked.author == null &&
             current.chat.page.asked(asked.id) == asked
         ) {
-            requests.change(asked)
+            requests.change(asked.original ?: asked)
         }
     }
 

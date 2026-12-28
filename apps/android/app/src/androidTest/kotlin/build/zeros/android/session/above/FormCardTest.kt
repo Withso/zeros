@@ -225,7 +225,8 @@ class FormCardTest {
         compose.onNode(hasContentDescription("Team, not needed, Phone apps")).performScrollTo().performClick()
         compose.waitForIdle()
         stage.press("Leave empty")
-        send("sure" to Yes(false), "tell" to Yes(false), "all" to Chosen(emptySet()), "some" to Chosen(emptySet()))
+        // Clearing an optional list omits the field. The required list still sends an explicit empty array.
+        send("sure" to Yes(false), "tell" to Yes(false), "all" to Chosen(emptySet()))
     }
 
     @Test

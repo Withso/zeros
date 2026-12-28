@@ -137,6 +137,7 @@ internal fun QueueList(
                 isHeld = order.isHeld && order.raised == id,
                 // After one row went, another one stands under the finger.
                 key = ids,
+                help = row.help(editing).takeUnless { it == QueueHelp.Resume },
                 choices = actions.choices(row, editing),
                 actions = actions,
                 names = names,
@@ -164,6 +165,7 @@ private fun MessageRow(
     isHeld: Boolean,
     /** See [StillGuard]. */
     key: Any?,
+    help: QueueHelp?,
     choices: List<AboveChoice>,
     actions: QueueActions,
     names: QueueNames,
@@ -174,7 +176,6 @@ private fun MessageRow(
     val page = rememberRowMenu(menu, choices)
     val haptics = LocalHapticFeedback.current
     val hasMenu by rememberUpdatedState(choices.isNotEmpty())
-    val help = row.reason.help.takeUnless { it == QueueHelp.Resume }
     val button = @Composable { if (help != null) LineButton(stringResource(help.word), { actions.help(help, row) }) }
     val color = if (menu.page === page) ZerosColors.border2 else Color.Transparent
     if (isHeld) KeepsItsPlace()

@@ -77,7 +77,10 @@ internal class CallReader(
         val command = input.command() ?: named("Running ")
         val subject = command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.oneLine()
         val boxes = listOfNotNull(command?.let(Box::Command))
-        if (wasDenied()) {
+        if (call.permission == Step.Result.How.Allowed) {
+            return step(Kind.Approval, subject, boxes = boxes + answer())
+        }
+        if (call.permission == Step.Result.How.Denied || wasDenied()) {
             return step(Kind.Approval, subject, null, State.Done, Step.Result.Reply(Step.Result.How.Denied), boxes)
         }
         val told = input.words("description")
@@ -114,9 +117,9 @@ internal class CallReader(
             null
         }
 
-    /** Only a no is saved. When a person says yes, the command just runs. */
+    /** Older agents report a refusal directly. Command output can contain the same words. */
     private fun wasDenied(): Boolean =
-        call.status == Status.Failed && (output.ending == "declined" || output.text.trim() in DENIALS)
+        call.status == Status.Failed && (output.ending == "declined" || call.rawOutput.string in DENIALS)
 
     private fun read(): Step {
         val path = call.path() ?: named("Reading ", "Read ")?.takeIf { title != "Read image" }

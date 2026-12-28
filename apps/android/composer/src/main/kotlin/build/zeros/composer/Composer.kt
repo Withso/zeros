@@ -244,8 +244,8 @@ public class Composer internal constructor(
     }
 
     /** The models of the agent. A card above the field asks for another one. */
-    public fun showModels() {
-        state.over = Over.Agent()
+    public fun showModels(onModel: (AgentChoice) -> Unit) {
+        state.over = Over.Agent(onModel = onModel)
     }
 
     public fun showAgents() {

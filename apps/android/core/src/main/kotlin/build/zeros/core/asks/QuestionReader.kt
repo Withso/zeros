@@ -2,6 +2,8 @@ package build.zeros.core.asks
 
 import build.zeros.core.ServerValue
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import java.time.Instant
 
 /** Claude is told to write it behind the option it would take. */
@@ -83,13 +85,26 @@ internal class QuestionReader(
     private fun field(spec: JsonObject): Form.Field? {
         val about = spec.child("mcpField") ?: return null
         val isRequired = options(spec).none { it.text("id") == Form.OMITTED }
-        val input = input(spec)
+        val input = input(spec, about)
         if (isRequired && input == Form.Input.Unknown) return null
         val id = spec.text("id").orEmpty()
-        return Form.Field(id, about.words("label") ?: id, about.words("description"), isRequired, input)
+        return Form.Field(
+            id,
+            about.words("label") ?: id,
+            about.words("description"),
+            isRequired,
+            input,
+            spec.flag("secret") == true,
+        )
     }
 
-    private fun input(spec: JsonObject): Form.Input {
+    private fun input(
+        spec: JsonObject,
+        about: JsonObject,
+    ): Form.Input {
+        val type = about.text("type")
+
+        fun limit(key: String) = (about[key] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
         val defaults = spec.texts("defaultOptionIds").toSet()
         val options =
             options(spec).filter { it.text("id") != Form.OMITTED && it.text("id") != Form.NONE }.map {
@@ -107,7 +122,13 @@ internal class QuestionReader(
             }
 
             spec.flag("multiSelect") == true && (options.isNotEmpty() || takesNone) -> {
-                Form.Input.SomeOf(options, chosen.toSet(), takesNone)
+                Form.Input.SomeOf(
+                    options,
+                    chosen.toSet(),
+                    takesNone,
+                    about.number("minItems")?.toInt(),
+                    about.number("maxItems")?.toInt(),
+                )
             }
 
             options.isNotEmpty() -> {
@@ -118,13 +139,21 @@ internal class QuestionReader(
                 Form.Input.Unknown
             }
 
-            // The server marks every text this way and never a number. That is all it says about the kind of a field.
-            keepsBlanks || takesEmpty -> {
-                Form.Input.Text(words, takesEmpty, keepsBlanks)
+            // On older servers only text fields preserve spaces or take empty strings.
+            type == "integer" || type == "number" ||
+                (type == null && !keepsBlanks && !takesEmpty && about.text("format") == null) -> {
+                Form.Input.Number(words, type == "integer", limit("minimum"), limit("maximum"))
             }
 
             else -> {
-                Form.Input.Number(words)
+                Form.Input.Text(
+                    words,
+                    takesEmpty,
+                    keepsBlanks,
+                    about.text("format"),
+                    about.number("minLength")?.toInt(),
+                    about.number("maxLength")?.toInt(),
+                )
             }
         }
     }

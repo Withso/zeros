@@ -5,6 +5,7 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.asks.Form
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.Trouble
@@ -32,9 +33,47 @@ internal data class PutAway(
         val results: Map<String, PlanResult> = emptyMap(),
         /** The notes to a plan that went into the queue, so none goes twice. */
         val notes: List<String> = emptyList(),
+        val forms: Map<String, Written> = emptyMap(),
     ) {
         val pendingPlans: Set<String> get() = results.values.mapNotNullTo(mutableSetOf()) { it.pendingAskId }
     }
+
+    @Serializable
+    data class Written(
+        val execution: String?,
+        val words: Map<String, String>,
+    ) {
+        override fun toString(): String = "Written(hidden)"
+    }
+
+    fun withForm(
+        form: Form,
+        words: Map<String, String>,
+    ): PutAway =
+        changed(form.chatId) { chat ->
+            val fields = form.fields.filterNot { it.isSecret }.map { it.id }
+            val safe = words.filterKeys { it in fields }
+            val forms =
+                if (safe.isEmpty()) {
+                    chat.forms - form.id
+                } else {
+                    chat.forms +
+                        (form.id to Written(form.executionId, safe))
+                }
+            chat.copy(forms = forms)
+        }
+
+    fun keepForms(
+        chatId: String,
+        waiting: List<Form>,
+    ): PutAway =
+        changed(chatId) { chat ->
+            val forms =
+                chat.forms.filter { (id, draft) ->
+                    waiting.any { it.id == id && it.executionId == draft.execution }
+                }
+            chat.copy(forms = forms)
+        }
 
     /** A hint stays dismissed in this chat. A wait belongs to just one turn. */
     @Serializable
@@ -131,8 +170,8 @@ internal data class PutAway(
                     } else {
                         val hints = chat.tools.filterNot { it.waiting }
                         val pending = chat.results.filterValues { it.pendingAskId != null }
-                        if (hints.isNotEmpty() || pending.isNotEmpty()) {
-                            put(id, OfChat(tools = hints, results = pending))
+                        if (hints.isNotEmpty() || pending.isNotEmpty() || chat.forms.isNotEmpty()) {
+                            put(id, OfChat(tools = hints, results = pending, forms = chat.forms))
                         }
                     }
                 }

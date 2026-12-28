@@ -73,6 +73,7 @@ public data class TurnRecord(
     val worked: Boolean = false,
     val roomFailed: Boolean = false,
     val contextFull: Boolean = false,
+    val hasFollowUp: Boolean = false,
 ) {
     internal val needsReply: Boolean
         get() =
@@ -96,10 +97,22 @@ public data class TurnRecord(
             val messages = transcript.messages
             val start = messages.indexOfLast { Row(it).beginsTurn }
             if (start >= 0) return of(messages[start], messages.subList(start + 1, messages.size))
-            return transcript.opening?.let {
+            return transcript.opening?.let { opening ->
+                // The server can fall back to an older user row when the actual opening is missing.
+                for (message in messages) {
+                    val row = Row(message)
+                    if (row.isPersons && row.fields?.text("steeredTurnId") != opening.id) return null
+                }
                 // A detached opening does not prove that the missing interval contains no work.
                 of(
-                    Message(0, it.id, it.kind, it.payload, it.createdAt, contextFull = it.contextFull),
+                    Message(
+                        0,
+                        opening.id,
+                        opening.kind,
+                        opening.payload,
+                        opening.createdAt,
+                        contextFull = opening.contextFull,
+                    ),
                     messages,
                 )?.copy(worked = true)
             }
@@ -133,6 +146,7 @@ public data class TurnRecord(
                                 it.fields?.part("turnFailure")?.text("turnId") == opening.id && !it.isAside
                         },
                 worked = rows.any { it.isOf(opening.id) && it.isWork },
+                hasFollowUp = rows.any { it.isPersons && it.fields?.text("steeredTurnId") == opening.id },
                 roomFailed =
                     rows
                         .lastOrNull { it.isOf(opening.id) && (it.isWork || it.compaction != null) }

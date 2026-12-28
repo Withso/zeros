@@ -9,6 +9,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.intake.DropState
+import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.Words
@@ -87,6 +88,7 @@ internal sealed interface Over {
 
     data class Agent(
         val page: AgentPage = AgentPage.Models,
+        val onModel: ((AgentChoice) -> Unit)? = null,
     ) : Over
 
     data object Mode : Over

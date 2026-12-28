@@ -16,10 +16,11 @@ import build.zeros.core.asks.WaitingAsk
 
 /**
  * What the person has chosen and written so far, for everything that waits in one session. It lives as long as the
- * session is kept, not only as long as it is on the screen. A part of it can be a secret, so it is never saved.
+ * session is kept. Only ordinary text of an unanswered form can be restored from disk.
  */
 @Stable
 public class AskDrafts(
+    private val saved: (Form) -> Map<String, String> = { emptyMap() },
     private val giveBack: (String) -> Unit = {},
 ) {
     private val questions = HashMap<String, QuestionDraft>()
@@ -30,7 +31,7 @@ public class AskDrafts(
         questions[ask.id]?.takeIf { it.items == ask.items } ?: QuestionDraft(ask).also { questions[ask.id] = it }
 
     public fun of(ask: Form): FormDraft =
-        forms[ask.id]?.takeIf { it.fields == ask.fields } ?: FormDraft(ask).also { forms[ask.id] = it }
+        forms[ask.id]?.takeIf { it.matches(ask) } ?: FormDraft(ask, saved(ask)).also { forms[ask.id] = it }
 
     /** Once submitted, the desk takes care of returning words if delivery fails. */
     internal fun submitted(id: String) {

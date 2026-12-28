@@ -19,6 +19,29 @@ class ChatReaderTest {
         }
 
     @Test
+    fun `editing from a cut page requires both messages to belong to the viewer`() {
+        val chat = SavedChat().apply { turn("First") { adds("Also") } }
+        val page = chat.transcript(1)
+        val reader = ChatReader()
+
+        fun target(authors: Map<String, Author?>) =
+            reader
+                .read(page, LiveState(authors = authors, unknownWriter = Author("Unknown")))
+                .items
+                .filterIsInstance<Asked>()
+                .single()
+                .original
+        val first = chat.messages.first().id
+        val next = chat.messages.last().id
+        assertNull(target(mapOf(first to null)))
+        assertNull(target(mapOf(next to null)))
+        assertNull(target(mapOf(next to null, first to Author("Writer"))))
+        assertEquals("First", target(mapOf(first to null, next to null))?.text)
+        assertNull(reader.read(page.copy(opening = null)).asked(next)?.original)
+        assertNull(reader.read(chat.transcript()).asked(next)?.original)
+    }
+
+    @Test
     fun `a morning's work reads as it was drawn`() {
         val chat = SavedChat().apply { work() }
         val page = ChatReader().read(chat.transcript())

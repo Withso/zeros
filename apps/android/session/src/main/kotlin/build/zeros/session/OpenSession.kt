@@ -14,6 +14,7 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.Plan
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.composer.AgentChoice
 import build.zeros.core.composer.Draft
 import build.zeros.core.composer.DraftMove
@@ -128,7 +129,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
+    val above: AboveState = AboveState(desk::written) { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -251,11 +252,13 @@ internal class OpenSession(
         }
     }
 
-    val revision: Long get() =
-        home.chats
-            .open(workspaceId, chat.chatId)
-            .state.value.transcript
-            ?.revision ?: -1
+    fun editing(draft: Draft): Draft {
+        val transcript = home.chats.open(workspaceId, chat.chatId).displayed
+        val revision = transcript?.historyState?.revision
+        val last = transcript?.messages?.lastOrNull()?.id
+        val expected = if (revision != null && last != null) CutHistory(revision, last) else null
+        return draft.copy(expectedRevision = transcript?.revision ?: -1, expectedHistory = expected)
+    }
 
     /** Says the message [id] of the session in other words. The session goes on from there. */
     suspend fun sayAgain(

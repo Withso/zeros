@@ -30,6 +30,7 @@ internal sealed interface Entry {
         val from: String? = null,
         val handoff: Handoff? = null,
         val names: List<NamedPart> = emptyList(),
+        val editText: String? = null,
     ) : Entry {
         override val parent: String? get() = null
 
@@ -93,6 +94,8 @@ internal sealed interface Entry {
         val isQuiet: Boolean,
         val updatedAt: Long,
         val settledAt: Long?,
+        /** A choice on the permission card, independent of what the tool did afterwards. */
+        val permission: Step.Result.How? = null,
     ) : Entry {
         enum class Status { Running, Completed, Failed }
     }

@@ -112,7 +112,7 @@ internal class SampleCloud(
             "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
             POST_PROMPT to { prompts.take(workspace(it), it.body) },
             "GET /v1/cloud-v2/workspaces/{id}/prompts" to
-                { prompts.list(workspace(it), it.query, it.hasFeature("prompt-stopper-v1")) },
+                { prompts.list(workspace(it), it) },
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
@@ -832,7 +832,20 @@ internal class SampleCloud(
             ) {
                 throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
             }
-            val result = operation(workspace(request), frame.getValue("params").jsonObject)
+            val workspace = workspace(request)
+            val params = frame.getValue("params").jsonObject
+            if (name == "messages.truncateFrom" && "expectedHistory" in params && !workspace.supportsCutRevision) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            val response = operation(workspace, params)
+            val result =
+                if (name == "messages.window" && workspace.historyReplacement &&
+                    workspace.supportsCutRevision && request.hasFeature("cut-revision-v1")
+                ) {
+                    JsonObject(response.jsonObject + ("cutRevision" to JsonPrimitive(true)))
+                } else {
+                    response
+                }
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
                 put("result", result)

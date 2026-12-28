@@ -289,6 +289,7 @@ private fun StepResult(
 ) {
     val result = step.result
     when {
+        result is Step.Result.Reply -> ResultText(result.words)
         step.state == Step.State.Running -> ElapsedTime(step.startedAt, null, now, SheetType.result)
         result is Step.Result.Lines -> ChangedLines(result)
         result != null -> ResultText(result.words)

@@ -67,8 +67,12 @@ import build.zeros.design.R as DesignR
 @Stable
 public class FormDraft(
     private val ask: Form,
+    saved: Map<String, String> = emptyMap(),
 ) {
+    internal fun matches(form: Form): Boolean = form.executionId == ask.executionId && form.fields == fields
+
     internal val fields: List<Form.Field> = ask.fields
+    private val picked = mutableStateMapOf<String, Boolean>()
     private val chosen = mutableStateMapOf<String, FieldValue>()
     private val texts = HashMap<String, TextFieldState>()
 
@@ -81,11 +85,27 @@ public class FormDraft(
         for (field in fields) {
             val value = first[field.id]
             if (field.input is Form.Input.Text || field.input is Form.Input.Number) {
-                texts[field.id] = TextFieldState((value as? FieldValue.Words)?.words.orEmpty())
+                val restored = if (field.isSecret) null else saved[field.id]
+                texts[field.id] = TextFieldState(restored ?: (value as? FieldValue.Words)?.words.orEmpty())
             } else {
                 (value ?: field.untouched)?.let { chosen[field.id] = it }
             }
         }
+    }
+
+    internal val written: Map<String, String>
+        get() =
+            buildMap {
+                val first = ask.first
+                for (field in fields) {
+                    if (field.isSecret) continue
+                    val words = texts[field.id]?.text?.toString() ?: continue
+                    if (words != (first[field.id] as? FieldValue.Words)?.words.orEmpty()) put(field.id, words)
+                }
+            }
+
+    internal fun picked(field: Form.Field) {
+        picked[field.id] = true
     }
 
     internal fun text(field: Form.Field): TextFieldState = texts.getValue(field.id)
@@ -100,8 +120,9 @@ public class FormDraft(
         if (value == null) chosen.remove(field.id) else chosen[field.id] = value
     }
 
-    /** What the person has to put right, by field. Nobody hears of it before the first try. */
-    internal val problems: Map<String, Form.Problem> get() = if (checks == 0) emptyMap() else ask.problems(values)
+    /** Check a picker when confirmed, and the entire form on Send. */
+    internal val problems: Map<String, Form.Problem>
+        get() = ask.problems(values).filterKeys { checks > 0 || it in picked }
 
     /** Null while a field is missing or wrong. */
     internal val answer: Answer.Values?
@@ -124,7 +145,7 @@ public class FormDraft(
             }.takeIf { isRequired }
 }
 
-/** What a connected tool wants to know. The server never says that a field is a date, so that is text like the rest. */
+/** What a connected tool wants to know. */
 @Composable
 public fun FormCard(
     waiting: WaitingAsk,
@@ -161,7 +182,11 @@ public fun FormCard(
             val wrong = draft.fields.firstOrNull { it.id in draft.problems }
             if (wrong != null) places.getValue(wrong.id).bringIntoView()
         }
-        val last = draft.fields.lastOrNull { it.input is Form.Input.Text || it.input is Form.Input.Number }
+        val last =
+            draft.fields.lastOrNull {
+                val input = it.input
+                input is Form.Input.Number || (input is Form.Input.Text && !input.hasPicker)
+            }
         for (field in draft.fields) {
             key(field.id) {
                 val action = if (field == last) ImeAction.Done else ImeAction.Next
@@ -217,7 +242,17 @@ private fun FormField(
         if (field.input !is Form.Input.YesOrNo) Beside(name, ZerosColors.fg2, isHidden = field.input.namesItself)
         when (val input = field.input) {
             is Form.Input.Text -> {
-                WordsField(draft.text(field), name, wrong, KeyboardType.Text, action)
+                if (input.hasPicker) {
+                    FormPicker(
+                        draft.text(field),
+                        input.format == "date",
+                        name,
+                        wrong,
+                        field.isRequired,
+                    ) { draft.picked(field) }
+                } else {
+                    WordsField(draft.text(field), name, wrong, KeyboardType.Text, action)
+                }
             }
 
             is Form.Input.Number -> {
@@ -236,7 +271,10 @@ private fun FormField(
                 ChoiceList {
                     for (option in input.options) {
                         val isChosen = option.id in chosen
-                        val change = { draft.set(field, FieldValue.Chosen(chosen.with(option.id, !isChosen))) }
+                        val change = {
+                            val next = chosen.with(option.id, !isChosen)
+                            draft.set(field, if (next.isEmpty() && !field.isRequired) null else FieldValue.Chosen(next))
+                        }
                         ChoiceRow(option.label, isChosen, { change() }, several = true, note = option.note)
                     }
                 }
@@ -381,3 +419,5 @@ private fun Set<String>.with(
 ): Set<String> = if (isIn) this + id else this - id
 
 private const val LINES = 5
+
+private val Form.Input.Text.hasPicker: Boolean get() = format == "date" || format == "time"
