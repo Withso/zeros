@@ -7,7 +7,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -336,8 +335,7 @@ private fun WorkspaceDesk.Messages(
 ) {
     val chat = chat
     var written by remember(home, chat, isOpen) { mutableStateOf(WrittenMessages()) }
-    var attempt by remember(home, chat, isOpen) { mutableIntStateOf(0) }
-    if (isOpen && chat != null) LaunchedEffect(home, chat, attempt) { home.yourMessages(chat).collect { written = it } }
+    if (isOpen && chat != null) LaunchedEffect(home, chat) { home.yourMessages(chat).collect { written = it } }
     YourMessagesSheet(
         written = written.takeIf { isOpen && chat != null },
         onMessage = { message ->
@@ -345,7 +343,7 @@ private fun WorkspaceDesk.Messages(
             if (chat != null) requests.goTo?.invoke(chat.address.chatId, message.id)
         },
         onLoadOlder = {
-            if (written.failure != null) attempt++
+            if (written.failure != null && chat != null) home.retrySenders(chat)
             chat?.loadOlder()
         },
         onClose = onClose,

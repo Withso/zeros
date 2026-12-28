@@ -317,6 +317,8 @@ public class OrganizationHome internal constructor(
                 }
             }
 
+    public fun retrySenders(chat: Chat): Unit = writers.retrySenders(chat)
+
     public fun refreshMembers(): Unit = writers.refresh()
 
     /** The name of another member, when they still belong to this organization. */

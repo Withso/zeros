@@ -362,20 +362,35 @@ class PeopleFlowTest : AboveFlow() {
     fun yourMessagesOpensWhenReceiptsAreUnavailable() {
         val history = "POST /v1/cloud-v2/workspaces/{id}/history"
         val original = app.cloud.routes.getValue(history)
-        app.cloud.routes[history] = {
-            if (it.body.text("op") == "messages.senders") throw SampleRefusal(503, "offline")
-            original(it)
+        var lookups = 0
+        var offline = true
+        compose.runOnIdle {
+            app.cloud.routes[history] = {
+                if (it.body.text("op") == "messages.senders") {
+                    lookups++
+                    if (offline) throw SampleRefusal(503, "offline")
+                }
+                original(it)
+            }
+            app.cloud.say(chat, person("From Mac"))
         }
-        app.cloud.say(chat, person("Unknown author"))
         open()
-        waitFor(hasText("Unknown author"))
+        waitFor(hasText("From Mac"))
         menu("Your messages")
         compose.onNodeWithText("Your messages").assertIsDisplayed()
-        compose.onNodeWithText("Unknown author").assertDoesNotExist()
+        compose.onNodeWithText("From Mac").assertDoesNotExist()
         compose.onNodeWithText("Couldn’t load your messages").assertIsDisplayed()
-        app.cloud.routes[history] = original
+        compose.runOnIdle {
+            assertEquals(1, lookups)
+            offline = false
+        }
         press("Try again")
-        waitFor(hasText("Unknown author"))
+        waitFor(hasText("From Mac"))
+        assertEquals(2, lookups)
+        compose.pressBack()
+        compose.onNodeWithText("Unknown sender").assertDoesNotExist()
+        compose.onNodeWithText("From Mac").performTouchInput { longClick() }
+        compose.onNodeWithText("Edit and send again").assertIsDisplayed()
     }
 
     @Test

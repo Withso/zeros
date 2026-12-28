@@ -10,9 +10,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -61,6 +63,10 @@ internal class Writers(
         /** The account of its writer. Null where the server doesn't know it, which is final. */
         val writers = mutableMapOf<String, String?>()
         val reading = Mutex()
+        val receipts = MutableStateFlow<Receipts?>(null)
+        val attempt = MutableStateFlow(0)
+        var readers = 0
+        var reader: Job? = null
     }
 
     private val known = mutableMapOf<ChatAddress, Known>()
@@ -91,7 +97,7 @@ internal class Writers(
         chat: Chat,
         sentIds: Flow<Set<String>?>,
     ): Flow<Mine> =
-        byPerson(chat, includePending = true).combine(sentIds) { result, local ->
+        byPerson(chat).combine(sentIds) { result, local ->
             Mine(
                 viewerId,
                 result.writers.filterValues { it != null },
@@ -118,7 +124,8 @@ internal class Writers(
         includeViewer: Boolean = false,
     ): Flow<Map<String, Writer>> =
         byPerson(chat)
-            .mapNotNull { result -> result.writers.takeUnless { it.isEmpty() && result.failure != null } }
+            .mapNotNull { result -> result.writers.takeUnless { it.isEmpty() && (result.pending || result.failure != null) } }
+            .distinctUntilChanged()
             .transformLatest { receipts ->
                 // The receipt alone settles ownership, even while a name is unavailable.
                 emit(receipts)
@@ -157,33 +164,53 @@ internal class Writers(
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun byPerson(
-        chat: Chat,
-        includePending: Boolean = false,
-    ): Flow<Receipts> =
+    fun retrySenders(chat: Chat) {
+        scope.launch {
+            val current = known[chat.address] ?: return@launch
+            if (current.receipts.value?.failure != null) current.attempt.value++
+        }
+    }
+
+    /** The sheet and the bubbles share the same lookup, including a retry from either screen. */
+    private fun byPerson(chat: Chat): Flow<Receipts> =
+        flow {
+            val current = known.getOrPut(chat.address, ::Known)
+            if (current.readers++ == 0) {
+                current.reader = scope.launch { current.follow(chat) }
+            }
+            try {
+                emitAll(current.receipts.filterNotNull())
+            } finally {
+                if (--current.readers == 0) {
+                    current.reader?.cancel()
+                    current.reader = null
+                    current.receipts.value = null
+                }
+            }
+        }.flowOn(scope.coroutineContext.minusKey(Job))
+
+    private suspend fun Known.follow(chat: Chat) {
         chat.visible
             .mapNotNull { it.transcript }
-            .map { known.getOrPut(chat.address, ::Known).asked(it) }
+            .map { asked(it) }
             .distinctUntilChanged()
-            .transformLatest { ids ->
-                val known = known.getValue(chat.address)
-                // The sheet can already show local sends while the live chat waits for the same receipts.
-                if (includePending && ids.any { it !in known.writers }) {
-                    emit(Receipts(known.writers.toMap(), pending = true))
+            .combine(attempt) { ids, _ -> ids }
+            .collectLatest { ids ->
+                if (ids.any { it !in writers }) {
+                    receipts.value = Receipts(writers.toMap(), pending = true)
                 }
                 while (true) {
                     try {
-                        known.reading.withLock { read(chat.address, known, ids) }
+                        reading.withLock { read(chat.address, this@follow, ids) }
                         break
                     } catch (failure: CloudFailure) {
-                        emit(Receipts(known.writers.toMap(), failure))
+                        receipts.value = Receipts(writers.toMap(), failure)
                         delay(RETRY)
                     }
                 }
-                emit(Receipts(known.writers.toMap()))
-            }.distinctUntilChanged()
-            .flowOn(scope.coroutineContext.minusKey(Job))
+                receipts.value = Receipts(writers.toMap())
+            }
+    }
 
     private suspend fun <T> retry(read: suspend () -> T): T {
         while (true) {
