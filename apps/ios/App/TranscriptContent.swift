@@ -89,6 +89,8 @@ nonisolated struct TranscriptGroup: Identifiable {
 
 nonisolated struct TranscriptPage: Sendable {
     let read: ChatCacheRead
+    private(set) var lastCompaction: (index: Int, call: String)?
+    private(set) var compacting: Int?
     var groups: [TranscriptGroup] = []
     var children: [String: [TranscriptEntry]] = [:]
 
@@ -120,6 +122,10 @@ nonisolated struct TranscriptPage: Sendable {
         for (index, entry) in entries {
             guard entry.content != .hidden else { continue }
             if entry.parent == nil { unfolded.append(entry) }
+            if entry.parent == nil, let row = entry.tool?.row, SessionLineReader.isCompaction(row) {
+                if row.status == "completed", let index { lastCompaction = (index, row.callID) }
+                if row.isOpen { compacting = index }
+            }
             if let key = entry.tool?.mergeKey, let winner = latest[.init(parent: entry.parent, key: key)], winner != entry.id { continue }
             if let parent = entry.parent {
                 children[parent, default: []].append(entry)

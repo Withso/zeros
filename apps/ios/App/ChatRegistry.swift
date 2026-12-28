@@ -20,6 +20,7 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    let context: SessionContextReadings
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
@@ -58,6 +59,7 @@ final class ChatStore {
          findSummary: (@MainActor (ChatCacheKey) async -> Void)? = nil,
          bridge: WorkspaceBridge? = nil, now: @escaping () -> Date = Date.init, uuid: @escaping () -> UUID = UUID.init) {
         self.key = key
+        context = SessionContextReadings(chat: key.chatID)
         self.cache = cache
         composer = ComposerModel(key: key, files: cache.attachments, bridge: bridge, now: now)
         self.transport = transport
@@ -128,7 +130,13 @@ final class ChatStore {
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
-            return await TranscriptPage.reading(next)
+            let page = await TranscriptPage.reading(next)
+            // Compact can finish after the sheet closes, when only the history is listening.
+            if !older, let before = self.transcript.value, let previous = before.read.snapshot,
+               let end = page.lastCompaction, end.index >= previous.messageCount || end.index == before.compacting {
+                self.context.compacted(end.call)
+            }
+            return page
         }
         await sender.chatRead(toItsEnd: !older && !transcript.failed)
     }
