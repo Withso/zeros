@@ -145,6 +145,7 @@ internal class TroubledChat {
                 state = ServerValue.Known(state),
                 creatorUserId = ME,
                 readOnly = null,
+                following = null,
                 canExecute = null,
                 canManage = null,
                 errorCode = null,

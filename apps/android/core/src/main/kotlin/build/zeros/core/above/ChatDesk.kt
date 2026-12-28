@@ -13,6 +13,8 @@ import build.zeros.core.asks.AskSession
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
+import build.zeros.core.asks.Plan
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.asks.wordsIn
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatAddress
@@ -132,6 +134,8 @@ public class ChatDesk internal constructor(
     /** By its wire name, the one whose questions the link has to bring. */
     private val agent = MutableStateFlow<String?>(null)
 
+    private val commands = mutableSetOf<String>()
+
     /** Who asked, for an answer that goes on when the ask is gone. */
     private val askers = HashMap<String, AgentId>()
 
@@ -223,7 +227,8 @@ public class ChatDesk internal constructor(
         // Another screen can have been faster.
         visit?.let { return it }
         val visitScope = scope + SupervisorJob(scope.coroutineContext.job)
-        val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, newId)
+        val asks = AskSession(chat.chatId, link, visitScope, clock, hidden, viewerId, commands, newId)
+        asks.ownership(privateChat = false, emptySet())
         asks.takeOver(undelivered)
         undelivered = emptyList()
         val visit =
@@ -569,6 +574,12 @@ public class ChatDesk internal constructor(
 
     // The state
 
+    private fun planResults(): Map<String, PlanResult> {
+        val kept = putAway.state.value?.of(chat.chatId) ?: return emptyMap()
+        val declined = kept.plans.filter { it.startsWith(Plan.MESSAGE) }
+        return declined.associate { it.removePrefix(Plan.MESSAGE) to PlanResult(false) } + kept.results
+    }
+
     private fun look() {
         if (!scope.coroutineContext.job.isActive) return
         val sending = sender.state.value
@@ -582,6 +593,7 @@ public class ChatDesk internal constructor(
         mutableState.value =
             DeskState(
                 asks = asks,
+                planResults = planResults(),
                 send = sending.copy(rows = sending.rows.filterNot { Decision.of(it.message.content)?.askId in asked }),
                 trouble = if (isCloudOff) Trouble.CloudIsOff else judged.trouble,
                 reconnecting = judged.reconnecting,

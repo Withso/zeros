@@ -17,6 +17,14 @@ public enum class Ending {
     ;
 
     internal companion object {
+        fun fromResult(reason: String?): Ending? =
+            when (reason) {
+                "answered" -> Answered
+                "expired" -> NoTime
+                "stopped", "turn-ended" -> TurnStopped
+                else -> null
+            }
+
         private const val DISMISSED = "dismissed "
 
         /** From the row of a tool, which an update of it looks like as well. Null while it says nothing of an end. */

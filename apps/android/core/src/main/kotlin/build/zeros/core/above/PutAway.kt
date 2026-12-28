@@ -5,6 +5,7 @@ import build.zeros.core.SavedReadOwner
 import build.zeros.core.SavedReads
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,7 @@ internal data class PutAway(
     data class OfChat(
         val tools: List<Tool> = emptyList(),
         val plans: List<String> = emptyList(),
+        val results: Map<String, PlanResult> = emptyMap(),
         /** The notes to a plan that went into the queue, so none goes twice. */
         val notes: List<String> = emptyList(),
     )
@@ -56,6 +58,16 @@ internal data class PutAway(
             trouble !is Trouble.ToolSignIn -> copy(troubles = troubles.and(trouble.key))
             turnId == null -> this
             else -> changed(chatId) { it.copy(tools = it.tools.and(Tool(turnId, trouble.key))) }
+        }
+
+    fun withResult(
+        chatId: String,
+        planId: String,
+        result: PlanResult,
+    ): PutAway =
+        changed(chatId) {
+            val results = (it.results - planId).entries.toList().takeLast(MOST - 1)
+            it.copy(results = results.associate { row -> row.key to row.value } + (planId to result))
         }
 
     fun withPlans(

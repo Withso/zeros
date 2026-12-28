@@ -33,6 +33,8 @@ public class AskSession(
     private val scope: CoroutineScope,
     private val clock: Clock,
     hiddenPlans: Set<String> = emptySet(),
+    private val viewerId: String? = null,
+    private val commands: MutableSet<String> = mutableSetOf(),
     newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     /** One ask and how far its answer is. */
@@ -58,6 +60,11 @@ public class AskSession(
         /** Its answer is on the way, and that decides how it ends. */
         val isBusy: Boolean get() = delivery is Delivery.Answering
         var isInFlight = false
+        var automatic = false
+        var actor: String? = null
+        var reason: String? = null
+        var won: Boolean? = null
+        val replies = mutableSetOf<String>()
 
         /** It ended before a word about the answer came. */
         var isSettled = false
@@ -91,6 +98,48 @@ public class AskSession(
     /** The last one that ended. An answer to it can still be on its way from the screen. */
     private var justOver: Entry? = null
     private var frontSince: Instant = Instant.EPOCH
+
+    private var privateChat = false
+    private var ownMessages: Set<String>? = null
+
+    internal fun ownership(
+        privateChat: Boolean,
+        mine: Set<String>,
+    ) {
+        this.privateChat = privateChat
+        ownMessages = mine
+        entries.values.toList().forEach(::answerRemembered)
+        publish()
+    }
+
+    private var turnExecution: String? = null
+    private var turnActor: String? = null
+
+    // Parked plans have no execution of their own. They still belong to this chat.
+    private val Entry.owner: String?
+        get() = turnActor?.takeIf { ask.executionId == null || turnExecution == ask.executionId }
+
+    private val Entry.mayAnswer: Boolean
+        get() {
+            if ((actor != null && actor != viewerId) || (owner != null && owner != viewerId)) return false
+            if (ask !is Plan || isLive || privateChat) return true
+            val mine = ownMessages ?: return true
+            return transcript.turn in mine
+        }
+
+    private val Entry.isMine: Boolean
+        get() =
+            viewerId != null && mayAnswer && ask.id in heard && link.state.value == LinkState.Open &&
+                (actor == viewerId || owner == viewerId || privateChat)
+
+    private val Answer?.usesRule: Boolean get() = (this as? Answer.Choose)?.choice?.rememberedHere == true
+
+    private val Entry.shownAsk: Ask
+        get() {
+            val approval = ask as? Approval ?: return ask
+            if (isMine || approval.chatCommand == null) return approval
+            return approval.copy(choices = approval.choices.filterNot { it.rememberedHere }, chatCommand = null)
+        }
 
     /** The files of a patch come with its step, and the question for it only names them. */
     private val changes = LinkedHashMap<String, List<FileChange>>()
@@ -132,7 +181,10 @@ public class AskSession(
         answer: Answer,
     ) {
         scope.launch {
-            val entry = entries[askId]?.takeUnless { it.isBusy || it.isSettled || !it.ask.takes(answer) }
+            val entry =
+                entries[askId]?.takeUnless {
+                    !it.mayAnswer || it.isBusy || it.isSettled || !it.shownAsk.takes(answer)
+                }
             if (entry == null) {
                 val known = entries[askId] ?: justOver?.takeIf { it.ask.id == askId }
                 // The same answer twice is one that is on its way or was given back.
@@ -150,6 +202,8 @@ public class AskSession(
                 }
 
                 route != null -> {
+                    if (entry.answer != answer) entry.replies.clear()
+                    entry.automatic = false
                     entry.answer = answer
                     entry.response = route.response(ask, answer) ?: return@launch
                     send(entry)
@@ -167,7 +221,11 @@ public class AskSession(
     public fun retry(askId: String) {
         scope.launch {
             val entry =
-                entries[askId]?.takeIf { it.delivery is Delivery.NotDelivered && !it.isSettled } ?: return@launch
+                entries[askId]?.takeIf {
+                    it.mayAnswer && (!it.answer.usesRule || it.isMine) &&
+                        it.delivery is Delivery.NotDelivered && !it.isSettled
+                }
+                    ?: return@launch
             val answer = entry.answer ?: return@launch
             val followUp = entry.followUp
             val ask = entry.ask
@@ -196,8 +254,8 @@ public class AskSession(
 
     /**
      * This ends. The words of each answer that didn't arrive come in [returned], except for the asks in [queued], whose
-     * answers wait in the queue. What is for a question or a form stands in its card as well, so that goes to
-     * [takeOver] of the next one.
+     * answers wait in the queue. Questions, forms and pending permission choices go to
+     * [takeOver]. An explicit decision always precedes any rule for that command.
      */
     internal fun leave(queued: Set<String>): List<Entry> {
         val undelivered =
@@ -205,7 +263,7 @@ public class AskSession(
                 val isLost = it.delivery is Delivery.NotDelivered || (it.isBusy && it.followUp == null)
                 isLost && it.ask.id !in queued
             }
-        val (inCards, others) = undelivered.partition { it.ask is Question || it.ask is Form }
+        val (inCards, others) = undelivered.partition { it.ask is Question || it.ask is Form || it.ask is Approval }
         for (entry in others) entry.answer?.let { giveBack(entry.ask, it) }
         givenOut.close()
         givenBack.close()
@@ -216,9 +274,12 @@ public class AskSession(
     internal fun takeOver(undelivered: List<Entry>): Unit = undelivered.forEach { left[it.ask.id] = it }
 
     /** The newest messages of the session, whenever they change. Some asks are nowhere else. */
-    public fun read(messages: List<Message>) {
+    public fun read(
+        messages: List<Message>,
+        opening: String? = null,
+    ) {
         scope.launch {
-            transcript.read(messages)
+            transcript.read(messages, opening)
             transcript.changes.forEach(::remember)
             list()
         }
@@ -227,14 +288,36 @@ public class AskSession(
     // What the link brings
 
     private fun hear(frame: LinkFrame) {
+        val turn = frame.update
+        if (frame.fields.text("chatId") == chatId && turn?.text("sessionUpdate") == "turn_state") {
+            turnExecution = frame.fields.words("executionId")
+            turnActor = turn.words("actingUserId")?.takeIf { turn.text("state") == "running" }
+            entries.values.toList().forEach(::answerRemembered)
+            publish()
+            return
+        }
         val said = AskFrame.of(frame, chatId, clock.instant()) { changes[it].orEmpty() } ?: return
         when (said) {
             is AskFrame.Asked -> {
-                hear(said)
+                hear(said, frame.fields.words("actingUserId"))
             }
 
             is AskFrame.Settled -> {
-                entries[said.askId]?.let { settle(it, said.ending) }
+                entries[said.askId]?.let { entry ->
+                    val execution = frame.fields.words("executionId")
+                    if (execution != null && entry.ask.executionId != execution) return
+                    val result = frame.fields.child("result")
+                    val reason = result?.text("reason")
+                    entry.reason = reason
+                    if (reason == "answered") {
+                        entry.won = result.words("replyId")?.let { it in entry.replies }
+                    }
+                    if (entry.won == true) {
+                        take(entry, confirmed = true)
+                    } else {
+                        settle(entry, Ending.fromResult(reason) ?: said.ending)
+                    }
+                }
             }
 
             is AskFrame.Step -> {
@@ -245,6 +328,9 @@ public class AskSession(
             }
 
             is AskFrame.Ready -> {
+                turnExecution = null
+                turnActor = null
+                entries.values.forEach { it.actor = null }
                 takesPlanReviews = said.takesPlanReviews
                 heard.clear()
                 isLoaded = false
@@ -253,6 +339,9 @@ public class AskSession(
             }
 
             AskFrame.Loaded -> {
+                turnExecution = frame.fields.words("executionId")
+                turnActor = frame.fields.words("actingUserId")
+                entries.values.toList().forEach(::answerRemembered)
                 isLoaded = true
                 if (listing != null) waitForMore()
             }
@@ -261,28 +350,61 @@ public class AskSession(
         news.value++
     }
 
-    private fun hear(asked: AskFrame.Asked) {
+    private fun hear(
+        asked: AskFrame.Asked,
+        actor: String?,
+    ) {
         val id = asked.ask.id
         heard += id
         if (listing != null) waitForMore()
         // It was thought to be over.
         mutableState.update { if (it.notice?.askId == id) it.copy(notice = null) else it }
         val known = entries[id]
-        if (known != null && known.ask.isSame(asked.ask)) {
+        if (known != null && known.matches(asked.ask)) {
+            if (known.ask is Approval) known.ask = asked.ask
             // It still waits, so nothing that went out before has reached it.
+            if (actor != null) known.actor = actor
             if (!known.isInFlight) known.unsure = null
+            answerRemembered(known)
             return
         }
         // The same question of the agent under another name replaces the one before.
         val native = asked.nativeRequestId
         val isSameKind = { entry: Entry -> entry.route?.type == asked.route?.type }
         entries.values.removeAll { native != null && it.nativeRequestId == native && it.ask.id != id && isSameKind(it) }
-        entries[id] = Entry(asked.ask, asked.route, native, asked.toolCallId).also(::resume)
+        val entry = Entry(asked.ask, asked.route, native, asked.toolCallId)
+        entry.actor = actor
+        entries[id] = entry
+        resume(entry)
+        answerRemembered(entry)
     }
 
+    /** A replay can arrive before the worker identifies the person who owns the turn. */
+    private fun answerRemembered(entry: Entry) {
+        if (entry.isSettled || !entry.isMine || entry.answer != null) return
+        val approval = entry.ask as? Approval ?: return
+        if (approval.chatCommand !in commands) return
+        val choice = approval.choices.firstOrNull { it.rememberedHere } ?: return
+        val answer = Answer.Choose(choice)
+        entry.response = entry.route?.response(approval, answer) ?: return
+        entry.answer = answer
+        entry.automatic = true
+        send(entry)
+    }
+
+    // The worker may refresh the displayed details when replaying the same permission.
+    private fun Entry.matches(other: Ask): Boolean =
+        if (ask is Approval && other is Approval) {
+            ask.chatId == other.chatId && ask.executionId == other.executionId && ask.id == other.id
+        } else {
+            ask.isSame(other)
+        }
+
     private fun resume(entry: Entry) {
-        val before = left[entry.ask.id]?.takeIf { it.ask.isSame(entry.ask) } ?: return
+        val before = left[entry.ask.id]?.takeIf { it.matches(entry.ask) } ?: return
         left -= entry.ask.id
+        entry.replies.addAll(before.replies)
+        entry.automatic = before.automatic
         entry.answer = before.answer
         entry.response = before.response
         keepUndelivered(entry)
@@ -419,6 +541,14 @@ public class AskSession(
 
     private suspend fun deliver(entry: Entry) {
         if (!entry.isCurrent) return
+        if (entry.automatic && !entry.isMine) {
+            entry.answer = null
+            entry.response = null
+            entry.delivery = Delivery.Waiting
+            entry.automatic = false
+            return
+        }
+        if (!entry.mayAnswer) return keepUndelivered(entry)
         // A plan can be parked at any moment.
         val route = entry.route ?: return keepUndelivered(entry)
         val response = entry.response ?: return keepUndelivered(entry)
@@ -429,11 +559,15 @@ public class AskSession(
             if (entry.isSettled) return end(entry)
             if (entry.route == null || entry.unsure != null) return keepUndelivered(entry)
         }
+        if (!entry.mayAnswer || (entry.answer.usesRule && !entry.isMine)) return keepUndelivered(entry)
         entry.unsure = response
         entry.isInFlight = true
         val failure =
             try {
-                val receipt = link.ask(route.type, route.fields(response)) as? JsonObject
+                val receipt =
+                    link.reply(route.type, route.fields(response), currentConnection = entry.answer.usesRule) {
+                        entry.replies += it
+                    } as? JsonObject
                 CloudFailure(CloudFailure.Reason.Refused).takeIf { receipt?.flag("accepted") == false }
             } catch (failure: CloudFailure) {
                 failure
@@ -447,16 +581,34 @@ public class AskSession(
         entry: Entry,
         failure: CloudFailure?,
     ) {
+        if (entry.won == false || entry.reason in CLOSED) return end(entry)
         if (failure?.reason == CloudFailure.Reason.Refused) entry.unsure = null
         // The answer was for an ask from before the link opened, and that is over.
         val isOver = failure?.code == EXPIRED && entry.ask.id !in heard
         when {
-            failure == null -> take(entry)
-            entry.route == null -> keepUndelivered(entry)
-            entry.isSettled -> endOrTake(entry)
-            isOver || link.state.value == LinkState.Asleep -> end(entry)
-            link.state.value == LinkState.Refused -> remove(entry)
-            else -> keepUndelivered(entry)
+            failure == null -> {
+                take(entry, confirmed = true)
+            }
+
+            entry.route == null -> {
+                keepUndelivered(entry)
+            }
+
+            entry.isSettled -> {
+                endOrTake(entry)
+            }
+
+            isOver || link.state.value == LinkState.Asleep -> {
+                end(entry)
+            }
+
+            link.state.value == LinkState.Refused -> {
+                remove(entry)
+            }
+
+            else -> {
+                keepUndelivered(entry)
+            }
         }
     }
 
@@ -467,12 +619,19 @@ public class AskSession(
 
     /** It ended. That was the answer from here if that one may have arrived and nothing speaks against it. */
     private fun endOrTake(entry: Entry) {
+        if (entry.won == false || entry.reason in CLOSED) return end(entry)
         val isAnswered = entry.ending == null || entry.ending == Ending.Answered
         if (isAnswered && entry.unsure != null && entry.unsure == entry.response) take(entry) else end(entry)
     }
 
     /** The server has the answer. */
-    private fun take(entry: Entry) {
+    private fun take(
+        entry: Entry,
+        confirmed: Boolean = false,
+    ) {
+        if (confirmed && entry.isMine && entry.answer.usesRule) {
+            (entry.ask as? Approval)?.chatCommand?.let(commands::add)
+        }
         remove(entry)
         val ask = entry.ask
         val answer = entry.answer ?: return
@@ -491,20 +650,29 @@ public class AskSession(
         val ending = entry.ending ?: transcript.endings[entry.toolCallId] ?: Ending.Unknown
         val isAnswered = ending == Ending.Answered
         // An answer that someone gave can be the one from here, whose receipt was lost.
-        val mayHaveCounted = isAnswered && entry.unsure != null && entry.unsure == entry.response
+        val mayHaveCounted = entry.won != false && isAnswered && entry.unsure != null && entry.unsure == entry.response
         if (!mayHaveCounted) entry.answer?.let { giveBack(entry.ask, it) }
         val isSilent =
             when {
                 !entry.wasInFront || entry.ask is OnlyOnMac -> true
 
                 // One that nobody decided waits on in the transcript, or a message of the person took its place.
+                entry.reason == "parked" -> true
+
+                entry.won == false || entry.reason in CLOSED -> false
+
                 entry.ask is Plan -> !isAnswered
 
                 // Nobody knows whether that was the answer from here.
                 else -> entry.unsure != null && entry.unsure == entry.response && ending in UNCLEAR
             }
         if (isSilent) return
-        val kind = if (isAnswered) AskNotice.Kind.AnsweredElsewhere else AskNotice.Kind.TooLate
+        val kind =
+            when {
+                entry.reason == "rule" -> AskNotice.Kind.Rule
+                isAnswered -> AskNotice.Kind.AnsweredElsewhere
+                else -> AskNotice.Kind.TooLate
+            }
         mutableState.update { it.copy(notice = AskNotice(++notices, entry.ask.id, kind, ending)) }
     }
 
@@ -527,7 +695,11 @@ public class AskSession(
     private val Entry.isLive: Boolean get() = route != null || ask is Unknown
 
     private fun publish() {
-        val (live, listed) = entries.values.filterNot { it.isSettled }.partition { it.isLive }
+        val (live, listed) =
+            entries.values
+                .filterNot {
+                    it.isSettled || (it.automatic && it.isBusy)
+                }.partition { it.isLive }
         val shown = live + listed
         val first = shown.firstOrNull()
         if (first !== front) {
@@ -535,11 +707,22 @@ public class AskSession(
             frontSince = clock.instant()
             first?.wasInFront = true
         }
-        val waiting = shown.map { WaitingAsk(it.ask, it.delivery, frontSince.takeIf { _ -> it === first }) }
+        val waiting =
+            shown.map {
+                WaitingAsk(
+                    it.shownAsk,
+                    it.delivery,
+                    frontSince.takeIf { _ ->
+                        it === first
+                    },
+                    it.mayAnswer,
+                )
+            }
         mutableState.update { it.copy(waiting = waiting) }
     }
 
     private companion object {
+        val CLOSED = setOf("expired", "stopped", "turn-ended", "rule")
         const val EXPIRED = "session-expired"
         const val MOST_CHANGES = 64
         const val MOST_HIDDEN = 128

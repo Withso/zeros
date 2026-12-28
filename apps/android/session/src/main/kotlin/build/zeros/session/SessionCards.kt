@@ -95,6 +95,7 @@ internal class SessionCards(
         askId: String,
         answer: Answer,
     ) {
+        if (answer is Answer.Picks) above.drafts.submitted(askId)
         desk.answer(askId, answer)
         val words = (answer as? Answer.Approve)?.note ?: (answer as? Answer.Reject)?.change
         // They go with the answer.
@@ -375,7 +376,7 @@ internal fun SessionCards.Page(
 
             else -> {
                 AskPage(
-                    waiting = state.asks.waiting.find { it.ask.id == id },
+                    waiting = state.asks.waiting.find { it.mayAnswer && it.ask.id == id },
                     words = words,
                     root = workspace?.sharedCheckoutPath,
                     session = title,

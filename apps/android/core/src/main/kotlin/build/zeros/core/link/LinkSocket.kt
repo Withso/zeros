@@ -58,12 +58,14 @@ internal class LinkSocket(
         type: String,
         fields: JsonObject,
         timeout: Duration,
+        sent: (String) -> Unit = {},
     ): JsonElement {
         val id = UUID.randomUUID().toString()
         val answer = CompletableDeferred<JsonObject>()
         asked[id] = answer
         try {
             send(type, fields, id)
+            sent(id)
             return withTimeoutOrNull(timeout) { answer.await() }?.let(::result)
                 ?: throw CloudFailure(CloudFailure.Reason.Unreachable)
         } finally {

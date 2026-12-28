@@ -198,6 +198,7 @@ public fun SessionScreen(
                         stopped = known.stopped.takeIf { canWrite },
                         isStopping = sending.stop == StopState.Stopping,
                         reconnectingSince = known.reconnecting?.since?.toEpochMilli(),
+                        planResults = known.planResults,
                         viewerPlan = viewerAsk as? ViewerAsk.Review,
                         inCards =
                             if (reading) {

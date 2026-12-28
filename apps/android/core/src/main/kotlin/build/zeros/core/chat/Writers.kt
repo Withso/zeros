@@ -68,6 +68,7 @@ internal class Writers(
                         delay(RETRY)
                     }
                 }
+                chat.mine.value = known.writers.filterValues { it == viewerId }.keys
                 emit(authors(known, includeViewer))
             }.distinctUntilChanged()
             .flowOn(scope.coroutineContext.minusKey(Job))

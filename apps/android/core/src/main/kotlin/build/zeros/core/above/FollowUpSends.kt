@@ -3,6 +3,8 @@ package build.zeros.core.above
 import build.zeros.core.AgentId
 import build.zeros.core.asks.FollowUp
 import build.zeros.core.asks.FollowUps
+import build.zeros.core.asks.Plan
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
@@ -149,15 +151,21 @@ internal class FollowUpSends(
         queued = now
         for ((id, last) in before - now.keys) {
             val hasArrived = last.hasArrived || last.messageId in shown
-            if (hasArrived) passOn(last.decision) else undelivered(id)
+            if (hasArrived) passOn(last) else undelivered(id)
         }
         for ((id, next) in now) {
-            if (next.hasArrived) passOn(next.decision)
+            if (next.hasArrived) passOn(next)
             if (next.isStuck && before[id]?.isStuck != true) undelivered(id)
         }
     }
 
-    private suspend fun passOn(decision: Decision) {
+    private suspend fun passOn(queued: QueuedDecision) {
+        val decision = queued.decision
+        if (decision.askId.startsWith(Plan.MESSAGE)) {
+            val plan = decision.askId.removePrefix(Plan.MESSAGE)
+            val result = PlanResult(decision.isApproved, queued.messageId)
+            putAway.change { it.withResult(chatId, plan, result) }
+        }
         val note = decision.note ?: return
         if (note.id in putAway.restored().of(chatId).notes) return
         val isSaved = send(MessageContent(note.text), note.options, SendPlace.ThisTurn, id = note.id)

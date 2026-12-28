@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.zeros.core.WorkspaceRepository
 import build.zeros.core.asks.ViewerAsk
+import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Chat
 import build.zeros.core.chat.ChatState
 import build.zeros.core.chat.Transcript
@@ -72,6 +73,7 @@ public data class ChatFacts(
     /** The messages that a card above the field shows instead. */
     val inCards: Set<String> = emptySet(),
     val viewerPlan: ViewerAsk.Review? = null,
+    val planResults: Map<String, PlanResult> = emptyMap(),
     /** The id of the message that is in the field again. */
     val changing: String? = null,
     val canBranch: Boolean = false,
@@ -186,6 +188,7 @@ private class Pages {
                 reconnectingSince = facts.reconnectingSince,
                 inCards = facts.inCards,
                 viewerPlan = facts.viewerPlan,
+                planResults = facts.planResults,
                 isGone = now.isGone,
             )
         val page =

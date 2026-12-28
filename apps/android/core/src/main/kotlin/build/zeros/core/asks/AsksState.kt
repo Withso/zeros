@@ -18,6 +18,7 @@ public data class WaitingAsk(
     val delivery: Delivery,
     /** Since when it is the one in front. A tap right after that was meant for the card before. Null behind another. */
     val shownAt: Instant?,
+    val mayAnswer: Boolean = true,
 )
 
 /** How far the answer to an ask is. */
@@ -43,6 +44,7 @@ public data class AskNotice(
 ) {
     public enum class Kind {
         AnsweredElsewhere,
+        Rule,
         TooLate,
     }
 }

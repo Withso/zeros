@@ -28,10 +28,13 @@ internal class TranscriptAsks(
     var changes: Map<String, List<FileChange>> = emptyMap()
         private set
 
-    fun read(messages: List<Message>) {
+    fun read(
+        messages: List<Message>,
+        opening: String? = null,
+    ) {
         val last = rows
         val newest = mutableListOf<Row>()
-        turn = null
+        turn = opening
         for (message in messages.asReversed()) {
             val row = last[message.id]?.takeIf { it.message == message } ?: Row(message)
             if (row.isFromPerson) {
@@ -59,11 +62,18 @@ internal class TranscriptAsks(
         init {
             val payload = message.fields
             val isTool = message.kind == "tool"
-            isFromPerson = message.kind == "text" && payload.isFromPerson
-            plan = if (isTool) parked(payload) else codexPlan(message, payload)
+            isFromPerson = message.kind == "text" && payload.isFromPerson && payload.words("steeredTurnId") == null
+            val reason = message.result?.text("reason")
+            plan =
+                when {
+                    reason != null && reason != "parked" -> null
+                    message.permission?.text("state") in setOf("allowed", "denied") -> null
+                    isTool -> parked(payload)
+                    else -> codexPlan(message, payload)
+                }
             command = if (isTool) command(message, payload) else null
             toolCallId = payload.text("toolCallId").orEmpty()
-            ending = if (isTool) Ending.of(payload) else null
+            ending = Ending.fromResult(reason) ?: if (isTool) Ending.of(payload) else null
             changes = if (isTool) AskFrame.codexChanges(payload) else emptyList()
         }
     }

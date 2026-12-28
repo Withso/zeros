@@ -92,7 +92,10 @@ public fun AboveCards(
     LaunchedEffect(state.asks.waiting, state.asks.isComplete) {
         if (state.asks.isComplete) above.drafts.keep(state.asks.waiting)
     }
-    val front = state.asks.waiting.firstOrNull()
+    val front =
+        state.asks.waiting
+            .firstOrNull()
+            ?.takeIf { it.mayAnswer }
     LaunchedEffect(front?.ask?.id to front?.shownAt) {
         delay(STILL)
         above.seen = front?.ask?.id
@@ -148,6 +151,10 @@ private fun AskedCard(
     root: String?,
     clock: () -> Instant,
 ) {
+    if (!waiting.mayAnswer) {
+        OtherTurn(waiting.ask, root)
+        return
+    }
     val id = waiting.ask.id
     val onAnswer: (Answer) -> Unit = { actions.answer(id, it) }
     val onRetry = { actions.answerAgain(id) }
