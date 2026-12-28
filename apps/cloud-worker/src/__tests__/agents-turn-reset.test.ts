@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
+import { PromptInbox } from "../prompt-inbox";
 import { Agents } from "../agents";
 import { SessionStore } from "../sessions/session-store";
 import { ChatService } from "../workspace/chat-service";
@@ -31,6 +32,31 @@ function delivery(workspaceId: string, id: string, epoch = "1"): CloudV2PromptDe
   return { deliveryId: randomUUID(), payload: { chatId: "chat", userMessageId: id, agentId: "codex", startedAt: Date.now(), prompt: [{ type: "text", text: id }] },
     receipt: { chatId: "chat", userMessageId: id, workspaceId, epoch, sequence: "2", acceptedAt: new Date().toISOString(), workspaceState: "running" } };
 }
+
+it.each(["messages.truncateFrom", "turns.reset"])("checks accepted sends before retiring the turn for %s", async op => {
+  const f = await setup();
+  const stops: unknown[] = [];
+  new PromptInbox(f.store, f.agents, async (_op, body) => {
+    stops.push(body);
+    return { chatId: "chat", epoch: "0", historyChanged: true };
+  });
+  const result = await f.chats.handle(op, { chatId: "chat", fromMsgId: "first", turnId: "first", mode: "transcriptOnly",
+    expectedHistory: { revision: 0, lastMsgId: "first" } }).catch(error => error);
+  expect(f.drivers[0].disposed).toBe(false);
+  expect(f.store.history("chat").map(row => row.msgId)).toEqual(["first"]);
+  expect(stops).toEqual([{ chatId: "chat", throughEpoch: "0", expectedSequence: "0" }]);
+  expect(result).toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+});
+
+it("keeps an unseen local queued send and its running predecessor", async () => {
+  const f = await setup();
+  await f.store.enqueue("chat", { requestId: "next", userMessageId: "next", prompt: [{ type: "text", text: "Next" }], startedAt: 4 });
+  const result = await f.chats.handle("messages.truncateFrom", { chatId: "chat", fromMsgId: "first",
+    expectedHistory: { revision: 0, lastMsgId: "first" } }).catch(error => error);
+  expect(f.store.receipt("chat", "next")?.state).toBe("queued");
+  expect(f.drivers[0].disposed).toBe(false);
+  expect(result).toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+});
 
 it("retires native execution before a held HTTP Stop and cuts only after its final receipt", async () => {
   const f = await setup(), hold = gate(), entered = gate();

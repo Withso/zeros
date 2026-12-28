@@ -2559,11 +2559,13 @@ describe("cloud v2 relay", () => {
     const params = { chatId: "a", fromMsgId: "one" };
     const request = { type: "WORKSPACE_REQUEST", id: "cut", op: "messages.truncateFrom",
       params: { ...params, expectedHistory: { revision: 0, lastMsgId: "two" } } };
+    const reset = { ...request, id: "reset", op: "turns.reset" };
     a.send(JSON.stringify(request));
+    a.send(JSON.stringify(reset));
     a.send(JSON.stringify({ ...request, id: "legacy", params }));
     await vi.waitFor(() => expect(frames).toContainEqual({ t: "frame", clientId: open.clientId, frame: { ...request, id: "legacy", params } }));
-    expect(frames).toHaveLength(supported ? 2 : 1);
-    if (supported) expect(frames[0]).toMatchObject({ frame: request });
+    expect(frames).toHaveLength(supported ? 3 : 1);
+    if (supported) expect(frames.slice(0, 2)).toMatchObject([{ frame: request }, { frame: reset }]);
     else expect(replies[0]).toMatchObject({ type: "WORKSPACE_ERROR", requestId: "cut", code: "CLOUD_V2_UNSUPPORTED" });
   });
 

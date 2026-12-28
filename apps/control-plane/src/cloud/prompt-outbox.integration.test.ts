@@ -1124,6 +1124,17 @@ suite("durable cloud prompt delivery", () => {
     expect((await held.json()).prompts).toEqual([]);
   });
 
+  it("keeps a receipt accepted before a guarded cut queued, even before the worker pulls it", async () => {
+    await submit();
+    const body = { chatId: "native-chat", throughEpoch: "0", expectedSequence: "0" };
+    const result = await outbox.stopWorker(token, boot, body);
+    expect(await (await status()).json()).toMatchObject({ epoch: "0", items: [{ state: "queued" }] });
+    expect(result).toEqual({ chatId: body.chatId, epoch: "0", historyChanged: true });
+    expect(await (await worker("stop", body)).json()).toEqual(result);
+    expect(await (await worker("stop", { ...body, expectedSequence: "1" })).json()).toEqual({ chatId: body.chatId, epoch: "1" });
+    expect(await (await status()).json()).toMatchObject({ epoch: "1", items: [{ state: "cancelled" }] });
+  });
+
   it("lets the current worker durably fence an older desktop's bridge Stop", async () => {
     await submit(); await submit();
     expect((await worker("stop", { chatId: "native-chat", throughEpoch: "0" })).status).toBe(200);

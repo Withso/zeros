@@ -25,6 +25,22 @@ it("rechecks expected history inside the cut after waiting for the running turn"
   expect(store.history("a").map(r => r.msgId)).toEqual(["u", "later"]);
 });
 
+it("protects changed user text under the same ID across restart and ignores status updates", async () => {
+  const { store, scope, chat, state } = await setup();
+  await chat("a");
+  await store.importMessages("a", [row("u", "user", "First"), row("r", "agent", "Reply")]);
+  const expectedHistory = { revision: 0, lastMsgId: "r" };
+  await store.importMessages("a", [row("u", "user", "Changed")]);
+  await store.flush();
+  const reopened = await SessionStore.open(state, scope.key);
+  const service = new ChatService(reopened, scope, async () => {}, undefined, { historyReplacement: () => true });
+  const cut = (expected: object) => service.handle("messages.truncateFrom", { chatId: "a", fromMsgId: "u", expectedHistory: expected });
+  await expect(cut(expectedHistory)).rejects.toMatchObject({ code: "CHAT_HISTORY_CHANGED" });
+  expect(await service.handle("messages.window", { chatId: "a" }, { cutRevision: true })).toMatchObject({ userRevision: 1 });
+  await reopened.importMessages("a", [row("u", "user", "Changed", { status: "done" })]);
+  await expect(cut({ ...expectedHistory, userRevision: 1 })).resolves.toEqual({ removed: 2 });
+});
+
 it("allows more text in the same streaming row", async () => {
   const { store, scope, chat } = await setup();
   await chat("a");
