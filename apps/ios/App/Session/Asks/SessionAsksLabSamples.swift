@@ -291,6 +291,8 @@ actor SessionSampleServer: ShellTransport {
     private var asks: [SessionSampleAsk]
     private var workspace: CloudWorkspaceState
     private var epoch = 0
+    private let opened = Date()
+    private var cancelledAt: Int?
     private var reads = 0
     private var taken = 1
 
@@ -329,27 +331,36 @@ actor SessionSampleServer: ShellTransport {
         """#)
     }
 
-    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
-        let history = sample.history, now = Date(), newest = history.lastIndex { $0.payload.contains(#""role":"user""#) }
-        guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
-        let range = min(from, history.count)..<min(to, history.count)
-        let rows = range.map { index in
+    private func rows(_ bounds: Range<Int>, changesOnly: Bool = false) throws -> String {
+        let history = sample.history, newest = history.lastIndex { $0.payload.contains(#""role":"user""#) }
+        return try bounds.compactMap { index -> String? in
+            if changesOnly, index != newest { return nil }
             let row = history[index], age = row.age + Double(history.count - 1 - index) * 20
-            let time = SessionAsksSample.milliseconds(now.addingTimeInterval(-age))
+            let time = SessionAsksSample.milliseconds(opened.addingTimeInterval(-age))
+            var payload = row.payload
+            if index == newest, let cancelledAt { payload = try SessionSample.cancelled(payload, at: cancelledAt) }
             return #"""
             {"index":\#(index),"msgId":"\#(index == newest ? SessionAsksSample.turn : "row-\(index)")","kind":"\#(row.kind)",
-             "payload":\#(SessionAsksSample.quoted(row.payload)),"createdAt":\#(time)}
+             "payload":\#(SessionAsksSample.quoted(payload)),"createdAt":\#(time)}
             """#
-        }
+        }.joined(separator: ",")
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        guard case let .range(_, from, to) = request else { throw ShellError.missingFixture }
+        let count = sample.history.count, range = min(from, count)..<min(to, count)
         return try Self.read(#"""
-        {"result":{"revision":1,"messageCount":\#(history.count),"fromIndex":\#(range.lowerBound),"toIndex":\#(range.upperBound),
-         "rows":[\#(rows.joined(separator: ","))]}}
+        {"result":{"revision":\#(cancelledAt == nil ? 1 : 2),"messageCount":\#(count),"fromIndex":\#(range.lowerBound),
+         "toIndex":\#(range.upperBound),"rows":[\#(try rows(range))]}}
         """#)
     }
 
     func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        try Self.read(#"""
-        {"result":{"resync":false,"revision":1,"fromRevision":\#(revision),"messageCount":\#(sample.history.count),"rows":[]}}
+        let latest = cancelledAt == nil ? 1 : 2
+        let changes = revision < latest ? try rows(sample.history.indices, changesOnly: true) : ""
+        return try Self.read(#"""
+        {"result":{"resync":false,"revision":\#(latest),"fromRevision":\#(revision),"messageCount":\#(sample.history.count),
+         "rows":[\#(changes)]}}
         """#)
     }
 
@@ -429,6 +440,7 @@ actor SessionSampleServer: ShellTransport {
         try await Task.sleep(for: .seconds(1))
         if case .newer = sample.stops { return .readEpochAndOfferStop }
         epoch += 1
+        cancelledAt = SessionSample.time()
         if case .unanswered = sample.stops { throw URLError(.timedOut) }
         end.yield()
         return .epochAdvanced
@@ -689,6 +701,7 @@ final class SessionAsksRoom {
         for await _ in server.ends {
             sender.live = nil
             sender.lastLive = nil
+            await store.open()
         }
     }
 
