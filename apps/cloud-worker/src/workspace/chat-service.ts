@@ -41,23 +41,40 @@ export class ChatService {
 
   private files<T>(action: () => Promise<T>): Promise<T> { return this.mutations.files ? this.mutations.files(action) : action(); }
 
+  // Neither a delayed HTTPS delivery nor the editor alone may cut history.
+  // Pair them only in this worker, and expire the pair before reporting failure.
+  private readonly edits = new Map<string, { chatId: string; join: (item?: CloudV2PromptDelivery) => Promise<void> }>();
+
+  private prepareEdit(chatId: string, turnId: string, lastMsgId: string, files: boolean) {
+    const expected = { revision: this.store.historyRevision(chatId), userRevision: this.store.userRevision(chatId),
+      lastMsgId, sequence: "0" };
+    if (!this.store.checkCut(chatId, turnId, expected))
+      throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+    const replacementId = `edit-v1-${randomUUID()}`;
+    let confirmed = false, delivery: CloudV2PromptDelivery | undefined;
+    let decide!: (item?: CloudV2PromptDelivery) => void;
+    const ready = new Promise<CloudV2PromptDelivery | undefined>(resolve => { decide = resolve; });
+    const timer = setTimeout(() => decide(), 15_000);
+    timer.unref();
+    const decision = ready.then(async item => {
+      clearTimeout(timer);
+      if (item) await this.handle("turns.reset", { chatId, turnId, edit: true,
+        expectedHistory: { ...expected, sequence: item.receipt.sequence },
+        mode: files ? "filesAndTranscript" : "transcriptOnly" }, undefined, item);
+    }).finally(() => this.edits.delete(replacementId));
+    this.edits.set(replacementId, { chatId, join: item => {
+      if (item) delivery = item;
+      else confirmed = true;
+      if (confirmed && delivery) decide(delivery);
+      return decision;
+    } });
+    return { replacementId };
+  }
+
   async acceptEdit(delivery: CloudV2PromptDelivery) {
     const { chatId, userMessageId } = delivery.payload;
-    const edit = this.store.pendingEdit(chatId, userMessageId);
-    if (edit?.rollbackFailed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
-    if (!edit) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
-    try {
-      await this.handle("turns.reset", { chatId, turnId: edit.turnId, edit: true,
-        expectedHistory: { ...edit.expected, sequence: delivery.receipt.sequence },
-        mode: edit.files ? "filesAndTranscript" : "transcriptOnly" }, undefined, delivery);
-    } catch (error) {
-      if (error instanceof WorkspaceError) await this.store.update(chatId, draft => {
-        const pending = draft.pendingEdits?.find(item => item.id === userMessageId);
-        if (pending && error.message === "Couldn’t undo the reset") pending.rollbackFailed = true;
-        else draft.pendingEdits = draft.pendingEdits?.filter(item => item.id !== userMessageId);
-      });
-      throw error;
-    }
+    const edit = this.edits.get(userMessageId);
+    if (edit?.chatId === chatId) await edit.join(delivery);
     const entry = this.store.receipt(chatId, `outbox:${userMessageId}`);
     if (!entry) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
     return entry;
@@ -74,32 +91,11 @@ export class ChatService {
         const id = chatId(), turnId = reqString(params, "turnId"), mode = params.mode ?? "filesAndTranscript";
         if (mode === "prepareEdit") {
           if (!this.mutations.historyReplacement?.()) return unsupported();
-          const expected = { revision: this.store.historyRevision(id), userRevision: this.store.userRevision(id),
-            lastMsgId: reqString(params, "lastMsgId"), sequence: "0" };
-          const replacementId = `edit-v1-${randomUUID()}`;
-          // Only the matching accepted delivery can consume this intent. No history or files change here.
-          await this.store.update(id, draft => {
-            if (!this.store.checkCut(id, turnId, expected))
-              throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
-            draft.pendingEdits = [...(draft.pendingEdits ?? []), { id: replacementId, turnId, expected, files: params.files === true }].slice(-5);
-          });
-          return { replacementId };
+          return this.prepareEdit(id, turnId, reqString(params, "lastMsgId"), params.files === true);
         }
         if (mode === "editResult") {
-          const key = reqString(params, "replacementId");
-          // The HTTPS receipt may beat delivery. Wait for the worker's own durable decision.
-          const waiting = () => {
-            const edit = this.store.pendingEdit(id, key);
-            return edit && !edit.rollbackFailed;
-          };
-          if (waiting()) await new Promise<void>(resolve => {
-            const done = () => { clearTimeout(timer); unsubscribe(); resolve(); };
-            const timer = setTimeout(done, 15_000);
-            const unsubscribe = this.store.onChange(change => {
-              if (change.chatId === id && !waiting()) done();
-            });
-          });
-          if (this.store.pendingEdit(id, key)?.rollbackFailed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
+          const key = reqString(params, "replacementId"), edit = this.edits.get(key);
+          if (edit?.chatId === id) await edit.join();
           return this.store.editResult(id, key) ?? {};
         }
         if (!["filesAndTranscript", "filesOnly", "transcriptOnly"].includes(String(mode)))

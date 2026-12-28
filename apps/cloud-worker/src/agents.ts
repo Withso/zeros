@@ -1811,14 +1811,18 @@ export class Agents {
                   const prompt = replay ? [{ type: "text" as const, text: replay }, ...input] : input;
                   const completion = route.driver!.prompt(this.config.botParent ? content : this.withEnvNotice(route, this.withSender(admittedEntry, prompt)), admittedEntry.speed);
                   void completion.catch(() => {});
-                  if (history) await this.store.update(route.chatId, draft => { delete draft.replayPending; });
                   // Release mode admission immediately; a live turn still accepts mode controls.
-                  return { completion };
+                  return { completion, replay: !!history };
                 });
                 const prompted = route.driver;
-                response = await admission.completion;
-                if (route.driver === prompted && (response.stopReason === "end_turn" || response.stopReason === "max_tokens" ||
-                    response.stopReason === "max_turn_requests")) route.needsCompactHistory = false;
+                try { response = await admission.completion; }
+                finally {
+                  const completed = response?.stopReason === "end_turn" || response?.stopReason === "max_tokens" ||
+                    response?.stopReason === "max_turn_requests";
+                  if (route.driver === prompted && completed) route.needsCompactHistory = false;
+                  if ("replay" in admission && admission.replay && (route.answered || completed && !route.turnFailureNotice))
+                    await this.store.update(route.chatId, draft => { delete draft.replayPending; });
+                }
               }
             }
           }

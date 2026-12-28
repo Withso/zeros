@@ -145,23 +145,27 @@ it("reports an unsuccessful file rollback when the edited history cannot be save
     throw new Error("write failed");
   });
   vi.spyOn(f.turns, "undo").mockRejectedValueOnce(new Error("restore failed"));
+  const decision = expect(chats.handle("turns.reset", { ...request, mode: "editResult", replacementId })).rejects.toThrow("Couldn’t undo the reset");
   await expect(chats.acceptEdit({ deliveryId: "delivery", payload: { chatId: "chat", userMessageId: replacementId, agentId: "codex",
     startedAt: 3, prompt: [{ type: "text", text: "new" }] }, receipt: { chatId: "chat", userMessageId: replacementId,
     workspaceId: f.scope.workspace.id, epoch: "0", sequence: "1", acceptedAt: new Date().toISOString(), workspaceState: "running" },
   })).rejects.toThrow("Couldn’t undo the reset");
-  await expect(chats.handle("turns.reset", { ...request, mode: "editResult", replacementId })).rejects.toThrow("Couldn’t undo the reset");
+  await decision;
   expect(f.store.history("chat")[0].msgId).toBe("first");
 });
 
-it("allows Undo when a failed start was the only event after the edit", async () => {
+it.each(["finish", "fold", "late"])("allows Undo when a failed start was the only event after the edit via %s", async method => {
   const f = await setup(), chats = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true });
   await f.edit("first", "readme.txt", "first");
   const originalHistory = f.store.history("chat");
   const { resetId, replacementId: id } = await chats.handle("turns.reset", { chatId: "chat", turnId: "first", edit: true }) as { resetId: string; replacementId: string };
   await f.store.enqueue("chat", { requestId: id, userMessageId: id, prompt: [{ type: "text", text: "changed" }], startedAt: Date.now() });
   await f.store.claim("chat");
-  await f.store.finish("chat", id, undefined, "failed", { sessionId: "chat", update: { sessionUpdate: "error_notice", noticeId: "failure",
-    message: "failed", severity: "error", at: 3, turnFailure: { turnId: id, kind: "unknown" } } });
+  const failure = { sessionId: "chat", update: { sessionUpdate: "error_notice", noticeId: "failure",
+    message: "failed", severity: "error", at: 3, turnFailure: { turnId: id, kind: "unknown" } } } as const;
+  if (method === "fold") await f.store.fold("chat", failure);
+  await f.store.finish("chat", id, undefined, "failed", method === "finish" ? failure : undefined);
+  if (method === "late") await f.store.fold("chat", failure);
   expect(await chats.handle("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
   expect(f.store.history("chat")).toEqual(originalHistory);
 });

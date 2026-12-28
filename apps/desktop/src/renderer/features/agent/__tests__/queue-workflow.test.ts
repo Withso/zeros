@@ -267,6 +267,38 @@ afterEach(() => {
   setFollowUpBehavior("queue");
 });
 
+it("drops an edit undone during its authoritative reload", async () => {
+  const h = setup();
+  h.context.prepareForSend.mockImplementationOnce(() => null).mockImplementationOnce(async () => {
+    lifecycle.bumpCancelGeneration(h.context.cancelGenerationsRef.current, "chat");
+    h.store.sessions.chat.messages = h.store.sessions.chat.messages.filter((row: AgentMessage) => row.id !== "edit");
+  });
+  const queued = h.queue.get("chat")!.slice(), accepted = vi.fn();
+  await h.actions.sendPrompt("chat", "edited", ...Array(5).fill(undefined), accepted, ...Array(4).fill(undefined), async () => "edit");
+  expect(accepted).toHaveBeenCalledOnce();
+  expect(h.queue.get("chat")).toEqual(queued);
+  await h.finish();
+  expect(h.sent[0]?.[1]).toBe("B");
+});
+
+it.each(["streaming", "idle"])("dispatches a replacement alone ahead of a stopped queue while %s", async status => {
+  const h = setup("claude", status);
+  h.actions.pauseQueue("chat", "stop");
+  if (status === "idle") {
+    h.store.sessions.chat.sessionId = null;
+    h.context.chatComposerEnv = () => undefined;
+    h.context.ensureSessionRef = { current: vi.fn(async () => {}) };
+  }
+  await h.actions.sendPrompt("chat", "edited", ...Array(10).fill(undefined), async () => "edit");
+  if (status === "idle") expect(h.context.ensureSessionRef.current).toHaveBeenCalledOnce();
+  await h.finish();
+  expect(h.sent.map(args => args[1])).toEqual(["edited"]);
+  await h.finish();
+  expect(h.sent).toHaveLength(1);
+  expect(h.queue.pauseReason("chat")).toBe("stop");
+  expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+});
+
 it("keeps an admitted replacement active in front of earlier waiting prompts until dispatch", async () => {
   const h = setup();
   const queued = h.queue.get("chat")?.map(entry => entry.bubbleId) ?? [];

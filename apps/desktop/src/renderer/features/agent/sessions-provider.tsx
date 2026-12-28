@@ -1428,6 +1428,7 @@ export function AgentSessionsProvider({
    * editable follow-up queue. */
   const sendQueueRef = useRef(
     new SendQueue<{
+      sendWhilePaused?: boolean;
       steerRequest?: {
         agentId: string;
         sessionId: string;
@@ -1893,7 +1894,7 @@ export function AgentSessionsProvider({
           !ownsEntry() ||
           !send ||
           stopped() ||
-          sendQueueRef.current.isPaused(chatId) ||
+          !sendQueueRef.current.canDispatch(chatId, entry.bubbleId) ||
           queueHeldRef.current.has(chatId) ||
           sendingChatsRef.current.has(chatId) ||
           !status ||
@@ -2737,8 +2738,15 @@ export function AgentSessionsProvider({
       }
       if (!bridge) return;
       const replacementId = admitEdit ? await admitEdit() : undefined;
+      // Admission broadcasts the cut before returning. Undo during the resulting
+      // reload advances this generation before there is a queue entry to remove.
+      const editGeneration = replacementId ? cancelGeneration(cancelGenerationsRef.current, chatId) : undefined;
       const preparation = cloudSend && dispatch ? null : prepareForSend(chatId, wakeIntent);
       if (preparation) await preparation;
+      if (editGeneration !== undefined && cancelledSince(cancelGenerationsRef.current, chatId, editGeneration)) {
+        onAccepted?.(); // The replacement was saved, then deliberately cancelled.
+        return;
+      }
       // A reset notification can already have hydrated the accepted bubble.
       const append = replacementId
         ? (rows: AgentMessage[], message: AgentTextMessage, expanded?: boolean) => promoteToEnd(rows, replacementId, message, expanded)
@@ -2891,6 +2899,7 @@ export function AgentSessionsProvider({
             autoAction,
           ],
           bubbleId,
+          ...(replacementId && { sendWhilePaused: true }),
           ...(awaitingTranscript ? { awaitingTranscript: true } : {}),
         });
         sendQueueRef.current.set(chatId, q);
@@ -2988,6 +2997,7 @@ export function AgentSessionsProvider({
               autoAction,
             ],
             bubbleId,
+            ...(replacementId && { sendWhilePaused: true }),
             ...(cloudSend ? { cloud: true } : {}),
           };
           // A re-parked flush was popped from the head and must return there;
@@ -6343,6 +6353,7 @@ export function AgentSessionsProvider({
       initialize: slot.initialize,
       currentModeId: slot.currentModeId,
       availableModes: slot.availableModes,
+      ...(editing && { queuePaused: slot.queuePaused, queuePauseReason: slot.queuePauseReason }),
       messages: slot.messages,
       leadingPrompt: slot.leadingPrompt,
       hasTranscript: slot.hasTranscript,

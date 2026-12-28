@@ -122,8 +122,8 @@ export interface SessionData {
   /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */
   interactionResults?: Record<string, InteractionRecord>;
   parkedPlan?: Extract<SavedInteraction, { kind: "permission" }>;
-  pendingEdits?: { id: string; turnId: string; expected: ExpectedHistory; files: boolean; rollbackFailed?: boolean }[];
-  replayPending?: boolean;
+  /** Length of the retained transcript. Legacy workers stored a flag. */
+  replayPending?: boolean | number;
   resets?: ResetUndo[];
   historyRevision?: number;
   userRevision?: number;
@@ -698,10 +698,6 @@ export class SessionStore {
       !!reset.transcriptOnly === transcriptOnly && JSON.stringify(reset.expectedHistory) === JSON.stringify(expected));
   }
 
-  pendingEdit(chatId: string, id: string) {
-    return this.sessions.get(chatId)?.pendingEdits?.find(item => item.id === id);
-  }
-
   editResult(chatId: string, id: string) {
     const chat = this.sessions.get(chatId);
     if (!chat?.inbox.some(entry => entry.userMessageId === id)) return;
@@ -711,6 +707,7 @@ export class SessionStore {
 
   replay(chatId: string, turnId: string) {
     const chat = this.sessions.get(chatId);
+    if (typeof chat?.replayPending === "number") return chat.messages.slice(0, chat.replayPending);
     return chat?.replayPending ? chat.messages.filter(message => message.id !== turnId) : undefined;
   }
 
@@ -727,10 +724,7 @@ export class SessionStore {
     if (!delivery) return this.change(chatId, cut);
     let count = 0;
     await this.receiveOutbox(delivery, undefined, undefined, async draft => {
-      if (!draft.pendingEdits?.some(edit => edit.id === reset.replacementId))
-        throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
       count = await cut(draft);
-      draft.pendingEdits = draft.pendingEdits.filter(edit => edit.id !== reset.replacementId);
     });
     return count;
   }
@@ -798,7 +792,7 @@ export class SessionStore {
   }
 
   private replaceTranscript(draft: SessionData, rows: CloudV2MessageRow[]): void {
-    draft.replayPending = true;
+    draft.replayPending = rows.length;
     draft.rows = rows; draft.messages = transcript(rows);
     draft.historyRevision = (draft.historyRevision ?? 0) + 1;
     draft.historyBeforeEpoch = draft.deliveryEpoch;
@@ -1388,7 +1382,14 @@ export class SessionStore {
       // must not clone or JSON-encode all earlier turns in a long conversation.
       const rows = current.rows.slice();
       upsertRows(rows, changed);
-      const continuation = (current.continuation ?? 0) + (changed.some(row => !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
+      // A failed start can arrive through the live stream or finish(). The
+      // matching notice is part of the prompt, not a continuation past it.
+      const update = notification.update;
+      const failure = update.sessionUpdate === "error_notice" && update.turnFailure?.turnId;
+      const failedStart = failure && current.resets?.some(reset =>
+        reset.replacementId === failure && reset.cutRevision === current.historyRevision);
+      const continuation = (current.continuation ?? 0) + (!failedStart && changed.some(row =>
+        !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
       const next = { ...current, continuation, messages: folded, rows };
       if (userChanged) next.userRevision = (current.userRevision ?? 0) + 1;
       this.sessions.set(chatId, next);
