@@ -114,15 +114,16 @@ struct SessionOpener: View {
         .onChange(of: next, initial: true) { _, next in
             if next != nil { retryOnFailure = false }
             choosing?.cancel()
-            if waits || !draft.text.isBlank {
+            if waits || !draft.isEmpty {
                 choosing = Task {
                     guard !Task.isCancelled, let chat = destination(next) else { return }
-                    if !draft.text.isBlank, scope.mayWrite(in: key), !workspaces.isClosed(chat),
+                    if !draft.isEmpty, scope.mayWrite(in: key), !workspaces.isClosed(chat),
                        let composer = scope.chats.store(for: chat)?.composer {
                         await composer.load()
                         guard !Task.isCancelled, scope.authorizes(.chat(chat)) else { return }
-                        if scope.mayWrite(in: key), !workspaces.isClosed(chat) { draft.move(to: composer) }
+                        if scope.mayWrite(in: key), !workspaces.isClosed(chat) { await draft.move(to: composer) }
                     }
+                    guard !Task.isCancelled else { return }
                     open(chat, focused)
                 }
             } else if let chat = destination(next) {
@@ -164,12 +165,18 @@ private struct SessionFieldPlace: View {
     let workspace: String
 
     var body: some View {
-        if focused {
+        if focused || !draft.items.isEmpty {
             VStack(spacing: 0) {
+                if !draft.items.isEmpty {
+                    ComposerTiles(items: draft.items, waits: [:], thumbnails: draft.thumbnails, flying: [],
+                                  actions: ComposerTileActions(open: { _ in }, remove: draft.remove, retry: { _ in },
+                                                               move: draft.reorder, usePictures: { _ in }))
+                        .padding(.top, ComposerTiles.gap)
+                }
                 ComposerTextView(text: $draft.text, selection: $draft.selection, isEditing: $focused,
                                  placeholder: String(localized: "Send follow up"), workspace: workspace,
                                  pillMenu: { _, _ in nil }, key: { _ in false }, pastes: { _ in },
-                                 pastesLong: { _ in }, overflows: { _ in })
+                                 pastesLong: draft.paste, overflows: { _ in })
                     .padding(.top, 14)
                 HStack(spacing: 10) {
                     ComposerRoundFace(image: "lucide-plus").composerTouch(ComposerSize.button).accessibilityHidden(true)

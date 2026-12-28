@@ -52,6 +52,7 @@ extension FixtureTransport {
     @MainActor static func openingRequest(list: Bool) async throws {
         let replies = OpeningReplies.shared
         if holdsList, list {
+            if listExample == "paste" { UIPasteboard.general.string = String(repeating: "line ", count: 700) }
             replies.reads += 1
             await replies.wait(for: 1)
             if listExample == "failure" { throw URLError(.timedOut) }

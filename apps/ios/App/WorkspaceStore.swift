@@ -597,7 +597,7 @@ final class WorkspaceStore {
 
     func openingDraft(_ key: ChatCacheKey.Workspace) -> OpeningDraft {
         if let draft = openings[key] { return draft }
-        let draft = OpeningDraft(key, copy: savedReads)
+        let draft = OpeningDraft(key, files: (savedReads?.journal as? any AttachmentJournal)?.attachments)
         openings[key] = draft
         return draft
     }
@@ -740,6 +740,8 @@ final class WorkspaceStore {
 
     /// `fresh` waits out a read already on its way and starts another, for a change made after that one left.
     func loadSessions(in key: ChatCacheKey.Workspace, fresh: Bool = false) async {
+        // Add a chat can preload this list before its workspace has ever been opened.
+        await openingDraft(key).restore()
         guard details[key]?.value != nil || document(key) != nil else { return }
         let resource = sessionLists[key] ?? Resource()
         sessionLists[key] = resource
@@ -807,6 +809,17 @@ final class WorkspaceStore {
         // If a person renames a chat while its fallback is being saved, their change must reach the server last.
         if case .rename = edit, let pending = naming[key] { _ = await pending.result }
         guard valid, !isRevoked(key.workspace.workspaceID), let list = sessionLists[key.workspace] else { throw ShellError.mismatchedOwner }
+        if case .suggestTitle = edit {
+            // Even when applied is false, the response carries the name that won.
+            let reply = try await transport.editChat(key, edit)
+            guard valid, sessionLists[key.workspace] === list, let shown = list.value,
+                  let current = session(key), current.chat.title == nil,
+                  let title = reply.title, !title.isEmpty else { return }
+            let named = shown.applying(.rename(title), to: key.chatID, at: now())
+            list.retain(named)
+            keep(named, in: key.workspace, removed: [])
+            return
+        }
         let before = session(key), id = UUID()
         edits.append((id, key, edit))
         if let shown = list.value { list.retain(shown.applying(edit, to: key.chatID, at: nil)) }

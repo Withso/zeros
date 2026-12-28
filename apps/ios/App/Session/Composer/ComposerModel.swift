@@ -633,6 +633,21 @@ final class ComposerModel {
         return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
     }
 
+    /// The opening has already been committed on disk. An edit keeps the ordinary draft aside.
+    func receiveOpening(_ draft: ComposerDraft, selection: NSRange, added: [ComposerItem]) async {
+        guard !ended else { return }
+        if aside != nil {
+            aside = (draft.text, draft.items)
+            mirrored(draft.text.copied, !draft.items.isEmpty)
+            changed()
+        } else {
+            text = draft.text
+            self.selection = selection
+            items = draft.items
+        }
+        if !added.isEmpty { await uploads.add(added, fromDraft: true) }
+    }
+
     struct QueuedEdit {
         let id: String
         let text: ComposerText

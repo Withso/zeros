@@ -39,7 +39,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
                 // Some requests also name the features specific to their route.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
-                case (_, "connect"): ", workspace-repositories-v1, context-compact-v1, interaction-result-v1, setup-rerun-v1, cut-revision-v1"
+                case (_, "connect"): String(CloudBridge.connectFeatures.dropFirst("workspace-title-code-points".count))
                 case ("GET", "agent-options"): ", prompt-speed-v1, plan-usage-v1"
                 case ("POST", "github"): ", partial-checks-v1"
                 case ("POST", "history"): ", interaction-result-v1, context-compact-v1, chat-closed-at-v1"
@@ -69,7 +69,10 @@ struct LiveTransportTests {
     @Test func theBridgeAsksForCompactionOnTheUpgradeAndKeepsExplicitWake() throws {
         let url = try #require(URL(string: "wss://example.test/bridge"))
         let request = WebSocketBridge.request(url: url, protocols: ["bridge", CloudBridge.explicitWake])
-        #expect(request.value(forHTTPHeaderField: "X-Zeros-Client-Features") == "context-compact-v1")
+        let features = try #require(request.value(forHTTPHeaderField: "X-Zeros-Client-Features"))
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(features.contains("context-compact-v1"))
+        #expect(features.contains("cut-revision-v1"))
         #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == "bridge, " + CloudBridge.explicitWake)
     }
 

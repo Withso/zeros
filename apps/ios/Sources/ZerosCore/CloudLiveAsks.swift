@@ -30,8 +30,19 @@ public enum CloudBridge {
     public static let explicitWake = "zeros.cloud.v2.explicit-wake"
     /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
-    /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
-    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, context-compact-v1, interaction-result-v1, setup-rerun-v1, cut-revision-v1"
+    /// The ticket and the relay upgrade are separate requests. Both advertise the live connection's features.
+    public static let connectFeatures = [
+        "workspace-title-code-points",
+        "workspace-repositories-v1",
+        "setup-rerun-v1",
+        "interaction-result-v1",
+        "context-compact-v1",
+        "cut-revision-v1",
+        "attachment-resume-v1",
+        "mcp-form-fields-v1",
+        "file-sizes-v1",
+        "merge-preview-v1",
+    ].joined(separator: ", ")
 
     /// `POST …/workspaces/:id/connect?wakePolicy=explicit` for one workspace, asking for a ticket without waking it.
     public static func connectRequest(workspace: URL, idempotencyKey: String) throws -> URLRequest {

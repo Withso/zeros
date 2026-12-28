@@ -25,6 +25,29 @@ struct ComposerDraftTests {
         try JSONDecoder().decode(ComposerDraft.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
+    @Test func aFailedRenameKeepsTheWorkspaceCopyAndASuccessConsumesItOnce() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = AttachmentFiles(directory: root), opening = Data("Second".utf8)
+        let merged = ComposerDraft(text: ComposerText("First\n\nSecond"), changedAt: now)
+        try await files.saveOpening(opening, in: chat.workspace)
+        let target = files.folder(chat).appending(path: AttachmentFiles.draftName)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        await #expect(throws: AttachmentFilesError.failed) {
+            try await files.moveOpening(opening, draft: merged, to: chat)
+        }
+        let reopened = AttachmentFiles(directory: root)
+        #expect(try await reopened.opening(chat.workspace) == opening)
+        try FileManager.default.removeItem(at: target)
+        try await reopened.moveOpening(opening, draft: merged, to: chat)
+        let next = AttachmentFiles(directory: root)
+        #expect(try await next.opening(chat.workspace) == nil)
+        #expect(try await next.draft(chat) == merged)
+        await #expect(throws: AttachmentFilesError.failed) {
+            try await next.moveOpening(opening, draft: merged, to: ChatCacheKey(workspace: chat.workspace, chatID: "other"))
+        }
+    }
+
     @Test func aDraftComesBackAsItWas() throws {
         let draft = ComposerDraft(text: text(), items: [
             item("a", .uploading(sent: 7)), item("c", .tooLarge),

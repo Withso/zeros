@@ -4111,7 +4111,7 @@
       "headers": {
         "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, context-compact-v1, interaction-result-v1, setup-rerun-v1, cut-revision-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, setup-rerun-v1, interaction-result-v1, context-compact-v1, cut-revision-v1, attachment-resume-v1, mcp-form-fields-v1, file-sizes-v1, merge-preview-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.connect",
@@ -5628,6 +5628,69 @@
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "chats.rename",
+      "method": "POST",
+      "path": "/v1/cloud-v2/workspaces/{workspaceId}/chats/{chatId}/edit",
+      "response": {
+        "properties": {
+          "chat": {
+            "properties": {
+              "archived": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "closedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "chat"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "body": {
+        "onlyIfUntitled": true,
+        "title": "Example title"
+      },
+      "headers": {
+        "X-Zeros-Client": "ios/alpha/0.1.0",
+        "X-Zeros-Client-Features": "workspace-title-code-points, chat-closed-at-v1",
+        "X-Zeros-Team-Sharing": "1"
+      },
+      "id": "chats.suggestTitle",
       "method": "POST",
       "path": "/v1/cloud-v2/workspaces/{workspaceId}/chats/{chatId}/edit",
       "response": {

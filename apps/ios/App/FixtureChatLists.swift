@@ -4,7 +4,7 @@ import ZerosCore
 
 extension FixtureTransport {
     static let listExample = ProcessInfo.processInfo.environment["CHAT_LIST_EXAMPLE"]
-    static var holdsList: Bool { ["opening", "failure", "viewer"].contains(listExample ?? "") }
+    static var holdsList: Bool { ["opening", "failure", "viewer", "paste"].contains(listExample ?? "") }
 
     /// A previous visit saved this draft but the phone has no saved chat list.
     func seedListDraft(in workspace: ChatCacheKey.Workspace) async throws {
@@ -19,9 +19,21 @@ extension FixtureTransport {
         guard let example = listScenario else { return }
         row["github"] = nil
         row["chatEdits"] = 1
+        if ["mine", "held", "offline-list"].contains(example) {
+            row["viewerRole"] = "creator"
+            row["teamWriting"] = 1
+            row["canExecute"] = true
+        }
         if example == "viewer" {
             row["readOnly"] = true
             row["canExecute"] = false
+        }
+        if example == "repositories" {
+            let done = ["state": "succeeded", "startedAt": 100] as [String: Any]
+            row["setup"] = done
+            row["repositories"] = [("example/project", done), ("example/second", ["state": "failed", "startedAt": 200])].map {
+                ["repository": $0.0, "checkoutPath": $0.0, "branch": "work", "baseBranch": "main", "setup": $0.1]
+            }
         }
         if example == "setup" {
             row["setup"] = ["state": "failed", "startedAt": 1_800_000_000_000, "finishedAt": 1_800_000_001_000, "exitCode": 1]
@@ -92,14 +104,47 @@ extension FixtureTransport {
     }
 
     func useListExample(_ example: String) { listScenario = example }
+
+    func editListTitle(_ key: ChatCacheKey, _ edit: CloudChatEdit) throws -> CloudChatEditReply.Chat {
+        guard let listScenario else { throw ShellError.missingFixture }
+        let name: String
+        switch edit {
+        case .suggestTitle(let suggestion):
+            if listScenario.hasPrefix("legacy") {
+                if listScenario == "legacy-renamed" { self.listScenario = "named" }
+                throw CloudRefusal(status: 400, code: "invalid_request")
+            }
+            if listScenario == "lost-title" { throw URLError(.timedOut) }
+            if listScenario == "concurrent" {
+                let data = Data(#"{"chat":{"id":"\#(key.chatID)","title":"Already chosen","archived":false},"applied":false}"#.utf8)
+                return try JSONDecoder().decode(CloudChatEditReply.self, from: data).chat
+            }
+            name = suggestion
+        case .rename(let chosen): name = chosen
+        case .closed: throw ShellError.missingFixture
+        }
+        listNames[key.chatID] = name
+        return try JSONDecoder().decode(CloudChatEditReply.Chat.self, from: JSONEncoder().encode(["id": key.chatID, "title": name]))
+    }
 }
 
 extension FixtureBridge {
-    static func listAnswer(_ frame: [String: Any], _ answered: Answered) -> [String: Any]? {
+    static func listAnswer(_ frame: [String: Any], _ answered: Answered, _ features: Set<String>) -> [String: Any]? {
         guard let op = frame["op"] as? String, let id = frame["id"] as? String,
               let params = frame["params"] as? [String: Any] else { return nil }
+        if op == "workspace.rerunSetup", !features.contains("setup-rerun-v1") {
+            return ["type": "WORKSPACE_ERROR", "requestId": id, "op": op, "code": "CLOUD_V2_UNSUPPORTED", "message": "Unsupported"]
+        }
         let result: [String: Any]
         switch (FixtureTransport.listExample, op) {
+        case ("repositories", "workspace.rerunSetup"):
+            guard params["repository"] as? String == "example/second", params["expectedStartedAt"] as? Int == 200 else { return nil }
+            answered.insert("second")
+            result = ["startedAt": 300]
+        case ("repositories", "workspace.setupInfo"):
+            guard params["repository"] as? String == "example/second" else { return nil }
+            result = ["hasCommand": true, "state": "failed", "truncated": false,
+                      "log": answered.contains("second") ? "Tried second repository" : "Failed second repository"]
         case ("setup", "workspace.rerunSetup"):
             guard params["repository"] as? String == "example/project", params["expectedStartedAt"] as? Int == 1_800_000_000_000
             else { return nil }

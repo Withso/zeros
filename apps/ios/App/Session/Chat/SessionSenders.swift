@@ -92,11 +92,17 @@ final class SessionSenderBook {
     private let key: ChatCacheKey
     private let now: () -> Date
     private var people: [String: String] = [:]
+    private let cache: (any ChatCache)?
+    private let page: ChatCacheRead?
     var mine: Set<String> { Set(people.compactMap { $0.value == key.workspace.account.accountID ? $0.key : nil }) }
     private var names: [String: String]?
     private var asked: [String: Date] = [:]
 
-    init(key: ChatCacheKey, reads: any SessionSenderReads, now: @escaping () -> Date = Date.init) {
+    init(key: ChatCacheKey, reads: any SessionSenderReads, now: @escaping () -> Date = Date.init,
+         cache: (any ChatCache)? = nil, page: ChatCacheRead? = nil) {
+        self.cache = cache
+        self.page = page
+        people = page?.senders ?? [:]
         self.key = key
         self.reads = reads
         self.now = now
@@ -108,13 +114,14 @@ final class SessionSenderBook {
         let open = messages.filter { id in
             people[id] == nil && asked[id].map { time.timeIntervalSince($0) >= Self.rest } ?? true
         }
-        guard !open.isEmpty else { return false }
+        guard !open.isEmpty else { return names == nil && !people.isEmpty }
         for id in open { asked[id] = time }
         for start in stride(from: 0, to: open.count, by: Self.most) {
             let some = Array(open[start..<min(start + Self.most, open.count)])
             if Task.isCancelled { return false }
             guard let found = try? await reads.senders(key, of: some) else { continue }
             people.merge(found) { $1 }
+            if let page { try? await cache?.rememberSenders(found, for: page) }
         }
         return true
     }

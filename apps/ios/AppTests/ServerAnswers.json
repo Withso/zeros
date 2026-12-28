@@ -1009,6 +1009,14 @@
       "archived": true
     }
   },
+  "chats.suggestTitle": {
+    "chat": {
+      "id": "contract-chat",
+      "closedAt": 1700000000000,
+      "title": "Example title",
+      "archived": true
+    }
+  },
   "chats.close": {
     "chat": {
       "id": "contract-chat",

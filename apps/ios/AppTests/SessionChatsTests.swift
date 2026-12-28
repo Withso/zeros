@@ -20,7 +20,7 @@ import ZerosCore
         func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
             if offline { throw URLError(.notConnectedToInternet) }
             let words = switch edit {
-            case .rename(let name): "rename \(key.chatID) \(name)"
+            case .rename(let name), .suggestTitle(let name): "rename \(key.chatID) \(name)"
             case .closed(let closed): "\(closed ? "close" : "open") \(key.chatID)"
             }
             if !refusals.isEmpty {

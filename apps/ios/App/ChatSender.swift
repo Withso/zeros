@@ -332,7 +332,7 @@ final class ChatSender {
     /// Whether the chat, as last read, shows this message; nil when it hasn't been read.
     @ObservationIgnored var inChat: @MainActor (String) -> Bool? = { _ in true }
     /// Called when the server accepts one of this chat's messages.
-    @ObservationIgnored var accepted: @MainActor () -> Void = {}
+    @ObservationIgnored var accepted: @MainActor (ChatSendQueue.Delivered?) -> Void = { _ in }
     @ObservationIgnored var edited: @MainActor (String, [CloudPromptContent], [CloudPromptContent]) -> Void = { _, _, _ in }
     /// Whether the account stream proves this chat's live state now. While it is away an idle chat and one at work
     /// look the same, so only a proven idle turn counts as already finished.
@@ -686,7 +686,7 @@ final class ChatSender {
                     _ = queue.remove(head.id)
                     newest = head.id
                     try? await persist()
-                    if valid { accepted() }
+                    if valid { accepted(nil) }
                     return
                 }
                 // An ordinary edited message still needs a receipt read to determine which words arrived.
@@ -701,6 +701,7 @@ final class ChatSender {
                 waiting.needsStopCount = true
                 queue.restore(waiting, at: head.id)
             }
+            let delivery = queue.delivered
             unreachable = outcome == .neverLeft
             maintenance = outcome == .maintenance
             // A lost answer still shows as sending from the moment it is known, also while it is saved: only the read
@@ -713,7 +714,7 @@ final class ChatSender {
                 waitingForIdle = false
                 newest = head.id
                 if let upload = head.upload { await composer?.releaseFiles(upload.items) }
-                accepted()
+                accepted(delivery)
                 continue
             case .lost:
                 // Let a request that is still on its way land before asking whether it did.
@@ -777,13 +778,14 @@ final class ChatSender {
                                                        includePayload: payload)), valid else { return }
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
+                let delivery = queue.delivered
                 queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
                 if let upload = entry.upload, !queue.entries.contains(where: { $0.id == entry.id }) {
                     await composer?.releaseFiles(upload.items)
                 }
                 waitingForIdle = false
                 newest = entry.id
-                accepted()
+                accepted(delivery)
                 break
             }
             guard let next = page.nextAfter else {

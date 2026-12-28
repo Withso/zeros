@@ -16,6 +16,7 @@ actor FixtureTransport: ShellTransport {
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
     var listScenario = FixtureTransport.listExample
+    var listsAfterSend = 0
     var listNames: [String: String] = [:]
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
@@ -286,6 +287,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.workspaceID == Self.writableID { try await Self.openingRequest(list: false) }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
         let list = try rows(owner)
@@ -320,6 +322,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if workspace.workspaceID == Self.writableID {
             if listScenario == "opening", Self.openingCache != nil {
                 try await seedListDraft(in: workspace)
@@ -340,11 +343,7 @@ actor FixtureTransport: ShellTransport {
 
     func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) async throws -> CloudChatEditReply.Chat {
         guard ownsChat(key) else { throw ShellError.missingFixture }
-        if case .rename(let name) = edit, listScenario != nil {
-            listNames[key.chatID] = name
-            return try decode(["id": key.chatID, "title": name])
-        }
-        guard case .closed(let closed) = edit else { throw ShellError.missingFixture }
+        guard case .closed(let closed) = edit else { return try editListTitle(key, edit) }
         if closed { closedChats.insert(key) } else { closedChats.remove(key) }
         return try decode(["id": key.chatID, "archived": closed] as [String: Any])
     }
@@ -403,7 +402,9 @@ actor FixtureTransport: ShellTransport {
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
             && !chats.contains(where: { $0["id"] as? String == receipt.chatId }) { started.append(receipt.chatId) }
-        let listed = (started.map { ["id": $0, "title": listNames[$0] ?? (listScenario == "named" ? "My title" : "")] } + chats).map { chat -> [String: Any] in
+        if !started.isEmpty { listsAfterSend += 1 }
+        let named = listScenario == "named" || (listScenario == "renamed" && listsAfterSend > 1)
+        let listed = (started.map { ["id": $0, "title": listNames[$0] ?? (named ? "My title" : "")] } + chats).map { chat -> [String: Any] in
             let more = written.count { $0.workspace == workspace.workspaceID && $0.chat == chat["id"] as? String }
             guard more > 0 else { return chat }
             let held = chat["historyCache"] as? [String: Int] ?? [:]
@@ -484,6 +485,7 @@ actor FixtureTransport: ShellTransport {
     private var missedNews = false
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
@@ -639,6 +641,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if listScenario == "offline-list" { throw URLError(.notConnectedToInternet) }
         if Self.openingNews || Self.openingDeleted, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         if Self.slow.contains("-fixture-chat-retry"), key.chatID == "chat-1", revision == 1 {
@@ -693,7 +696,8 @@ actor FixtureTransport: ShellTransport {
                 "file.read": ["kind": "text", "content": "let timing = 95"],
             ]))
         }
-        return FixtureBridge(answered: answeredAsks)
+        guard let url = URL(string: "wss://relay.example.invalid") else { throw ShellError.missingFixture }
+        return FixtureBridge(answered: answeredAsks, upgrade: WebSocketBridge.request(url: url, protocols: [CloudBridge.explicitWake]))
     }
 
     /// Asks answered in this run, so a reconnect doesn't ask them again.
@@ -776,7 +780,7 @@ actor FixtureTransport: ShellTransport {
             written.append((key.workspace.workspaceID, key.chatID, prompt.userMessageId, text, prompt.bubble?.retryText))
         }
         sentAttachments.append(prompt.bubble?.attachments?.map(\.name) ?? [])
-        return .accepted(receipt)
+        return listScenario == "lost" ? .lost : .accepted(receipt)
     }
 
     private var fieldOptionsFailed = false
@@ -858,7 +862,11 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
     private var frames: AsyncStream<Data>.Iterator
     private let answered: Answered
 
-    init(answered: Answered) {
+    private let features: Set<String>
+
+    init(answered: Answered, upgrade: URLRequest? = nil) {
+        let names = upgrade?.value(forHTTPHeaderField: "X-Zeros-Client-Features") ?? ""
+        features = Set(names.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
         let (stream, feed) = AsyncStream<Data>.makeStream()
         self.feed = feed
         frames = stream.makeAsyncIterator()
@@ -887,7 +895,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
         let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
-        if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered) { return push(reply) }
+        if type == "WORKSPACE_REQUEST", let reply = Self.listAnswer(frame, answered, features) { return push(reply) }
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
             guard let params = frame["params"] as? [String: Any] else { throw ShellError.missingFixture }

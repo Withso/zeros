@@ -24,6 +24,8 @@ import ZerosCore
         await store.sender.posting?.value
         await store.summaryLookup?.value
         if example != "refused" { try #require(store.created) }
+        if example == "concurrent" { #expect(scope.workspaces.session(key)?.chat.title == "Already chosen") }
+        if example == "legacy-renamed" { #expect(scope.workspaces.session(key)?.chat.title == "My title") }
         return await server.listNames[key.chatID]
     }
 
@@ -37,9 +39,120 @@ import ZerosCore
         #expect(try await first("", files: [file]) == nil)
     }
 
+    @Test func confirmationAfterTheTurnEndsStillNamesIt() async throws {
+        #expect(try await first("Keep this first name", example: "lost") == "Keep this first name")
+    }
+
+    @Test func onlyTheSuggestionHasTheServerGuard() async throws {
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let automatic = try decoder.decode(CloudJSONValue.self, from: encoder.encode(CloudChatEdit.suggestTitle("First")))
+        let manual = try decoder.decode(CloudJSONValue.self, from: encoder.encode(CloudChatEdit.rename("Chosen")))
+        #expect(automatic == ["title": "First", "onlyIfUntitled": true])
+        #expect(manual == ["title": "Chosen"])
+        #expect(try await first("Suggestion", example: "concurrent") == nil)
+    }
+
+    @Test func onlyAnOlderServerGetsAPlainRenameAfterAnotherCheck() async throws {
+        #expect(try await first("Suggestion", example: "legacy") == "Suggestion")
+        #expect(try await first("Suggestion", example: "legacy-renamed") == nil)
+        #expect(try await first("Suggestion", example: "lost-title") == nil)
+    }
+
+    @Test func theUpgradeCarriesTheFeaturesAndTicketProtocols() throws {
+        let ticket = CloudBridgeTicket(url: "wss://relay.example.invalid", protocols: ["bridge", "ticket"], expiresAt: "")
+        let request = WebSocketBridge.request(url: try #require(ticket.socketURL), protocols: ticket.offeredProtocols)
+        #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") == ticket.offeredProtocols.joined(separator: ", "))
+        let features = try #require(request.value(forHTTPHeaderField: "X-Zeros-Client-Features"))
+        for name in ["setup-rerun-v1", "interaction-result-v1", "context-compact-v1", "attachment-resume-v1"] {
+            #expect(features.contains(name))
+        }
+    }
+
+    @Test func aNameAddedAfterTheFirstListWins() async throws {
+        #expect(try await first("Late fallback", example: "renamed") == nil)
+    }
+
+    private func stores(_ cache: GRDBChatCache) -> OrganizationStores {
+        OrganizationStores(key: owner, generation: UUID(), transport: FixtureTransport(), cache: cache,
+                           isPersonal: false, now: Date.init)
+    }
+
+    @Test func openingWordsWaitBehindAnEditAndSurviveARestart() async throws {
+        let cache = GRDBChatCache.inMemory(), scope = stores(cache)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let draft = scope.workspaces.openingDraft(workspace)
+        await draft.restore()
+        draft.text = ComposerText("While opening")
+        let composer = try #require(scope.chats.store(for: key)?.composer)
+        await composer.load()
+        composer.text = ComposerText("Ordinary")
+        composer.beginEditing("Changed message")
+        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
+        await transfer(composer)
+        #expect(composer.text.copied == "Changed message")
+        #expect(try await cache.attachments.draft(key)?.text.copied == "Ordinary\n\nWhile opening")
+        composer.endEditing()
+        #expect(composer.text.copied == "Ordinary\n\nWhile opening")
+        let other = stores(cache).workspaces.openingDraft(workspace)
+        await other.restore()
+        #expect(other.text.isBlank)
+    }
+
+    @Test func aListPreloadedByAnotherChatAlsoLoadsOpeningWords() async throws {
+        let cache = GRDBChatCache.inMemory(), workspace = owner.workspace(FixtureTransport.writableID)
+        let previous = stores(cache).workspaces.openingDraft(workspace)
+        await previous.restore()
+        previous.text = ComposerText("Before the list")
+        await previous.settled()
+        let next = stores(cache)
+        await next.workspaces.load()
+        await next.workspaces.loadSessions(in: workspace)
+        #expect(next.workspaces.sessions(in: workspace)?.value != nil)
+        #expect(next.workspaces.openingDraft(workspace).text.copied == "Before the list")
+    }
+
+    @Test func aFailedTransferLeavesTheOpeningWords() async throws {
+        let cache = GRDBChatCache.inMemory(), scope = stores(cache)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        let draft = scope.workspaces.openingDraft(workspace)
+        await draft.restore()
+        draft.text = ComposerText("Keep me")
+        let files = AttachmentFiles(directory: URL(fileURLWithPath: "/dev/null"))
+        let composer = ComposerModel(key: key, files: files)
+        await composer.load()
+        let transfer: @MainActor (ComposerModel) async -> Void = draft.move
+        await transfer(composer)
+        #expect(draft.text.copied == "Keep me")
+        #expect(composer.text.isBlank)
+    }
+
     @Test func theFirstSendCannotNameARefusedOrAlreadyNamedChat() async throws {
         #expect(try await first("Must not win", example: "named") == nil)
         #expect(try await first("Never accepted", example: "refused") == nil)
+    }
+
+    @Test func theIndexAndTheSavedPageIdentifyTheSameTwoMessages() async throws {
+        let server = FixtureTransport()
+        await server.useListExample("mine")
+        let scope = OrganizationStores(key: owner, generation: UUID(), transport: server, cache: GRDBChatCache.inMemory(),
+                                       isPersonal: false, now: Date.init)
+        let workspace = owner.workspace(FixtureTransport.writableID)
+        let key = ChatCacheKey(workspace: workspace, chatID: "chat-1")
+        await scope.workspaces.load()
+        await scope.workspaces.openWorkspace(workspace)
+        let store = try #require(scope.chats.store(for: key))
+        await store.open()
+        let model = SessionModel(store: store, scope: scope)
+        try #require(model.row?.isShared == true)
+        let sheet = SessionOwnMessages(model: model)
+        let prompts = try await scope.workspaces.sentMessages(key).map(SessionOwnMessage.init)
+        #expect(prompts.count == 205)
+        let indexed = try await sheet.visible(sheet.mine(prompts))
+        #expect(indexed.map(\.id) == ["note-0", "note-203"])
+        let held = await sheet.mine(SessionOwnMessage.held(in: model.page))
+        #expect(held.map(\.id) == indexed.map(\.id))
     }
 
     @Test func theListRedrawsWhenOnlyOneOfTwoDraftsChanges() {

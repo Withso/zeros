@@ -420,7 +420,7 @@ nonisolated final class WebSocketBridge: BridgeSocket, @unchecked Sendable {
     static func request(url: URL, protocols: [String]) -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol")
-        request.setValue("context-compact-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        request.setValue(CloudBridge.connectFeatures, forHTTPHeaderField: "X-Zeros-Client-Features")
         return request
     }
 
