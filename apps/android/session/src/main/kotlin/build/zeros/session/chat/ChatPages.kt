@@ -110,7 +110,18 @@ internal fun OpenedPage(
         Opened.Kind.Change -> {
             val step = page?.step(opened.id) ?: return
             val change = step.boxes.getOrNull(opened.number) as? StepBox.Change ?: return
-            StepChange(change, step.subject, close)
+            val changes =
+                page
+                    .group(step.id)
+                    ?.steps
+                    .orEmpty()
+                    .flatMap { it.boxes.filterIsInstance<StepBox.Change>() }
+            val index = changes.indexOfFirst { it === change }
+            if (index < 0) {
+                StepChange(listOf(change), 0, step.subject, close)
+            } else {
+                StepChange(changes, index, step.subject, close)
+            }
         }
 
         Opened.Kind.Wide -> {

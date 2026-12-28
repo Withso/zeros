@@ -104,6 +104,41 @@ class ChatFlowTest {
     }
 
     @Test
+    fun joinedWideChangeCountsTheWholeStep() {
+        val lines = Array(2001) { "+line $it" }
+        lines[lines.lastIndex] = "+" + "x".repeat(2300) + "end"
+        open(
+            SampleMessages.person("Write the lines"),
+            SampleMessages.editing("Long.kt", 1, *lines),
+            SampleMessages.agent("Done"),
+        )
+        waitFor("Edited 1 file")
+        text("Edited 1 file").performClick()
+        waitFor("Edited Long.kt")
+        text("Edited Long.kt").performClick()
+        waitFor("Change")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("Long.kt")
+        text("+2001").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2000)
+        text("xxxend").assertExists()
+    }
+
+    @Test
+    fun joinedWidePartialStepNamesTheReportedCountsAndTheCut() {
+        open(SampleMessages.person("Update the file"), SampleMessages.partialEdit(), SampleMessages.agent("Done"))
+        waitFor("Edited 1 file")
+        text("Edited 1 file").performClick()
+        waitFor("Edited Partial.kt")
+        text("Edited Partial.kt").performClick()
+        waitFor("Change")
+        compose.onNodeWithContentDescription("Open wide").performClick()
+        waitFor("Partial.kt")
+        text("+55 −2").assertIsDisplayed()
+        text("Too large to show the rest").assertIsDisplayed()
+    }
+
+    @Test
     fun sessionExtrasOpensTheRecordedChangeAndComesBackToItsStep() {
         open()
         text("Edited 2 files").performClick()
@@ -114,7 +149,13 @@ class ChatFlowTest {
         compose.onNodeWithContentDescription("Open wide").performClick()
         waitFor("ActivityLead.swift")
         text("style: on ? .stream : .agent,").assertIsDisplayed()
+        text("1 of 2 · +6 −2").assertIsDisplayed()
+        text("a.seed == b.seed && a.on == b.on").assertIsDisplayed()
         save("110")
+        compose.onNodeWithContentDescription("The next file").assertIsDisplayed().performClick()
+        text("PuzzleGlyph.swift").assertIsDisplayed()
+        compose.onNodeWithContentDescription("The file before").performClick()
+        text("ActivityLead.swift").assertIsDisplayed()
         compose.pressBack()
         waitFor("Edited ActivityLead.swift")
         text("style: on ? .stream : .agent,").assertIsDisplayed()

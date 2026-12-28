@@ -104,17 +104,7 @@ internal class SampleContent(
         listOf(
             person("use it for the working rows, and match the desktop easing"),
             thought("The desktop moves its tiles with cubic-bezier(0.55, 0, 0.25, 1). The app still has ease-in-out."),
-            editing(
-                LEAD,
-                line = 56,
-                " case .agent:",
-                " PuzzleGlyph(",
-                "   seed: seed, working: on,",
-                "-  style: waiting ? .stream : .agent,",
-                "+  style: on ? .stream : .agent,",
-                "+  easing: .desktop,",
-                "   size: metrics.glyph)",
-            ),
+            editing(LEAD, SampleChanges.redesign.first().patch()),
             editing(
                 GLYPH,
                 line = 118,

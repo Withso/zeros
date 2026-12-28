@@ -64,8 +64,8 @@ private enum class TurnStatus {
 
 /** A step is a historical patch. The current checkout may already contain another edit to this file. */
 public fun Box.Change.content(): FileContent.Lines {
-    val rows = FileRows()
-    for (line in lines) {
+    val rows = FileRows(maxRows = recorded.size, maxColumns = Int.MAX_VALUE)
+    for (line in recorded) {
         val kind =
             when (line.kind) {
                 ChangedLine.Kind.Added -> LineKind.Added
@@ -78,7 +78,6 @@ public fun Box.Change.content(): FileContent.Lines {
         } else {
             rows.line(kind, line.number ?: 0, line.text, 0, line.text.length)
         }
-        if (rows.isFull) break
     }
-    return rows.content()
+    return rows.content(isCut)
 }
