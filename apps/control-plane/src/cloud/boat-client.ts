@@ -356,6 +356,12 @@ export class BoatApiClient {
                   : "provider_request_failed";
         const wait = retryAfterMs(response, value);
         const retryOptions = { httpStatus: response.status, ...(wait !== undefined ? { retryAfterMs: wait } : {}) };
+        if (path === "/saved-snapshots" && input.method === "POST") {
+          if (response.status === 402 && value?.code === "credit_required")
+            throw new CloudProviderError("computer_snapshot_credit_required", "Boat snapshot credit required", false, retryOptions);
+          if (response.status === 409 && value?.code === "save_in_progress")
+            throw new CloudProviderError("computer_snapshot_save_in_progress", "Boat snapshot save in progress", false, retryOptions);
+        }
         if (response.status === 409 && ["boat_restoring", "boat_starting", "sandbox_starting"].includes(String(value?.code)))
           throw new BoatBootPendingError(retryOptions);
         if (response.status === 409 && value?.code === "snapshot_data_expired") throw new BoatSnapshotExpiredError();

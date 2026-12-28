@@ -32,10 +32,9 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: false, assumption: "execLong input reaches only the last simple command, through a private file removed before it runs" },
   { verified: "2026-11-21", assumption: "delete succeeds when the machine is already gone and inspect then answers 404 not_found" },
   { verified: false, assumption: "findSandbox returns the newest machine with that exact name" },
-  { verified: false, assumption: "GET /named-snapshots/<name> answers status \"ready\" for a snapshot that can start a machine and 404 for none, also for the shared Zeros base saved under another Boat organization" },
-  // Read on Alpha (read-only): 7 named snapshots, all ready, the oldest 26.9 days old; no expiry field and no paging.
-  { verified: true, assumption: "GET /named-snapshots/<name> answers status \"ready\" for this account's own snapshot and 404 with a code for none" },
-  { verified: true, assumption: "GET /named-snapshots lists every named snapshot of the account with an allowance { included, free, used, extra, pricePerExtraMonthlyDollars, pricePerExtraDailyDollars }; snapshots beyond included are billed" },
+  { verified: false, assumption: "GET /saved-snapshots/<name> answers status \"ready\" for a snapshot that can start a machine and 404 for none, also for the shared Zeros base saved under another Boat organization" },
+  { verified: false, assumption: "GET /saved-snapshots/<name> answers status \"ready\" for this account's own snapshot and 404 with a code for none" },
+  { verified: false, assumption: "GET /saved-snapshots lists every named snapshot of the account with an allowance { included, free, used, extra, pricePerExtraMonthlyDollars, pricePerExtraDailyDollars }; snapshots beyond included are billed" },
   { verified: false, assumption: "a named snapshot does not expire while it is not deleted" },
   { verified: false, assumption: "a machine's disk holds a project's 10 full clones with their dependencies (about 20-30 GB)" },
   { verified: "2026-11-23", assumption: "inspect reports hydrated, lastSnapshotAttemptAt and lastSnapshotStatus (in_progress | completed | failed)" },
