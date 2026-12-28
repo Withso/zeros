@@ -32,6 +32,7 @@ const windows = new WeakMap<object, () => void>();
 /** Attach once per created main window. */
 export function recoverMainWindow(win: RecoverableWindow, host: MainWindowRecovery, log: Log = console): void {
   let page: "there" | "gone" | "loading" = "there";
+  let arrived = false;
   let loadedAt: number | null = null;
   let crashes: number[] = [];
   let waits = 0;
@@ -82,7 +83,10 @@ export function recoverMainWindow(win: RecoverableWindow, host: MainWindowRecove
     clearTimeout(timer);
     page = "loading";
   }) as Listener);
+  contents.on("did-navigate", () => { arrived = true; });
   contents.on("did-finish-load", () => {
+    // Also said for the error page of a failed load, sometimes only once the next load has begun. That one never arrived.
+    if (!arrived) return;
     page = "there";
     loadedAt = performance.now();
     clearTimeout(timer);
@@ -90,7 +94,9 @@ export function recoverMainWindow(win: RecoverableWindow, host: MainWindowRecove
   });
   contents.on("did-fail-load", ((_event: unknown, code: unknown, _text: unknown, _url: unknown, isMainFrame: unknown) => {
     // -3 is a load another one replaced.
-    if (page === "loading" && isMainFrame === true && code !== -3 && !host.failedLoadComesBack) lost();
+    if (isMainFrame !== true || code === -3) return;
+    arrived = false;
+    if (!host.failedLoadComesBack) lost();
   }) as Listener);
   win.on("close", end);
   onWindowClosed(win, () => {

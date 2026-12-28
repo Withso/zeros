@@ -42,13 +42,18 @@ export interface StoppedPageHost {
 export function createStoppedPage(win: BrowserWindow, host: StoppedPageHost): { show(): void; hide(): void } {
   let view: WebContentsView | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let again: ReturnType<typeof setTimeout> | undefined;
   let agents = false;
+  let loadedAt = 0;
 
   const fit = () => {
     const { width, height } = win.getContentBounds();
     view?.setBounds({ x: 0, y: 0, width, height });
   };
   const load = (contents: Electron.WebContents) => {
+    clearTimeout(again);
+    loadedAt = performance.now();
+    agents = host.agentsRunning();
     void contents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(stoppedPageHtml(agents))}`).catch(() => {});
   };
 
@@ -57,6 +62,7 @@ export function createStoppedPage(win: BrowserWindow, host: StoppedPageHost): { 
     if (!shown) return;
     view = null;
     clearInterval(timer);
+    clearTimeout(again);
     if (!win.isDestroyed()) {
       win.off("resize", fit);
       win.contentView.removeChildView(shown);
@@ -80,21 +86,22 @@ export function createStoppedPage(win: BrowserWindow, host: StoppedPageHost): { 
       if (action === RELOAD) host.reload();
       else if (action === LOGS) host.showLogs();
     });
-    contents.on("render-process-gone", () => { if (view === next) hide(); });
+    contents.on("render-process-gone", () => {
+      if (view !== next) return;
+      // At once, but no faster than the refresh should it keep ending.
+      clearTimeout(again);
+      again = setTimeout(() => load(contents), Math.max(0, loadedAt + REFRESH_MS - performance.now()));
+    });
     win.contentView.addChildView(next);
     win.on("resize", fit);
     fit();
     // Not the button itself: the first Tab gets there, and no ring shows before.
     if (win.isFocused()) contents.focus();
-    agents = host.agentsRunning();
     load(contents);
     timer = setInterval(() => {
       // An agent's own bar may have been put on top meanwhile.
       if (win.contentView.children.at(-1) !== next) win.contentView.addChildView(next);
-      const running = host.agentsRunning();
-      if (running === agents) return;
-      agents = running;
-      load(contents);
+      if (host.agentsRunning() !== agents) load(contents);
     }, REFRESH_MS);
   };
 

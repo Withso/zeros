@@ -1,7 +1,7 @@
 import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, Notification, shell, type IpcMainInvokeEvent, type WebContents } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
 import { setCommand } from "../ipc/router";
@@ -181,11 +181,21 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       ...(organizationId ? { organizationId } : {}),
       workspaceName: text(args.workspaceName, 120, true), chatTitle: chatTitle(args.chatTitle), kind: args.kind, turnKey: turnKey(args.turnId) });
   });
+  /** A page that is gone shows no chat; the next one says anew what is on screen. A navigation that only starts may still
+   * be stopped, and the page that stays wouldn't say it again. */
+  const watched = new WeakSet<WebContents>();
+  const clearViewWithPage = (contents: WebContents) => {
+    if (watched.has(contents)) return;
+    watched.add(contents);
+    contents.on("render-process-gone", () => center.setChatsInView([]));
+    contents.on("did-fail-load", (_event, code, _text, _url, isMainFrame) => { if (isMainFrame && code !== -3) center.setChatsInView([]); });
+  };
   /** Worker chat keys on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
     requireMainFrame(event);
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
     center.setChatsInView(args.chats.map(chat => text(chat, 600)));
+    clearViewWithPage(event.sender);
     return true;
   });
   setCommand("notify_user_badge", (args, event) => {

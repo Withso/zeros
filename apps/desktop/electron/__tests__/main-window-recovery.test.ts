@@ -13,7 +13,7 @@ class Win extends EventEmitter {
 }
 
 /** A window on its app page, with what Electron does around a load: it starts, then finishes, fails or crashes. */
-function open(options: { failedLoadComesBack?: boolean } = {}) {
+function open(options: { failedLoadComesBack?: boolean; firstLoad?: boolean } = {}) {
   const win = new Win(), contents = win.webContents;
   const state = { quitting: false, page: false, loads: 0, running: 0, mostAtOnce: 0 };
   const lines: string[] = [];
@@ -28,10 +28,17 @@ function open(options: { failedLoadComesBack?: boolean } = {}) {
     failedLoadComesBack: options.failedLoadComesBack ?? false,
   }, { info: line => lines.push(line), warn: line => lines.push(line) });
   const settle = (ms = 0) => vi.advanceTimersByTime(ms);
-  const loaded = () => { state.running = 0; contents.emit("did-finish-load"); };
+  const loaded = () => { state.running = 0; contents.emit("did-navigate"); contents.emit("did-finish-load"); };
+  /** Electron says "finished" for the error page too, right after. */
+  const failed = (code = -6, mainFrame = true) => {
+    if (code !== -3 && mainFrame) state.running = 0;
+    contents.emit("did-fail-load", {}, code, "ERR", "file:///x", mainFrame);
+    if (code !== -3 && mainFrame) contents.emit("did-finish-load");
+  };
   const gone = (reason = "crashed") => { state.running = 0; contents.emit("render-process-gone", {}, { reason, exitCode: 5 }); };
-  loaded();
-  return { win, contents, state, lines, started, loaded, gone, settle, revive: () => reviveMainWindow(win as never) };
+  if (options.firstLoad) contents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  else loaded();
+  return { win, contents, state, lines, started, loaded, failed, gone, settle, revive: () => reviveMainWindow(win as never) };
 }
 type Window = ReturnType<typeof open>;
 /** Crashes and comes back `times` times without the page staying up in between. */
@@ -182,21 +189,77 @@ describe("one way to load the page", () => {
     expect(window.state.loads).toBe(0);
   });
 
-  it("counts a load that fails like a crash, unless that load comes back by itself", () => {
-    const fail = (window: Window, code: number, mainFrame = true) => {
-      window.state.running = 0;
-      window.contents.emit("did-fail-load", {}, code, "ERR", "file:///x", mainFrame);
-    };
+});
+
+describe("a load that fails", () => {
+  it("is tried again like after a crash, although the browser also says it finished", () => {
     const window = open();
     window.gone(); window.settle(1);
-    fail(window, -3); fail(window, -6, false); window.settle(1);
+    window.failed(); window.settle(1);
+    expect(window.state).toMatchObject({ loads: 2, page: false });
+    window.failed();
+    for (const [wait, loads] of [[5_000, 3], [15_000, 4], [60_000, 5]] as const) {
+      expect(window.state.page).toBe(true);
+      window.settle(wait - 1);
+      expect(window.state.loads).toBe(loads - 1);
+      window.settle(1);
+      expect(window.state).toMatchObject({ loads, page: true, mostAtOnce: 1 });
+      window.failed();
+    }
+    window.settle(60_000);
+    window.loaded();
+    expect(window.state.page).toBe(false);
+    window.settle(10 * 60_000);
+    expect(window.state.loads).toBe(6);
+  });
+
+  it("is tried at once on a Dock click", () => {
+    const window = open();
+    crashAndLoad(window, 2);
+    window.gone(); window.settle(5_000);
+    window.failed();
+    window.revive();
+    expect(window.state).toMatchObject({ loads: 4, page: true, mostAtOnce: 1 });
+  });
+
+  it("is not taken for a page when its own end comes only after the next try began", () => {
+    const window = open();
+    crashAndLoad(window, 2);
+    window.gone(); window.settle(5_000);
+    window.contents.emit("did-fail-load", {}, -6, "ERR", "file:///x", true);
+    window.settle(15_000);
+    expect(window.state.loads).toBe(4);
+    window.contents.emit("did-finish-load");
+    expect(window.state.page).toBe(true);
+    window.failed();
+    window.settle(60_000);
+    expect(window.state.loads).toBe(5);
+  });
+
+  it.each(["the first load", "an ordinary reload"])("comes back when it is %s", kind => {
+    const window = open({ firstLoad: kind === "the first load" });
+    if (kind === "an ordinary reload") window.started();
+    const { loads } = window.state;
+    window.failed(); window.settle(1);
+    expect(window.state.loads).toBe(loads + 1);
+  });
+
+  it("does not count when another load replaced it or it is a frame's", () => {
+    const window = open();
+    window.gone(); window.settle(1);
+    window.failed(-3); window.failed(-6, false);
+    window.settle(60_000);
     expect(window.state.loads).toBe(1);
-    fail(window, -6); window.settle(1);
-    expect(window.state.loads).toBe(2);
+  });
+
+  it("is left to the one who already tries it again, and the plain page stays until that worked", () => {
     const dev = open({ failedLoadComesBack: true });
-    dev.gone(); dev.settle(1);
-    fail(dev, -102); dev.settle(60_000);
-    expect(dev.state.loads).toBe(1);
+    crashAndLoad(dev, 2);
+    dev.gone(); dev.settle(5_000);
+    dev.failed(-102); dev.settle(120_000);
+    expect(dev.state).toMatchObject({ loads: 3, page: true });
+    dev.started(); dev.loaded();
+    expect(dev.state.page).toBe(false);
   });
 });
 

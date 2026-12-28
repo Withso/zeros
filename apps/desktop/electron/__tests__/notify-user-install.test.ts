@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { beforeEach, expect, it, vi } from "vitest";
 import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
 import type { LocalCommandApprovalView } from "../local-commands/service";
@@ -70,7 +71,7 @@ function takeOpen() {
 }
 
 function invoke(name: string, args: Record<string, unknown> = {}) {
-  const webContents = { mainFrame: {} };
+  const webContents = Object.assign(new EventEmitter(), { mainFrame: {} });
   h.window = { isDestroyed: () => false, webContents };
   return h.commands.get(name)?.(args, { sender: webContents, senderFrame: webContents.mainFrame });
 }
@@ -373,5 +374,30 @@ it("brings a window whose page is gone back first, and keeps the click for it", 
   expect(openMainWindowForNavigation).toHaveBeenCalledOnce();
   expect(emitEvent).not.toHaveBeenCalledWith("notify-user:open", null);
   expect(takeOpen()).toEqual({ workspaceId: "11111111-1111-4111-8111-111111111111", chatId: "chat-a" });
+  notify.dispose();
+});
+
+it.each([
+  ["crashed", "render-process-gone", [{}, { reason: "crashed" }]],
+  ["failed to load", "did-fail-load", [{}, -6, "ERR_FILE_NOT_FOUND", "file:///app", true]],
+] as const)("has no chat in view once the window's page %s, until the next one says so", async (_what, name, details) => {
+  const notify = installNotifyUser(), chatInView = { chats: ["11111111-1111-4111-8111-111111111111/chat-a"] };
+  h.focused = true;
+  invoke("notify_user_view", chatInView);
+  const page = h.window!.webContents as unknown as EventEmitter;
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020111"));
+  // A load another one replaced, and a frame inside the page, leave the page where it is.
+  page.emit("did-fail-load", {}, -3, "ERR_ABORTED", "file:///app", true);
+  page.emit("did-fail-load", {}, -6, "ERR_FAILED", "https://example.test", false);
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020112"));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(h.open).toEqual([]);
+  page.emit(name, ...details);
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020113"));
+  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  invoke("notify_user_view", chatInView);
+  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020114"));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(h.open).toHaveLength(1);
   notify.dispose();
 });

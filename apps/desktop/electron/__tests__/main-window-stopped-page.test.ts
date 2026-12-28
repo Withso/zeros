@@ -146,12 +146,32 @@ describe("the plain page", () => {
     expect(win.webContents.focus).toHaveBeenCalledOnce();
   });
 
-  it("makes no trouble when its own process ends or the window is gone", () => {
-    const { win, page } = open();
+  it("is made again when its own process ends", () => {
+    const { win, state, page } = open(true);
     page.show();
-    h.views[0]!.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    const view = h.views[0]!, end = () => view.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    vi.advanceTimersByTime(3_000);
+    state.agents = false;
+    end();
+    vi.advanceTimersByTime(1);
+    expect(win.contentView.children).toEqual([view]);
+    expect(view.webContents.pages).toHaveLength(2);
+    expect(words(shown(view))).toEqual(["This window stopped working", "Reload", "Show logs"]);
+    // Never faster than it looks after itself, should it keep ending.
+    for (let i = 0; i < 5; i++) { end(); vi.advanceTimersByTime(100); }
+    expect(view.webContents.pages).toHaveLength(2);
+    vi.advanceTimersByTime(2_000);
+    expect(view.webContents.pages).toHaveLength(3);
+    end();
+    page.hide();
+    vi.advanceTimersByTime(60_000);
+    expect(view.webContents.pages).toHaveLength(3);
     expect(win.contentView.children).toEqual([]);
-    page.show();
+  });
+
+  it("makes no trouble when the window is gone", () => {
+    const { win, page } = open();
+    page.show(); page.hide(); page.show();
     expect(h.views).toHaveLength(2);
     win.destroyed = true;
     expect(() => { page.hide(); page.show(); }).not.toThrow();
