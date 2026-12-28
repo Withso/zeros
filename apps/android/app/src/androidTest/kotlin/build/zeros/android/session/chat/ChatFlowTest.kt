@@ -150,6 +150,7 @@ class ChatFlowTest {
         waitFor("ActivityLead.swift")
         text("style: on ? .stream : .agent,").assertIsDisplayed()
         text("1 of 2 · +6 −2").assertIsDisplayed()
+        text("38 lines without a change").assertIsDisplayed()
         text("a.seed == b.seed && a.on == b.on").assertIsDisplayed()
         save("110")
         compose.onNodeWithContentDescription("The next file").assertIsDisplayed().performClick()

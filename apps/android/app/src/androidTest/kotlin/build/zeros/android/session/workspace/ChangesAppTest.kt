@@ -165,6 +165,26 @@ class ChangesAppTest {
     }
 
     @Test
+    fun joinedCopyUsesTheDisplayedBranchWhileOffline() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        compose.runOnIdle {
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+            app.cloud.isOnline = false
+        }
+        button("More").performClick()
+        waitFor("Copy branch name")
+        tap("Copy branch name")
+        compose.mainClock.advanceTimeBy(1500)
+        text("The repository or branch could not be verified. Try again.").assertDoesNotExist()
+        compose.runOnIdle {
+            clipboard.primaryClip?.let { assertEquals(running.branch, it.getItemAt(0).text.toString()) }
+        }
+    }
+
+    @Test
     fun joinedCopyChecksTheCheckoutEvenBeforeTheNotificationArrives() {
         open()
         openChanges()

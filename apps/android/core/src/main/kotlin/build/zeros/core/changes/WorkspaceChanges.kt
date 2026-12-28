@@ -17,9 +17,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 public data class ChangesState(
     val comparison: Comparison,
@@ -143,21 +145,33 @@ public class WorkspaceChanges(
     private val baseBranch get() = checkout.baseBranch
     private var generation = 0L
 
+    private suspend fun freshCheckout(): Checkout? {
+        val owner = workspace.value
+        return try {
+            selectedWorkspace(client.workspace(owner.organizationId, owner.id)).checkout
+        } catch (_: CloudFailure) {
+            null
+        }
+    }
+
+    private fun stillShowing(expected: Checkout): Boolean =
+        expected.branch.isNotBlank() && checkout == expected && sameCheckout()
+
     /** A checkout notification can arrive well before the home list has its updated report. */
     private suspend fun verified(
         expected: Checkout,
         began: Int,
     ): Boolean {
-        if (expected.branch.isBlank() || checkout != expected || !sameCheckout() || began != revision) return false
-        val owner = workspace.value
-        val fresh =
-            try {
-                client.workspace(owner.organizationId, owner.id)
-            } catch (_: CloudFailure) {
-                return false
-            }
-        return began == revision && sameCheckout() && checkout == expected &&
-            selectedWorkspace(fresh).checkout == expected
+        if (began != revision || !stillShowing(expected)) return false
+        val fresh = freshCheckout()
+        return began == revision && stillShowing(expected) && fresh == expected
+    }
+
+    /** Copying the displayed name needs no connection. Only a known change overrides it. */
+    private suspend fun canCopy(expected: Checkout): Boolean {
+        if (!stillShowing(expected)) return false
+        val fresh = withTimeoutOrNull(COPY_WAIT) { freshCheckout() }
+        return stillShowing(expected) && (fresh == null || fresh == expected)
     }
 
     public suspend fun copyBranch(
@@ -165,7 +179,7 @@ public class WorkspaceChanges(
         copy: (String) -> Unit,
     ): Unit =
         withContext(scope.coroutineContext.minusKey(Job)) {
-            if (verified(expected, revision)) {
+            if (canCopy(expected)) {
                 if (refusal == PullRequestRefusal.NotVerified) {
                     refusal = null
                     publish()
@@ -667,6 +681,7 @@ public class WorkspaceChanges(
     private companion object {
         /** An agent that writes many files causes one change after the other. */
         val PAUSE: Duration = 500.milliseconds
+        val COPY_WAIT: Duration = 1.seconds
         const val MAX_CONTENTS = 8
     }
 }

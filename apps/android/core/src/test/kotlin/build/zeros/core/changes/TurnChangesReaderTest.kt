@@ -56,14 +56,18 @@ class TurnChangesReaderTest {
                     ChangedLine(3, "new", ChangedLine.Kind.Added),
                     ChangedLine(null, "", ChangedLine.Kind.Gap),
                     ChangedLine(24, "unchanged"),
+                    ChangedLine(null, "", ChangedLine.Kind.Gap),
+                    ChangedLine(null, "unknown"),
                 ),
             )
         assertEquals(
             listOf(
                 FileRow.Line(LineKind.Removed, 3, "old"),
                 FileRow.Line(LineKind.Added, 3, "new"),
-                FileRow.Gap(0),
+                FileRow.Gap(20),
                 FileRow.Line(LineKind.Same, 24, "unchanged"),
+                FileRow.Gap(0),
+                FileRow.Line(LineKind.Same, 0, "unknown"),
             ),
             change.content().rows,
         )

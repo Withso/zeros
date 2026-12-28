@@ -12,9 +12,12 @@ import build.zeros.core.pulls.MergeRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -34,7 +37,7 @@ class ChangesPullRequestTest {
     }
 
     @Test
-    fun aCheckoutNotificationDuringTheFinalReadInvalidatesBothActions() =
+    fun fileNewsAloneInvalidatesTheJobButDoesNotProveADifferentBranch() =
         runTest {
             val phone = phone()
             val changes = phone.opened()
@@ -51,8 +54,59 @@ class ChangesPullRequestTest {
             changes.changed()
             held.complete(Unit)
             copying.await()
-            assertNull(copied)
+            assertEquals(checkout.branch, copied)
             assertNull(creating.await())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
+    fun aFailedReadOnlyAllowsCopyingTheDisplayedBranch() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            phone.beforeWorkspace = { throw IOException("offline") }
+            val copied = mutableListOf<String>()
+            changes.copyBranch(checkout) { copied += it }
+            assertEquals(listOf(checkout.branch), copied)
+            assertNull(changes.state.value.refusal)
+            assertNull(changes.job())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
+    fun aSlowReadAllowsOneCopyAfterASecond() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            val held = CompletableDeferred<Unit>()
+            phone.beforeWorkspace = { held.await() }
+            val copied = mutableListOf<String>()
+            val copying = async { changes.copyBranch(checkout) { copied += it } }
+            advanceTimeBy(999)
+            assertTrue(copied.isEmpty())
+            advanceTimeBy(2)
+            assertEquals(listOf(checkout.branch), copied)
+            assertNull(changes.state.value.refusal)
+            held.complete(Unit)
+            copying.await()
+            assertEquals(listOf(checkout.branch), copied)
+        }
+
+    @Test
+    fun aKnownCheckoutChangeStillPreventsCopyingOnTimeout() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            phone.beforeWorkspace = { awaitCancellation() }
+            val copying = async { changes.copyBranch(checkout) { error("copied a stale branch") } }
+            runCurrent()
+            phone.change { copy(branch = "next") }
+            advanceTimeBy(1001)
+            assertTrue(copying.isCompleted)
+            copying.await()
             assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
         }
 
