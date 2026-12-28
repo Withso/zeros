@@ -6,7 +6,7 @@ final class SessionReviewCommentsTests: SessionAsksCase {
     @MainActor private func comments(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-review-comments"] + arguments
-        app.launch()
+        app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)

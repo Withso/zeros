@@ -162,7 +162,7 @@ final class SessionChangesTests: SessionCase {
         let app = XCUIApplication()
         // Not `launch`: the sheet covers the chat's own buttons.
         app.launchArguments = ["-fixture-account", "-session-sample", "asleep-file"]
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.navigationBars["ActivityLead.swift"].waitForExistence(timeout: 15), "The file didn’t open")
         XCTAssertTrue(app.staticTexts["The workspace is asleep"].waitForExistence(timeout: 5))
         let start = app.buttons["Start"]

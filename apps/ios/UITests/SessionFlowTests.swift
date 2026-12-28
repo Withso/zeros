@@ -22,7 +22,7 @@ class SessionUploadCase: SessionAsksCase {
         // Another chat looks up the selected workspace in Home's list.
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
-        app.launch()
+        app.launchForTest()
         let workspace = app.buttons["workspace-" + Self.own]
         XCTAssertTrue(workspace.waitForExistence(timeout: 20))
         press(workspace)
@@ -61,7 +61,7 @@ final class SessionFlowTests: SessionUploadCase {
     @MainActor private func open(_ chat: String? = nil, in workspace: String = own, _ arguments: String...) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + arguments
-        app.launch()
+        app.launchForTest()
         app.open(try link(workspace))
         XCTAssertTrue(title(app).waitForExistence(timeout: 20), "The workspace’s chat didn’t open")
         if let chat { choose(chat, app) }
@@ -696,6 +696,9 @@ final class SessionFlowTests: SessionUploadCase {
         let app = try open("Planning session")
         let note = element(app, "agent-words"), question = message(app, "What changed in the notebook?")
         XCTAssertTrue(note.waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, "answer").waitForExistence(timeout: 10))
+        goes(app, "news-loader")
+        waitUntilStill(question)
         let top = question.frame.minY
         let more = app.buttons["More"].firstMatch, toggle = app.buttons["In-between messages"].firstMatch
         press(more)

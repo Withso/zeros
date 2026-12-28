@@ -6,7 +6,7 @@ final class ContextKeptTests: SessionAsksCase {
     @MainActor private func open(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-context-kept"] + arguments
-        app.launch()
+        app.launchForTest()
         let home = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         press(home)
