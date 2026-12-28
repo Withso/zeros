@@ -1207,6 +1207,34 @@ describe("Local queued follow-ups across a restart", () => {
     return h;
   };
 
+  it.each(["delivered", "queued"])("recovers a Codex send across reload and Stop without a new attempt (%s)", async outcome => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("codex", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    const original = before.actions.steerQueued("chat", "C");
+    await before.actions.cancel("chat");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).pauseReason).toBe("stop"));
+    const after = restart(journal);
+    after.store.sessions.chat.agentId = "codex";
+    await after.actions.restoreLocalQueue("chat");
+    expect(after.requests).toHaveLength(1);
+    expect(after.requests[0]!.message).toMatchObject({
+      type: "AGENT_STEER", receiptOnly: true, attemptId: before.requests[0]!.message.attemptId, userMessageId: "C", sessionId: "execution",
+    });
+    const row = () => after.store.sessions.chat.messages.find((m: { id: string }) => m.id === "C");
+    expect(row()).toMatchObject({ queued: true, queuedDelivery: "sending" });
+    const reply = { type: "AGENT_STEERED", outcome, turnId: "A" };
+    after.requests[0]!.resolve(reply);
+    before.requests[0]!.resolve(reply);
+    await original;
+    await vi.waitFor(() => expect(row().queuedDelivery).toBeUndefined());
+    expect(row().queued).toBe(outcome === "queued");
+    expect(after.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(outcome === "queued" ? ["B", "C", "D"] : ["B", "D"]);
+    expect(after.store.sessions.chat.queuePauseReason).toBe("stop");
+    expect(after.sent).toEqual([]);
+  });
+
   it("restores saved follow-ups paused, in order, without sending them", async () => {
     const journal = createMemoryLocalQueueJournal();
     const before = setup("claude", "streaming", journal);

@@ -1466,9 +1466,10 @@ export class SessionStore {
       const entry = draft.inbox.find(value => value.requestId === requestId);
       if (!entry?.outbox || entry.state !== "running") return;
       if (entry.accessEnded) entry.state = "interrupted";
+      // A Stop cannot undo a confirmed native read. Access revocation still wins.
+      else if (outcome === "delivered" && !cancelled) { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else if (entry.cancelRequested || cancelled) entry.state = "cancelled";
       else if (outcome === "queued") { entry.state = "queued"; entry.outbox.steerDeclined = true; }
-      else if (outcome === "delivered") { entry.state = "completed"; entry.outbox.accepted = true; recordUser(draft, entry, turnId); }
       else entry.state = "interrupted";
     });
   }

@@ -1,6 +1,9 @@
+import { CodexSteerReceipts, supportsCodexSteerReceipts } from "@zeros/protocol/codex-steering";
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+import type { ItemStartedNotification } from "./generated/v2/ItemStartedNotification";
+import type { TurnSteerResponse } from "./generated/v2/TurnSteerResponse";
 import type { ThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
 import type { Turn } from "./generated/v2/Turn";
 import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
@@ -435,6 +438,7 @@ export interface CodexSession {
   /** Approval/sandbox allow-lists from `configRequirements/read` at boot;
    *  null when unrestricted or unreported. */
   policyRequirements: CodexPolicyRequirements | null;
+  steerReceipts?: CodexSteerReceipts;
   /** Most recent in-flight turn id, for interruptTurn(). */
   activeTurnId: string | null;
   /** Settings belong to one prompt and runtime, including its pending ACK.
@@ -1880,6 +1884,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
       }
       session.translator.flushDeferredTerminalNotice();
+      if (result.turnId) session.steerReceipts?.complete(result.turnId);
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
@@ -1995,6 +2000,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The turn has settled (completed, failed, or threw) — a subsequent
       // child exit is now an idle crash, not a mid-turn one.
       session.turnActive = false;
+      session.steerReceipts?.disconnect();
       // A turn that produced nothing must not hand its pending measurement to
       // whichever turn runs next.
       session.firstToken.endTurn();
@@ -2007,13 +2013,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
-  /** Inject a user message into the RUNNING turn via `turn/steer`. The
-   *  app-server folds the input into the active turn (the model sees it at
-   *  its next inference step); the in-flight prompt()'s `turn/completed`
-   *  covers the steered input, so no turn bookkeeping changes here. Throws
-   *  when no turn is active (`expectedTurnId` is a server-side precondition
-   *  too — a completed-in-flight race fails the RPC rather than mis-routing
-   *  the message into a later turn). */
   async steer(opts: {
     sessionId: string;
     prompt: ContentBlock[];
@@ -2025,30 +2024,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!session.turnActive || !turnId || session.cancelRequested)
       return "queued";
     const input = await this.buildUserInput(session, opts.prompt);
-    if (
-      this.sessions.get(opts.sessionId) !== session ||
-      session.cancelRequested ||
-      !session.runtimeAlive ||
-      !session.turnActive ||
-      session.activeTurnId !== turnId
-    )
-      return "queued";
-    // A fresh turn would omit steering input that may already have been delivered.
-    session.translator.disallowTurnRetry();
-    try {
-      await session.runtime.requestTyped("turn/steer", {
-        threadId: session.threadId,
-        input,
-        expectedTurnId: turnId,
-      });
-      return "delivered";
-    } catch (error) {
-      // A native RPC rejection proves the injection was declined. A lost
-      // transport reply does not; never automatically resend that attempt.
-      return typeof (error as { code?: unknown })?.code === "number"
-        ? "queued"
-        : "interrupted";
-    }
+    const receipts = session.steerReceipts;
+    const clientUserMessageId = receipts ? randomUUID() : undefined;
+    const submit = async (): Promise<SteerOutcome> => {
+      if (this.sessions.get(opts.sessionId) !== session || session.cancelRequested ||
+          !session.runtimeAlive || !session.turnActive || session.activeTurnId !== turnId) return "queued";
+      // A fresh turn would omit steering input that may already have been delivered.
+      session.translator.disallowTurnRetry();
+      try {
+        const reply = await session.runtime.requestTyped<"turn/steer", TurnSteerResponse>("turn/steer", {
+          threadId: session.threadId, input, expectedTurnId: turnId,
+          ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        });
+        return !receipts || reply.turnId === turnId ? "delivered" : "interrupted";
+      } catch (error) {
+        // A native refusal proves non-delivery. A lost reply does not.
+        return typeof (error as { code?: unknown })?.code === "number" ? "queued" : "interrupted";
+      }
+    };
+    return receipts && clientUserMessageId ? receipts.send(turnId, clientUserMessageId, submit) : submit();
   }
 
   /** Run a real context compaction through `thread/compact/start`.
@@ -2792,6 +2786,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!s) return;
     this.ctx.localRuntimeClocks?.cancel(sessionId);
     s.cancelRequested = true;
+    s.steerReceipts?.disconnect();
     s.notifications.endAgentActivity();
     this.clearBackgroundTaskPoll(s);
     this.drainPendingApprovals(s, s.runtimeAlive);
@@ -2837,6 +2832,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.latestRateLimitSnapshot = null;
     const all = Array.from(this.sessions.values());
     for (const s of all) {
+      s.steerReceipts?.disconnect();
       this.ctx.localRuntimeClocks?.cancel(s.zerosSessionId);
       s.cancelRequested = true;
       s.notifications.endAgentActivity();
@@ -3311,6 +3307,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       reviewers: new Set([codexApprovalsReviewer(policyRequirements, threadModel, startMode).approvalsReviewer]),
       checkFailed: false,
       policyRequirements,
+      steerReceipts: supportsCodexSteerReceipts(runtime.cliVersion) ? new CodexSteerReceipts() : undefined,
       activeTurnId: null,
       activeTurns: new Map(),
       turnCommands: new Map(),
@@ -3488,6 +3485,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     this.ctx.localRuntimeClocks?.cancel(session.zerosSessionId);
     session.runtimeAlive = false;
+    session.steerReceipts?.disconnect();
     session.runtimeExit = { code, signal };
     session.notifications.endAgentActivity();
     // Clear lifecycle state tied to the dead runtime:
@@ -4055,6 +4053,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
         });
       }
     }
+    if (session.steerReceipts) {
+      for (const method of ["item/started", "item/completed"]) runtime.onNotification(method, params => {
+        const p = params as Pick<ItemStartedNotification, "threadId" | "turnId" | "item">;
+        if (p?.threadId === session.threadId) session.steerReceipts?.observe(p.turnId, p.item);
+      });
+    }
     const track = (threadId: unknown, turnId: unknown): void => {
       if (typeof threadId !== "string" || typeof turnId !== "string") return;
       if (
@@ -4126,8 +4130,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
       track(p?.threadId, p?.turnId);
     });
     runtime.onNotification("turn/completed", (params) => {
-      const p = params as { threadId?: string; turn?: { id?: string; status?: string } };
+      const p = params as { threadId?: string; turn?: { id?: string; status?: string; items?: unknown } };
       if (typeof p?.threadId === "string") {
+        if (p.threadId === session.threadId && p.turn?.id) session.steerReceipts?.complete(p.turn.id, p.turn.items);
         if (p.threadId === session.threadId && p.turn?.id && this.ctx.localRuntimeIdle) {
           const { id, status } = p.turn;
           // The prompt stays active while children drain. A tracked mailbox

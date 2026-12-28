@@ -9,7 +9,7 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 
 import { queuedMessagesInSendOrder, QueueHolds, SendQueue, type QueuePauseReason } from "./send-queue";
 import { withoutQueueSkillMetadata } from "./composer-editor/segments";
-import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
+import { localQueueJournal, localQueuedPrompt, restoredLocalQueue, type SteeringAttempt } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
 import { askForNotifications } from "../../platform/notify-ask";
@@ -1428,12 +1428,8 @@ export function AgentSessionsProvider({
    * editable follow-up queue. */
   const sendQueueRef = useRef(
     new SendQueue<{
-      steerRequest?: {
-        agentId: string;
-        sessionId: string;
-        attemptId: string;
-        turnId?: string;
-      };
+      steerRequest?: SteeringAttempt;
+      receiptOnly?: boolean;
       args: Parameters<SessionsActions["sendPrompt"]>;
       cloud?: boolean;
       prepared?: boolean;
@@ -1514,9 +1510,9 @@ export function AgentSessionsProvider({
     const queue = sendQueueRef.current;
     const messages = getStore().sessions[chatId]?.messages ?? [];
     const entries = (queue.get(chatId) ?? [])
-      .filter(entry => !entry.cloud && !entry.steerRequest)
+      .filter(entry => !entry.cloud && (!entry.steerRequest || entry.steerRequest.agentId === "codex"))
       .map(entry => localQueuedPrompt(entry, messages));
-    // The uncertain steer is never saved, so a restored queue holds nothing unconfirmed.
+    // A restored attempt reads its receipt again before deciding whether it is still uncertain.
     const reason = queue.pauseReason(chatId);
     void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
@@ -1558,6 +1554,9 @@ export function AgentSessionsProvider({
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
     pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
+    for (const entry of entries) {
+      if (entry.receiptOnly) void steerQueuedRef.current?.(chatId, entry.bubbleId);
+    }
   }, [getStore, isLocalQueueChat, pauseQueue, publishQueue, saveLocalQueue]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
@@ -5539,6 +5538,7 @@ export function AgentSessionsProvider({
       const q = sendQueueRef.current.get(chatId);
       const entry = q?.find((e) => e.bubbleId === messageId);
       if (!entry) return false;
+      const restoring = entry.receiptOnly && !explicit;
       let slot = getStore().sessions[chatId];
       if (entry.cloud && slot?.cloudSendWait) {
         if (slot.cloudSendWait.state === "failed") {
@@ -5635,7 +5635,7 @@ export function AgentSessionsProvider({
         status: slot.status,
         hasLocalSend: sendingChatsRef.current.has(chatId),
       });
-      if (slot.status !== "streaming")
+      if (!restoring && slot.status !== "streaming")
         prioritizeQueued(chatId, messageId);
       if (
         !entry.steerRequest &&
@@ -5656,7 +5656,7 @@ export function AgentSessionsProvider({
       }
       if (!entry.steerRequest && sendNowAction === "wait") return false;
       if (!slot.sessionId && !entry.steerRequest) return false;
-      resumeQueue(chatId);
+      if (!restoring) resumeQueue(chatId);
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
       const stoppedLocalSteer = () => !isCloudWorkspace(slot.cwd) &&
         cancelledSince(cancelGenerationsRef.current, chatId, generation);
@@ -5745,6 +5745,7 @@ export function AgentSessionsProvider({
           }
         }
         entry.steerRequest = route;
+        if (!retryingReceipt && route.agentId === "codex") saveLocalQueue(chatId);
         const wireBubble = withoutQueueSkillMetadata(bubble);
         const resp = await bridge.request<
           AgentSteeredMessage | AgentErrorMessage
@@ -5757,6 +5758,7 @@ export function AgentSessionsProvider({
             prompt,
             userMessageId: messageId,
             attemptId: route.attemptId,
+            ...(entry.receiptOnly ? { receiptOnly: true } : {}),
             ...(wireBubble ? { bubble: wireBubble } : {}),
           },
           // This receipt waits for native consumption, which can take longer
@@ -5775,11 +5777,12 @@ export function AgentSessionsProvider({
           return false;
         }
         delete entry.steerRequest;
+        delete entry.receiptOnly;
         const outcome = resp.outcome ?? "delivered";
         if (outcome === "queued") {
           // Native steering was declined: honor Send now at the next turn
           // boundary. A Stop during delivery retains the original FIFO order.
-          if (!cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
+          if (!restoring && !cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
             prioritizeQueued(chatId, messageId);
           }
           return true;
@@ -5845,6 +5848,7 @@ export function AgentSessionsProvider({
       pauseQueue,
       resumeQueue,
       markQueuedDelivery,
+      saveLocalQueue,
       refreshQueuedAttachments,
       flushQueuedPrompt,
       prepareForSend,

@@ -957,6 +957,22 @@ it("an explicit user close fences the durable queue, while shutdown never sends 
   expect(other.relay.calls.some(call => call.op === "stop")).toBe(false);
 });
 
+it("keeps a Codex read that races an HTTP Stop exactly once", async () => {
+  const f = await setup(), result = defer<"delivered">();
+  f.driver.steerResult = result.promise;
+  f.relay.enqueue({ prompts: [delivery()], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const second = delivery(randomUUID(), "chat", "0", "2");
+  f.relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
+  await until(() => f.driver.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [], stops: [{ chatId: "chat", epoch: "1" }] });
+  await until(async () => (await persisted(f.directory))[0].inbox[1].cancelRequested).toBe(true);
+  result.resolve("delivered");
+  await until(async () => (await persisted(f.directory))[0].inbox[1].state).toBe("completed");
+  expect(f.driver.steers).toHaveLength(1);
+  expect(f.driver.prompts).toHaveLength(1);
+});
+
 it.each(["delivered", "queued"] as const)("durably steers an active turn, retaining a %s provider response without a second attempt", async outcome => {
   const f = await setup(), first = delivery();
   f.driver.steerResult = outcome;

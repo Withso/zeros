@@ -15,6 +15,23 @@ function journal(): PromptJournalRecord {
     chatId: "chat", userMessageId: id, agentId: "codex", prompt: [{ type: "text", text: id }], startedAt: order + 1,
   } })); return record;
 }
+it("keeps a pending Codex steer in Waiting for agent across reload until read", () => {
+  const record = journal();
+  const [head, steer] = record.entries;
+  head.state = "accepted";
+  head.payload.mode = steer.payload.mode = "steer";
+  for (const state of ["queued", "inboxed", "dispatching"] as const) {
+    steer.state = state;
+    const view = cloudPromptView(record, "busy");
+    expect(view.rows[0].queued).toBeUndefined();
+    expect(view.rows[1]).toMatchObject({ queued: true, queuedEditable: false, queuedDelivery: "sending" });
+    expect(view.waiting).toBe(false);
+    expect(view.activeId).toBe("one");
+  }
+  steer.state = "completed";
+  expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
+});
+
 it("shows instant ordinary bubbles while running even with no bridge or driver, and queues only while the VM is unavailable", () => {
   const slot = { ...BLANK, cwd, agentId: "codex", status: "reconnecting" as const }, record = journal();
   for (const vmState of ["ready", "busy", "provisioning", "waking", "stopped"]) {

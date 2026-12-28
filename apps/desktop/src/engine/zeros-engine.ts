@@ -6120,11 +6120,12 @@ export class ZerosEngine {
             return;
           }
           const attemptId = msg.attemptId ?? msg.userMessageId ?? msg.id;
+          const knownAttempt = this.steeringReceipts.has(msg.sessionId, attemptId);
           // Replay is a read. Admit only new deliveries, before recording an
           // attempt, so a transient admission rejection can be retried later.
           if (
             this.sessionAgent.has(msg.sessionId) &&
-            !this.steeringReceipts.has(msg.sessionId, attemptId)
+            !knownAttempt && !msg.receiptOnly
           ) {
             this.assertAgentSessionProcessStartAllowed(
               msg.sessionId,
@@ -6136,7 +6137,7 @@ export class ZerosEngine {
           // (or the engine restarts), a missing receipt cannot prove that an
           // earlier attempt was never delivered. Do not make it resendable or
           // allocate a new ledger for arbitrary historical execution ids.
-          const receipt = !this.sessionAgent.has(msg.sessionId)
+          const receipt = !this.sessionAgent.has(msg.sessionId) || (msg.receiptOnly && !knownAttempt)
             ? { outcome: "interrupted" as const }
             : await this.steeringReceipts
                 .run(
