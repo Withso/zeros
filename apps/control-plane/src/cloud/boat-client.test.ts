@@ -28,6 +28,18 @@ describe("Boat API boundary", () => {
     expect(headers.get("x-zeros-preview-id")).toBe(preview.id);
     expect(headers.has("x-boat-org")).toBe(false);
   });
+  it.each(["/saved-snapshots", "/saved-snapshots/sample", "/saved-snapshots?limit=10", "/saved-snapshots-other"])(
+    "translates only saved snapshot routes on the preview gateway (%s)", async path => {
+      const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true }));
+      const preview = { id: "abcd1234", proof: "a".repeat(64) };
+      await new BoatApiClient({ preview, fetch: fetcher, timeoutMs: 1000 }).request(path);
+      await new BoatApiClient({ apiKey: "synthetic-unused-key", fetch: fetcher, timeoutMs: 1000 }).request(path);
+      const gatewayPath = path.endsWith("-other") ? path : path.replace("saved-snapshots", "named-snapshots");
+      expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+        `https://internal.zeros.build/dev-boat/v1${gatewayPath}`, `https://boat.dev/api/v1${path}`,
+      ]);
+    },
+  );
   it("permits a bounded saved-tree response above the ordinary API limit", async () => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json({ ok: true, type: "snapshot.tree", padding: "x".repeat(1_100_000) }));
@@ -50,6 +62,7 @@ describe("Boat API boundary", () => {
   });
   it.each([
     [402, "credit_required", "computer_snapshot_credit_required", "provider_budget_exhausted"],
+    [403, "plan_required", "computer_snapshot_plan_required", "provider_credential_rejected"],
     [409, "save_in_progress", "computer_snapshot_save_in_progress", "provider_request_failed"],
     [409, "snapshot_name_exists", "provider_request_failed", "provider_request_failed"],
   ] as const)("limits %i %s classification to saving a snapshot", async (status, code, saveCode, otherCode) => {

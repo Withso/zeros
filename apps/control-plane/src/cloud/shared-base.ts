@@ -25,12 +25,14 @@ export { installBase, type InstallBaseHooks } from "./computer.js";
 export const SHARED_BASE_CODES = [
   "shared_base_ready", "shared_base_exists", "shared_base_building", "shared_base_backoff", "shared_base_drain_held",
   "shared_base_off", "shared_base_planned", "shared_base_builder_refused", "worker_runtime_install_failed",
-  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "shared_base_readback_failed", "shared_base_interrupted",
+  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
+  "shared_base_readback_failed", "shared_base_interrupted",
   "shared_base_rebuilds_exhausted", "shared_base_build_failed", "shared_base_missing",
 ] as const;
 export type SharedBaseCode = typeof SHARED_BASE_CODES[number];
 const FAILURE_CODES: ReadonlySet<string> = new Set<SharedBaseCode>(["shared_base_builder_refused", "worker_runtime_install_failed",
-  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "shared_base_readback_failed", "shared_base_interrupted"]);
+  "computer_snapshot_failed", "computer_snapshot_timeout", "computer_snapshot_credit_required", "computer_snapshot_plan_required",
+  "shared_base_readback_failed", "shared_base_interrupted"]);
 function failureCode(error: unknown): SharedBaseCode {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" && FAILURE_CODES.has(code) ? code as SharedBaseCode : "shared_base_build_failed";
