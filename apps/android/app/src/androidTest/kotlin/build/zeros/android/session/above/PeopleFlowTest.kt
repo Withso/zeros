@@ -27,6 +27,7 @@ import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.pressBack
 import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.core.live.LiveState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.serialization.json.JsonArray
@@ -336,6 +337,25 @@ class PeopleFlowTest : AboveFlow() {
         waitFor(hasText("Another device"))
         compose.onNodeWithText("Another device").performTouchInput { longClick() }
         compose.onNodeWithText("Edit and send again").assertDoesNotExist()
+    }
+
+    @Test
+    fun myLiveMessageAppearsBeforeHistoryArrives() {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        val revision = chat.revision
+        val message = person("From device", turn = "running")
+        compose.runOnIdle {
+            chat.senders[message.id] = SampleAccount.ID
+            app.cloud.status(chat, LiveState.Working)
+            app.cloud.stream(chat, message)
+        }
+        waitFor(hasText("From device"))
+        waitUntilGone(hasText("Unknown sender"))
+        menu("Your messages")
+        waitFor(hasText("how does the run stream loader work on iOS?"))
+        compose.onNodeWithText("From device").assertIsDisplayed()
+        assertEquals(revision, chat.revision)
     }
 
     @Test
