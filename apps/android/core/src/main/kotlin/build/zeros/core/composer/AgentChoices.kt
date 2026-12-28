@@ -52,8 +52,12 @@ public class AgentChoices(
         choice: AgentChoice,
     ) {
         keep(chat, choice)
-        // Plan belongs to its chat alone.
-        val lasting = if (choice.isPlan) choice.copy(permissionMode = AgentChoice.FULL) else choice
+        // Neither Plan nor a paid speed carries over to an unrelated chat.
+        val lasting =
+            choice.copy(
+                permissionMode = if (choice.isPlan) AgentChoice.FULL else choice.permissionMode,
+                speed = null,
+            )
         if (lasting == mutableLast.value) return
         mutableLast.value = lasting
         saves.save(SavedReadOwner.Account, NAME, WireJson.encodeToString(lasting))

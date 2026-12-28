@@ -9,6 +9,17 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+/** Both values come from the same transcript. Streaming into its last row changes neither. */
+@Serializable
+public data class CutHistory(
+    val revision: Long,
+    val lastMsgId: String,
+    val userRevision: Long = 0,
+    val sequence: Long? = null,
+    /** While receipts are unavailable, only these messages can establish the starting sequence. */
+    val visible: Set<String> = emptySet(),
+)
+
 /** Names one session in requests and saved data. */
 public data class ChatAddress(
     val workspace: WorkspaceAddress,
@@ -36,6 +47,8 @@ public data class ChatSummary(
     val createdAt: Long? = null,
     val updatedAt: Long? = null,
     val closedAt: Long? = null,
+    val speed: String? = null,
+    val fast: Boolean? = null,
 )
 
 /** How far a session was when its list was read. */

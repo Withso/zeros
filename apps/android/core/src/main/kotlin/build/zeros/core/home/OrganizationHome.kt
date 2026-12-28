@@ -90,6 +90,8 @@ public class OrganizationHome internal constructor(
     clock: Clock,
     /** Someone turned cloud workspaces off for the organization. */
     isCloudOff: Flow<Boolean>,
+    /** Tracks even interruptions too short to put a reconnecting notice on screen. */
+    public val isLive: Flow<Boolean> = isOnline,
 ) {
     /** What the agents are at, by workspace and session. */
     private class Agents(
@@ -208,10 +210,11 @@ public class OrganizationHome internal constructor(
                     },
                     clock = clock,
                 ),
-            takeOut = { chat, messageId ->
+            takeOut = { chat, messageId, history, check ->
                 val workspaceId = chat.workspace.workspaceId
-                links.open(workspaceId).takeOut(chat.chatId, messageId)
-                chats.open(workspaceId, chat.chatId).removed(messageId)
+                val removed = links.open(workspaceId).takeOut(chat.chatId, messageId, history, check)
+                if (removed) chats.open(workspaceId, chat.chatId).removed(messageId)
+                removed
             },
             sends = sends,
             chats = chats,

@@ -26,7 +26,7 @@ public sealed interface Answered {
         )
     }
 
-    /** What a step was allowed or not. The server forgets that as soon as the step itself has a result. */
+    /** What the person decided, independently of the tool output. */
     public data class Permission(
         val outcome: Outcome,
     ) : Answered
@@ -83,7 +83,8 @@ public object AnsweredQuestions {
             }
         return when (message.kind) {
             "tool" -> {
-                val decision = stopped(Ending.fromResult(reason)) ?: outcome
+                val ending = stopped(Ending.fromResult(reason))
+                val decision = ending ?: outcome
                 val text = row.planText
                 if (decision != null && text != null) {
                     return Answered.PlanReview(decision, headline(text), text)
@@ -94,7 +95,7 @@ public object AnsweredQuestions {
                     if (text == null || local == null) return null
                     return Answered.PlanReview(local, headline(text), text)
                 }
-                val questions = questions(row)
+                val questions = questions(row, ending)
                 if (questions != null) return decision?.let { questions.copy(outcome = it) } ?: questions
                 decision?.let { Answered.Permission(it) } ?: plan(row) ?: permission(row)
             }
@@ -111,9 +112,15 @@ public object AnsweredQuestions {
         }
     }
 
-    private fun questions(row: JsonObject): Answered.Questions? {
-        val stamp = row.child("rawOutput")?.child("zerosQuestion") ?: return null
+    private fun questions(
+        row: JsonObject,
+        ending: Answered.Outcome?,
+    ): Answered.Questions? {
         val asked = row.child("rawInput")?.children("questions").orEmpty()
+        if (ending != null && row.text("toolKind") == "question" && asked.isNotEmpty()) {
+            return Answered.Questions(ending, asked.map { item(it, null) })
+        }
+        val stamp = row.child("rawOutput")?.child("zerosQuestion") ?: return null
         val outcome =
             when (stamp.text("outcome")) {
                 "answered" -> Answered.Outcome.Yes

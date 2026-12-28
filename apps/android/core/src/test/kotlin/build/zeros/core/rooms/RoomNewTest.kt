@@ -393,6 +393,7 @@ class RoomNewTest {
             phone.wait(2.seconds)
             assertEquals("Fix The Login Button", phone.room("new-1").title)
             assertEquals("Fix The Login Button", phone.server.chat("new-1").title)
+            assertTrue("onlyIfUntitled" in phone.server.asked.single { it.startsWith("edit ") })
             assertTrue("chat-titles new-1 message: Please fix the login button" in phone.server.news())
         }
 
@@ -473,6 +474,7 @@ class RoomNewTest {
             phone.does { accepted("new-1", "message", "Hello") }
             phone.wait(1.seconds)
             assertEquals("Planned", phone.server.chat("new-1").title)
+            assertFalse("onlyIfUntitled" in phone.server.asked.single { it.startsWith("edit ") })
             assertFalse(phone.server.asked.any { it.startsWith("chat-titles") })
         }
 

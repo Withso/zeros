@@ -271,12 +271,19 @@ internal class Visit(
             val end = ends.find { it.messageId == turn.id }
             val isSaid =
                 when {
-                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> end != null
+                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> {
+                        end?.isOver ==
+                            true
+                    }
 
                     // A local tap can lose to someone else's Stop. Ask who reached it first.
-                    turn.isStopped -> end?.isOver == true
+                    turn.isStopped -> {
+                        end?.isOver == true
+                    }
 
-                    else -> turn.hasEnded || end?.isOver == true
+                    else -> {
+                        turn.hasEnded || end?.isOver == true
+                    }
                 }
             return if (isOver && !isSaid) Question(turn.id, turn.status, live, workspace?.state?.known) else null
         }
@@ -299,7 +306,12 @@ internal class Visit(
 
     /** Sending a message again is no help when neither this phone nor the session has it. */
     private val Trouble.canBeHelped: Boolean
-        get() = actions != listOf(Trouble.Action.TryAgain) || messageId?.let { message(it) != null } == true
+        get() {
+            if (actions != listOf(Trouble.Action.TryAgain)) return true
+            val request = messageId?.let(::message) ?: return false
+            if (request.id == transcript?.opening?.id && turn?.id != request.id) return false
+            return Row(request).beginsTurn
+        }
 
     companion object {
         /** How long it is kept without a screen. */

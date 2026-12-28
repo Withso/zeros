@@ -35,9 +35,13 @@ import build.zeros.core.composer.act
 import build.zeros.core.composer.find
 import build.zeros.core.composer.fromChat
 import build.zeros.core.composer.pick
+import build.zeros.core.composer.previewLength
+import build.zeros.core.composer.previewText
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
+import build.zeros.core.composer.sizes
 import build.zeros.core.composer.typedAt
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.followedBy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -241,8 +245,8 @@ public class Composer internal constructor(
     }
 
     /** The models of the agent. A card above the field asks for another one. */
-    public fun showModels() {
-        state.over = Over.Agent()
+    public fun showModels(onModel: (AgentChoice) -> Unit) {
+        state.over = Over.Agent(onModel = onModel)
     }
 
     public fun showAgents() {
@@ -470,7 +474,25 @@ public class Composer internal constructor(
     override fun useAsPictures(tileId: String): Unit = attaching.useAsPictures(tileId)
 
     override fun open(content: TileContent) {
-        if (content !is TileContent.File) return session.open(content)
+        if (content !is TileContent.File || content.previewLength != null ||
+            content.place.isEmpty()
+        ) {
+            return session.open(content)
+        }
+        openOutside(content)
+    }
+
+    public suspend fun preview(id: String): String? {
+        val file =
+            look.value.tiles
+                .find { it.id == id }
+                ?.content as? TileContent.File ?: return null
+        val length = file.previewLength ?: return null
+        val bytes = desk.intake.read(file.place, 0, length) ?: return null
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { file.previewText(bytes) }
+    }
+
+    public fun openOutside(content: TileContent.File) {
         if (!desk.intake.open(content)) missApp()
     }
 
@@ -508,6 +530,8 @@ public class Composer internal constructor(
 
     override fun loadListAgain(): Unit = suggestions.tryAgain()
 
+    override suspend fun sizes(visible: List<String>): Map<String, Long> = suggestions.place.sizes(desk.link, visible)
+
     override fun startWorkspace(): Unit = session.startWorkspace()
 
     override fun closeList(): Unit = suggestions.close()
@@ -521,7 +545,7 @@ public class Composer internal constructor(
             }
 
             CommandAct.Clear -> {
-                session.startChat(choice())
+                session.startChat(choice()?.copy(speed = null))
             }
 
             CommandAct.Model -> {
@@ -555,10 +579,12 @@ public class Composer internal constructor(
         draft.retryMove = null
         val keeps = session.news.value.agent
         if (keeps == null || keeps == choice.agent) {
-            desk.choices.choose(chat, choice)
             if (draft.changing.value != null) {
                 draft.choose(choice)
-            } else if (!draft.now.isEmpty || draft.now.handoff != null) {
+                return
+            }
+            desk.choices.choose(chat, choice)
+            if (!draft.now.isEmpty || draft.now.handoff != null) {
                 draft.change { it.copy(choice = choice) }
             }
             return
@@ -569,7 +595,7 @@ public class Composer internal constructor(
         val queued = changing?.asked?.takeUnless { it.isInSession }
         draft.moving.value = choice
         // Only StateFlow snapshots are read by the store.
-        val read = { draft.now.copy(choice = draft.moving.value ?: choice) }
+        val read = { draft.now.copy(choice = (draft.moving.value ?: choice).copy(speed = null)) }
         session.switchAgent(choice, changing != null, read, queued?.id) { next ->
             val selected = checkNotNull(draft.moving.value)
             if (next != null) {
@@ -594,8 +620,22 @@ public class Composer internal constructor(
         choice()?.let { choose(options.withPlan(it, isOn)) }
     }
 
-    /** The server can't be asked for it yet, so [AgentLook.isFast] is always null. */
-    override fun chooseFast(isOn: Boolean): Unit = Unit
+    override fun chooseFast(isOn: Boolean) {
+        val current = choice() ?: return
+        if (desk.agents.state.value.options
+                ?.model(current)
+                ?.supportsFast != true
+        ) {
+            return
+        }
+        val speed =
+            when {
+                isOn -> PromptSpeed.Fast
+                session.speedSoFar?.isOn == true -> PromptSpeed.Off
+                else -> null
+            }
+        choose(current.copy(speed = speed))
+    }
 
     override fun loadAgents(): Unit = desk.agents.load()
 
@@ -628,10 +668,29 @@ public class Composer internal constructor(
 
     /** What the next message runs with. */
     private fun choice(): AgentChoice? {
+        val choice = selected() ?: return null
+        val supported =
+            desk.agents.state.value.options
+                ?.model(choice)
+                ?.supportsFast
+        val runningFast = session.speedSoFar?.isOn == true
+        val speed =
+            when {
+                supported == false -> PromptSpeed.Off.takeIf { runningFast }
+                choice.speed?.isOn == true -> choice.speed
+                runningFast -> PromptSpeed.Off
+                else -> null
+            }
+        return if (speed == choice.speed) choice else choice.copy(speed = speed)
+    }
+
+    private fun selected(): AgentChoice? {
         val news = session.news.value
         val edit = draft.changing.value
-        val pinned = draft.now.choice.takeIf { news.agent == null && edit == null }
-        val bound = edit?.choice ?: pinned ?: desk.choices.chats.value[chat] ?: news.last ?: draft.now.handoff?.choice
+        val pinned = draft.now.choice.takeIf { edit == null }
+        val bound =
+            edit?.choice ?: pinned ?: desk.choices.chats.value[chat] ?: news.last?.copy(speed = session.speedSoFar)
+                ?: draft.now.handoff?.choice
         val chosen = bound ?: desk.choices.last.value
         val options =
             desk.agents.state.value.options

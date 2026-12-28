@@ -32,6 +32,19 @@ class PullRequestStandingTest {
         check("lint", "failure", fields = required?.let { ""","required":$it""" }.orEmpty())
 
     @Test
+    fun onlyKnownOptionalChecksMayStillBeRunningOrWaiting() {
+        for (status in listOf("pending", "waiting")) {
+            val optional = check("build", null, status, fields = ""","required":false""")
+            val unknown = check("build", null, status)
+            assertEquals(ReadyToMerge, standing(checks = checks(optional)))
+            assertEquals(Open, standing(checks = checks(unknown)))
+            assertEquals(NeedsAttention, standing(checks = checks(unknown, failing(false))))
+            assertEquals(Open, standing(mergeable("blocked"), checks(optional)))
+            assertEquals(Open, standing(checks = checks(optional, expected = "lint")))
+        }
+    }
+
+    @Test
     fun `merged and closed win over everything`() {
         val failed = checks(failing(true), failed = 1)
         assertEquals(Merged, standing(""""state":"merged","mergeableState":"dirty"""", failed))

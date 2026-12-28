@@ -23,6 +23,7 @@
     <string name="above_queue_unsure">Not sure if it arrived</string>
     <string name="above_queue_unsure_one">Not sure if one arrived</string>
     <string name="above_queue_not_sent">Couldn’t be sent</string>
+    <string name="above_queue_fast_unavailable">Fast isn’t available right now</string>
     <string name="above_queue_not_sent_one">One couldn’t be sent</string>
     <string name="above_queue_not_delivered">Couldn’t be delivered</string>
     <string name="above_queue_not_delivered_one">One couldn’t be delivered</string>

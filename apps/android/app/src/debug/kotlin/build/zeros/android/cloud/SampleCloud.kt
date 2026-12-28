@@ -112,12 +112,12 @@ internal class SampleCloud(
             "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
             POST_PROMPT to { prompts.take(workspace(it), it.body) },
             "GET /v1/cloud-v2/workspaces/{id}/prompts" to
-                { prompts.list(workspace(it), it.query, it.hasFeature("prompt-stopper-v1")) },
+                { prompts.list(workspace(it), it) },
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
             "GET /v1/cloud-v2/workspaces/{id}/agent-options" to
-                { composer.options(workspace(it), it.hasFeature("plan-usage-v1")) },
+                { composer.options(workspace(it), it.hasFeature("plan-usage-v1"), it.hasFeature("prompt-speed-v1")) },
         )
 
     /** By operation, what a workspace answers to its parameters. */
@@ -832,7 +832,28 @@ internal class SampleCloud(
             ) {
                 throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
             }
-            val result = operation(workspace(request), frame.getValue("params").jsonObject)
+            val workspace = workspace(request)
+            val params = frame.getValue("params").jsonObject
+            if (name == "messages.truncateFrom" && "expectedHistory" in params && !workspace.supportsCutRevision) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            if (name == "attachment.write" && "resume" in params && !request.hasFeature("attachment-resume-v1")) {
+                throw SampleRefusal(400, "CLOUD_V2_UNSUPPORTED")
+            }
+            val response = operation(workspace, params)
+            val result =
+                if ((name == "messages.window" || name == "messages.changes") && workspace.historyReplacement &&
+                    workspace.supportsCutRevision && request.hasFeature("cut-revision-v1")
+                ) {
+                    val chat = workspace.chats.find { it.id == params.text("chatId") }
+                    buildJsonObject {
+                        response.jsonObject.forEach { (key, value) -> put(key, value) }
+                        if (name == "messages.window") put("cutRevision", true)
+                        put("userRevision", chat?.userRevision ?: 0)
+                    }
+                } else {
+                    response
+                }
             tell("WORKSPACE_RESPONSE", to = frame) {
                 put("op", name)
                 put("result", result)

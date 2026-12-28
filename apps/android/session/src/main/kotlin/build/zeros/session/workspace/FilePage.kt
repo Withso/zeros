@@ -49,8 +49,7 @@ internal fun FilePage(
             noteWith(position.orEmpty(), changedLines(file.file.additions, file.file.deletions))
                 .takeIf { it.isNotEmpty() },
         buttons = {
-            Arrow(R.drawable.ic_workspace_before, stringResource(R.string.workspace_file_before), file.before, onFile)
-            Arrow(R.drawable.ic_workspace_next, stringResource(R.string.workspace_file_next), file.next, onFile)
+            FileArrows(file.before, file.next, onFile)
         },
     ) {
         // Every file starts at its top.
@@ -68,13 +67,23 @@ internal fun FilePage(
     }
 }
 
+@Composable
+internal fun <T : Any> FileArrows(
+    before: T?,
+    next: T?,
+    onFile: (T) -> Unit,
+) {
+    Arrow(R.drawable.ic_workspace_before, stringResource(R.string.workspace_file_before), before, onFile)
+    Arrow(R.drawable.ic_workspace_next, stringResource(R.string.workspace_file_next), next, onFile)
+}
+
 /** An arrow at the end of the list stays where it is and does nothing. */
 @Composable
-private fun Arrow(
+private fun <T : Any> Arrow(
     @DrawableRes icon: Int,
     label: String,
-    file: ChangedFile?,
-    onFile: (ChangedFile) -> Unit,
+    file: T?,
+    onFile: (T) -> Unit,
 ) {
     Box(
         Modifier

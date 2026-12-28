@@ -1,7 +1,9 @@
 package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
+import build.zeros.core.composer.TileContent
 import build.zeros.core.markdown.Block
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Stopped
 
@@ -27,6 +29,12 @@ public data class Asked(
      */
     val canChange: Boolean = true,
     val handoff: Handoff? = null,
+    val names: List<NamedPart> = emptyList(),
+    /** The original request when the page begins with a follow-up and the earlier rows are still missing. */
+    val original: Asked? = null,
+    /** The request behind a retry whose bubble says only Continue. */
+    val editText: String? = null,
+    val speed: PromptSpeed? = null,
 ) : ChatItem
 
 public data class Author(
@@ -177,6 +185,7 @@ public data class Attachment(
     val path: String? = null,
     /** Names the file on the server. */
     val attachmentId: String? = null,
+    val chat: TileContent.Chat? = null,
 ) {
     public enum class Kind { Image, Text, File }
 }

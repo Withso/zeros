@@ -13,6 +13,7 @@ import build.zeros.core.asks.AskSession
 import build.zeros.core.asks.AsksState
 import build.zeros.core.asks.Delivery
 import build.zeros.core.asks.FollowUp
+import build.zeros.core.asks.Form
 import build.zeros.core.asks.Plan
 import build.zeros.core.asks.PlanResult
 import build.zeros.core.chat.Chat
@@ -27,6 +28,7 @@ import build.zeros.core.link.WorkspaceConnection
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendPlace
 import build.zeros.core.send.SendResult
@@ -185,6 +187,32 @@ public class ChatDesk internal constructor(
         }
     }
 
+    /** A visit reads the saved forms before it starts listening for questions. */
+    public fun written(form: Form): Map<String, String> {
+        val saved =
+            putAway.state.value
+                ?.of(chat.chatId)
+                ?.forms
+                ?.get(form.id)
+        return saved?.takeIf { it.execution == form.executionId }?.words.orEmpty()
+    }
+
+    public fun write(
+        form: Form,
+        words: Map<String, String>,
+    ) {
+        scope.launch {
+            val waiting =
+                visit
+                    ?.asks
+                    ?.state
+                    ?.value
+                    ?.waiting ?: return@launch
+            if (waiting.none { it.mayAnswer && it.ask == form }) return@launch
+            putAway.change { it.withForm(form, words) }
+        }
+    }
+
     // On screen
 
     /**
@@ -250,7 +278,19 @@ public class ChatDesk internal constructor(
         current = Current(visit, visitScope)
         visitScope.launch {
             asks.state.collect { state ->
-                putAway.change { if (state.hiddenPlans.isEmpty()) it else it.withPlans(chat.chatId, state.hiddenPlans) }
+                putAway.change {
+                    val next = if (state.hiddenPlans.isEmpty()) it else it.withPlans(chat.chatId, state.hiddenPlans)
+                    if (state.isComplete) {
+                        next.keepForms(
+                            chat.chatId,
+                            state.waiting.mapNotNull { row ->
+                                row.ask as? Form
+                            },
+                        )
+                    } else {
+                        next
+                    }
+                }
                 look()
             }
         }
@@ -461,8 +501,10 @@ public class ChatDesk internal constructor(
         return when (action) {
             Action.TryAgain -> {
                 val retry =
-                    trouble is Trouble.ModelUnavailable || (trouble is Trouble.UsageLimit && trouble.until != null)
-                messageId != null && sendAgain(messageId, retry = retry)
+                    trouble is Trouble.ModelUnavailable || (trouble is Trouble.UsageLimit && trouble.until != null) ||
+                        (trouble is Trouble.StoppedWorking && visit?.turn?.hasFollowUp == true)
+                messageId != null &&
+                    sendAgain(messageId, retry = retry, choseModel = trouble is Trouble.ModelUnavailable)
             }
 
             Action.Continue -> {
@@ -497,9 +539,29 @@ public class ChatDesk internal constructor(
         isAsked: Boolean = true,
         continuing: Boolean = false,
         retry: Boolean = false,
+        choseModel: Boolean = false,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
+        val speed = message?.options?.speed ?: sender.state.value.sentSpeeds[messageId]
+        val target =
+            when {
+                continuing || speed == null -> {
+                    selected
+                }
+
+                speed == PromptSpeed.Inherited && !choseModel -> {
+                    selected?.copy(speed = speed)
+                }
+
+                choseModel || (message?.options?.model != null && message.options?.model != selected?.model) -> {
+                    if (speed.isOn && selected?.speed == null) selected?.copy(speed = PromptSpeed.Off) else selected
+                }
+
+                else -> {
+                    selected?.copy(speed = speed)
+                }
+            }
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
@@ -521,7 +583,7 @@ public class ChatDesk internal constructor(
                     continuing || content.isContinuation || local?.isContinuation == true ||
                         (retry && turn?.worked != false)
                 val label = CONTINUE.takeIf { retry || goOn }
-                send(content.sideChatRetry(history, local?.words, label, goOn), selected)
+                send(content.sideChatRetry(history, local?.words, label, goOn), target)
             }
 
             content != null -> {
@@ -531,7 +593,7 @@ public class ChatDesk internal constructor(
                     } else {
                         content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
                     }
-                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, selected)
+                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, target)
             }
 
             text != null -> {

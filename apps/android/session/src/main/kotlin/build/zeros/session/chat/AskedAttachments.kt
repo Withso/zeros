@@ -2,9 +2,11 @@ package build.zeros.session.chat
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -23,17 +26,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import build.zeros.composer.field.TileSign
+import build.zeros.core.composer.TileContent
 import build.zeros.core.turns.Attachment
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosType
 import build.zeros.design.withShortWords
 import build.zeros.session.R
+import build.zeros.composer.R as ComposerR
 
 /** What was sent with a message, above its words: pictures side by side, then files below each other. */
 @Composable
@@ -66,7 +73,27 @@ internal fun AskedAttachments(
                 }
             }
         }
-        for (file in files) SentFile(file, modifier.opensMenu(onMenu)) { onOpen(file) }
+        if (files.isNotEmpty()) {
+            BoxWithConstraints {
+                val gap = 6.dp
+                val width =
+                    if (files.size == 1) {
+                        minOf(200.dp, maxWidth)
+                    } else if (maxWidth < 320.dp ||
+                        LocalDensity.current.fontScale > 1f
+                    ) {
+                        maxWidth
+                    } else {
+                        (maxWidth - gap) / 2
+                    }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    for (file in files) SentFile(file, modifier.width(width).opensMenu(onMenu)) { onOpen(file) }
+                }
+            }
+        }
     }
 }
 
@@ -110,23 +137,37 @@ private fun SentFile(
         modifier
             .semantics(mergeDescendants = true) {}
             .clip(RoundedCornerShape(14.dp))
-            .background(ZerosColors.bg2)
-            .then(if (file.path == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onOpen))
-            .heightIn(min = 52.dp)
-            .padding(start = 12.dp, top = 4.dp, end = 16.dp, bottom = 4.dp),
+            .background(ZerosColors.bg3)
+            .border(1.dp, ZerosColors.composerBorder, RoundedCornerShape(14.dp))
+            .then(
+                if (file.path == null &&
+                    file.chat == null
+                ) {
+                    Modifier
+                } else {
+                    Modifier.clickable(role = Role.Button, onClick = onOpen)
+                },
+            ).heightIn(min = 64.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         Arrangement.spacedBy(10.dp),
         Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_chat_file), null, Modifier.size(20.dp), ZerosColors.fg2)
+        TileSign(file.chat ?: TileContent.File(file.name, file.mimeType, file.size ?: 0L, ""))
         Column(Modifier.weight(1f, fill = false)) {
             Text(
-                file.name.withShortWords(),
+                (file.chat?.title ?: file.name).withShortWords(),
                 color = ZerosColors.fg1,
                 overflow = TextOverflow.MiddleEllipsis,
                 maxLines = 1,
-                style = ZerosType.text,
+                style = ZerosType.text.copy(fontSize = 14.5.sp),
             )
-            file.size?.let { Text(fileSize(it), color = ZerosColors.fg3, style = SizeStyle) }
+            val detail =
+                if (file.chat != null) {
+                    stringResource(ComposerR.string.composer_tile_chat)
+                } else {
+                    file.size?.let { fileSize(it) }
+                }
+            if (detail != null) Text(detail, color = ZerosColors.fg3, style = SizeStyle)
         }
     }
 }

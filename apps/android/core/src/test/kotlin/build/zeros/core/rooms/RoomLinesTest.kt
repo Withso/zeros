@@ -7,6 +7,9 @@ import build.zeros.core.rooms.RoomPhone.Companion.ago
 import build.zeros.core.rooms.RoomPhone.Companion.phone
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -20,6 +23,45 @@ import kotlin.time.Duration.Companion.seconds
 /** When the last line of a session is read, and that no list of sessions floods the server. */
 class RoomLinesTest {
     private val RoomPhone.ranges get() = server.news().filter { it.startsWith("range") }
+
+    @Test
+    fun `old answers and cancelled work do not make a chat unread on restart`() =
+        phone { phone ->
+            fun turn(
+                status: String,
+                at: Long,
+            ) {
+                val payload =
+                    buildJsonObject {
+                        put("role", "user")
+                        put("text", "Check the note")
+                        putJsonObject("turnSummary") {
+                            put("status", status)
+                            put("endedAt", at)
+                        }
+                    }
+                phone.server.write("note", "text", at - 100, payload)
+            }
+
+            fun restart(expected: RoomState) {
+                phone.start()
+                phone.wait(5.seconds)
+                assertEquals(expected, phone.room("note").state)
+            }
+            turn("completed", NOW)
+            restart(RoomState.Read)
+            phone.server.say("note", "Another line")
+            restart(RoomState.Read)
+            turn("cancelled", NOW + 1000)
+            restart(RoomState.Read)
+            turn("completed", NOW + 2000)
+            restart(RoomState.Done)
+            phone.does { show("note") }
+            phone.does { show("rows") }
+            phone.wait(5.seconds)
+            phone.server.say("note", "One more line")
+            restart(RoomState.Read)
+        }
 
     @Test
     fun `reads only the end of a session whose row is on screen, once`() =

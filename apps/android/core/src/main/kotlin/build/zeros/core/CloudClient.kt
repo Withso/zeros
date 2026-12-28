@@ -140,13 +140,14 @@ public class CloudClient internal constructor(
     internal suspend fun messages(
         chat: ChatAddress,
         indices: IntRange,
-    ): MessagePage = history(chat.workspace, HistoryRequest.page(chat.chatId, indices), MessagePage.serializer())
+    ): MessagePage =
+        history(chat.workspace, HistoryRequest.page(chat.chatId, indices), MessagePage.serializer(), MESSAGES)
 
     internal suspend fun changes(
         chat: ChatAddress,
         revision: Long,
     ): MessageChanges =
-        history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer())
+        history(chat.workspace, HistoryRequest.changes(chat.chatId, revision), MessageChanges.serializer(), MESSAGES)
 
     /** The accounts that wrote [messageIds], in a shared workspace. */
     internal suspend fun senders(
@@ -165,8 +166,9 @@ public class CloudClient internal constructor(
         withUsage: Boolean = false,
     ): AgentOptions {
         val url = "$workspaces/${encoded(workspaceId)}/agent-options"
-        if (!withUsage) return get(url, AgentOptions.serializer())
-        val headers = HEADERS + (FEATURES to "${HEADERS[FEATURES]}, plan-usage-v1")
+        val base = "${HEADERS[FEATURES]}, prompt-speed-v1"
+        val headers = HEADERS + (FEATURES to if (withUsage) "$base, plan-usage-v1" else base)
+        if (!withUsage) return ask(HttpRequest("GET", url, headers), AgentOptions.serializer())
         var offset = 0L
         val options =
             ask(HttpRequest("GET", url, headers), AgentOptions.serializer()) { response ->
@@ -209,7 +211,8 @@ public class CloudClient internal constructor(
         body: String,
     ): Posted =
         try {
-            val reply = send(HttpRequest("POST", prompts(chat.workspace), JSON, body.encodeToByteArray()))
+            val headers = JSON + (FEATURES to "${HEADERS[FEATURES]}, prompt-speed-v1")
+            val reply = send(HttpRequest("POST", prompts(chat.workspace), headers, body.encodeToByteArray()))
             val receipt = WireJson.decodeFromString<PromptReply>(reply.body.decodeToString()).receipt
             // Any other one says nothing about this message.
             val isIts = receipt.chatId == chat.chatId && receipt.userMessageId == messageId
@@ -228,7 +231,7 @@ public class CloudClient internal constructor(
         identifyStopper: Boolean = false,
     ): PromptList {
         val query = "chatId=${encoded(chat.chatId)}&after=$after&limit=$limit&includePayload=false"
-        val features = if (identifyStopper) "$PROMPT_ENDS, prompt-stopper-v1" else PROMPT_ENDS
+        val features = if (identifyStopper) "$PROMPT_ENDS, prompt-stopper-v1, model-overload-v1" else PROMPT_ENDS
         val headers = HEADERS + (FEATURES to features)
         return ask(HttpRequest("GET", "${prompts(chat.workspace)}?$query", headers), PromptList.serializer())
     }
@@ -292,7 +295,7 @@ public class CloudClient internal constructor(
                 "history",
                 WireJson.encodeToString(request),
                 HistoryReply.serializer(result),
-                feature = feature ?: "interaction-result-v1, context-compact-v1",
+                feature = feature,
             )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
@@ -397,9 +400,11 @@ public class CloudClient internal constructor(
 
         val JSON = HEADERS + ("Content-Type" to "application/json")
 
+        const val MESSAGES = "interaction-result-v1, context-compact-v1"
+
         /** Without them, the server doesn't say why a message ended. */
         const val PROMPT_ENDS =
-            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, model-overload-v1"
+            "workspace-title-code-points, prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
 
         /** Without it, a workspace of several repositories refuses the connection. */
         val SEVERAL_REPOSITORIES =

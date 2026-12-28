@@ -39,6 +39,7 @@ import build.zeros.core.changes.ChangesState
 import build.zeros.core.changes.Comparison
 import build.zeros.core.changes.PullRequestRefusal
 import build.zeros.core.changes.Wakefulness
+import build.zeros.core.changes.checkout
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
@@ -80,12 +81,17 @@ public data class ChangesPlace(
     val link: String,
 ) {
     public companion object {
-        public fun of(workspace: Workspace): ChangesPlace =
-            ChangesPlace(
-                name = workspace.repository.substringAfterLast('/'),
-                branch = workspace.branch,
-                link = workspace.github?.url ?: "https://github.com/${workspace.repository}",
+        public fun of(
+            workspace: Workspace,
+            state: ChangesState,
+        ): ChangesPlace {
+            val checkout = state.checkout ?: workspace.checkout
+            return ChangesPlace(
+                name = checkout.repository.substringAfterLast('/'),
+                branch = checkout.branch,
+                link = state.pullRequestUrl ?: "https://github.com/${checkout.repository}",
             )
+        }
     }
 }
 
@@ -174,14 +180,16 @@ private fun ChangesMenu(
             icon = R.drawable.ic_workspace_changes_refresh,
         )
     }
-    ZerosMenuItem(
-        text = stringResource(R.string.workspace_changes_copy_branch),
-        onClick = {
-            onClose()
-            actions.copy(place.branch)
-        },
-        icon = R.drawable.ic_workspace_copy,
-    )
+    if (place.branch.isNotBlank()) {
+        ZerosMenuItem(
+            text = stringResource(R.string.workspace_changes_copy_branch),
+            onClick = {
+                onClose()
+                actions.copy(place.branch)
+            },
+            icon = R.drawable.ic_workspace_copy,
+        )
+    }
     ZerosMenuItem(
         text = stringResource(R.string.workspace_open_on_github),
         onClick = {
@@ -241,8 +249,8 @@ private fun ChangesPage(
                 Files(files, place, list, actions, state.opensFiles, hasPill = false)
             }
         }
-        if (state.offersPullRequest || state.isAskingForPullRequest) {
-            CreatePullRequest(state.isAskingForPullRequest, state.refusal, actions::createPullRequest)
+        if (state.offersPullRequest || state.isAskingForPullRequest || state.refusal != null) {
+            PullRequestAction(state, actions::createPullRequest)
         }
     }
 }
@@ -313,9 +321,8 @@ private fun Files(
 
 /** The button that lets the agent write and open the pull request, with the reason above it when that can't be. */
 @Composable
-private fun CreatePullRequest(
-    isAsking: Boolean,
-    refusal: PullRequestRefusal?,
+private fun PullRequestAction(
+    state: ChangesState,
     onClick: () -> Unit,
 ) {
     Column(
@@ -323,7 +330,7 @@ private fun CreatePullRequest(
         Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp, end = 12.dp),
         Arrangement.spacedBy(4.dp),
     ) {
-        if (refusal != null) {
+        state.refusal?.let { refusal ->
             Text(
                 refusal.words,
                 Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
@@ -332,6 +339,8 @@ private fun CreatePullRequest(
                 style = ZerosType.small,
             )
         }
+        val isAsking = state.isAskingForPullRequest
+        if (!state.offersPullRequest && !isAsking) return@Column
         val busy = stringResource(R.string.workspace_changes_creating_pr)
         WorkspaceButton(
             text = stringResource(R.string.workspace_changes_create_pr),

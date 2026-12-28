@@ -2,6 +2,8 @@ package build.zeros.core.asks
 
 import build.zeros.core.asks.Answered.Outcome
 import build.zeros.core.asks.Answered.Questions.Item
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -29,6 +31,18 @@ class AnsweredQuestionsTest {
 
     private fun permission(output: String) =
         read("""{"kind":"tool","toolCallId":"i0","title":"Run: ls","status":"completed","rawOutput":$output}""")
+
+    @Test
+    fun `a settled question keeps its ending even before the stamp arrives`() {
+        val row = message("q", """{"kind":"tool","toolKind":"question","rawInput":{"questions":$asked}}""")
+        assertNull(AnsweredQuestions.read(row))
+        for (reason in listOf("expired", "stopped", "turn-ended")) {
+            val result = buildJsonObject { put("reason", reason) }
+            val answer = assertIs<Answered.Questions>(AnsweredQuestions.read(row.copy(result = result)))
+            assertEquals(if (reason == "expired") Outcome.NoTime else Outcome.Stopped, answer.outcome)
+            assertEquals(listOf("Which environment?", "API token?"), answer.items.map { it.question })
+        }
+    }
 
     @Test
     fun `answers in the words of the card, and a secret without its words`() {

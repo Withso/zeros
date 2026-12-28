@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import build.zeros.composer.above.sleepingWorkspace
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.blocksOf
 import build.zeros.core.markdown.isPicture
@@ -27,10 +28,14 @@ import build.zeros.core.turns.ChatItem
 import build.zeros.core.turns.ChatPage
 import build.zeros.core.turns.Said
 import build.zeros.session.above.DecidedPlanScreen
+import build.zeros.session.workspace.StepChange
+import build.zeros.session.workspace.WorkspaceAsleepPage
+import build.zeros.session.workspace.WorkspacePage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Date
+import build.zeros.core.turns.Box as StepBox
 
 /** What an agent wrote, with everything that can be opened from it. */
 @Composable
@@ -81,6 +86,7 @@ internal fun OpenedPage(
     /** What a file shows while the workspace sleeps, and what stands below its name then. */
     content: @Composable () -> Unit,
     asleep: String?,
+    draftFile: @Composable (id: String, onClose: () -> Unit) -> Unit,
 ) {
     val close: () -> Unit = { chat.stack.close(opened) }
     when (opened.kind) {
@@ -99,6 +105,23 @@ internal fun OpenedPage(
                 DecidedPlanScreen(title, close, { chat.copy(plan.text) }) { modifier ->
                     Box(modifier) { Answer(opened.id, remember(plan) { blocksOf(plan.text) }, chat) }
                 }
+            }
+        }
+
+        Opened.Kind.Change -> {
+            val step = page?.step(opened.id) ?: return
+            val change = step.boxes.getOrNull(opened.number) as? StepBox.Change ?: return
+            val changes =
+                page
+                    .group(step.id)
+                    ?.steps
+                    .orEmpty()
+                    .flatMap { it.boxes.filterIsInstance<StepBox.Change>() }
+            val index = changes.indexOfFirst { it === change }
+            if (index < 0) {
+                StepChange(listOf(change), 0, step.subject, close)
+            } else {
+                StepChange(changes, index, step.subject, close)
             }
         }
 
@@ -123,6 +146,10 @@ internal fun OpenedPage(
 
         Opened.Kind.File -> {
             FilePage(opened, chat, close, asleep, content)
+        }
+
+        Opened.Kind.DraftFile -> {
+            draftFile(opened.id, close)
         }
 
         Opened.Kind.Ask -> {
@@ -153,8 +180,19 @@ private fun TaskPage(
     close: () -> Unit,
 ) {
     val task = page?.task(id) ?: return
-    val output by rememberCollected<TaskOutput>(TaskOutput.Loading, chat, id, { it is TaskOutput.Printed }) {
+    val sleep = sleepingWorkspace()
+    val output by rememberCollected<TaskOutput>(
+        TaskOutput.Loading,
+        chat,
+        id,
+        { it is TaskOutput.Printed },
+        sleep == null,
+    ) {
         chat.sources.output(id)
+    }
+    if (sleep != null && output !is TaskOutput.Printed) {
+        WorkspacePage(task.name, close) { WorkspaceAsleepPage(sleep) }
+        return
     }
     TaskScreen(
         task = task,
@@ -162,6 +200,7 @@ private fun TaskPage(
         onBack = close,
         onStop = { chat.stop(id) },
         isStopping = id in chat.stopping,
+        sleep = sleep,
         now = chat.clock,
     )
 }
@@ -245,11 +284,13 @@ private fun <T> rememberCollected(
     id: String,
     /** Stays on the screen when it can't be read once more. */
     isContent: (T) -> Boolean,
+    active: Boolean = true,
     flow: () -> Flow<T>,
 ): MutableState<T> {
     val state = remember(chat, id) { mutableStateOf(first) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(chat, chat.sources, id, lifecycle) {
+    LaunchedEffect(chat, chat.sources, id, lifecycle, active) {
+        if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             // It was read before the person left the app.
             var isKept = isContent(state.value)

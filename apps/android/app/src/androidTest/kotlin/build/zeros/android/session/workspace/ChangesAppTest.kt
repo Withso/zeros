@@ -1,5 +1,7 @@
 package build.zeros.android.session.workspace
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties.Selected
@@ -124,6 +126,178 @@ class ChangesAppTest {
     // Looking.
 
     @Test
+    fun joinedCheckoutAfterVerificationDoesNotSendTheOldJob() {
+        allowPullRequest(running)
+        val answer = CompletableDeferred<Unit>()
+        val github = app.cloud.routes.getValue(GITHUB)
+        app.cloud.routes[GITHUB] = { request -> github(request).also { answer.await() } }
+        open()
+        openChanges()
+        waitFor("Create PR")
+        tap("Create PR")
+        app.waitUntil { app.cloud.requests.any { it.path.endsWith("/github") } }
+        val refresh = CompletableDeferred<Unit>()
+        val route = "GET /v1/cloud-v2/workspaces/{id}"
+        val get = app.cloud.routes.getValue(route)
+        compose.runOnIdle {
+            app.cloud.routes[route] = {
+                refresh.await()
+                get(it)
+            }
+            switchCheckout()
+            app.cloud.git.write(running, SampleChange.new("next.kt", "new"))
+        }
+        waitFor("next.kt")
+        answer.complete(Unit)
+        compose.mainClock.advanceTimeBy(5_000)
+        assertTrue(sent.isEmpty())
+        refresh.complete(Unit)
+        waitFor("The repository or branch could not be verified. Try again.")
+    }
+
+    private fun switchCheckout(detached: Boolean = false) {
+        running.fields["github"] =
+            buildJsonObject {
+                put("branch", if (detached) JsonNull else JsonPrimitive("next"))
+                put("baseBranch", "release")
+            }
+        app.cloud.change(running)
+    }
+
+    @Test
+    fun joinedCopyUsesTheDisplayedBranchWhileOffline() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        compose.runOnIdle {
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+            app.cloud.isOnline = false
+        }
+        button("More").performClick()
+        waitFor("Copy branch name")
+        tap("Copy branch name")
+        compose.mainClock.advanceTimeBy(1500)
+        text("The repository or branch could not be verified. Try again.").assertDoesNotExist()
+        compose.runOnIdle {
+            clipboard.primaryClip?.let { assertEquals(running.branch, it.getItemAt(0).text.toString()) }
+        }
+    }
+
+    @Test
+    fun joinedCopyChecksTheCheckoutEvenBeforeTheNotificationArrives() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+        button("More").performClick()
+        waitFor("Copy branch name")
+        compose.runOnIdle {
+            clipboard.setPrimaryClip(ClipData.newPlainText(null, "untouched"))
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", "next")
+                    put("baseBranch", "release")
+                }
+        }
+        tap("Copy branch name")
+        waitFor("The repository or branch could not be verified. Try again.")
+        compose.runOnIdle {
+            clipboard.primaryClip?.let { assertEquals("untouched", it.getItemAt(0).text.toString()) }
+        }
+    }
+
+    @Test
+    fun joinedDetachedCheckoutHasNoBranchToCopy() {
+        allowPullRequest(running)
+        switchCheckout(detached = true)
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        button("More").performClick()
+        waitFor("Refresh")
+        text("Copy branch name").assertDoesNotExist()
+        compose.pressBack()
+        tap("Create PR")
+        waitFor("The repository or branch could not be verified. Try again.")
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun joinedRetargetDropsOldCountsInTheOpenFile() {
+        open()
+        openChanges()
+        tap(LEAD)
+        waitFor("1 of 5 · +6 −2")
+        compose.runOnIdle {
+            app.cloud.operations["git.diff"] = { _, _ ->
+                buildJsonObject {
+                    putJsonArray("files") {}
+                    putJsonArray("hunks") {}
+                    put("patch", "")
+                }
+            }
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", running.branch)
+                    put("baseBranch", "release")
+                }
+            app.cloud.change(running)
+        }
+        waitFor("No textual changes")
+        line("+6 −2").assertDoesNotExist()
+    }
+
+    @Test
+    fun joinedLaterTurnChangesOnlyTheListBehindTheReader() {
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        tap("This turn")
+        tap(LEAD)
+        waitForLine("easing: .desktop,")
+        val chat = running.chats.first()
+        app.cloud.say(chat, SampleMessages.person("later"))
+        app.cloud.git.endTurn(chat, SampleChanges.redesign.drop(1))
+        compose.mainClock.advanceTimeBy(5_000)
+        line("easing: .desktop,").assertIsDisplayed()
+        compose.pressBack()
+        waitForLine("4 files")
+        text(LEAD).assertDoesNotExist()
+    }
+
+    @Test
+    fun sessionExtrasShowsTheLatestTurnFromMoreAndFromTheReview() {
+        open()
+        waitForLine("Working rows use the run stream")
+        openChanges()
+        waitFor(LEAD)
+        text("Whole branch").assertIsSelected()
+        text("This turn").assertIsDisplayed()
+        save("session-109")
+        tap("This turn")
+        text("This turn").assertIsSelected()
+        compose.pressBack()
+        waitForSession()
+        line("#412 Working rows").performClick()
+        waitFor("run-stream into main")
+        tap("5 files changed")
+        waitFor(LEAD)
+        text("Whole branch").assertIsSelected()
+        text("This turn").assertIsDisplayed()
+    }
+
+    @Test
+    fun sessionExtrasNeverOffersAnOlderTurnsFilesAsThisTurn() {
+        app.cloud.say(running.chats.first(), SampleMessages.person("Explain"), SampleMessages.agent("No edits"))
+        open()
+        waitFor("No edits")
+        openChanges()
+        waitFor(BRANCH)
+        text("This turn").assertDoesNotExist()
+    }
+
+    @Test
     fun moreCountsTheFilesAndLeadsToThem() {
         open()
         button("More").performClick()
@@ -133,7 +307,7 @@ class ChangesAppTest {
         waitFor(BRANCH)
         waitWithout("Changes, 5")
         text("Whole branch").assertIsSelected()
-        text("This turn").assertDoesNotExist()
+        text("This turn").assertIsDisplayed()
         text("zeros · Working rows").assertDoesNotExist()
         save("list")
 
@@ -421,6 +595,35 @@ class ChangesAppTest {
     }
 
     @Test
+    fun switchingBranchChangesTheComparisonAndTheJobTogether() {
+        allowPullRequest(running)
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val diff = app.cloud.operations.getValue("git.diff")
+        var target: JsonPrimitive? = null
+        compose.runOnIdle {
+            app.cloud.operations["git.diff"] = { workspace, parameters ->
+                target = parameters["base"] as? JsonPrimitive
+                diff(workspace, parameters)
+            }
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", "next")
+                    put("baseBranch", "release")
+                }
+            app.cloud.change(running)
+        }
+        app.waitUntil { target == JsonPrimitive("release") }
+        waitFor(BRANCH)
+        waitFor("Create PR")
+        save("session-109-switched")
+        tap("Create PR")
+        app.waitUntil { sent.isNotEmpty() }
+        assertTrue("--base 'release' --head 'next'" in sent.single().text)
+    }
+
+    @Test
     fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
         allowPullRequest(running)
         val answer = CompletableDeferred<Unit>()
@@ -572,8 +775,10 @@ class ChangesAppTest {
         waitForSession()
 
         openChanges()
-        text("This turn").assertDoesNotExist()
+        waitFor("This turn")
         text("Whole branch").assertIsSelected()
+        tap("This turn")
+        waitFor("1 file · +0 −3")
     }
 
     @Test

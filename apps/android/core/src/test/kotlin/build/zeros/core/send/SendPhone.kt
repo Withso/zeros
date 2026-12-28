@@ -106,7 +106,11 @@ internal class SendPhone(
                         open = { open() },
                     ),
                 files = { address, content -> files.prepare(address, content) },
-                takeOut = { takeOut(it) },
+                takeOut = { id, _, check ->
+                    val current = check(false)
+                    if (current) takeOut(id)
+                    current
+                },
                 sends = sends,
                 scope = scope,
                 clock = clock,

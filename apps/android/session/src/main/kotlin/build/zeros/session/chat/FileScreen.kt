@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -25,6 +28,8 @@ import build.zeros.design.ZerosIconButton
 import build.zeros.design.ZerosQuiet
 import build.zeros.design.ZerosType
 import build.zeros.session.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** What there is to show of a file. */
 public sealed interface FileState {
@@ -111,9 +116,20 @@ private fun FileLines(
     text: String,
     first: Int,
 ) {
-    val lines = remember(text) { text.removeSuffix("\n").withoutTabs().lines() }
+    val rows =
+        if (text.length <= SHORT_FILE) {
+            remember(text) { FileRows(text) }
+        } else {
+            val prepared by key(text) {
+                produceState<FileRows?>(null) {
+                    value = withContext(Dispatchers.Default) { FileRows(text) }
+                }
+            }
+            prepared ?: return PageLoader(stringResource(R.string.chat_text_file_loading))
+        }
+    val lines = rows.lines
     val digits = maxOf(3, lines.size.toString().length)
-    val width = longestLine(lines, digits + NUMBER_GAP.length) + 24.dp
+    val width = codeWidth(rows.columns + digits + NUMBER_GAP.length) + 24.dp
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     MovingPane(first = first - 1, contentPadding = PaddingValues(top = 12.dp, bottom = bottom + 12.dp)) {
         items(lines.size) { index ->
@@ -128,6 +144,13 @@ private fun FileLines(
     }
 }
 
+private class FileRows(
+    text: String,
+) {
+    val lines = text.removeSuffix("\n").withoutTabs().lines()
+    val columns = widest(lines)
+}
+
 private fun numbered(
     number: Int,
     digits: Int,
@@ -139,4 +162,6 @@ private fun numbered(
         append(line.upTo(LONGEST_DRAWN))
     }
 
+/** Bound the work on the first frame, even for a file made entirely of tabs or line breaks. */
+private const val SHORT_FILE = 8_192
 private const val NUMBER_GAP = "   "

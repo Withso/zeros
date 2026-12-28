@@ -73,6 +73,12 @@ internal class SampleGithub(
 
     init {
         open(cloud.running, SamplePull.redesign(cloud.running))
+        for (repository in cloud.workspaces.map { it.repository }.distinct()) {
+            cloud.routes["GET /v1/cloud-v2/organizations/{id}/github/repositories/$repository/pulls"] = {
+                if (!isConnected) throw SampleRefusal(CONFLICT, "github_connection_required")
+                buildJsonObject { putJsonArray("pullRequests") {} }
+            }
+        }
         cloud.routes["GET /v1/cloud-v2/workspaces/{id}/github/merged-pulls"] = { throw SampleRefusal(404, "not_found") }
         cloud.routes["POST /v1/cloud-v2/workspaces/{id}/github"] = { answer(cloud.workspace(it), it) }
         cloud.routes["GET /v1/cloud-v2/organizations/{id}/repository-behavior"] = { behavior() }
@@ -206,8 +212,14 @@ internal class SampleGithub(
         put("connectionGeneration", "$connection")
         put("repositoryId", "42")
         put("repository", repository)
-        put("branch", workspace.branch)
-        put("baseBranch", "main")
+        val report =
+            if (repository.equals(workspace.repository, true)) {
+                workspace.document()["github"] as? JsonObject
+            } else {
+                pulls[workspace.key(repository)]?.known()
+            }
+        put("branch", report?.text("branch") ?: workspace.branch)
+        put("baseBranch", report?.text("baseBranch") ?: "main")
         put("contextRevision", "1")
     }
 

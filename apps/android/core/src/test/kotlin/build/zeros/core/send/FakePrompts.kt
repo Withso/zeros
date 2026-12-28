@@ -212,6 +212,9 @@ internal class FakePrompts(
             }
 
             uri.path.endsWith("/prompts") -> {
+                if ("speed" in WireJson.parseToJsonElement(body).jsonObject) {
+                    check("prompt-speed-v1" in request.headers.getValue("X-Zeros-Client-Features").split(", "))
+                }
                 take(body)
             }
 
@@ -343,6 +346,7 @@ internal class FakePrompts(
                 "agentId",
                 "model",
                 "effort",
+                "speed",
                 "mode",
                 "permissionMode",
                 "planReview",

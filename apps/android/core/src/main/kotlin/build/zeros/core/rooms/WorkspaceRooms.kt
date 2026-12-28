@@ -22,6 +22,7 @@ import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
 import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.transcripts.isHandoffPreview
 import build.zeros.core.transcripts.withoutHandoff
@@ -111,7 +112,10 @@ public class WorkspaceRooms internal constructor(
 
     /** Closed sessions that are being opened again. On this phone they are open already. */
     private val openings = mutableMapOf<String, Deferred<CloudFailure?>>()
-    private val lines = RoomLines(client, address, scope, { currentId }, ::lineChanged)
+    private val lines =
+        RoomLines(client, address, scope, { currentId }, ::lineChanged) { id ->
+            if (single(id)?.isClosed == false) unread.finished(address.workspaceId, id)
+        }
     private val names = RoomNames(client)
 
     private val restoring = Job(scope.coroutineContext[Job])
@@ -122,6 +126,7 @@ public class WorkspaceRooms internal constructor(
     /** What [currentId] names was picked before the workspace was on screen. */
     private var isPicked = false
     private var currentId: String? = null
+    private var returning: Room? = null
     private var replacedChat: String? = null
 
     /** The one that was on screen last is at the end. */
@@ -221,10 +226,47 @@ public class WorkspaceRooms internal constructor(
 
     /** Puts a session on screen. One that no list has yet is asked for, and one that doesn't exist is left again. */
     public fun show(id: String) {
+        scope.launch { pick(id) }
+    }
+
+    /** A shortcut counts as an explicit choice even when it opens the workspace already on screen. */
+    public fun arriveAt(
+        id: String,
+        onSelected: () -> Unit,
+    ) {
         scope.launch {
-            isPicked = !isShown
-            present(id)
-            if (chats != null) askForMissing()
+            pick(id)
+            isPicked = true
+            onSelected()
+        }
+    }
+
+    private fun pick(id: String) {
+        isPicked = !isShown
+        present(id)
+        if (chats != null) askForMissing()
+    }
+
+    /** Going back never waits for a list. A known room always wins over the saved one. */
+    public fun returnTo(bookmark: String) {
+        val previous = WireJson.decodeFromString<ReturnRoom>(bookmark).room()
+        scope.launch {
+            if (hasEnded || previous.id in vanished.value || previous.id in dropped.value) return@launch
+            returning = previous
+            pick(previous.id)
+        }
+    }
+
+    /** A shared read may outlive the tap. Select only if the caller is still waiting. */
+    public suspend fun visit(id: String): Boolean {
+        val caller = currentCoroutineContext()
+        return awaited {
+            restoring.join()
+            if (state.value.room(id) == null && !state.value.isGone) reading.fromNow()
+            if (isOver || state.value.isGone || state.value.room(id) == null) return@awaited false
+            caller.ensureActive()
+            pick(id)
+            true
         }
     }
 
@@ -420,6 +462,7 @@ public class WorkspaceRooms internal constructor(
                 waiting.withdrawSend(ChatAddress(address, id))
             }
         }
+        returning = null
         chats = next
         readAt = clock.instant()
         isFresh = true
@@ -476,6 +519,7 @@ public class WorkspaceRooms internal constructor(
 
     /** The access to the workspace ended, so its sessions go from this phone too. */
     private fun forgetAll() {
+        returning = null
         chats = null
         readAt = null
         isFresh = false
@@ -548,6 +592,7 @@ public class WorkspaceRooms internal constructor(
                         agentId = options?.agent?.wireName,
                         model = options?.model,
                         effort = options?.effort,
+                        speed = options?.speed?.name?.lowercase(),
                         permissionMode =
                             if (options?.permissionMode ==
                                 PermissionMode.Plan
@@ -579,15 +624,18 @@ public class WorkspaceRooms internal constructor(
         words: String,
     ) {
         val name = names.name(id, messageId, words) ?: return
-        try {
-            // Someone may have named it in the meantime, here or on another device.
-            patiently { if (!reading.fromNow()) throw CloudFailure(CloudFailure.Reason.Unreachable) }
-        } catch (_: CloudFailure) {
-            return
+        // Older servers reject the extra field. Read the list again before using their ordinary edit.
+        for (guarded in listOf(true, false)) {
+            try {
+                patiently { if (!reading.fromNow()) throw CloudFailure(CloudFailure.Reason.Unreachable) }
+            } catch (_: CloudFailure) {
+                return
+            }
+            val chat = chats?.get(id) ?: sent[id] ?: return
+            if (!canEdit || titleOf(chat) != null) return
+            val failure = edits.rename(id, name, isPatient = true, onlyIfUntitled = guarded) ?: return
+            if (failure.status != 400 || failure.code != "invalid_request") return
         }
-        val chat = chats?.get(id) ?: sent[id] ?: return
-        // It keeps its first words as its line, so a name that couldn't be saved needs no words of its own.
-        if (canEdit && titleOf(chat) == null) edits.rename(id, name, isPatient = true)
     }
 
     /** Nothing happens for a name that is empty, too long or the one it has. */
@@ -959,7 +1007,9 @@ public class WorkspaceRooms internal constructor(
 
     /** One that is on screen although no list has it, such as a new one before the first list is here. */
     private fun single(id: String): Room? =
-        (sent[id] ?: chats?.get(id))?.let(::room) ?: drafts[id]?.let { room(id, it) }
+        (sent[id] ?: chats?.get(id))?.let(::room)
+            ?: drafts[id]?.let { room(id, it) }
+            ?: returning?.takeIf { it.id == id && chats == null }
 
     private fun room(
         id: String,
@@ -983,8 +1033,13 @@ public class WorkspaceRooms internal constructor(
             closedAt = if (isClosed) edits.closedAt(chat.id, chat.closedAt)?.let(Instant::ofEpochMilli) else null,
             agent = chat.agentId?.let { WireJson.decodeFromJsonElement(AGENT, JsonPrimitive(it)) },
             last = chat.last,
+            recordedAt = chat.updatedAt,
+            recordedSpeed = chat.recordedSpeed,
         )
     }
+
+    private val ChatSummary.recordedSpeed: PromptSpeed?
+        get() = PromptSpeed.recorded(speed) ?: fast?.let { if (it) PromptSpeed.Fast else PromptSpeed.Off }
 
     /** What the session ran with last, in the words of [AgentOptions]: a workspace has another name for full access. */
     private val ChatSummary.last: AgentChoice?
@@ -993,6 +1048,7 @@ public class WorkspaceRooms internal constructor(
                 agent = agentId ?: return null,
                 model = model?.takeIf { it.isNotEmpty() } ?: return null,
                 effort = effort?.takeIf { it.isNotEmpty() },
+                speed = recordedSpeed,
                 permissionMode = if (permissionMode == AgentChoice.PLAN) AgentChoice.PLAN else AgentChoice.FULL,
             )
 

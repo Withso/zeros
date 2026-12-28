@@ -20,6 +20,7 @@ internal class SampleMessage(
     val kind: String,
     val permission: JsonObject? = null,
     val result: JsonObject? = null,
+    val contextFull: Boolean = false,
     val payload: (createdAt: Long) -> JsonObject,
 )
 
@@ -69,6 +70,16 @@ internal object SampleMessages {
     }
 
     /** Changes [path] from [line] on. Each of [lines] starts with a space, "-" or "+", as in a patch. */
+    fun editing(
+        path: String,
+        patch: String,
+    ) = tool(newId(), "edit", "Editing $path") {
+        putJsonObject("rawInput") {
+            put("file_path", path)
+            put("patch", patch)
+        }
+    }
+
     fun editing(
         path: String,
         line: Int,
@@ -281,6 +292,27 @@ internal object SampleMessages {
             fields()
         }
     }
+
+    fun partialEdit() =
+        tool(newId(), "edit", "Editing Partial.kt") {
+            putJsonObject("rawInput") { put("path", "Partial.kt") }
+            putJsonObject("rawOutput") {
+                putJsonObject("value") {
+                    put("linesAdded", 55)
+                    put("linesRemoved", 2)
+                    put("diffString", "@@ -1,2 +1,55 @@\n-old\n+new")
+                }
+            }
+        }
+
+    fun runningTask() =
+        tool("preview", "background_task", "Local server", "in_progress") {
+            putJsonObject("rawInput") {
+                put("taskId", "preview")
+                put("taskType", "local_bash")
+                put("command", "pnpm dev")
+            }
+        }
 
     private fun tool(
         id: String,

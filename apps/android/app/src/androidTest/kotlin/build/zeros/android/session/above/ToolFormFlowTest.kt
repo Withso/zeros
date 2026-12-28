@@ -1,0 +1,232 @@
+package build.zeros.android.session.above
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.hasFeature
+import build.zeros.android.cloud.text
+import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.core.WireJson
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class ToolFormFlowTest : AboveFlow() {
+    override val restoration =
+        androidx.compose.ui.test.junit4
+            .StateRestorationTester(compose)
+    private val answers get() = app.cloud.frames.filter { it.text("type") == "AGENT_QUESTION_RESPONSE" }
+
+    private fun ask(fields: String) {
+        open()
+        app.waitUntil { app.cloud.isConnected(workspace) }
+        val frame = """
+            {"type":"AGENT_QUESTION_REQUEST","questionId":"issue","request":{
+            "sessionId":"s","questionId":"issue","nativeRequestId":"f","toolCallId":"mcp-elicitation:f",
+            "source":"native_rpc","blocking":true,"allowDecline":true,"questions":[$fields],
+            "mcpForm":{"server":"Linear","host":"linear.app","message":"Fill in the issue"}}}
+        """
+        compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(frame).jsonObject) }
+        waitFor(hasText("Fill in the issue"))
+        compose.mainClock.advanceTimeBy(700)
+    }
+
+    private fun sendForm(): List<String?> {
+        compose.onAllNodes(hasText("Send"))[0].performClick()
+        app.waitUntil { answers.isNotEmpty() }
+        return answers
+            .single()
+            .getValue("response")
+            .jsonObject
+            .getValue("outcome")
+            .jsonObject
+            .getValue("answers")
+            .jsonArray
+            .map { it.jsonObject.text("freeText") }
+    }
+
+    private fun save(name: String) = Screenshots.save(compose.pictureWithDialogs(), "session-050-$name")
+
+    @Test
+    fun calendarAndClockKeepTheChosenDayAndOffset() {
+        ask(
+            """
+            {"id":"due","prompt":"Due date","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"defaultFreeText":"2028-02-28",
+            "mcpField":{"label":"Due date","type":"string","format":"date"}},
+            {"id":"at","prompt":"Time","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"defaultFreeText":"09:15:00+05:30",
+            "mcpField":{"label":"Time","type":"string","format":"time"}}
+        """,
+        )
+        assertEquals(
+            true,
+            app.cloud
+                .links(workspace)
+                .single()
+                .request
+                .hasFeature("mcp-form-fields-v1"),
+        )
+        press("2028-02-28")
+        save("calendar")
+        compose.onNode(hasText("29", substring = true)).performClick()
+        press("OK")
+        press("09:15:00+05:30")
+        save("clock")
+        compose.onNodeWithText("OK").assertIsDisplayed()
+        press("OK")
+        assertEquals(listOf("2028-02-29", "09:15:00+05:30"), sendForm())
+    }
+
+    @Test
+    fun pendingDaySurvivesRecreation() {
+        ask(
+            """
+            {"id":"due","prompt":"Due date","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"defaultFreeText":"2028-02-28",
+            "mcpField":{"label":"Due date","type":"string","format":"date"}}
+            """,
+        )
+        press("2028-02-28")
+        compose.onNode(hasText("29", substring = true)).performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        waitFor(hasText("Fill in the issue"))
+        press("OK")
+        compose.onNodeWithText("2028-02-29").assertIsDisplayed()
+        assertEquals(listOf("2028-02-29"), sendForm())
+    }
+
+    private fun time(
+        value: String,
+        minimum: Int,
+    ) {
+        ask(
+            """
+            {"id":"at","prompt":"Time","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"defaultFreeText":"$value",
+            "mcpField":{"label":"Time","type":"string","format":"time","minLength":$minimum}}
+            """,
+        )
+        press(value)
+        press("OK")
+    }
+
+    @Test
+    fun confirmationPreservesPrecision() {
+        time("09:15:47.125+05:30", 8)
+        assertEquals(listOf("09:15:47.125+05:30"), sendForm())
+    }
+
+    @Test
+    fun confirmationKeepsTheTimeLongEnoughToSend() {
+        time("09:15:59.123Z", 13)
+        compose.onNodeWithText("09:15:59.123Z").assertIsDisplayed()
+        assertEquals(listOf("09:15:59.123Z"), sendForm())
+    }
+
+    @Test
+    fun aTimeOutsideTheLimitsSaysSoAtTheField() {
+        time("09:15:00Z", 14)
+        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        assertEquals(0, answers.size)
+    }
+
+    @Test
+    fun onlyOrdinaryWordsReturnWithTheForm() {
+        ask(
+            """
+            {"id":"title","prompt":"Title","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"mcpField":{"label":"Title","type":"string"}},
+            {"id":"code","prompt":"Code","options":[],"multiSelect":false,"allowOther":true,
+            "secret":true,"preserveFreeText":true,"mcpField":{"label":"Code","type":"string"}}
+            """,
+        )
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performTextReplacement("Crash on start")
+        fields[1].performTextReplacement("Private value")
+        compose.waitForIdle()
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
+        open()
+        waitFor(hasText("Fill in the issue"))
+        compose.onNodeWithText("Crash on start").assertIsDisplayed()
+        compose.onNodeWithText("Private value").assertDoesNotExist()
+        assertEquals(0, answers.size)
+    }
+
+    @Test
+    fun clearingAnOptionalListOmitsIt() {
+        ask(
+            """
+            {"id":"cats","prompt":"Cats","multiSelect":true,"allowOther":false,
+            "options":[{"id":"value:0","label":"Cat A"},
+            {"id":"__zeros_omit__","label":"Skip (optional)","exclusive":true}],
+            "mcpField":{"label":"Cats","type":"array","minItems":1}}
+            """,
+        )
+        compose.onNodeWithText("Cat A").performClick().performClick()
+        compose.onAllNodes(hasText("Send"))[0].performClick()
+        compose.onNodeWithText("This can’t be sent").assertDoesNotExist()
+        app.waitUntil { answers.isNotEmpty() }
+        assertEquals(true, "__zeros_omit__" in answers.single().toString())
+    }
+
+    @Test
+    fun badPortStopsTheAnswer() {
+        ask(
+            """
+            {"id":"url","prompt":"URL","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"mcpField":{"label":"URL","type":"string","format":"uri"}}
+            """,
+        )
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("https://example.org:bad")
+        compose.onAllNodes(hasText("Send"))[0].performClick()
+        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        assertEquals(0, answers.size)
+    }
+
+    @Test
+    fun aLimitKeepsTheFormAndItsWords() {
+        ask(
+            """
+            {"id":"title","prompt":"Title","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"mcpField":{"label":"Title","type":"string","minLength":3}},
+            {"id":"due","prompt":"Due date","multiSelect":false,"allowOther":true,"preserveFreeText":true,
+            "options":[{"id":"__zeros_omit__","label":"Skip (optional)","exclusive":true}],
+            "mcpField":{"label":"Due date","type":"string","format":"date"}}
+        """,
+        )
+        compose.onNodeWithText("Choose a date").assertIsDisplayed()
+        val title = compose.onAllNodes(hasSetTextAction())[0]
+        title.performTextReplacement("Hi")
+        compose.onAllNodes(hasText("Send"))[0].performClick()
+        compose.onNodeWithText("This can’t be sent").assertIsDisplayed()
+        compose.onNodeWithText("Hi").assertIsDisplayed()
+        assertEquals(0, answers.size)
+        save("limit")
+        title.performTextReplacement("Crash on start")
+        save("form")
+        assertEquals(listOf("Crash on start", null), sendForm())
+    }
+
+    @Test
+    fun noHintLeavesTheOrdinaryTextField() {
+        ask(
+            """
+            {"id":"due","prompt":"Due date","options":[],"multiSelect":false,"allowOther":true,
+            "preserveFreeText":true,"mcpField":{"label":"Due date"}}
+        """,
+        )
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement("Tomorrow")
+        save("text")
+        assertEquals(listOf("Tomorrow"), sendForm())
+    }
+}

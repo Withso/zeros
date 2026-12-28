@@ -105,8 +105,9 @@ class ShareIn(
         composers: Composers,
     ) {
         sharing.give(chat, composers)
-        home.rooms.open(chat.workspace.workspaceId).show(chat.chatId)
-        opened.trySend(chat.workspace)
+        home.rooms.open(chat.workspace.workspaceId).arriveAt(chat.chatId) {
+            opened.trySend(chat.workspace)
+        }
         window.sent(chat.shareTarget("").chat)
     }
 

@@ -28,6 +28,7 @@ import build.zeros.core.turns.Attachment
 import build.zeros.core.turns.ChatReader
 import build.zeros.core.turns.LiveState
 import build.zeros.core.turns.Said
+import build.zeros.core.turns.editable
 import java.time.Clock
 import java.time.LocalDateTime
 import build.zeros.core.composer.PromptAttachment as FieldAttachment
@@ -133,10 +134,11 @@ public val OutgoingMessage.asked: Asked
 public val Asked.asDraft: Draft
     get() =
         Draft(
-            words = Words(text),
+            words = editText?.let { Words(it) } ?: editable,
             handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->
+                    file.chat?.let { return@mapIndexedNotNull Tile("$id-$index", it, TileState.Ready()) }
                     val path = file.path ?: return@mapIndexedNotNull null
                     val place = path.substring(maxOf(0, path.indexOf(ATTACHED)))
                     val content = TileContent.File(file.name, file.mimeType, file.size ?: 0, place = "")
@@ -159,11 +161,11 @@ public val AgentChoice.options: SendOptions?
     get() {
         val agent = AgentId.entries.find { it.wireName == agent } ?: return null
         val mode = PermissionMode.entries.find { it.wireName == permissionMode }
-        return SendOptions(agent, model.ifBlank { null }, effort, mode)
+        return SendOptions(agent, model.ifBlank { null }, effort, mode, speed)
     }
 
 public val SendOptions.choice: AgentChoice get() =
-    AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL)
+    AgentChoice(agent.wireName, model.orEmpty(), effort, permissionMode?.wireName ?: AgentChoice.FULL, speed)
 
 private val PermissionMode.wireName get() = PermissionMode.serializer().descriptor.getElementName(ordinal)
 

@@ -12,9 +12,12 @@ import build.zeros.core.pulls.MergeRecord
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,6 +27,167 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChangesPullRequestTest {
+    @Test
+    fun detachedHeadAndAnOlderReportStayDistinctWhenSaved() {
+        val absent = WireJson.decodeFromString<WorkspacePullRequest>("{}")
+        val detached = WireJson.decodeFromString<WorkspacePullRequest>("""{"branch":null}""")
+        assertNull(absent.branch)
+        assertEquals("", detached.branch)
+        assertEquals(detached, WireJson.decodeFromString<WorkspacePullRequest>(WireJson.encodeToString(detached)))
+    }
+
+    @Test
+    fun fileNewsAloneInvalidatesTheJobButDoesNotProveADifferentBranch() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            var copied: String? = null
+            changes.copyBranch(checkout) { copied = it }
+            assertEquals(checkout.branch, copied)
+            copied = null
+            val held = CompletableDeferred<Unit>()
+            phone.beforeWorkspace = { held.await() }
+            val creating = async { changes.job() }
+            val copying = async { changes.copyBranch(checkout) { copied = it } }
+            runCurrent()
+            changes.changed()
+            held.complete(Unit)
+            copying.await()
+            assertEquals(checkout.branch, copied)
+            assertNull(creating.await())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
+    fun aFailedReadOnlyAllowsCopyingTheDisplayedBranch() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            phone.beforeWorkspace = { throw IOException("offline") }
+            val copied = mutableListOf<String>()
+            changes.copyBranch(checkout) { copied += it }
+            assertEquals(listOf(checkout.branch), copied)
+            assertNull(changes.state.value.refusal)
+            assertNull(changes.job())
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
+    fun aSlowReadAllowsOneCopyAfterASecond() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            val held = CompletableDeferred<Unit>()
+            phone.beforeWorkspace = { held.await() }
+            val copied = mutableListOf<String>()
+            val copying = async { changes.copyBranch(checkout) { copied += it } }
+            advanceTimeBy(999)
+            assertTrue(copied.isEmpty())
+            advanceTimeBy(2)
+            assertEquals(listOf(checkout.branch), copied)
+            assertNull(changes.state.value.refusal)
+            held.complete(Unit)
+            copying.await()
+            assertEquals(listOf(checkout.branch), copied)
+        }
+
+    @Test
+    fun aKnownCheckoutChangeStillPreventsCopyingOnTimeout() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            val checkout = assertNotNull(changes.state.value.checkout)
+            phone.beforeWorkspace = { awaitCancellation() }
+            val copying = async { changes.copyBranch(checkout) { error("copied a stale branch") } }
+            runCurrent()
+            phone.change { copy(branch = "next") }
+            advanceTimeBy(1001)
+            assertTrue(copying.isCompleted)
+            copying.await()
+            assertEquals(PullRequestRefusal.NotVerified, changes.state.value.refusal)
+        }
+
+    @Test
+    fun aCheckoutDropsOldCountsAndUsesTheReportedBranchAndTarget() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertNotNull(changes.state.value.files)
+            val held = CompletableDeferred<String>()
+            phone.answers["git.diff"] = { held.await() }
+            val report = pullRequest(8).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change { copy(github = report) }
+            assertNull(changes.state.value.files)
+            assertFalse(changes.state.value.offersPullRequest)
+            assertTrue(phone.fields.any { it.text("base") == "release" })
+            held.complete(ChangesPhone.diff("b.kt +2 -0"))
+            runCurrent()
+            phone.routes["github"] = { access("next", "release") }
+            assertTrue(assertNotNull(changes.job()).text.contains("--base 'release' --head 'next'"))
+        }
+
+    @Test
+    fun aSecondCheckoutKeepsItsOwnBranchAcrossChangesToTheFirst() =
+        runTest {
+            val phone = phone()
+            val other = "another/tools"
+            val report = pullRequest(9).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change {
+                copy(
+                    repositories =
+                        listOf(
+                            WorkspaceRepository(repository, pullRequest(7)),
+                            WorkspaceRepository(other, report),
+                        ),
+                )
+            }
+            val changes = phone.changes()
+            changes.open(repository = other)
+            runCurrent()
+            val before = phone.asked.size
+            phone.change { copy(branch = "unrelated") }
+            assertEquals(before, phone.asked.size)
+            assertTrue(phone.fields.all { it.text("repository") == other })
+            phone.routes["github"] = { access("next", "release").replace("example/project", other) }
+            val text = assertNotNull(changes.job()).text
+            assertTrue("--repo 'another/tools' --base 'release' --head 'next'" in text)
+            assertTrue(
+                phone.posted
+                    .last()
+                    .second
+                    .contains(other),
+            )
+        }
+
+    @Test
+    fun theRepositoryReportWinsOverTheWorkspaceAndTheOriginalCheckout() =
+        runTest {
+            val phone = phone()
+            val report = pullRequest(8).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change {
+                copy(
+                    github = pullRequest(7),
+                    repositories =
+                        listOf(
+                            WorkspaceRepository(repository, report, branch = "old", baseBranch = "first"),
+                            WorkspaceRepository("example/other", pullRequest(9)),
+                        ),
+                )
+            }
+            phone.routes["github"] = { access("next", "release") }
+            val job = assertNotNull(phone.opened().job())
+            assertTrue(job.text.contains("--base 'release' --head 'next'"))
+            assertTrue(
+                phone.posted
+                    .last()
+                    .second
+                    .contains(phone.workspace.value.repository),
+            )
+        }
+
     @Test
     fun aFastForwardToTheTargetDoesNotOfferAPullRequest() =
         runTest {

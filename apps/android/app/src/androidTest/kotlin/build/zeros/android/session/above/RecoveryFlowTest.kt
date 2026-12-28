@@ -13,6 +13,7 @@ import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -199,6 +200,9 @@ class RecoveryFlowTest : AboveFlow() {
 
     @Test
     fun aFailedCompactionCanBeTriedAgain() {
+        workspace.fields["following"] = JsonNull
+        app.resetPhone()
+        waitFor(hasText(workspace.name))
         val failed = SampleMessages.failure("start", null)
         val long =
             SampleMessage(failed.id, failed.kind) {

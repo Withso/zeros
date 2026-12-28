@@ -142,6 +142,19 @@ internal class SessionCards(
             composer.look.value.agent.choice
                 ?.options
 
+    @Composable
+    fun KeepForm(state: DeskState) {
+        val form =
+            state.asks.waiting
+                .firstOrNull()
+                ?.takeIf { it.mayAnswer }
+                ?.ask as? Form ?: return
+        val draft = above.drafts.of(form)
+        LaunchedEffect(form, draft) {
+            snapshotFlow { draft.written }.collect { desk.write(form, it) }
+        }
+    }
+
     override fun answer(
         askId: String,
         answer: Answer,
@@ -210,7 +223,7 @@ internal class SessionCards(
             if (message.problem ==
                 SendProblem.HistoryChanged
             ) {
-                draft.copy(expectedRevision = session.revision)
+                session.editing(draft)
             } else {
                 draft
             }
@@ -244,7 +257,13 @@ internal class SessionCards(
     }
 
     /** Brings a message of the session back into the field. Sent, the session goes on from there. */
-    fun change(asked: Asked): Unit = sayAgain(asked.id, asked.asDraft.copy(expectedRevision = session.revision))
+    fun change(asked: Asked) {
+        val speed = asked.speed ?: desk.sender.state.value.sentSpeeds[asked.id]
+        val selected =
+            composer.look.value.agent.choice
+                ?.copy(speed = speed)
+        sayAgain(asked.id, session.editing(asked.asDraft), selected)
+    }
 
     private fun sayAgain(
         id: String,
@@ -289,6 +308,23 @@ internal class SessionCards(
                 }
             }
         }
+        // Bring a newly refused rewrite back to the field once. Keep a later draft or another edit in front.
+        work.launch {
+            var previous = emptySet<String>()
+            desk.sender.state.collect { state ->
+                val changed =
+                    state.rows
+                        .mapNotNull { row ->
+                            row.message.takeIf { it.problem == SendProblem.HistoryChanged }?.id
+                        }.toSet()
+                val arrived = changed - previous
+                previous = changed
+                val field = composer.look.value
+                if (!field.isChanging && field.tiles.isEmpty() && composer.state.words.words.isBlank) {
+                    arrived.firstOrNull()?.let { change(it) }
+                }
+            }
+        }
         session.events.collect { event ->
             when (event) {
                 is DeskEvent.Asked -> help(event, startChat)
@@ -307,13 +343,15 @@ internal class SessionCards(
     ) {
         when (asked.action) {
             Action.ChooseModel -> {
-                work.launch {
-                    val before = options
-                    composer.showModels()
-                    snapshotFlow { composer.state.isCovered }.first { !it }
-                    // The field knows the choice only a moment after the menu has closed.
-                    val chosen = withTimeoutOrNull(A_MOMENT) { composer.look.first { options != before } }
-                    if (chosen != null) desk.act(asked.trouble, Action.TryAgain)
+                composer.showModels { choice ->
+                    work.launch {
+                        // Only a model tap can retry. Wait for its choice to reach the field.
+                        val chosen =
+                            withTimeoutOrNull(A_MOMENT) {
+                                composer.look.first { it.agent.choice == choice }
+                            }
+                        if (chosen != null) desk.act(asked.trouble, Action.TryAgain)
+                    }
                 }
             }
 
@@ -359,6 +397,7 @@ internal fun SessionCards.Show(
     /** The list of the message field takes their place. */
     isHidden: Boolean,
 ) {
+    KeepForm(state)
     val asked = state.trouble?.messageId?.let { id -> chat.page?.asked(id)?.text }
     AboveCards(
         state = state,

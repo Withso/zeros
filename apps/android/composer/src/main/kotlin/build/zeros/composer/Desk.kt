@@ -24,9 +24,7 @@ import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
@@ -74,7 +72,10 @@ internal class Desk(
             AgentOfChat(ChatTools(link.link, chat, agent, scope), context)
         }
 
-    fun suggestions(scope: CoroutineScope): Suggestions = Suggestions(place.value, link, scope, clock)
+    fun suggestions(scope: CoroutineScope): Suggestions =
+        Suggestions(place.value, link, scope, clock).apply {
+            watchFiles(link.fileChanges)
+        }
 
     fun waitFor(
         message: WaitingMessage,
@@ -86,6 +87,7 @@ internal class Desk(
         val job =
             scope.launch(start = CoroutineStart.LAZY) {
                 val owner = coroutineContext.job
+                uploads.protect(tapped.tiles, owner)
                 val watching =
                     launch {
                         untilItStops(session::startWorkspace)
@@ -103,6 +105,7 @@ internal class Desk(
                             val completed =
                                 tapped.tiles.map {
                                     val latest = tiles[it.id] ?: return@snapshot null
+                                    if (!it.state.isFaulty && latest.state.isFaulty) return@snapshot null
                                     // A comment can be updated in place while a file travels.
                                     if (it.state is TileState.Ready) it else latest
                                 }
@@ -168,14 +171,6 @@ internal class Desk(
 
     init {
         scope.launch { drafts.upload(address, uploads, intake.coming) }
-        scope.launch {
-            // The person was told that it goes, so the files go up also after they left.
-            waiting.changes
-                .map { messages ->
-                    messages.any { it.chat.workspace == address }
-                }.distinctUntilChanged()
-                .collectLatest { if (it) link.stayOpen() }
-        }
     }
 }
 

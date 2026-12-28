@@ -250,7 +250,7 @@ private fun TileLine(
 
 /** The letters of its kind, or an icon. */
 @Composable
-internal fun TileSign(
+public fun TileSign(
     content: TileContent,
     modifier: Modifier = Modifier,
     hasFailed: Boolean = false,

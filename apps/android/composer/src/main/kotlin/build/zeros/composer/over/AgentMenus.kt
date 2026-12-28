@@ -36,7 +36,8 @@ internal fun AgentMenu(
     state: ComposerState,
     actions: ComposerActions,
 ) {
-    val page = (state.over as? Over.Agent)?.page
+    val menu = state.over as? Over.Agent
+    val page = menu?.page
     val isOpen = page != null
     LaunchedEffect(isOpen) { if (isOpen) actions.loadAgents() }
     val names =
@@ -46,7 +47,7 @@ internal fun AgentMenu(
             AgentPage.Efforts to stringResource(R.string.composer_effort),
         )
     val back = stringResource(R.string.composer_back)
-    val onPage: (AgentPage?) -> Unit = { state.over = it?.let(Over::Agent) }
+    val onPage: (AgentPage?) -> Unit = { state.over = it?.let { next -> menu?.copy(page = next) } }
 
     fun choose(choice: AgentChoice) {
         state.over = null
@@ -61,9 +62,22 @@ internal fun AgentMenu(
     ) { shown ->
         if (shown != AgentPage.Models) ZerosMenuBack(names.getValue(shown), back) { onPage(AgentPage.Models) }
         when (shown) {
-            AgentPage.Models -> ModelPage(look, onPage, ::choose, actions)
-            AgentPage.Agents -> AgentsPage(look, ::choose, actions)
-            AgentPage.Efforts -> EffortPage(look, ::choose)
+            AgentPage.Models -> {
+                ModelPage(look, onPage, { choice ->
+                    if (menu != null && state.over === menu) {
+                        choose(choice)
+                        if (choice.model != look.choice?.model) menu.onModel?.invoke(choice)
+                    }
+                }, actions)
+            }
+
+            AgentPage.Agents -> {
+                AgentsPage(look, ::choose, actions)
+            }
+
+            AgentPage.Efforts -> {
+                EffortPage(look, ::choose)
+            }
         }
     }
 }

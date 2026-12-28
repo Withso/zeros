@@ -2,13 +2,16 @@ package build.zeros.core.composer
 
 import build.zeros.core.Placement
 import build.zeros.core.Workspace
+import build.zeros.core.WorkspaceAccess
 import build.zeros.core.WorkspaceAddress
+import build.zeros.core.WorkspaceState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.home.AccountHome
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.HomeContent
 import build.zeros.core.home.HomeState
 import build.zeros.core.home.OrganizationHome
+import build.zeros.core.known
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
@@ -35,7 +38,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import kotlin.time.Duration.Companion.seconds
 
-/** The chats of one organization that the person can write in. */
+/** The chats available for the current picker, grouped by workspace. */
 public data class WritableChats(
     /** The workspace that was active last comes first. Null while nothing is known, which is never none. */
     val groups: List<Group>? = null,
@@ -56,6 +59,8 @@ public data class WritableChats(
  */
 public class ChatPicker(
     private val home: OrganizationHome,
+    /** For a transcript, reading is enough. The current workspace has its own group. */
+    private val readingFrom: String? = null,
 ) {
     private val isSearching = MutableStateFlow(false)
 
@@ -91,7 +96,7 @@ public class ChatPicker(
             val asked = mutableSetOf<String>()
             var last = 0
             combine(home.state, isSearching, tries) { state, isSearching, tries ->
-                state.writable(isSearching).map { it.id } to tries
+                state.available(isSearching).map { it.id } to tries
             }.distinctUntilChanged()
                 .collect { (ids, tries) ->
                     if (tries != last) {
@@ -110,19 +115,33 @@ public class ChatPicker(
                 }
         }
 
-    private fun HomeState.writable(isSearching: Boolean): List<Workspace> =
+    private fun HomeState.available(isSearching: Boolean): List<Workspace> =
         rows
             // Someone else's, which this account doesn't follow, is found only by its name.
-            .filter { (isSearching || it.owner != null) && it.workspace.isWritable(home) }
-            .take(if (isSearching) MOST else FIRST)
-            .map { it.workspace }
+            .filter { (isSearching || it.owner != null) && it.workspace.isAvailable() }
+            .take(
+                if (!isSearching) {
+                    FIRST
+                } else if (readingFrom == null) {
+                    MOST
+                } else {
+                    Int.MAX_VALUE
+                },
+            ).map { it.workspace }
+
+    private fun Workspace.isAvailable(): Boolean {
+        if (readingFrom == null) return isWritable(home)
+        return organizationId == home.organizationId && !id.equals(readingFrom, true) &&
+            access(home.viewerId) is WorkspaceAccess.Available &&
+            state.known != WorkspaceState.Deleting && state.known != WorkspaceState.Deleted
+    }
 
     private fun shown(
         state: HomeState,
         isSearching: Boolean,
         ends: Map<String, Boolean>,
     ): Flow<WritableChats> {
-        val all = state.writable(isSearching)
+        val all = state.available(isSearching)
         if (all.isEmpty()) {
             val isKnown = state.content != HomeContent.Loading && state.content != HomeContent.Unavailable
             return flowOf(
@@ -138,7 +157,17 @@ public class ChatPicker(
         return combine(all.map { home.rooms.open(it.id).state }) { lists ->
             // One that comes later never pushes another one away from under the finger.
             val settled = all.zip(lists).takeWhile { (workspace, list) -> list.open != null || workspace.id in ends }
-            val known = settled.mapNotNull { (workspace, list) -> list.open?.let { workspace to it } }
+            val known =
+                settled.mapNotNull { (workspace, list) ->
+                    val open = list.open ?: return@mapNotNull null
+                    val rooms =
+                        when {
+                            readingFrom == null -> open
+                            list.isGone -> emptyList()
+                            else -> (open + list.closed).filter { !it.isNew && !it.title.isNullOrBlank() }
+                        }
+                    workspace to rooms
+                }
             WritableChats(
                 groups =
                     known

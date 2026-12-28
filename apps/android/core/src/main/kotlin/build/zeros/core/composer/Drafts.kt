@@ -64,6 +64,7 @@ public class DraftMove internal constructor(
         return draft.copy(
             revision = null,
             expectedRevision = null,
+            expectedHistory = null,
             handoff = history?.copy(choice = draft.choice ?: history.choice),
         )
     }

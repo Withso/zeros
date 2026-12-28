@@ -100,6 +100,7 @@ internal class LiveTranscript(
     private fun MessageWindow.contains(id: String) = opening?.id == id || rows.any { it.id == id }
 
     private fun Transcript.before(id: String): Transcript {
+        if (opening?.id == id) return copy(messageCount = first, messages = emptyList(), opening = null)
         val at = messages.indexOfFirst { it.id == id }
         return if (at < 0) this else copy(messageCount = first + at, messages = messages.take(at))
     }
@@ -188,7 +189,13 @@ private inline fun Transcript.with(
             start == 0 -> null
             else -> live.opening?.asOpening() ?: opening?.takeIf { start == first }
         }
-    return copy(messageCount = end, messages = joined, opening = turn, historyState = live.historyState ?: historyState)
+    return copy(
+        messageCount = end,
+        messages = joined,
+        opening = turn,
+        historyState = live.historyState ?: historyState,
+        userRevision = live.userRevision,
+    )
 }
 
 private fun WindowRow.same(row: WindowRow) =

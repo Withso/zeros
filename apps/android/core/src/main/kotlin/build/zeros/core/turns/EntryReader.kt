@@ -4,8 +4,13 @@ import build.zeros.core.WireJson
 import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.chat.messageFiles
+import build.zeros.core.composer.Pill
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.handoff
+import build.zeros.core.transcripts.retryHandoff
 import build.zeros.core.transcripts.withoutHandoff
+import build.zeros.core.trouble.TurnRecord
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -16,7 +21,17 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal fun entryOf(message: Message): Entry = entryOf(message.id, message.kind, message.payload, message.createdAt)
+internal fun entryOf(message: Message): Entry {
+    val entry = entryOf(message.id, message.kind, message.payload, message.createdAt)
+    if (entry !is Entry.Call) return entry
+    val choice =
+        when (message.permission?.get("state").string) {
+            "allowed" -> Step.Result.How.Allowed
+            "denied" -> Step.Result.How.Denied
+            else -> return entry
+        }
+    return entry.copy(permission = choice)
+}
 
 internal fun entryOf(opening: TurnOpening): Entry =
     entryOf(opening.id, opening.kind, opening.payload, opening.createdAt)
@@ -185,23 +200,50 @@ private fun JsonObject.toPerson(
     val attached = parts?.filter { it["type"].string == "attachment" }.orEmpty()
     val action = this["autoAction"].string?.ifEmpty { null }
     val name = this["text"].string.orEmpty()
-    val written = parts?.joinToString("") { it.partWords() }
+    val names = mutableListOf<NamedPart>()
+    val written =
+        parts?.takeIf { it.size > attached.size }?.let { segments ->
+            buildString {
+                for (part in segments) {
+                    val start = length
+                    append(part.partWords())
+                    if (part["type"].string != "mention" || length == start) continue
+                    val path = part["path"].string?.takeIf { it.isNotBlank() } ?: continue
+                    val pill =
+                        when (part["kind"].string) {
+                            "file" -> Pill.File(path)
+                            "folder" -> Pill.Folder(path.trimEnd('/'))
+                            else -> continue
+                        }
+                    names += NamedPart(start, length, pill)
+                }
+            }
+        }
     val retry = this["retryText"].string
+    val continued = retry?.takeIf { name == "Continue" && it != name }?.removePrefix(TurnRecord.CONTINUATION)
+    val context = continued?.retryHandoff(name)
     val shown = if (retry != null) written ?: name else (written ?: name).withoutHandoff()
+    val text =
+        if (action in ofPullRequest && written != null) {
+            listOf(name.withoutHandoff(), shown).filter { it.isNotBlank() }.joinToString("\n\n")
+        } else {
+            shown
+        }.trimEnd()
     return Entry.Person(
         id = id,
         at = at,
-        text =
-            if (action in ofPullRequest && written != null) {
-                listOf(name.withoutHandoff(), shown).filter { it.isNotBlank() }.joinToString("\n\n")
-            } else {
-                shown
-            }.trimEnd(),
-        handoff = if (retry != null) retry.handoff(name) else name.handoff() ?: written?.handoff(),
+        text = text,
+        names = if (written == shown && action == null) names.filter { it.end <= text.length } else emptyList(),
+        handoff = if (retry != null) context ?: retry.handoff(name) else name.handoff() ?: written?.handoff(),
+        editText = continued?.removePrefix(context?.prefix.orEmpty()),
         attachments =
-            attached
-                .ifEmpty { this["attachments"].elements.orEmpty() }
-                .mapNotNull { it.fields?.toAttachment() },
+            messageFiles(
+                this["attachments"].elements.orEmpty().mapNotNull { it.fields?.toAttachment() },
+                attached.map { it.toAttachment() },
+                Attachment::attachmentId,
+                Attachment::path,
+                Attachment::name,
+            ),
         summary = this["turnSummary"].fields?.toSummary(),
         joins = this["steeredTurnId"].string,
         isNote = this["localNote"].fields != null,
@@ -246,6 +288,7 @@ private fun JsonObject.toSummary(): Entry.Summary {
         agent = this["agentId"].string,
         model = run?.get("model").string,
         effort = run?.get("effort").string,
+        speed = PromptSpeed.recorded(run?.get("speed").string),
         usage = this["usage"].fields?.toUsage(),
         hasChanges = !this["files"].elements.isNullOrEmpty(),
     )

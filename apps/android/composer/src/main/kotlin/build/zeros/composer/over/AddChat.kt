@@ -23,12 +23,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -78,6 +81,7 @@ internal fun AddChatSheet(
     onClose: () -> Unit,
 ) {
     var chosen by remember(isOpen) { mutableStateOf(emptyList<TileContent.Chat>()) }
+    var raises by rememberSaveable { mutableIntStateOf(0) }
     val search = remember(isOpen) { TextFieldState() }
     LaunchedEffect(search, chats.onSearch) { if (isOpen) snapshotFlow { "${search.text}" }.collect(chats.onSearch) }
     ZerosSheet(
@@ -85,6 +89,7 @@ internal fun AddChatSheet(
         title = { getString(R.string.composer_chats_title) },
         onClose = onClose,
         opensAt = OPENS_AT,
+        raises = raises,
         foot = {
             Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 ZerosButton(
@@ -101,9 +106,9 @@ internal fun AddChatSheet(
             }
         },
     ) {
-        item { SearchField(search) }
-        for (group in chats.groups) {
-            item(key = "group ${group.name}") {
+        item { SearchField(search) { raises++ } }
+        for ((index, group) in chats.groups.withIndex()) {
+            item(key = "group $index ${group.name}") {
                 Text(
                     group.name,
                     Modifier.padding(vertical = 8.dp).semantics { heading() },
@@ -111,7 +116,7 @@ internal fun AddChatSheet(
                     style = ZerosType.smallLabel,
                 )
             }
-            items(group.chats, key = { it.content.chatId }) { chat ->
+            items(group.chats, key = { "${it.content.workspaceId}/${it.content.chatId}" }) { chat ->
                 val isChosen = chat.content in chosen
                 ChatRow(chat, isChosen) { chosen = if (isChosen) chosen - chat.content else chosen + chat.content }
             }
@@ -120,7 +125,10 @@ internal fun AddChatSheet(
 }
 
 @Composable
-private fun SearchField(state: TextFieldState) {
+private fun SearchField(
+    state: TextFieldState,
+    onFocus: () -> Unit,
+) {
     ZerosFieldBox(Modifier.widerBy(4.dp).padding(bottom = 6.dp).fillMaxWidth(), height = 44.dp) {
         Row(
             Modifier.padding(horizontal = 14.dp),
@@ -128,7 +136,11 @@ private fun SearchField(state: TextFieldState) {
             Alignment.CenterVertically,
         ) {
             Icon(painterResource(DesignR.drawable.ic_search), null, Modifier.size(18.dp), ZerosColors.fg2)
-            ZerosTextField(state, stringResource(R.string.composer_chats_search), Modifier.weight(1f))
+            ZerosTextField(
+                state,
+                stringResource(R.string.composer_chats_search),
+                Modifier.weight(1f).onFocusChanged { if (it.isFocused) onFocus() },
+            )
         }
     }
 }

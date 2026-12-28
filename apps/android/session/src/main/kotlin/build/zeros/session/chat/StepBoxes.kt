@@ -66,6 +66,7 @@ import build.zeros.session.R
 public class StepLook(
     public val words: @Composable (String, List<Block>) -> Unit,
     public val picture: @Composable (String, Attachment) -> Unit,
+    public val openChange: ((String, Int) -> Unit)? = null,
 )
 
 /**
@@ -84,7 +85,14 @@ internal fun StepBox(
 ) {
     val title = stringResource(box.title(step.kind))
     Column(modifier.padding(bottom = 8.dp)) {
-        BoxTitle(title, box is Box.Error, box.copy())
+        val open = look.openChange
+        val wide =
+            if (box is Box.Change && open != null) {
+                { open(step.id, step.boxes.indexOfFirst { it === box }) }
+            } else {
+                null
+            }
+        BoxTitle(title, box is Box.Error, box.copy(), wide)
         when (box) {
             is Box.Command -> LeftToRight { PlainCode(box.text, "sh") }
             is Box.Input -> LeftToRight { PlainCode(box.text, "json") }
@@ -142,6 +150,7 @@ internal fun BoxTitle(
     isError: Boolean,
     /** What Copy takes along, if there is anything to copy. */
     text: String?,
+    onOpenWide: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(start = 14.dp),
@@ -151,6 +160,9 @@ internal fun BoxTitle(
         val color = if (isError) ZerosColors.redText else ZerosColors.fg2
         if (isError) Icon(painterResource(R.drawable.ic_chat_warning), null, Modifier.size(15.dp), color)
         Text(title, Modifier.weight(1f).semantics { heading() }, color, style = SheetType.box)
+        if (onOpenWide != null) {
+            SmallButton(R.drawable.ic_chat_expand, stringResource(R.string.chat_text_open_wide), onOpenWide)
+        }
         if (text != null) {
             val copying = rememberCopying(stringResource(R.string.chat_box_copy, title)) { text }
             SmallButton(copying.icon, copying.label, copying::start, Modifier.offset(x = 7.dp))

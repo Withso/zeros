@@ -3,6 +3,7 @@ package build.zeros.core.send
 import build.zeros.core.AgentId
 import build.zeros.core.CloudFailure
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.chat.CutHistory
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.Serializable
 
@@ -23,6 +24,8 @@ public data class MessageContent(
 ) {
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }
+
+    internal val sentNames: SentNames? by lazy { names(inHistory = true) }
 
     /** Without the content, which is the person's. */
     override fun toString(): String = "message with ${parts.size} parts"
@@ -67,6 +70,7 @@ public enum class SendProblem {
     /** What it said before it was changed had arrived after all. */
     EarlierVersionArrived,
     HistoryChanged,
+    FastUnavailable,
     Refused,
 }
 
@@ -91,6 +95,8 @@ public data class QueuedMessage(
     val replaces: String? = null,
     /** They have left it. */
     internal val hasReplaced: Boolean = false,
+    /** Saved before dispatch. An unanswered cut must be repeated with exactly this guard. */
+    internal val frozenCut: CutHistory? = null,
     /** The exact request, once one may have arrived. Each try sends the same bytes, so the server takes it at most once. */
     internal val body: String? = null,
     /** It was changed after that, so what the server has under this ID can be the version before. */

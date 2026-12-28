@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.substring
 import androidx.compose.ui.unit.dp
+import build.zeros.composer.above.SleepingLine
+import build.zeros.core.changes.WorkspaceSleep
 import build.zeros.core.turns.BackgroundTask
 import build.zeros.core.turns.Step
 import build.zeros.design.ZerosColors
@@ -66,6 +68,7 @@ public fun TaskScreen(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     isStopping: Boolean = false,
+    sleep: WorkspaceSleep? = null,
     now: () -> Long = System::currentTimeMillis,
 ) {
     Column(
@@ -96,7 +99,9 @@ public fun TaskScreen(
                 }
             }
         }
-        if (task.state == Step.State.Running) {
+        if (sleep != null) {
+            SleepingLine(sleep)
+        } else if (task.state == Step.State.Running) {
             StopButton(task.name, isStopping, onStop, Modifier.align(Alignment.CenterHorizontally))
         }
     }

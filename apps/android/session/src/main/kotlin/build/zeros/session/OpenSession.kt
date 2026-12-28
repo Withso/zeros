@@ -32,6 +32,7 @@ import build.zeros.core.rooms.RoomState
 import build.zeros.core.send.ChatSender
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.QueuedMessage
 import build.zeros.core.send.SendOptions
 import build.zeros.core.send.SendResult
@@ -128,7 +129,7 @@ internal class OpenSession(
     var cards: SessionCards? = null
 
     /** What the person has half done in the cards above the field. */
-    val above: AboveState = AboveState { giveBack(Draft(Words(it))) }
+    val above: AboveState = AboveState(desk::written) { giveBack(Draft(Words(it))) }
 
     private val stop: Flow<StopLook?> =
         combine(desk.state, home.workspace(workspaceId)) { desk, workspace ->
@@ -184,7 +185,13 @@ internal class OpenSession(
             },
         stop = stop,
         agent = room?.agentId,
-        last = room?.last ?: desk.sender.state.value.pendingChoice,
+        last =
+            room?.last?.copy(
+                speed =
+                    desk.sender.state.value
+                        .confirmedSpeed(room.recordedSpeed, room.recordedAt),
+            ) ?: desk.sender.state.value.pendingChoice,
+        speedSoFar = speedSoFar,
         commands = commands,
         compact = compact.takeIf { room?.agentId != null && !room.isNew },
         // An answer doesn't wait with the messages.
@@ -216,6 +223,13 @@ internal class OpenSession(
             else -> null
         }
     }
+
+    override val speedSoFar: PromptSpeed?
+        get() {
+            val room = rooms.state.value.room(chat.chatId)
+            return desk.sender.state.value
+                .speedSoFar(room?.recordedSpeed, room?.recordedAt)
+        }
 
     override val asked: String? get() = above.seen
 
@@ -251,11 +265,11 @@ internal class OpenSession(
         }
     }
 
-    val revision: Long get() =
-        home.chats
-            .open(workspaceId, chat.chatId)
-            .state.value.transcript
-            ?.revision ?: -1
+    fun editing(draft: Draft): Draft {
+        val transcript = home.chats.open(workspaceId, chat.chatId).displayed
+        val expected = transcript?.let(desk.sender::editingHistory)
+        return draft.copy(expectedRevision = transcript?.revision ?: -1, expectedHistory = expected)
+    }
 
     /** Says the message [id] of the session in other words. The session goes on from there. */
     suspend fun sayAgain(
@@ -269,7 +283,7 @@ internal class OpenSession(
         val accepted =
             unlessLeft(false) {
                 isSent(
-                    message.message(checkoutPath()),
+                    desk.sender.preparedEdit(message).message(checkoutPath()),
                     target,
                     replaces = id,
                     submitted = SubmittedDraft(rest),
@@ -355,7 +369,8 @@ internal class OpenSession(
     ): Boolean {
         val result =
             unlessLeft(SendResult.NotSaved) {
-                desk.sender.saveEdit(message.message(checkoutPath()), options, id, SubmittedDraft(rest))
+                val content = desk.sender.preparedEdit(message).message(checkoutPath())
+                desk.sender.saveEdit(content, options, id, SubmittedDraft(rest))
             }
         if (result is SendResult.Saved) return true
         val isOpen = with(desk.sender.state.value) { editing == id && rows.any { it.message.id == id } }
@@ -395,7 +410,7 @@ internal class OpenSession(
             val isSent =
                 unlessLeft(false) {
                     val start = options(newChat = true) ?: return@unlessLeft false
-                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess)
+                    val options = (plan.options ?: start).copy(permissionMode = PermissionMode.FullAccess, speed = null)
                     val sender = home.desk(workspaceId, id).sender
                     sender.send(message.message(checkoutPath()), options) is SendResult.Saved
                 }
@@ -500,7 +515,7 @@ internal class OpenSession(
         next: ChatAddress,
         choice: AgentChoice?,
     ) {
-        if (choice != null) composers.begin(next, choice)
+        if (choice != null) composers.begin(next, choice.copy(speed = null))
         if (home.currentWorkspace(workspaceId)?.state?.known != WorkspaceState.Creating) composers.pick(next)
         rooms.start(next.chatId)
     }
