@@ -14,7 +14,7 @@ import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
 import { CLOUD_V2_BACKUP_DELAY_MS, CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS, CLOUD_V2_LOSS_CONFIRM_MS, CLOUD_V2_LOSS_UNCONFIRMED_ALERT, CLOUD_V2_MAINTENANCE_LEASE_SECONDS,
   CLOUD_V2_MAINTENANCE_ADOPT_STALE_MS, CLOUD_V2_MAINTENANCE_STALE_MS, CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2TimingRecord } from "./lifecycle.js";
-import { CLOUD_V2_BACKUP_REMOVAL_AT_SQL, CloudV2Store, cloudV2SandboxUnclaimed, setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments } from "./store.js";
+import { CLOUD_V2_BACKUP_REMOVAL_AT_SQL, CloudV2Store, setCloudV2RetentionDocuments } from "./store.js";
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
 import { scheduleCloudDeletion } from "./deletion.js";
 import { CloudV2ReadyCopies } from "./ready-copies.js";
@@ -133,7 +133,7 @@ d("cloud v2 retention", () => {
       [build, org, user]);
     await pool.query("INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name, recipe_revision) VALUES ($1,$2,'zeros-base',1)", [org, build]);
     // The workspace's own running VM, with the worker running as token delivery left it.
-    ({ sandboxId: vm } = await boat.create({ kind: "workspace", organizationId: org, workspaceId: id, key: id, name: `zeros-ws-${id.slice(0, 8)}`, env: { ZEROS_WORKSPACE_ID: id } }));
+    ({ sandboxId: vm } = await boat.create({ key: id, name: `zeros-ws-${id.slice(0, 8)}`, env: { ZEROS_WORKSPACE_ID: id } }));
     boat.machine(vm)!.worker = { enabled: true, active: true };
     // The project's ready copy: stopped, with every repository checked out.
     readyCopy = boat.stopped("zeros-ready-copy", Object.fromEntries(REPOS.map(repo => [`${path(repo.folder)}/.git/HEAD`, "c".repeat(40)])));
@@ -200,17 +200,6 @@ d("cloud v2 retention", () => {
   async function wake(): Promise<void> {
     await store.transition(id, ["stopped"], "starting");
     await lifecycle().tick();
-  }
-  it("never adopts a previous create by name while another workspace holds the machine", async () => {
-    expect(await cloudV2SandboxUnclaimed(pool, vm)).toBe(false);
-    expect(await cloudV2SandboxUnclaimed(pool, "bx_unknown1")).toBe(true);
-    await pool.query("UPDATE cloud_v2_workspaces SET lost_work_machine=$2 WHERE id=$1", [id, "bx_unknown1"]);
-    expect(await cloudV2SandboxUnclaimed(pool, "bx_unknown1")).toBe(false);
-  });
-
-  function expectMachineLabels(machineId: string, kind: "workspace" | "backup-copy") {
-    expect(boat.machine(machineId)!.labels).toMatchObject({ "zeros-channel": "alpha", "zeros-kind": kind,
-      "zeros-workspace": id, "zeros-organization": org, "zeros-request": expect.stringMatching(/^[a-f0-9]{64}$/) });
   }
   const forks = () => boat.calls.filter(call => call.op === "fork" && call.args[0] === vm);
 
@@ -298,7 +287,6 @@ d("cloud v2 retention", () => {
     expect(restored.state).toBe("starting");
     expect(restored.boat_sandbox_id).not.toBe(vm);
     const replacement = boat.machine(restored.boat_sandbox_id)!;
-    expectMachineLabels(replacement.id, "workspace");
     expect(replacement.source).toBe(readyCopy);
     expect(replacement.files.get(`${path("app")}/.git/refs/heads/zeros/w`)).toBe("from GitHub");
     expect(replacement.files.has(`${path("api")}/UNPUSHED`)).toBe(false);
@@ -326,7 +314,6 @@ d("cloud v2 retention", () => {
       const pin = await columns("computer_build_id, error_code");
       expect(restored.state, `error_code ${pin.error_code}`).toBe("starting");
       expect(restored.boat_sandbox_id).not.toBe(vm);
-      expectMachineLabels(restored.boat_sandbox_id, "workspace");
       expect(boat.machine(restored.boat_sandbox_id)!.from).toBe(cloudV2BoatSnapshotName("zeros-base-2"));
       expect(pin.computer_build_id).toBe(newer);
       expect(cloned).toEqual([restored.boat_sandbox_id]);
@@ -542,8 +529,9 @@ d("cloud v2 retention", () => {
     try {
       await client.query("BEGIN");
       await client.query("UPDATE cloud_v2_workspaces SET lost_work_machine='bx_legacy' WHERE id=$1", [id]);
-      await client.query("DROP TABLE cloud_v2_kept_machines");
-      await client.query(readFileSync(new URL("../../migrations/0383_cloud_v2_kept_machines.sql", import.meta.url), "utf8"));
+      await client.query("DROP TABLE cloud_v2_kept_machines, cloud_v2_deletion_receipts");
+      await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN worker_refusal_code, DROP COLUMN worker_refused_at");
+      await client.query(readFileSync(new URL("../../migrations/0383_cloud_v2_kept_machines_and_receipts.sql", import.meta.url), "utf8"));
       expect((await client.query("SELECT sandbox_id, reason FROM cloud_v2_kept_machines WHERE workspace_id=$1", [id])).rows)
         .toEqual([{ sandbox_id: "bx_legacy", reason: "legacy" }]);
     } finally {
@@ -959,7 +947,7 @@ d("cloud v2 retention", () => {
       boat.write(vm, `${path("app")}/LATE`, "written while Boat was saving");
       await stop();
       expect((await pool.query("SELECT stop_archive_failed_generation FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].stop_archive_failed_generation).toBeNull();
-      const fork = await boat.fork(vm, { kind: "backup-copy", organizationId: org, workspaceId: id, key: "probe", ttlSeconds: 60 });
+      const fork = await boat.fork(vm, { key: "probe", ttlSeconds: 60 });
       expect(boat.machine(fork.sandboxId)!.files.get(`${path("app")}/LATE`)).toBe("written while Boat was saving");
     });
 
@@ -1061,7 +1049,6 @@ d("cloud v2 retention", () => {
     await lifecycle().tick();
     expect(forks()).toHaveLength(1);
     const forkId = [...boat.machines.values()].find(machine => machine.source === vm)!.id;
-    expectMachineLabels(forkId, "backup-copy");
     // The fork was checked for a worker, captured the smaller backup of every repository, and is gone.
     const own = boat.commands.filter(command => command.machineId === forkId).map(command => command.command);
     expect(own.some(command => command.includes("zeros-worker-unit"))).toBe(true);
@@ -1085,7 +1072,6 @@ d("cloud v2 retention", () => {
     const restored = await row();
     expect(restored.restore_pending).toBe(false);
     const replacement = boat.machine(restored.boat_sandbox_id)!;
-    expectMachineLabels(replacement.id, "workspace");
     expect(replacement.source).toBe(readyCopy);
     expect(replacement.files.get(`${path("api")}/UNPUSHED`)).toBe("api work");
     expect(replacement.files.has(`${path("app")}/UNPUSHED`)).toBe(false);
@@ -1282,18 +1268,6 @@ d("cloud v2 retention", () => {
     const catalog = async () => Number((await pool.query("SELECT count(*) AS n FROM security_events WHERE payload->>'workspaceId'=$1", [id])).rows[0].n);
     const resumes = (machine = vm) => boat.calls.filter(call => call.op === "resume" && call.args[0] === machine);
 
-    it("does not extend the wake window when upkeep stops the machine again", async () => {
-      await sleeping(10.6);
-      setCloudV2SleepRuleDocuments(true);
-      try {
-        const until = (await store.get(id, user)).wakesOnUseUntil;
-        expect(Date.parse(until!)).toBe((await row()).stopped_at.getTime() + 10 * 60_000);
-        await lifecycle().tick();
-        expect(resumes()).toHaveLength(1);
-        expect((await store.get(id, user)).wakesOnUseUntil).toBe(until);
-      } finally { setCloudV2SleepRuleDocuments(false); }
-    });
-
     it("wakes a machine 10 days after Boat stopped it, invisibly: same document, no catalog event, no token, no activity", async () => {
       await sleeping(10.6);
       const before = { row: await visible(), document: JSON.stringify(await store.get(id, user)), events: await catalog() };
@@ -1338,7 +1312,7 @@ d("cloud v2 retention", () => {
         await lifecycle().tick();
         expect(await wakes()).toMatchObject([{ kind: "wake", outcome: "stopped" }]);
         expect(hydratedAtStop).toBe(true);
-        const fork = await boat.fork(vm, { kind: "backup-copy", organizationId: org, workspaceId: id, key: "probe", ttlSeconds: 60 });
+        const fork = await boat.fork(vm, { key: "probe", ttlSeconds: 60 });
         expect(boat.machine(fork.sandboxId)!.files.get("/home/user/.local/share/zeros/WAKE-MARK")).toBe("written by the wake");
         expect((await pool.query("SELECT stop_archive_failed_generation FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].stop_archive_failed_generation).toBeNull();
       });
@@ -1593,7 +1567,7 @@ d("cloud v2 retention", () => {
       const others: { id: string; vm: string; days: number }[] = [];
       for (let index = 0; index < 12; index++) {
         const other = randomUUID(), days = 13 + ((index * 7) % 12) * 0.04;
-        const { sandboxId } = await boat.create({ kind: "workspace", organizationId: org, workspaceId: other, key: other, name: `zeros-ws-${other.slice(0, 8)}`, env: {} });
+        const { sandboxId } = await boat.create({ key: other, name: `zeros-ws-${other.slice(0, 8)}`, env: {} });
         await boat.stop(sandboxId); await boat.inspect(sandboxId);
         await pool.query(`INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, boat_sandbox_id, stopped_at,
             retention_started_at, backup_probe, backup_probe_generation, worker_off_verified_generation)
