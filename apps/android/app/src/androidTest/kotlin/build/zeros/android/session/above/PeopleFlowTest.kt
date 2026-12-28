@@ -381,17 +381,19 @@ class PeopleFlowTest : AboveFlow() {
         shared()
         val members = SampleAccount.members.getValue("members").jsonArray
         val release = CompletableDeferred<Unit>()
-        app.cloud.routes["GET /v1/organizations/{id}/members"] = {
-            release.await()
-            buildJsonObject { put("members", JsonArray(listOf(members.first()))) }
+        compose.runOnIdle {
+            app.cloud.routes["GET /v1/organizations/{id}/members"] = {
+                release.await()
+                buildJsonObject { put("members", JsonArray(listOf(members.first()))) }
+            }
         }
-        compose.mainClock.scheduler.advanceTimeBy(181_000)
+        compose.runOnUiThread { compose.mainClock.scheduler.advanceTimeBy(181_000) }
         menu("Workspace details")
         waitFor(hasText("Made on", substring = true))
         try {
             compose.onNodeWithText("Maya").assertIsDisplayed()
         } finally {
-            release.complete(Unit)
+            compose.runOnUiThread { release.complete(Unit) }
         }
         waitUntilGone(hasText("Maya"))
         compose.pressBack()
@@ -405,22 +407,24 @@ class PeopleFlowTest : AboveFlow() {
         val members = SampleAccount.members.getValue("members").jsonArray
         val release = CompletableDeferred<Unit>()
         var reads = 0
-        app.cloud.routes["GET /v1/organizations/{id}/members"] = {
-            reads++
-            release.await()
-            val renamed = JsonObject(members.last().jsonObject + ("display_name" to JsonPrimitive("May")))
-            buildJsonObject { put("members", JsonArray(listOf(members.first(), renamed))) }
+        compose.runOnIdle {
+            app.cloud.routes["GET /v1/organizations/{id}/members"] = {
+                reads++
+                release.await()
+                val renamed = JsonObject(members.last().jsonObject + ("display_name" to JsonPrimitive("May")))
+                buildJsonObject { put("members", JsonArray(listOf(members.first(), renamed))) }
+            }
         }
         val scenario = compose.activityRule.scenario
         scenario.moveToState(Lifecycle.State.CREATED)
-        compose.mainClock.scheduler.advanceTimeBy(181_000)
+        compose.runOnUiThread { compose.mainClock.scheduler.advanceTimeBy(181_000) }
         scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
         try {
             assertEquals(1, reads)
             compose.onNodeWithText("Maya").assertIsDisplayed()
         } finally {
-            release.complete(Unit)
+            compose.runOnUiThread { release.complete(Unit) }
         }
         waitFor(hasText("May"))
         menu("Workspace details")
