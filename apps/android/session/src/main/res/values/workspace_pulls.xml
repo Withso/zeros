@@ -13,6 +13,7 @@
     <string name="workspace_pull_closed" tools:ignore="DuplicateStrings">Closed</string>
 
     <string name="workspace_pull_conflicts">Conflicts with %1$s</string>
+    <string name="workspace_pull_conflict_truncated">%1$s and more files were changed on both sides.</string>
     <string name="workspace_pull_conflict_one">%1$s was changed on both sides.</string>
     <string name="workspace_pull_conflict_two">%1$s and %2$s were changed on both sides.</string>
     <plurals name="workspace_pull_conflict_more">

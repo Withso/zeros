@@ -155,7 +155,7 @@ public class PullRequestPage internal constructor(
         }
     }
 
-    public suspend fun conflicts(revision: PullRequestRevision): List<String>? {
+    public suspend fun conflicts(revision: PullRequestRevision): ConflictFiles? {
         val shown = state.value
         if (shown.isViewOnly || shown.pull?.revision != revision || !shown.pull.hasConflicts) return null
         return ask { local?.conflicts(revision) }.value

@@ -45,7 +45,6 @@ import build.zeros.core.composer.TileContent
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
-import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomState
@@ -421,20 +420,8 @@ private fun OpenedChat.show(
         }
 
         is Pill.PullRequest -> {
-            val place = desk.workspace?.pullRequestPlace()
-            val pull =
-                desk.around
-                    ?.pullRequest
-                    ?.value
-                    ?.state
-                    ?.value
-                    ?.pull
-            val number = pull?.number ?: place?.known?.number
-            val repository = pull?.repository ?: place?.repository
-            val here =
-                number == pill.number &&
-                    "https://github.com/$repository/pull/$number".equals(pill.url, ignoreCase = true)
-            if (here) desk.openPullRequest() else phone.open(pill.url)
+            val here = desk.openReview(pill.url)
+            if (!here) phone.open(pill.url)
             here
         }
 

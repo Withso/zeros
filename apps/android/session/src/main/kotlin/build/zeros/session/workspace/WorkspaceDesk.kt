@@ -282,11 +282,11 @@ public class WorkspaceDesk internal constructor(
         val place = workspace?.pullRequestPlace() ?: return false
         val page = around?.pullRequest?.value ?: return false
         val pull = page.state.value.pull
-        val number = place.known?.number ?: pull?.number ?: return false
-        if (pull != null && (pull.number != number || pull.repository != place.repository)) return false
-        val address = url.substringBefore('#').substringBefore('?').removeSuffix("/")
-        if (!address.equals("https://github.com/${place.repository}/pull/$number", ignoreCase = true)) return false
-        openPullRequest()
+        val number = place.known?.number ?: pull?.number
+        if (number == null && rights?.mayWrite != true) return false
+        if (!url.matchesReview(place.repository, number)) return false
+        if (pull != null && !url.matchesReview(pull.repository, pull.number)) return false
+        open(DeskPage.PullRequest, url)
         return true
     }
 
@@ -310,7 +310,11 @@ public class WorkspaceDesk internal constructor(
         opened.sheet = sheet
     }
 
-    internal fun open(page: DeskPage) {
+    internal fun open(
+        page: DeskPage,
+        reviewLink: String? = null,
+    ) {
+        if (page == DeskPage.PullRequest) opened.reviewLink = reviewLink
         phone.focus.clearFocus()
         opened.sheet = null
         opened.pages = opened.pages - page + page
@@ -462,6 +466,16 @@ private const val IN_BETWEEN = "in-between-messages"
 
 internal enum class DeskMenu { Sessions, More, Share }
 
+internal fun String.matchesReview(
+    repository: String,
+    number: Int?,
+): Boolean {
+    val address = substringBefore('#').substringBefore('?').removeSuffix("/")
+    val requested = address.substringAfterLast('/').toIntOrNull()?.takeIf { it > 0 } ?: return false
+    return (number == null || number == requested) &&
+        address.equals("https://github.com/$repository/pull/$requested", ignoreCase = true)
+}
+
 internal enum class DeskPage { Sessions, Changes, PullRequest }
 
 internal enum class DeskSheet { Details, SetupOutput, Messages }
@@ -470,6 +484,7 @@ internal enum class DeskSheet { Details, SetupOutput, Messages }
 @Stable
 internal class OpenedOnDesk(
     pages: List<DeskPage> = emptyList(),
+    reviewLink: String? = null,
     sheet: DeskSheet? = null,
     renaming: String? = null,
 ) {
@@ -478,6 +493,8 @@ internal class OpenedOnDesk(
     /** The ID of the session whose new name is being written. */
     var renaming: String? by mutableStateOf(renaming)
 
+    var reviewLink: String? by mutableStateOf(reviewLink)
+
     /** The last one is on top. */
     var pages: List<DeskPage> by mutableStateOf(pages)
     var sheet: DeskSheet? by mutableStateOf(sheet)
@@ -485,10 +502,18 @@ internal class OpenedOnDesk(
     companion object {
         val Saver: Saver<OpenedOnDesk, Any> =
             listSaver(
-                save = { opened -> listOf(opened.sheet?.name, opened.renaming) + opened.pages.map { it.name } },
+                save = { opened ->
+                    listOf(opened.sheet?.name, opened.renaming) +
+                        opened.pages.map {
+                            if (it == DeskPage.PullRequest) opened.reviewLink ?: it.name else it.name
+                        }
+                },
                 restore = { names ->
+                    val pages = names.drop(2).filterNotNull()
+                    val link = pages.firstOrNull { it.startsWith("https://", ignoreCase = true) }
                     OpenedOnDesk(
-                        pages = names.drop(2).filterNotNull().map(DeskPage::valueOf),
+                        pages = pages.map { if (it == link) DeskPage.PullRequest else DeskPage.valueOf(it) },
+                        reviewLink = link,
                         sheet = names[0]?.let(DeskSheet::valueOf),
                         renaming = names[1],
                     )

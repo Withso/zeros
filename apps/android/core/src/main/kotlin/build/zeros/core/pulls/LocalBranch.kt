@@ -24,6 +24,11 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
+public data class ConflictFiles(
+    val paths: List<String>,
+    val truncated: Boolean = false,
+)
+
 /** What the computer of a workspace has that its pull request hasn't, or the other way round. */
 public enum class BranchGap {
     /** A merge, a rebase or the like isn't finished. */
@@ -76,7 +81,7 @@ internal class LocalBranch(
 
     private val isAwake: Boolean get() = wakefulness.value == Wakefulness.Awake
 
-    suspend fun conflicts(revision: PullRequestRevision): List<String>? {
+    suspend fun conflicts(revision: PullRequestRevision): ConflictFiles? {
         if (!isAwake) return null
         val result =
             computer.ask(
@@ -93,9 +98,10 @@ internal class LocalBranch(
             } catch (_: IllegalArgumentException) {
                 return null
             }
-        return preview.files?.takeIf {
-            preview.state == "conflicts" && preview.baseSha == revision.base && preview.headSha == revision.head
-        }
+        return preview.files
+            ?.takeIf {
+                preview.state == "conflicts" && preview.baseSha == revision.base && preview.headSha == revision.head
+            }?.let { ConflictFiles(it, preview.truncated) }
     }
 
     @Serializable
@@ -104,6 +110,7 @@ internal class LocalBranch(
         val baseSha: String?,
         val headSha: String?,
         val files: List<String>?,
+        val truncated: Boolean = false,
     )
 
     private suspend fun ask(): BranchGap? =

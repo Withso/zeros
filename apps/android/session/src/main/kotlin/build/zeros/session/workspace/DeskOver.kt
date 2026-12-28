@@ -16,10 +16,12 @@ import build.zeros.core.changes.FileChange
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.PullRequestCheck
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
 import build.zeros.core.rooms.DetailsProgress
@@ -101,6 +103,19 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 @Composable
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
+    val review by around.pullRequest.collectAsState()
+    if (workspace.pullRequestPlace()?.known?.state == "merged") {
+        // The first read in the chat may have failed before it learned the merged head.
+        review?.let { page ->
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+    }
     FollowChanges(around, isPage = true)
     ChangesScreen(
         opened = around,
@@ -133,8 +148,25 @@ private fun WorkspaceDesk.FollowChanges(
 @Composable
 private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     val current by around.pullRequest.collectAsState()
+    val link = opened.reviewLink
+    val state = current?.state?.collectAsState()?.value
+    val pull = state?.pull
+    // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
+    if (link != null && (
+            state == null || (pull == null && state.failure != null) ||
+                (pull != null && !link.matchesReview(pull.repository, pull.number))
+        )
+    ) {
+        LaunchedEffect(link) {
+            if (opened.pages.lastOrNull() == DeskPage.PullRequest && opened.reviewLink == link) {
+                closePage()
+                browse(link)
+            }
+        }
+        return
+    }
     val page = current ?: return
-    val state by page.state.collectAsState()
+    if (state == null) return
     val changes by around.changes.state.collectAsState()
     val conflicts =
         remember(changes.files) {
@@ -145,7 +177,7 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.ifEmpty { null }
         }
     val revision = state.pull?.takeIf { it.hasConflicts }?.revision
-    var preview by remember(page, revision) { mutableStateOf<List<String>?>(null) }
+    var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
     WhileStarted(page) { page.stayCurrent() }
     DisposableEffect(page) {
         // The page is also gone from the screen for a moment when the phone is turned.
@@ -160,7 +192,8 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     PullRequestPage(
         state = state,
         actions = remember(this, page) { PageActions(this, page) },
-        conflictingFiles = preview ?: conflicts,
+        conflictingFiles = preview?.paths ?: conflicts,
+        conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
