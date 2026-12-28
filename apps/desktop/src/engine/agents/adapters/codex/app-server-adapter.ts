@@ -2947,6 +2947,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
           ...(hostHidden
             ? { configArgs: codexHostSandboxArgs(hostHidden, opts.cwd, process.platform, fixedFor(opts.env)) }
             : this.ctx.onHost ? { configArgs: codexFixedArgs(fixedFor(opts.env)) } : {}),
+          onHost: this.ctx.onHost,
+          watchToolApprovals: this.ctx.watchToolApprovals?.bind(null, zerosSessionId),
           onApprovalRequest: (request) =>
             !session?.idleStop && this.handleApprovalRequest(session, request),
           onApprovalSettled: (permissionId) =>

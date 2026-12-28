@@ -9,6 +9,7 @@ import { readProcesses } from "../../agents/adapters/shared/processes";
 import type { HostSessionProvider } from "../agent-sessions";
 import { loginHome, readIfThere } from "./git-login-fixture";
 import { agent, model } from "./scripted-agents";
+import { hostText } from "./host-text";
 
 const mac = process.platform === "darwin", enabled = process.env.ZEROS_TEST_LEFT_RUNNING === "1" && process.platform !== "win32";
 /** On a Mac nothing can say any more whose these were, once Node is gone: Apple's `sleep` hides its variables, and Node kept its files from it. */
@@ -42,7 +43,7 @@ ${mac ? "" : `setsid /bin/sleep 900 >/dev/null 2>&1 & echo "setsid=$!" >> ${said
       expect(sessions.start({ ...events.turn("Go."), chatId, authorize })).toBe(true);
       await events.done(++turns);
       const lines = readIfThere(join(at.checkout, said)).trim().split("\n");
-      expect(lines, `The command never ran: ${events.seen.flatMap(event => event.kind === "text" ? [event.text] : []).join("").slice(0, 500)}`).toContain("ran=0");
+      expect(lines, `The command never ran: ${events.seen.flatMap(hostText).join("").slice(0, 500)}`).toContain("ran=0");
       const started = lines.filter(line => line !== "ran=0").map(line => { const [name, id] = line.split("=") as [string, string]; return [name, Number(id)] as const; });
       for (const [name, id] of started) ids.set(`${said} ${name}`, id);
       return { chatId, async running() { const processes = await readProcesses(); return started.filter(([, id]) => processes.has(id)).map(([name]) => name); } };

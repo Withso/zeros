@@ -73,7 +73,7 @@ function harness() {
     for (const handler of [...(handlers.get(type) ?? [])]) handler({ type, ...message });
   };
   let onSend: ((message: Record<string, unknown>) => void) | undefined;
-  const send = vi.fn((message: Record<string, unknown>) => onSend?.(message));
+  const send = vi.fn((message: Record<string, unknown>) => { onSend?.(message); return true; });
   const readLocalTool = vi.fn();
   const bridge = {
     readLocalTool,
@@ -267,6 +267,17 @@ describe("agent notifications while animation frames are suspended", () => {
     expect(slot(placement.chat).pendingPermission).toBeNull();
   });
 
+  it("keeps a Local card if its policy answer could not be handed to the engine", () => {
+    const [placement] = placements;
+    open(placement);
+    allowShell(placement);
+    const h = start();
+    h.send.mockReturnValueOnce(false);
+    h.emit("AGENT_PERMISSION_REQUEST", permission(placement, "permission-1"));
+    expect(slot(placement.chat).pendingPermission?.permissionId).toBe("permission-1");
+    expect(h.trackAgentPermissionDecided).not.toHaveBeenCalled();
+  });
+
   it("never answers a chat-policy permission for a remote session", () => {
     open(remote);
     allowShell(remote);
@@ -328,6 +339,7 @@ describe("agent notifications while animation frames are suspended", () => {
     const h = start();
     h.emit("AGENT_PERMISSION_REQUEST", permission(placement, "permission-1", "edit"));
     expect(slot(placement.chat).pendingPermission?.permissionId).toBe("permission-1");
+    if (placement.owner !== "cloud") expect(h.producedOutput.get(placement.chat)).toBe(true);
     expect(h.send).not.toHaveBeenCalled();
     h.emit("AGENT_PERMISSION_SETTLED", { permissionId: "permission-1", sessionId: placement.route });
     expect(slot(placement.chat).pendingPermission).toBeNull();

@@ -107,6 +107,72 @@ function interruptedRead(error: unknown): boolean {
   );
 }
 
+async function readPromptTurn(
+  bridge: PromptBridge, message: PromptRequest, chatId: string, signal: AbortSignal,
+): Promise<TurnInfo | null> {
+  if (!message.userMessageId) return null;
+  const response = await bridge.request<WorkspaceResponseMessage>(
+    {
+      type: "WORKSPACE_REQUEST",
+      op: "turns.get",
+      params: { chatId, turnId: message.userMessageId },
+    },
+    { timeoutMs: 10_000, signal },
+  );
+  if (response.type !== "WORKSPACE_RESPONSE") return null;
+  const turn = (response.result as { turn?: TurnInfo | null } | undefined)
+    ?.turn;
+  return turn?.chatId === chatId &&
+    turn.turnId === message.userMessageId &&
+    (!turn.agentId || turn.agentId === message.agentId)
+    ? turn
+    : null;
+}
+
+function turnReceipt(
+  message: PromptRequest, turn: TurnInfo | null, state: "completed" | "cancelled",
+  terminal?: TurnStateUpdateNotification | null,
+): AgentPromptCompleteMessage {
+  const executionId = message.executionId ?? message.sessionId;
+  const stopReason =
+    state === "cancelled"
+      ? "cancelled"
+      : ((terminal?.stopReason ??
+          turn?.stopReason ??
+          "end_turn") as StopReason);
+  return {
+    id: `recovered-${message.promptId ?? message.userMessageId}`,
+    source: "engine",
+    timestamp: Date.now(),
+    type: "AGENT_PROMPT_COMPLETE",
+    requestId: message.promptId ?? "",
+    agentId: message.agentId,
+    executionId,
+    sessionId: executionId,
+    stopReason,
+    response: { stopReason, ...(turn?.usage ? { usage: turn.usage } : {}) },
+  };
+}
+
+/** Observe the original turn once. Never open a connection or send a prompt here. */
+export async function checkPromptTurn(
+  bridge: PromptBridge, message: PromptRequest, chatId: string, signal: AbortSignal,
+): Promise<PromptResult | "running" | null> {
+  if (bridge.status !== "connected") return null;
+  const turn = await readPromptTurn(bridge, message, chatId, signal);
+  if (!turn) return null;
+  if (turn.status === "running") return "running";
+  if (turn.status === "failed") {
+    return {
+      id: `recovered-${turn.turnId}`, source: "engine", timestamp: Date.now(),
+      type: "AGENT_PROMPT_FAILED", requestId: message.promptId ?? "",
+      agentId: message.agentId, sessionId: message.sessionId, executionId: message.executionId,
+      error: "Agent response failure",
+    };
+  }
+  return turnReceipt(message, turn, turn.status);
+}
+
 /** Re-adopt an engine-owned Local turn after losing its response socket.
  * Only AGENT_PROMPT is a write: it is sent once. Reconnects use adoptOnly and
  * exact-turn reads, including when completion happened while we were offline. */
@@ -185,32 +251,13 @@ export function requestLocalPrompt(
         adopt();
       }, READ_RETRY_DELAY_MS);
     };
-    const readTurn = async (): Promise<TurnInfo | null> => {
-      if (!message.userMessageId) return null;
-      const response = await bridge.request<WorkspaceResponseMessage>(
-        {
-          type: "WORKSPACE_REQUEST",
-          op: "turns.get",
-          params: { chatId: options.chatId, turnId: message.userMessageId },
-        },
-        { timeoutMs: 10_000, signal: controller.signal },
-      );
-      if (response.type !== "WORKSPACE_RESPONSE") return null;
-      const turn = (response.result as { turn?: TurnInfo | null } | undefined)
-        ?.turn;
-      return turn?.chatId === options.chatId &&
-        turn.turnId === message.userMessageId &&
-        (!turn.agentId || turn.agentId === message.agentId)
-        ? turn
-        : null;
-    };
     const complete = async () => {
       if (!current() || completing) return;
       completing = true;
       const epoch = transportEpoch;
       let turn: TurnInfo | null = null;
       try {
-        turn = await readTurn();
+        turn = await readPromptTurn(bridge, message, options.chatId, controller.signal);
       } catch (error) {
         // Losing a read is not evidence that the engine lost the turn. A
         // terminal push is sufficient; otherwise reconnect and read it again.
@@ -240,24 +287,7 @@ export function requestLocalPrompt(
         );
         return;
       }
-      const stopReason =
-        state === "cancelled"
-          ? "cancelled"
-          : ((terminal?.stopReason ??
-              turn?.stopReason ??
-              "end_turn") as StopReason);
-      finish({
-        id: `recovered-${message.promptId ?? message.userMessageId}`,
-        source: "engine",
-        timestamp: Date.now(),
-        type: "AGENT_PROMPT_COMPLETE",
-        requestId: message.promptId ?? "",
-        agentId: message.agentId,
-        executionId,
-        sessionId: executionId,
-        stopReason,
-        response: { stopReason, ...(turn?.usage ? { usage: turn.usage } : {}) },
-      });
+      finish(turnReceipt(message, turn, state, terminal));
     };
     const adopt = () => {
       if (

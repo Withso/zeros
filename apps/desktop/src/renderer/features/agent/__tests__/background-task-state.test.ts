@@ -3,6 +3,7 @@ import {
   BackgroundTaskSnapshots,
   backgroundBlocksPrompt,
   hasBackgroundAgentWork,
+  hasRunningBackgroundCommand,
   loadedBackgroundTaskState,
 } from "../background-task-state";
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
@@ -15,6 +16,21 @@ const waiting: BackgroundTasksUpdate = {
 };
 
 describe("background activity across live execution adoption", () => {
+  it("counts live shell commands independently of waiting, workflows and agent activity", () => {
+    const task = waiting.tasks[0]!;
+    const slot = loadedBackgroundTaskState(waiting);
+    expect(hasRunningBackgroundCommand(slot)).toBe(false);
+    expect(hasRunningBackgroundCommand(undefined)).toBe(false);
+    for (const taskType of ["local_agent", "local_workflow", "scheduled_wakeup"]) {
+      expect(hasRunningBackgroundCommand({ backgroundTasks: [{ ...task, taskType, command: "ignored" }] })).toBe(false);
+    }
+    for (const taskType of ["local_bash", "shell", "codex_terminal", "cursor_shell"]) {
+      expect(hasRunningBackgroundCommand({ backgroundTasks: [{ ...task, taskType }] })).toBe(true);
+    }
+    expect(hasRunningBackgroundCommand({ backgroundTasks: [{ ...task, command: "npm run dev" }] })).toBe(true);
+    expect(hasRunningBackgroundCommand({ backgroundTasks: [] })).toBe(false);
+  });
+
   it("keeps a paused Local workflow visible to restart deferral without blocking ordinary follow-ups", () => {
     const paused = { taskId: "workflow", name: "Verify", status: "paused" as const, startedAt: 1, updatedAt: 2, phases: [] };
     const local = { cwd: "/workspace", workflows: [paused] };

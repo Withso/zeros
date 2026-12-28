@@ -28,7 +28,7 @@ import { forgetSidebarRepositoryFilter } from "./sidebar-list-preferences";
 import { createComposerDrafts } from "./create-composer-drafts";
 import { getSetting, setSetting } from "../platform/settings";
 import { getActiveBridge } from "../platform/bridge/active-bridge";
-import { isWorktreePath, findProjectForFolder } from "./workspace-resolution";
+import { isWorktreePath, folderIsOwnedByProject } from "./workspace-resolution";
 import type { InspectFolderResult } from "../platform/git";
 import { getCloudProjects } from "./cloud-workspace-catalog";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -81,6 +81,8 @@ export interface Project {
   originUrl: string | null;
   /** Absent in legacy caches and older engines; native origin writes use CAS. */
   originRevision?: number;
+  /** The engine's original real folder when this entry was added through a link. */
+  registeredRoot?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
@@ -217,9 +219,16 @@ function pushUpsert(p: Project): void {
     originUrl: p.originUrl,
     ...(p.originRevision === undefined ? {} : { originRevision: p.originRevision }),
   }).then(native => {
-    if (native && getActiveBridge() === bridge && applyNativeProjectOrigin(p, revision, native)) {
-      for (const listener of nativeOriginListeners) listener();
-    }
+    if (!native || getActiveBridge() !== bridge) return;
+    const root = normalizeProjectRoot(native.repoRoot);
+    if (root !== p.repoRoot) {
+      const projects = loadStoredProjects();
+      const saved = projects.find(row => row.id === p.id && row.repoRoot === p.repoRoot);
+      if (!saved || saved.registeredRoot || revision !== projectGitRevision(p.id)) return;
+      saved.registeredRoot = root;
+      saveProjects(projects);
+    } else if (!applyNativeProjectOrigin(p, revision, native)) return;
+    for (const listener of nativeOriginListeners) listener();
   }).catch(() => {});
 }
 
@@ -322,7 +331,7 @@ export function syncProjectsToEngine(): Promise<boolean> {
     await bridgeProjectBulkUpsert(
       bridge,
       projects.map((p) => ({
-        repoRoot: p.repoRoot,
+        repoRoot: p.registeredRoot ?? p.repoRoot,
         repoSlug: p.repoSlug,
         name: p.name,
         originUrl: p.originUrl,
@@ -513,20 +522,23 @@ export function applyNativeProjectOrigin(owner: Project, revision: number, nativ
 export function removeProject(projectId: string): void {
   const projects = loadProjects();
   const target = projects.find((p) => p.id === projectId);
+  if (!target) return;
+  const next = projects.filter(p => p.id !== projectId && !isCloudWorkspace(p.repoRoot) && !isRemoteProject(p));
+  // An empty primary restores the backup on launch. Commit the backup first
+  // so a failed write leaves the old primary available for a retry.
+  const previousBackup = getSetting<Project[]>(BACKUP_KEY, []);
+  if (!setSetting(BACKUP_KEY, next)) throw new Error("Could not save the repository list.");
+  if (!setSetting(STORAGE_KEY, next)) {
+    setSetting(BACKUP_KEY, previousBackup);
+    throw new Error("Could not save the repository list.");
+  }
+  projectMutationRevision += 1;
   gitRevisions.delete(projectId);
   forgetRepoHistoryPreference(projectId);
   forgetSidebarRepositoryFilter(projectId);
-  createComposerDrafts.removeLocalProject(root => findProjectForFolder(root, projects)?.id === projectId);
+  createComposerDrafts.removeLocalProject(root => folderIsOwnedByProject(root, projectId, projects, [target.repoRoot]));
   createComposerDrafts.flush();
-  const next = projects.filter((p) => p.id !== projectId);
-  saveProjects(next);
-  // Removing the LAST project must ALSO clear the backup. saveProjects() leaves
-  // the backup untouched on an empty list (so an accidental wipe can recover),
-  // but an explicit removal is intentional — and without this, loadProjects()
-  // sees the empty primary, restores the just-removed repo from the stale
-  // backup, and it reappears ("the only repo left won't delete").
-  if (next.length === 0) setSetting(BACKUP_KEY, []);
-  if (target) pushRemove(target.repoRoot);
+  pushRemove(target.registeredRoot ?? target.repoRoot);
 }
 
 // ── Worktree-path detection ──────────────────────────────
