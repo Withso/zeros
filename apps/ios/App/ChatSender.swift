@@ -386,21 +386,22 @@ final class ChatSender {
         do { return try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
     }
 
-    @ObservationIgnored var savedQueue: (Bool) -> Void = { _ in }
+    @ObservationIgnored var savedQueue: (ChatSender) -> Void = { _ in }
     var choices: CloudAgentOptions?
 
     /// A queued message can outlive the list the composer used. An unread list proves nothing about availability.
     private func missingChoice(_ message: QueuedSend) async -> String? {
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: message.plainBody),
               request.planReview == nil else { return nil }
-        return await missingChoice(request.agentId, model: request.model)
+        return await readChoices()?.missing(agent: request.agentId.rawValue, model: request.model)
     }
 
-    func missingChoice(_ agent: CloudAgentID, model: String?) async -> String? {
+    /// A normal post can go as chosen if the read fails. Resetting a chat needs a positive answer.
+    func readChoices() async -> CloudAgentOptions? {
         guard let options = try? await transport.agentOptions(key.workspace),
               options.workspaceId == key.workspace.workspaceID else { return nil }
         choices = options
-        return options.missing(agent: agent.rawValue, model: model)
+        return options
     }
 
     /// Sends what can go now, one message at a time.
@@ -939,7 +940,7 @@ final class ChatSender {
         }
         lastSave = save
         try await save.value
-        if valid { savedQueue(!queue.entries.isEmpty) }
+        if valid { savedQueue(self) }
     }
 }
 

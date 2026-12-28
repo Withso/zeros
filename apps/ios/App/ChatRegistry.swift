@@ -230,6 +230,7 @@ final class ChatRegistry {
     private let selectionOwner: String
     private let settings: UserDefaults?
     static let lastChatsKey = "session.lastChats"
+    var savedQueue: (ChatSender) -> Void = { _ in }
     /// Whether the account stream proves a workspace's live states now; nothing without one.
     var provesLive: @MainActor (String) -> Bool = { _ in false }
     /// Whether a workspace's machine was seen stopped after the stream last spoke for it.
@@ -290,9 +291,9 @@ final class ChatRegistry {
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.drafts.keep(text, files: files, for: key)
         }
-        store.sender.savedQueue = { [weak self, weak store] waiting in
+        store.sender.savedQueue = { [weak self, weak store] sender in
             guard let self, valid, let store, entries[key]?.store === store else { return }
-            if waiting { drafts.queued.insert(key) } else { drafts.queued.remove(key) }
+            savedQueue(sender)
         }
         store.sender.lastLive = lastLive[key]
         store.sender.inChat = { [weak store] id in

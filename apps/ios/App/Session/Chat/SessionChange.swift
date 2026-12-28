@@ -43,6 +43,11 @@ extension SessionModel {
         }
     }
 
+    func cannotChangeMessage() -> SendError {
+        composer.note = .words(String(localized: "Couldn’t change this message. Try again."))
+        return .inProgress
+    }
+
     /// Takes the message and what followed it out of the chat, right before the changed one is sent.
     func startAgain(from id: String) async throws {
         guard chat.change.begun != id else { return }
@@ -64,8 +69,7 @@ extension SessionModel {
             // It isn't there any more: the workspace had done it when its answer got lost.
         } catch {
             if case WorkspaceRequestFailure.noAnswer(mayHaveRun: true) = error { chat.change.unsure = id }
-            composer.note = .words(String(localized: "Couldn’t change this message. Try again."))
-            throw SendError.inProgress
+            throw cannotChangeMessage()
         }
         chat.change.begun = id
         chat.change.cut = id

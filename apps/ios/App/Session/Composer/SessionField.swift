@@ -140,7 +140,7 @@ extension SessionModel {
     }
 
     var agentMenu: ComposerAgentMenu? {
-        ComposerAgentMenu(agentOptions, wanted: editing?.choice ?? store.picked ?? store.lastRun, savedAgent: store.savedAgent,
+        ComposerAgentMenu(agentOptions, wanted: store.picked ?? store.lastRun, savedAgent: store.savedAgent, edit: editing?.choice,
                           couldntLoad: optionsRead?.missed == true, isTryingAgain: optionsRead?.loading == true)
     }
 
@@ -209,9 +209,10 @@ extension SessionModel {
                 let sender = self.store.sender
                 if case .sent(let id) = self.editing?.message {
                     try await sender.check(content, options: options)
-                    let missing = await sender.missingChoice(options.agent, model: options.model)
-                    guard self.editing?.message == .sent(id: id) else { throw SendError.inProgress }
-                    if missing != nil {
+                    let list = await sender.readChoices()
+                    guard self.editing?.message == .sent(id: id), self.sendOptions == options else { throw SendError.inProgress }
+                    guard let list else { throw self.cannotChangeMessage() }
+                    if list.missing(agent: options.agent.rawValue, model: options.model) != nil {
                         self.desk.blockedEdit = options
                         throw SendError.inProgress
                     }

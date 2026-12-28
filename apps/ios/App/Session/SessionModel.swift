@@ -137,7 +137,7 @@ final class SessionModel {
     }
 
     func edit(_ message: SessionEditing.Message, text: String) {
-        editing = SessionEditing(message: message)
+        editing = SessionEditing(message: message, choice: agentMenu?.now)
         composer.beginEditing(text)
         fieldFocused = true
     }

@@ -68,9 +68,10 @@ extension ComposerAgentMenu {
     /// `wanted` is your pick, or else what the chat last ran with. `savedAgent` is the agent the chat began with, nil
     /// before its first message. Without `options` the chat goes on with what it has, and only that is shown; nil when
     /// nothing says what that is.
-    init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, couldntLoad: Bool = false,
-          isTryingAgain: Bool = false) {
-        guard let now = options?.requested(wanted, keeping: savedAgent) ?? wanted else { return nil }
+    /// An edit has its own choice. The original agent still tells us which choices start a new chat.
+    init?(_ options: CloudAgentOptions?, wanted: AgentChoice?, savedAgent: String?, edit: AgentChoice? = nil,
+          couldntLoad: Bool = false, isTryingAgain: Bool = false) {
+        guard let now = edit ?? options?.requested(wanted, keeping: savedAgent) ?? wanted else { return nil }
         let agent = options?.agent(now.agent), model = options?.model(now), short = agent?.name ?? now.agent
         self.now = now
         agentName = AgentNames.product(agentID: now.agent, name: short)
@@ -84,8 +85,9 @@ extension ComposerAgentMenu {
             .map { Item(id: $0.id, name: $0.label) } ?? []
         let offered = options?.offeredAgents ?? [], unoffered = options?.unofferedAgents ?? []
         otherAgents = (offered + unoffered).filter { $0.id != now.agent }.map { agent in
-            OtherAgent(id: agent.id, name: AgentNames.product(agentID: agent.id, name: agent.name),
-                       standing: !offered.contains(agent) ? .notSetUp : savedAgent == nil ? .ready : .startsNewChat)
+            let here = savedAgent == nil || savedAgent == agent.id
+            return OtherAgent(id: agent.id, name: AgentNames.product(agentID: agent.id, name: agent.name),
+                              standing: !offered.contains(agent) ? .notSetUp : here ? .ready : .startsNewChat)
         }
         self.couldntLoad = couldntLoad && options == nil
         self.isTryingAgain = isTryingAgain
