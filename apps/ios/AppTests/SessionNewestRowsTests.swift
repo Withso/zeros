@@ -125,6 +125,48 @@ struct SessionNewestRowsTests {
         #expect(shown.turnOpenings[102]?.msgId == "m3")
     }
 
+    @Test func disconnectKeepsTheWholeVisibleTurnBeforeTheSavedPage() throws {
+        let live = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 600],
+            "messages": .array((2..<600).map { Self.row("m\($0)", "row \($0)") }),
+        ])))
+        let all = try history((0..<600).map { "row \($0)" })
+        let opener = try JSONDecoder().decode(CloudMessageRow.self, from: JSONEncoder().encode(Self.row("m2", "row 2")))
+        let saved = TranscriptSnapshot(revision: 8, messageCount: 600, rows: all.rows.filter { $0.key >= 100 },
+                                       historyState: nil, turnOpenings: [100: opener])
+        var newest = SessionNewestRows(window: live, isHeard: true)
+        let connected = newest.over(saved)
+        #expect(connected.rows.count == 598)
+        newest.isHeard = false
+        let offline = newest.over(saved)
+        #expect(offline.rows.count == connected.rows.count)
+        #expect(offline == connected)
+    }
+
+    @Test func reconnectAcrossAGapKeepsTheLastAnswerUntilTheNewWindowJoins() throws {
+        let all = (0...41).map { Self.row("m\($0)", "row \($0)") }
+        let first = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 2], "messages": .array(Array(all.prefix(2))),
+        ])))
+        let saved = try history(["row 0"])
+        var newest = SessionNewestRows(window: first, isHeard: true)
+        let connected = newest.over(saved)
+        #expect(texts(connected) == ["row 0", "row 1"])
+        newest.isHeard = false
+        #expect(newest.over(saved) == connected)
+        let next = try #require(TranscriptLiveWindow(.object([
+            "messageFeed": ["epoch": "run", "sequence": 42], "messages": .array(Array(all.dropFirst(2))),
+        ]), after: first))
+        newest = SessionNewestRows(window: next.anchored(to: saved), isHeard: true)
+        #expect(newest.over(saved) == connected)
+        newest.isHeard = false
+        #expect(newest.over(saved) == connected)
+        let caughtUp = try history(["row 0", "row 1", "row 2"])
+        #expect(texts(newest.over(caughtUp)) == (0...41).map { "row \($0)" })
+        let edited = try history(["replaced"], afterEdit: 1)
+        #expect(newest.over(edited) == edited)
+    }
+
     @Test func aMovingWindowKeepsItsConnectionToTheSavedChat() throws {
         let messages = (0...41).map { Self.row("m\($0)", "row \($0)") }
         let first = try #require(TranscriptLiveWindow(.object([
