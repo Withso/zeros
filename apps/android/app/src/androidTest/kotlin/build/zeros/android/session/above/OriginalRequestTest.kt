@@ -211,6 +211,46 @@ class OriginalRequestTest : AboveFlow() {
     }
 
     @Test
+    fun anAgentAndToolAfterEditDoNotChangeTheRequest() {
+        guardedEdit()
+        val cut = app.cloud.operations.getValue("messages.truncateFrom")
+        app.cloud.operations["messages.truncateFrom"] = { ws, body ->
+            app.cloud.say(chat, SampleMessages.agent("Checking"), SampleMessages.reading("draft.txt"))
+            cut(ws, body)
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4_000)
+        assertEquals(
+            "end",
+            cuts
+                .single()
+                .getValue("expectedHistory")
+                .jsonObject
+                .text("lastMsgId"),
+        )
+        assertEquals("Review both", prompts.single().text)
+    }
+
+    @Test
+    fun anotherPersonBetweenAgentRowsKeepsTheEditInTheField() {
+        guardedEdit()
+        compose.runOnIdle {
+            app.cloud.say(
+                chat,
+                SampleMessages.agent("Checking"),
+                SampleMessages.person("Written on Mac", "mac"),
+                SampleMessages.agent("Reading"),
+            )
+        }
+        press("Send")
+        compose.mainClock.advanceTimeBy(4_000)
+        assertEquals(0, cuts.size)
+        assertEquals(0, prompts.size)
+        field.assertTextContains("Review both")
+        compose.onNodeWithText("Chat changed since editing began").assertIsDisplayed()
+    }
+
+    @Test
     fun anotherWriterInsideTheCutKeepsBothMessages() {
         guardedEdit()
         val cut = app.cloud.operations.getValue("messages.truncateFrom")
@@ -406,7 +446,14 @@ class OriginalRequestTest : AboveFlow() {
         app.cloud.routes[route] = {
             started.complete(Unit)
             release.await()
-            post(it)
+            if (prompts.size == 1) {
+                app.cloud.say(chat, SampleMessages.agent("Checking"))
+                post(
+                    it,
+                ).also { app.cloud.say(chat, SampleMessages.reading("draft.txt"), SampleMessages.agent("Reading")) }
+            } else {
+                post(it)
+            }
         }
         send("Include the tests")
         app.closeKeyboard()
