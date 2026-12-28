@@ -1698,6 +1698,9 @@ export async function showCommit(
   // The commit may not be in the local store (force-push / behind) — fetch it
   // (or fail with a clear message) before diffing.
   await ensureCommitPresent(ws.path, sha, resolveRepoGit(ws.repoRoot, ws).remote);
+  // The first commit of all added its files. The oldest one of a shallow clone only looks as if it did.
+  const { stdout: commit } = await runGitRead(ws.path, ["cat-file", "commit", sha]);
+  const root = /^parent /m.test(commit.split("\n\n", 1)[0]!) ? [] : ["--root"];
   // core.quotePath=false so a non-ASCII path appears UNQUOTED in the
   // `diff --git` header → the remote secret filter's a/…b/ parser matches it
   // (a quoted header fails closed = the file is dropped, never rendered).
@@ -1705,7 +1708,7 @@ export async function showCommit(
     "-c",
     "core.quotePath=false",
     "diff-tree",
-    "--root",
+    ...root,
     "--no-commit-id",
     "-p",
     "-U3",
@@ -1717,7 +1720,7 @@ export async function showCommit(
     "-c",
     "core.quotePath=false",
     "diff-tree",
-    "--root",
+    ...root,
     "--no-commit-id",
     "--name-status",
     "-z",

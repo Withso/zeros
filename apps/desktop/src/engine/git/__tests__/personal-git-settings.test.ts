@@ -68,6 +68,14 @@ describe("what Zeros reads", () => {
     await write("a.txt", text());
     await write("old.txt", numbered(30, index => `old ${index}`));
     await write("staged.txt", numbered(30, index => `staged ${index}`));
+    // Two at once, and changed as they move, so that Git has to compare each with each.
+    const move = async (from: string, to: string, change: number) => {
+      for (const name of ["p", "q"]) {
+        if (from) await git(root, "mv", `${name}${from}.txt`, `${name}${to}.txt`);
+        await write(`${name}${to}.txt`, numbered(30, index => index < change ? `${name} changed ${index}` : `${name} ${index}`));
+      }
+    };
+    await move("", "1", 0);
     await write("sub/deep.txt", numbered(12, index => `deep ${index}`));
     await write("z.txt", "z\n");
     await git(root, "-c", "advice.addEmbeddedRepo=false", "add", ".");
@@ -75,6 +83,7 @@ describe("what Zeros reads", () => {
     await git(root, "commit", "-q", "-m", "first");
     first = await git(root, "rev-parse", "HEAD");
     await rename(path.join(root, "old.txt"), path.join(root, "moved.txt"));
+    await move("1", "2", 1);
     await write("a.txt", text({ 3: "changed 3", 12: "changed 12" }));
     await write("sub/deep.txt", numbered(12, index => index === 4 ? "deeper" : `deep ${index}`));
     await git(root, "add", "-A");
@@ -91,8 +100,11 @@ describe("what Zeros reads", () => {
     await write("sub/deep.txt", numbered(12, index => index === 4 ? "deepest" : `deep ${index}`));
     await write("z.txt", "z\nzz\n");
     await git(root, "mv", "staged.txt", "renamed.txt");
+    await move("2", "3", 2);
+    await git(root, "add", "p3.txt", "q3.txt");
     await writeFile(path.join(module, "f"), "2\n");
     await git(module, "commit", "-q", "-a", "-m", "module again");
+    await write("new.txt", "new\n");
     // One whose only change is a file that its own Git doesn't know: `status` names it, `diff` doesn't.
     await writeFile(path.join(root, "untouched", "new"), "new\n");
   });
@@ -109,10 +121,12 @@ describe("what Zeros reads", () => {
     [from => ["diff", "--binary", "--full-index", from, "HEAD"]],
     [() => ["diff-tree", "--no-commit-id", "-p", "-U3", "-r", "HEAD"]],
     [() => ["show", "--format=%H", "HEAD"]],
+    [from => ["show", "--format=", from]],
     [() => ["log", "-z", "--format=%H%x1f%B", "HEAD"]],
     [() => ["stash", "list", "--format=%H%x00%gs"]],
     [() => ["reflog", "show", "--format=%H%x09%s", "HEAD"]],
     [() => ["blame", "--incremental", "HEAD", "--", "a.txt"]],
+    [() => ["status", "--porcelain=v1", "-z"]],
     [() => ["status", "--porcelain=v1", "-z", "-uall"]],
     [() => ["status", "--porcelain=v2", "-z", "-uall", "--branch"]],
   ];
@@ -128,9 +142,10 @@ describe("what Zeros reads", () => {
   const settings: Record<string, string> = {
     "diff.noprefix": "true", "diff.mnemonicPrefix": "true", "diff.srcPrefix": "x/", "diff.dstPrefix": "y/",
     "diff.relative": "true", "diff.ignoreSubmodules": "all", "diff.orderFile": "~/order", "diff.renames": "false", "status.renames": "false",
+    "diff.renameLimit": "1", "status.renameLimit": "1", "status.showUntrackedFiles": "no",
     "diff.context": "0", "diff.interHunkContext": "20", "diff.suppressBlankEmpty": "true",
     "color.ui": "always", "color.diff": "always",
-    "log.showSignature": "true", "i18n.logOutputEncoding": "ISO-8859-1", "i18n.commitEncoding": "ISO-8859-1", "status.showStash": "true",
+    "log.showSignature": "true", "log.showRoot": "false", "i18n.logOutputEncoding": "ISO-8859-1", "i18n.commitEncoding": "ISO-8859-1", "status.showStash": "true",
   };
 
   it.each([...Object.entries(settings).map(([key, value]) => ({ name: `${key}=${value}`, set: { [key]: value } })), { name: "all of them at once", set: settings }])(
@@ -140,16 +155,26 @@ describe("what Zeros reads", () => {
       const plain = await everything();
       expect(plain["sub: diff --name-only -z HEAD"]).toContain("a.txt");
       expect(plain[".: diff -U3 HEAD"]).toContain("diff --git a/a.txt b/a.txt");
+      expect(plain[".: diff -U3 HEAD"]).toContain("rename to q3.txt");
+      expect(plain[".: status --porcelain=v1 -z"]).toContain("?? new.txt");
       await personal(set);
       expect(await everything()).toEqual(plain);
     });
 
   it("is what Git itself says without any settings", async () => {
-    const plain = await everything((cwd, args) => git(cwd, ...args));
-    expect(plain[".: status --porcelain=v1 -z -uall"]).toContain(" M untouched");
-    expect(plain["sub: diff --name-only -z HEAD"]).not.toContain("untouched");
     await personal({});
-    expect(await everything(async (cwd, args) => (await runGit(cwd, args, { readOnly: true })).stdout.trim())).toEqual(plain);
+    const zeros = () => everything(async (cwd, args) => (await runGit(cwd, args, { readOnly: true })).stdout.trim());
+    const itself = await everything((cwd, args) => git(cwd, ...args)), read = await zeros();
+    expect(read[".: status --porcelain=v1 -z -uall"]).toContain(" M untouched");
+    expect(read["sub: diff --name-only -z HEAD"]).not.toContain("untouched");
+    // Before 2.31, `diff` too named a submodule for a file that the submodule doesn't track. Zeros reads the newer form from both.
+    if (!itself["sub: diff --name-only -z HEAD"]!.includes("untouched")) return expect(read).toEqual(itself);
+    await rm(path.join(root, "untouched", "new"));
+    try {
+      expect(await zeros()).toEqual(await everything((cwd, args) => git(cwd, ...args)));
+    } finally {
+      await writeFile(path.join(root, "untouched", "new"), "new\n");
+    }
   });
 
   it("leaves the settings of a Git that a person or an agent runs alone", async () => {
@@ -222,6 +247,15 @@ describe("what Zeros does in a workspace", () => {
     expect(await git(checkout, "show", ":a.txt")).toBe("one\ntwo   \nthree");
   });
 
+  it("discards no older piece over a line whose indentation changed since", async () => {
+    await personal({ "apply.ignoreWhitespace": "change" });
+    await writeFile(path.join(checkout, "a.txt"), "one\n  TWO\nthree\n");
+    const patch = await changes(), newer = "one\n\tTWO\nthree\n";
+    await writeFile(path.join(checkout, "a.txt"), newer);
+    await expect(discardHunk({ workspaceId, patch })).rejects.toThrow();
+    expect(await text()).toBe(newer);
+  });
+
   it("names who changed a line when the person's list of commits to skip isn't in this repository", async () => {
     const first = await git(checkout, "rev-parse", "HEAD");
     await personal({ "blame.ignoreRevsFile": ".git-blame-ignore-revs" });
@@ -264,5 +298,13 @@ describe("what Zeros does in a workspace", () => {
     expect(commit!.parents).toEqual([]);
     expect(shown.files).toEqual([{ path: "a.txt", status: "added" }]);
     expect(shown.patch).toContain("+two");
+  });
+
+  it("doesn't show the oldest commit of a shallow clone as one that added every file", async () => {
+    await git(checkout, "commit", "-q", "--allow-empty", "-m", "second");
+    const head = await git(checkout, "rev-parse", "HEAD");
+    await writeFile(path.join(repoRoot, ".git", "shallow"), `${head}\n`);
+    expect((await log({ workspaceId })).map(commit => commit.sha)).toEqual([head]);
+    expect(await showCommit(workspaceId, head)).toEqual({ files: [], patch: "" });
   });
 });

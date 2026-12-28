@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { archiveWorkspace, changeCounts, closeState, createWorkspace, setStateRootForTesting, status } from "..";
 import { opSettingsWrite } from "../../settings/ops";
 import { updateWorkspace } from "../state";
@@ -28,7 +28,7 @@ beforeEach(() => {
   git(repoRoot, "remote", "set-head", "origin", "main");
   opSettingsWrite("repo-local", { git: { archive_on_merge: true } }, repoRoot);
 });
-afterEach(() => { closeState(); setStateRootForTesting(null); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); closeState(); setStateRootForTesting(null); rmSync(root, { recursive: true, force: true }); });
 
 // Local workspaces, and so archiving, exist only on macOS and Linux.
 const local = it.skipIf(process.platform === "win32");
@@ -66,10 +66,16 @@ local.each(["fetched", "not fetched", "with Git data of its own"])("shows a subm
   }
 });
 
-local.each(["fetched", "with Git data of its own"])("asks before an archive by hand loses unsaved work: %s", async kind => {
+local.each(["fetched", "with Git data of its own", "whose Git hides new files", "with a person's Git that hides new files"])("asks before an archive by hand loses unsaved work: %s", async kind => {
   const { workspaceId, path: folder } = await createWorkspace({ repoRoot }), sub = path.join(folder, "sub");
   git(folder, "submodule", "--quiet", "update", "--init");
-  if (kind !== "fetched") withOwnData(folder, sub);
+  if (kind === "with Git data of its own") withOwnData(folder, sub);
+  if (kind === "whose Git hides new files") git(sub, "config", "status.showUntrackedFiles", "no");
+  if (kind.startsWith("with a person's Git")) {
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("XDG_CONFIG_HOME", path.join(root, "xdg"));
+    writeFileSync(path.join(root, ".gitconfig"), "[status]\n\tshowUntrackedFiles = no\n");
+  }
   const archive = (confirmedSubmodules?: string[]) => archiveWorkspace({ workspaceId, stashUncommitted: true, confirmedSubmodules });
   writeFileSync(path.join(sub, "unsaved"), "work\n");
   await expect(archive()).rejects.toMatchObject({ context: { unsavedSubmodules: ["sub"] } });
