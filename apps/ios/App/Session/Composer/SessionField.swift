@@ -106,14 +106,10 @@ extension SessionModel {
 
     /// The row of tiles above the words.
     var composerTiles: ComposerTiles {
-        let composer = composer, field = field
+        let composer = composer
         return ComposerTiles(items: composer.items, waits: composer.waits, thumbnails: composer.thumbnails,
                              flying: composer.flying, actions: ComposerTileActions(
-                                open: { [weak self] id in
-                                    if let item = composer.items.first(where: { $0.id == id }), item.review != nil {
-                                        self?.openReview(item)
-                                    } else { field.viewing = id }
-                                },
+                                open: { [weak self] in self?.openTile($0) },
                                 remove: { [weak self] in self?.remove(tile: $0) },
                                 retry: { composer.retry($0) },
                                 move: { composer.move($0, to: $1) },

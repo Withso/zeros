@@ -138,13 +138,31 @@ public actor AttachmentFiles {
         return try? JSONDecoder().decode(Review.self, from: data)
     }
 
-    public func restoringReviews(_ items: [ComposerItem], in chat: ChatCacheKey) -> [ComposerItem] {
+    /// A queued prompt carries the attachment ID, not the local source of its tile.
+    public func saveSource(_ item: ComposerItem, in chat: ChatCacheKey) throws {
+        guard Self.isID(item.id) else { throw AttachmentFilesError.failed }
+        try put(item.id + ".source", in: chat) { url in
+            try Self.create(url).write(contentsOf: JSONEncoder().encode(item))
+        }
+    }
+
+    public func restoringSources(_ items: [ComposerItem], in chat: ChatCacheKey) -> [ComposerItem] {
         items.map { item in
-            guard item.kind == .comment, let saved = review(item.id, in: chat) else { return item }
-            var copy = ComposerItem(id: item.id, kind: .comment, name: item.name, label: saved.label, detail: saved.detail,
-                                    mimeType: item.mimeType, size: item.size, file: item.file, group: item.group, state: item.state)
-            copy.review = saved.reference
-            return copy
+            if item.kind == .comment, let saved = review(item.id, in: chat) {
+                var copy = ComposerItem(id: item.id, kind: .comment, name: item.name, label: saved.label, detail: saved.detail,
+                                        mimeType: item.mimeType, size: item.size, file: item.file, group: item.group, state: item.state)
+                copy.review = saved.reference
+                return copy
+            }
+            guard item.kind == .quote || item.kind == .comment,
+                  let file = try? existing(item.id, in: chat),
+                  let data = try? Data(contentsOf: file.appendingPathExtension("source")),
+                  var saved = try? JSONDecoder().decode(ComposerItem.self, from: data),
+                  saved.id == item.id, saved.kind == item.kind, saved.name == item.name else { return item }
+            saved.state = item.state
+            saved.group = item.group
+            saved.file = item.file
+            return saved
         }
     }
 
@@ -167,7 +185,8 @@ public actor AttachmentFiles {
             do { draft = try savedDraft(in: folder)?.draft } catch { continue }
             let kept = Set(draft?.items.compactMap(\.file) ?? []).union(others)
             for file in try Self.contents(folder) where !kept.contains(file.lastPathComponent) {
-                if file.pathExtension == "review", kept.contains(file.deletingPathExtension().lastPathComponent) { continue }
+                if file.pathExtension == "source" || file.pathExtension == "review",
+                   kept.contains(file.deletingPathExtension().lastPathComponent) { continue }
                 guard file.lastPathComponent != Self.draftName, let placed = Self.placed(file),
                       placed < date else { continue }
                 try? Self.remove(file)

@@ -28,6 +28,24 @@ public struct ComposerItem: Codable, Sendable, Equatable, Identifiable {
     public var group: CloudPromptSegmentGroupName?
     /// Where to reopen a review after restoring a draft. Its words travel in the attachment.
     public var review: ReviewComment.Reference?
+
+    /// Optional for old drafts and quotes selected outside the chat timeline.
+    public struct Quote: Codable, Sendable, Equatable {
+        public let chatID: String
+        public let answerID: String
+
+        public init(chatID: String, answerID: String) {
+            self.chatID = chatID
+            self.answerID = answerID
+        }
+    }
+    public var quote: Quote?
+
+    public func quotedAnswer(in chatID: String) -> String? {
+        guard kind == .quote, let quote, quote.chatID == chatID else { return nil }
+        return quote.answerID
+    }
+
     public var state: State
 
     public enum State: Codable, Sendable, Equatable {

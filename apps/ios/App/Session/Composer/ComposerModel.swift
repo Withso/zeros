@@ -217,6 +217,17 @@ final class ComposerModel {
 
     /// One was read: it goes up, or its tile says why it can't.
     func place(_ item: ComposerItem) {
+        // Reviews already saved their full conversation with the upload.
+        guard item.file != nil, item.review == nil, item.quote != nil || item.kind == .comment else { return finishPlacing(item) }
+        Task {
+            var ready = item
+            do { try await files.saveSource(item, in: key) }
+            catch { ready.state = .notFound }
+            finishPlacing(ready)
+        }
+    }
+
+    private func finishPlacing(_ item: ComposerItem) {
         if let index = aside?.items.firstIndex(where: { $0.id == item.id }) {
             // It belongs to the message that waits beside the one you are changing.
             aside?.items[index] = item
@@ -448,9 +459,9 @@ final class ComposerModel {
         note = nil
         set(message.text)
         items = message.items.map(withPicture)
-        if items.contains(where: { $0.kind == .comment }) {
-            let recovered = await files.restoringReviews(items, in: key)
-            for item in recovered where item.review != nil {
+        if items.contains(where: { $0.kind == .quote || $0.kind == .comment }) {
+            let restored = await files.restoringSources(items, in: key)
+            for item in restored where item.kind == .quote || item.kind == .comment {
                 if let index = items.firstIndex(where: { $0.id == item.id }) { items[index] = item }
             }
         }

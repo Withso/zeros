@@ -175,8 +175,8 @@ nonisolated extension ComposerItem {
     /// Agents can't watch it, so it can be turned into pictures.
     var isVideo: Bool { kind == .video || mimeType.hasPrefix("video/") }
 
-    /// Its file lies here, whole.
-    var canOpen: Bool { file != nil && state != .preparing && !staysBehind }
+    /// A quote can still jump to its answer without a local preview.
+    var canOpen: Bool { (file != nil || quote != nil) && state != .preparing && !staysBehind }
 }
 
 /// Where the tiles stand: side by side, and the row scrolled to its end.

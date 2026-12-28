@@ -47,7 +47,10 @@ final class SessionModel {
     /// The chat shows its newest message.
     var atEnd = true
     /// The id of a message the chat should go to. The timeline clears it once it is there.
-    var jumpTarget: String?
+    var jumpTarget: String? {
+        didSet { if jumpTarget == nil { quotePreview = nil } }
+    }
+    @ObservationIgnored private var quotePreview: String?
 
     var sheet: SessionDestination?
     var pushed: SessionDestination?
@@ -143,7 +146,28 @@ final class SessionModel {
 
     func open(chat: ChatCacheKey) { select(chat) }
 
-    func jump(to message: String) { jumpTarget = message }
+    func jump(to message: String) {
+        quotePreview = nil
+        jumpTarget = message
+    }
+
+    func openTile(_ id: String) {
+        let item = composer.items.first(where: { $0.id == id })
+        if let item, item.review != nil { return openReview(item) }
+        guard let answer = item?.quotedAnswer(in: key.chatID),
+              SessionTimelineState.current(self) == .chat else {
+            field.viewing = id
+            return
+        }
+        field.isFull = false
+        jump(to: answer)
+        quotePreview = id
+    }
+
+    func missedJump() {
+        if let quotePreview, composer.items.contains(where: { $0.id == quotePreview }) { field.viewing = quotePreview }
+        jumpTarget = nil
+    }
 
     // MARK: Over the chat
 

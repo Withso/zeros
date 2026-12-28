@@ -49,6 +49,51 @@ import ZerosCore
 
     // MARK: Kept
 
+    @Test func equalQuotesKeepTheirOwnAnswersAfterRelaunch() async throws {
+        let first = model()
+        await first.load()
+        first.addQuote("same", answer: "earlier")
+        first.addQuote("same", answer: "later")
+        first.addQuote("old")
+        await until("All three quotes have files") { first.items.count == 3 && first.items.allSatisfy { $0.file != nil } }
+        await first.settled()
+        let second = model()
+        await second.load()
+        #expect(second.items.map { $0.quotedAnswer(in: "chat") } == ["earlier", "later", nil])
+        #expect(second.items.allSatisfy { $0.quotedAnswer(in: "other") == nil })
+    }
+
+    @Test func queuedEqualQuotesStillOpenTheirOwnAnswers() async throws {
+        let first = model()
+        await first.load()
+        for answer in ["early", "late"] { first.addQuote("same", answer: answer) }
+        await until("both quotes are ready") { first.items.count == 2 && first.items.allSatisfy { $0.file != nil } }
+        var items = first.items
+        for index in items.indices {
+            let path = AttachmentPolicy.path(id: items[index].id, name: items[index].name)
+            items[index].state = .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let sent = ComposerMessage(ComposerText("fix both"), items: items)
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "queued", agentId: .claude,
+                                         prompt: sent.prompt, startedAt: 0, bubble: sent.bubble)
+        let queued = QueuedSend(try CloudPendingSend(request), id: "queued", text: "fix both",
+                                attachments: items.map(\.name), createdAt: .now)
+        first.clear()
+        await first.settled()
+        var queue = ChatSendQueue()
+        queue.enqueue(queued)
+        let kept = await ChatRegistry.sourceIDs(queue)
+        #expect(kept == Set(items.map(\.id)))
+        try await files.sweep(key().workspace.account, keeping: kept, before: .distantFuture)
+        // An evicted preview must not disable navigation to the answer.
+        try await files.delete(items[0].id, in: key())
+        let edited = model()
+        await edited.beginEditing(try JSONDecoder().decode(CloudPromptRequest.self, from: queued.plainBody))
+        #expect(edited.items.map(\.id) == items.map(\.id))
+        #expect(edited.items.map { $0.quotedAnswer(in: "chat") } == ["early", "late"])
+        #expect(edited.items.allSatisfy { $0.canOpen && $0.quotedAnswer(in: "other") == nil })
+    }
+
     @Test func wordsPillsAndTilesAreThereAgain() async throws {
         let first = model()
         await first.load()

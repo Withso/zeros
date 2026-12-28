@@ -374,21 +374,23 @@ final class ChatRegistry {
             guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
             drafts.keep(drafts.text(key), files: true, for: key)
         }
-        // Queued reviews need their local snapshot when the message goes back into the field.
-        var reviews = Set<String>()
+        // Keep the local sources of queued quotes and reviews for the next edit.
+        var kept = Set<String>()
         guard let chats = try? await cache.chatsWithSends(owner.account) else { return }
         for chat in chats {
             guard let queue = try? await cache.sendQueue(chat) else { return }
-            reviews.formUnion(await Self.reviewIDs(queue))
+            kept.formUnion(await Self.sourceIDs(queue))
         }
-        try? await cache.attachments.sweep(owner.account, keeping: reviews, before: began)
+        try? await cache.attachments.sweep(owner.account, keeping: kept, before: began)
     }
 
-    @concurrent private nonisolated static func reviewIDs(_ queue: ChatSendQueue) async -> Set<String> {
+    @concurrent nonisolated static func sourceIDs(_ queue: ChatSendQueue) async -> Set<String> {
         var ids = Set<String>()
-        for entry in queue.entries where entry.attachments.contains(where: { $0.hasSuffix(".md") }) {
+        for entry in queue.entries where !entry.attachments.isEmpty {
             guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { continue }
-            for item in ComposerMessage.recover(request).items where item.kind == .comment { ids.insert(item.id) }
+            for item in ComposerMessage.recover(request).items where item.kind == .quote || item.kind == .comment {
+                ids.insert(item.id)
+            }
         }
         return ids
     }
