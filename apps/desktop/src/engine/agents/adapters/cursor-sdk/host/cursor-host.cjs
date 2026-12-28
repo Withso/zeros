@@ -1680,9 +1680,8 @@ function settleElicitations(runId) {
 
 // Tool approvals (SDK 1.6.1 onToolApproval): with Auto-review on, the SDK asks
 // about each operation it would otherwise refuse. The engine shows the
-// person's permission card; anything but an explicit approval rejects. The
-// engine's own deadline is 30 minutes; this one only frees a run whose answer
-// was lost.
+// person's permission card; anything but an explicit approval rejects. Only
+// another computer has a deadline. Local approvals live with their run.
 const TOOL_APPROVAL_TIMEOUT_MS = 35 * 60_000;
 const MAX_PENDING_TOOL_APPROVALS = 16;
 // Same text as @zeros/protocol/cursor-tool-approval, which this CommonJS
@@ -1724,7 +1723,7 @@ function approvalRequest(request) {
   }
   return out;
 }
-function approveTool(runId, request, context) {
+function approveTool(runId, request, context, onHost) {
   const signal = context && context.signal;
   const payload = approvalRequest(request);
   if (!observedRuns.has(runId) || toolApprovals.size >= MAX_PENDING_TOOL_APPROVALS || !payload || (signal && signal.aborted)) {
@@ -1741,8 +1740,8 @@ function approveTool(runId, request, context) {
       if (notify) send({ k: "ev", ev: "run.toolApprovalSettled", runId, approvalId });
       resolve(decision);
     };
-    const timer = setTimeout(() => finish(rejectedApproval(), true), TOOL_APPROVAL_TIMEOUT_MS);
-    if (typeof timer.unref === "function") timer.unref();
+    const timer = onHost ? setTimeout(() => finish(rejectedApproval(), true), TOOL_APPROVAL_TIMEOUT_MS) : undefined;
+    timer?.unref?.();
     const onAbort = () => finish(rejectedApproval(), true);
     toolApprovals.set(approvalId, { runId, timer, onAbort, finish });
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
@@ -2037,7 +2036,7 @@ async function handle(m) {
         local.onMcpElicitation = (request) => elicit(runId, request);
       }
       if (observeToolApproval) {
-        local.onToolApproval = (request, context) => approveTool(runId, request, context);
+        local.onToolApproval = (request, context) => approveTool(runId, request, context, !!hostTools);
       }
       if (hostTools) Object.assign(local, hostToolOptions(hostTools, runId));
       if (Object.keys(local).length) sendOptions.local = local;

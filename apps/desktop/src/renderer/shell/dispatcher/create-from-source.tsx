@@ -189,7 +189,7 @@ export function CreateFromSource({
     createRemoteCatalogCache,
     catalogKey,
     (key) => readCatalog(key, true),
-    { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected },
+    { enabled: active && (open || !!branchRequest), maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected },
   );
   const branchesRead = useRecoveringRead(
     createLocalBranchesCache,
@@ -866,12 +866,13 @@ export function LocalCreateTarget({ project, source, value, onChange, active, di
   active: boolean;
   disabled: boolean;
 }) {
+  const [wanted, setWanted] = useState<string>();
   const connected = useBridgeStatus(project.repoRoot) === "connected";
   const catalogKey = JSON.stringify([project.repoRoot, project.originUrl]);
   const catalogRead = useRecoveringRead(createBranchCatalogCache, catalogKey, readCatalog,
     { enabled: active, maxAgeMs: GIT_READ_MAX_AGE_MS, connected });
   const remoteRead = useRecoveringRead(createRemoteCatalogCache, catalogKey, (key) => readCatalog(key, true),
-    { enabled: active, maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected });
+    { enabled: active && wanted === catalogKey, maxAgeMs: GITHUB_READ_MAX_AGE_MS, connected });
   const catalog = remoteRead.data && remoteRead.updatedAt > catalogRead.updatedAt ? remoteRead.data : catalogRead.data;
   const remote = catalog?.remotes.find((r) => r.name === catalog.listedRemote);
   const names = useMemo(
@@ -880,7 +881,7 @@ export function LocalCreateTarget({ project, source, value, onChange, active, di
   );
   if (catalog && (catalog.branchSource !== "remote" || !remote)) return null;
   return (
-    <CreateTargetPicker branches={names} fallback={source?.localPullRequest?.targetBranch ?? catalog?.effectiveBase ?? null}
+    <CreateTargetPicker onIntent={() => setWanted(catalogKey)} branches={names} fallback={source?.localPullRequest?.targetBranch ?? catalog?.effectiveBase ?? null}
       value={value} loading={!catalog && catalogRead.loading} active={active} disabled={disabled || !catalog}
       onChange={(branch) => onChange(branch && remote ? { branch, ref: branchBase(branch, remote).branch } : null)} />
   );

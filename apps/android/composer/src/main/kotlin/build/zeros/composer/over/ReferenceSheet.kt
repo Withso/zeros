@@ -1,11 +1,15 @@
 package build.zeros.composer.over
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,12 +17,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import build.zeros.composer.Over
 import build.zeros.composer.R
+import build.zeros.composer.field.FileKind
+import build.zeros.composer.field.FileSign
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.PillContents
 import build.zeros.core.composer.label
@@ -77,16 +85,25 @@ internal fun ReferenceSheet(
             is PillContents.Folder -> {
                 if (read.names.isEmpty()) item { Note(R.string.composer_list_nothing) }
                 items(read.names) { name ->
-                    Text(
-                        name.withShortWords(),
+                    Row(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clickable(role = Role.Button) { onFile(Pill.File("${read.path}/$name")) }
                             .padding(vertical = 12.dp),
-                        color = ZerosColors.fg1,
-                        style = ZerosType.text,
-                    )
+                        Arrangement.spacedBy(12.dp),
+                        Alignment.CenterVertically,
+                    ) {
+                        val kind = FileKind.of(name)
+                        if (kind != null) {
+                            FileSign(kind, 20.dp)
+                        } else {
+                            val folder = name.endsWith('/')
+                            val icon = if (folder) R.drawable.ic_composer_folder else R.drawable.ic_composer_file
+                            Icon(painterResource(icon), null, Modifier.size(20.dp), ZerosColors.fg2)
+                        }
+                        Text(name.withShortWords(), color = ZerosColors.fg1, style = ZerosType.text)
+                    }
                 }
                 if (read.mayHaveMore) item { Note(R.string.composer_folder_more) }
             }
