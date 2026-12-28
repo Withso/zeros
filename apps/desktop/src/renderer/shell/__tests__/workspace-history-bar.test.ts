@@ -7,10 +7,13 @@ import type { Workspace, WorkspaceRecoveryInfo } from "../../platform/git";
 const io = vi.hoisted(() => ({
   recovery: { action: "none", snapshotAt: null, deletable: true } as WorkspaceRecoveryInfo,
   deleteWorkspace: vi.fn(),
+  repair: vi.fn(),
 }));
 vi.mock("../../platform/git", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/git")>(),
   workspaceDelete: io.deleteWorkspace,
+  dialogPickFolder: async () => "/new",
+  workspaceReconnectRepository: io.repair,
 }));
 vi.mock("../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "connected" }));
 vi.mock("../../state/use-recovering-read", () => ({ useRecoveringRead: () => ({ data: io.recovery }) }));
@@ -86,4 +89,22 @@ it("confirms missing-only deletion, disables actions in flight, and shows the en
   await act(async () => reject(new Error("The workspace folder is available again.")));
   expect(dialogue()).toBeNull();
   expect(host.querySelector('[role="alert"]')?.textContent).toBe("The workspace folder is available again.");
+});
+
+it("shows a failed repair and the next busy workspace in the bar, with room for the action", async () => {
+  io.recovery = { action: "repository", snapshotAt: null };
+  const name = "boston".repeat(60);
+  io.repair.mockRejectedValueOnce(new Error("private detail")).mockResolvedValueOnce({
+    status: "working", workspace: { ...workspace, title: name },
+  });
+  render();
+  const choose = () => button("Choose the new folder").click();
+  await act(async () => choose());
+  const bar = host.querySelector('[role="status"]')!;
+  expect(bar.textContent).toContain(`Couldn't restore "fixture"`);
+  expect(bar.textContent).not.toContain("private detail");
+  await act(async () => choose());
+  expect(bar.textContent).toContain(`Stop the agent in ${name} first`);
+  expect(bar.querySelector(".truncate")?.textContent).toBe(name);
+  expect(button("Choose the new folder").disabled).toBe(false);
 });

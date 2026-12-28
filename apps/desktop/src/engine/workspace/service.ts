@@ -291,6 +291,8 @@ import {
   deleteWorkspaceSnapshot,
   recoverMissingWorkspace,
   getWorkspaceRecoveryInfo,
+  reconnectRepository,
+  workspacePathIsAbsent,
   locateWorkspaceFolder,
   reconcileReaddedRepoWorkspaces,
   repositoryRemovalWorkspaces,
@@ -363,6 +365,7 @@ import { designRegistrationsAtGitRef } from "../design/metadata-git";
 import { repoPathOverlapsDesignRoot as sharedRepoPathOverlapsDesignRoot } from "../design/path-authority";
 import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
+import { fetchLfsFiles, lfsFileState } from "../git/lfs-files";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
 import { answerGithubHttpsOffer } from "../git/github-https-fallback";
@@ -423,6 +426,7 @@ import {
   windowToolMessage,
   listChatPromptIndex,
   upsertChatMessagesBulk,
+  searchChats,
   searchMessages,
   clearChatMessages,
   truncateChatMessagesFrom,
@@ -877,6 +881,30 @@ const SERIALIZED_GIT_MUTATION_OPS = new Set<string>([
   "workspace.continueOnNewBranch",
   "workspace.proposeBranchName",
   "detach.start",
+]);
+
+/** Serialized ops that write files into the checkout, also when they stop halfway. Git LFS files follow after them. */
+const FILE_WRITING_GIT_OPS = new Set<string>([
+  "git.discard",
+  "git.discardHunk",
+  "git.pull",
+  "git.rebase",
+  "git.stashSave",
+  "git.stashPop",
+  "git.stashApply",
+  "git.checkoutBranch",
+  "git.createBranch",
+  "git.reset",
+  "git.restore",
+  "git.merge",
+  "git.cherryPick",
+  "git.revert",
+  "git.continue",
+  "git.abort",
+  "turns.reset",
+  "turns.undoReset",
+  "workspace.continueOnNewBranch",
+  "workspace.setWorkingDirectories",
 ]);
 
 /** These handlers write the active document or its canvas context. Resolve
@@ -2878,6 +2906,7 @@ export class WorkspaceService {
         lifecycleMutationWorkspaceId,
         remote,
       );
+      const since = Date.now();
       return withWorkspaceGitMutation(
         workspacePath,
         () => this.handle(op, params, { ...opts, gitMutationAdmitted: true }),
@@ -2886,7 +2915,9 @@ export class WorkspaceService {
             ? "worktree"
             : "repository",
         },
-      );
+      ).finally(() => {
+        if (!remote && FILE_WRITING_GIT_OPS.has(op)) fetchLfsFiles(workspacePath, { since, left: op === "git.pull" });
+      });
     }
     if (!opts.designDirectoryResolved && DESIGN_DOCUMENT_MUTATIONS.has(op)) {
       return this.withDesignReadWorkspace(
@@ -3509,6 +3540,7 @@ export class WorkspaceService {
           .map((p) => {
             const o = (p ?? {}) as Record<string, unknown>;
             return {
+              canonicalId: typeof o.canonicalId === "string" ? o.canonicalId : undefined,
               repoRoot: typeof o.repoRoot === "string" ? o.repoRoot : "",
               repoSlug: typeof o.repoSlug === "string" ? o.repoSlug : undefined,
               name: typeof o.name === "string" ? o.name : undefined,
@@ -3520,11 +3552,22 @@ export class WorkspaceService {
           .filter((p) => p.repoRoot);
         // Fail-closed: a remote batch with ANY path outside ~ is rejected whole.
         for (const r of rows) assertRemoteRepoRootAllowed(r.repoRoot, remote);
+        // A stale renderer may reconnect after Git and SQLite committed a move.
+        const skippedRoots: string[] = [];
+        const current = [];
         for (const row of rows) {
+          // A missing folder alone can just be an unplugged disk. Only skip
+          // a retired entry or one whose native identity now lives elsewhere.
+          if (!remote && !isKnownRepoRoot(row.repoRoot) && workspacePathIsAbsent(row.repoRoot) &&
+              (isRemovedRepoRoot(row.repoRoot) || row.canonicalId && listProjects([]).some(p => p.canonicalId === row.canonicalId))) {
+            skippedRoots.push(row.repoRoot);
+            continue;
+          }
           if (isRemovedRepoRoot(row.repoRoot)) await reconcileReaddedRepoWorkspaces(row.repoRoot);
+          current.push(row);
         }
-        bulkUpsertRepos(rows);
-        return { ok: true };
+        bulkUpsertRepos(current);
+        return { ok: true, skippedRoots };
       }
 
       // ── Team context — the team settings layer ──
@@ -4626,6 +4669,11 @@ export class WorkspaceService {
         const scope = chatId ?? folder;
         const read = () => {
           if (remote && !scope) return { hits: [] };
+          // The palette names every chat it can open and shows one row for each.
+          if (!scope && Array.isArray(params.chatIds)) {
+            const chatIds = params.chatIds.filter((id): id is string => typeof id === "string");
+            return { hits: searchChats(reqStr(params, "query"), limit, chatIds) };
+          }
           let hits = searchMessages(reqStr(params, "query"), limit, { chatId, folder });
           if (remote) hits = hits.filter((h) => !this.remoteChatRestricted(h.chatId));
           return { hits };
@@ -4835,6 +4883,11 @@ export class WorkspaceService {
           return normalized && roots.some(root => normalized.startsWith(`${root}/`))
             ? { ...read, designPath: true } : read;
         }
+      }
+      case "file.lfsState": {
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Git LFS files are only fetched on this computer." });
+        const file = normalizeRepoMutationPath(reqStr(params, "path"));
+        return { state: file ? await lfsFileState(this.resolveReadCwd(reqStr(params, "workspaceId"), remote), file, optBool(params, "retry") ?? false) : "ready" };
       }
       case "file.readRange": {
         const cwd = this.resolveReadCwd(reqStr(params, "workspaceId"), remote);
@@ -5893,15 +5946,24 @@ export class WorkspaceService {
           baseBranch: optStr(params, "baseBranch"),
           mergedSha: optStr(params, "mergedSha"),
         });
-      case "workspace.restore": {
-        const workspaceId = reqStr(params, "workspaceId");
-        const restored = await restoreWorkspace(workspaceId);
+      case "workspace.restore":
+      case "workspace.recover": {
+        const workspaceId = reqStr(params, "workspaceId"), since = Date.now();
+        const restored = await (op === "workspace.restore" ? restoreWorkspace : recoverMissingWorkspace)(workspaceId);
+        fetchLfsFiles(restored.path, { since });
         return restored;
       }
-      case "workspace.recover":
-        return recoverMissingWorkspace(reqStr(params, "workspaceId"));
       case "workspace.recoveryInfo":
         return getWorkspaceRecoveryInfo(reqStr(params, "workspaceId"));
+      case "workspace.reconnectRepository":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Local only." });
+        return reconnectRepository(
+          reqStr(params, "workspaceId"), reqStr(params, "path"), id => this.agentsAtWork?.(id) ?? false,
+          (rows, repair) => this.withDesignTerritoryTransition(rows.map(ws => ({
+            workspaceId: ws.id,
+            designDirectory: nodePath.join(ws.path, ...designDirectoryNameFor(ws.path).split("/")),
+          })), repair),
+        );
       case "workspace.locate":
         return locateWorkspaceFolder(
           reqStr(params, "workspaceId"),

@@ -108,10 +108,18 @@ type WithEntries = { entries: HostTranscriptEntry[] };
 const entriesFor = <T extends WithEntries>(window: T, structured: boolean, agentSessions: boolean, authority: boolean): T =>
   ({ ...window, entries: window.entries.flatMap(entry => entryForSession(entry, structured, agentSessions, authority) ?? []) });
 
-export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean, authority = false): object {
+export function snapshotForSession(result: object, structured: boolean, agentSessions: boolean, authority = false, focused?: ReadonlySet<string>): object {
   const transcripts = (result as { transcripts?: unknown }).transcripts;
   if (!Array.isArray(transcripts)) return result;
-  return { ...result, transcripts: (transcripts as WithEntries[]).map(window => entriesFor(window, structured, agentSessions, authority)) };
+  return { ...result, transcripts: transcripts.map((window: WithEntries & { workspaceId: string; chatId: string }) => {
+    if (!focused || focused.has(window.workspaceId + "/" + window.chatId)) return entriesFor(window, structured, agentSessions, authority);
+    // Keep prompts, completions and the identity of a still-running turn for notices and sidebar activity.
+    const entries: HostTranscriptEntry[] = window.entries.filter(e => e.kind !== "text" && e.kind !== "update");
+    const last = window.entries.at(-1);
+    if (last && (last.kind === "text" || last.kind === "update") && entries.at(-1)?.turnId !== last.turnId)
+      entries.push({ kind: "text", seq: last.seq, turnId: last.turnId, recordedAt: last.recordedAt, text: "" });
+    return entriesFor({ ...window, entries }, structured, agentSessions, authority);
+  }) };
 }
 
 const operationOf = (request: unknown) => (request as { operation?: unknown } | null)?.operation;

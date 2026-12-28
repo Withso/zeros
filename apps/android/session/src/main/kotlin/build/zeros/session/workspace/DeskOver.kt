@@ -317,7 +317,7 @@ private fun WorkspaceDesk.menuActions(room: Room?) =
         onMessages = if (requests.goTo == null) null else ({ open(DeskSheet.Messages) }),
         onChanges = if (rights?.isViewOnly == true) null else ({ openChanges() }),
         onContext = requests.openContext,
-        onTools = requests.openTools,
+        onTools = requests.openTools.takeIf { rights?.mayReadTools == true },
         onRename = { opened.renaming = room?.id },
         onMarkUnread = { room?.let { rooms.markUnread(it.id) } },
         showsInBetween = showsInBetween,

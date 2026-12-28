@@ -1,6 +1,10 @@
+import { CodexSteerReceipts, supportsCodexSteerReceipts } from "@zeros/protocol/codex-steering";
+import { networkChanged, readSessionNetwork, type SessionNetwork } from "../shared/session-network";
 import { stopIdleRuntime } from "../../local-runtime-idle";
 import type { ThreadBackgroundTerminalsListResponse } from "./generated/v2/ThreadBackgroundTerminalsListResponse";
 import type { ThreadTurnsListResponse } from "./generated/v2/ThreadTurnsListResponse";
+import type { ItemStartedNotification } from "./generated/v2/ItemStartedNotification";
+import type { TurnSteerResponse } from "./generated/v2/TurnSteerResponse";
 import type { ThreadResumeResponse } from "./generated/v2/ThreadResumeResponse";
 import type { Turn } from "./generated/v2/Turn";
 import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams";
@@ -222,6 +226,7 @@ import {
 import type { PreparedBoundary } from "../../containment/types";
 
 const AGENT_ID = "codex";
+const NETWORK_CHECK_MS = 2_000;
 const BACKGROUND_LIST_CONCURRENCY = 8;
 const BACKGROUND_TERMINAL_POLL_MS = 5_000;
 const MAX_GUARDIAN_DENIED_ACTIONS = 10;
@@ -377,6 +382,8 @@ function selectedFastTier(session: CodexSession, model: string | undefined): str
 
 export interface CodexSession {
   idleStop?: Promise<void>;
+  lastNetwork?: SessionNetwork;
+  networkCheck?: AbortController;
   waking?: Promise<CodexSession>;
   deleted?: boolean;
   restoringIdleTurn?: boolean;
@@ -435,6 +442,7 @@ export interface CodexSession {
   /** Approval/sandbox allow-lists from `configRequirements/read` at boot;
    *  null when unrestricted or unreported. */
   policyRequirements: CodexPolicyRequirements | null;
+  steerReceipts?: CodexSteerReceipts;
   /** Most recent in-flight turn id, for interruptTurn(). */
   activeTurnId: string | null;
   /** Settings belong to one prompt and runtime, including its pending ACK.
@@ -1502,46 +1510,57 @@ export class CodexAppServerAdapter implements AgentAdapter {
   private armIdle(s: CodexSession): void {
     const id = s.zerosSessionId;
     if (!this.ctx.localRuntimeIdle || this.ctx.onHost || this.sessions.get(id) !== s || s.idleStop) return;
-    this.ctx.localRuntimeClocks?.arm(id, () =>
-      this.sessions.get(id) === s && s.runtimeAlive && s.runtime.idle === true && !s.accountCheck &&
+    const { eligible, confirm, retire } = this.idleChecks(s, "timer");
+    this.ctx.localRuntimeClocks?.arm(id, eligible, confirm, retire);
+  }
+
+  private idleChecks(s: CodexSession, reason: "timer" | "send") {
+    const sending = reason === "send";
+    const id = s.zerosSessionId;
+    // A send can immediately follow turn/completed while the background
+    // terminal list is still being read. Require an idle transport at disposal.
+    const eligible = (phase?: "before") =>
+      this.sessions.get(id) === s && s.runtimeAlive && (phase === "before" || s.runtime.idle === true) && !s.accountCheck &&
       !!s.idleTurn && !s.deleted && !s.needsHistoryReplay &&
-      !s.exactModelFailure && !s.turnActive && !this.promptCancellations.has(id) &&
+      !s.exactModelFailure && !s.turnActive && (this.promptCancellations.get(id)?.size ?? 0) === (sending ? 1 : 0) &&
       !s.activeTurnId && !s.activeTurns.size && !s.turnCommands.size && !s.activeTurnSettings?.pending &&
       !s.interruptFlights && !s.cancelRequested && Date.now() >= s.postCancelInterruptUntil && !s.pendingConnection &&
       !s.pendingApprovals.size && !s.pendingQuestions.size && !s.pendingAsyncQuestions.size &&
       !s.guardianRetryOperations.size && !s.notifications.hasPendingRuntimeWork &&
       !s.backgroundTasks.size && !s.backgroundWaiting && !s.backgroundStopOperations.size &&
-      !!this.ctx.localRuntimeIdle?.(id, s.threadId),
-    async () => {
+      (sending || !!this.ctx.localRuntimeIdle?.(id, s.threadId));
+    const confirm = async (remaining?: () => { timeoutMs: number }) => {
       const descendants = await collectLoadedDescendantThreadIds(
-        (method, params, options) => s.runtime.request(method, params, options), s.threadId);
+        (method, params, options) => s.runtime.request(method, params, remaining?.() ?? options), s.threadId);
       const threads = new Set([...s.backgroundThreadIds, ...descendants]);
       if (!threads.has(s.threadId) || threads.size >= MAX_CODEX_BACKGROUND_THREADS) return false;
       for (const threadId of threads) {
         const { thread } = await s.runtime.requestTyped<"thread/read", ThreadReadResponse>(
-          "thread/read", { threadId, includeTurns: false });
+          "thread/read", { threadId, includeTurns: false }, remaining?.());
         if (thread.id !== threadId || thread.status.type !== "idle" ||
             (threadId === s.threadId && (!thread.path || thread.ephemeral !== false))) return false;
         const queue = await s.runtime.requestTyped<"thread/queue/list", ThreadQueueListResponse>(
-          "thread/queue/list", { threadId, limit: 1 });
+          "thread/queue/list", { threadId, limit: 1 }, remaining?.());
         if (queue.data.length || queue.nextCursor !== null) return false;
-        const { goal } = await s.runtime.requestTyped<"thread/goal/get", ThreadGoalGetResponse>("thread/goal/get", { threadId });
+        const { goal } = await s.runtime.requestTyped<"thread/goal/get", ThreadGoalGetResponse>("thread/goal/get", { threadId }, remaining?.());
         if (goal !== null && goal.status !== "complete") return false;
-        if (threadId === s.threadId) s.idleGoal = goal ? canonicalGoal(goal) : null;
+        if (!sending && threadId === s.threadId) s.idleGoal = goal ? canonicalGoal(goal) : null;
         const terminals = await s.runtime.requestTyped<"thread/backgroundTerminals/list", ThreadBackgroundTerminalsListResponse>(
-          "thread/backgroundTerminals/list", { threadId, limit: 1 });
+          "thread/backgroundTerminals/list", { threadId, limit: 1 }, remaining?.());
         if (terminals.data.length || terminals.nextCursor !== null) return false;
       }
       const { data } = await s.runtime.requestTyped<"thread/turns/list", ThreadTurnsListResponse>(
-        "thread/turns/list", { threadId: s.threadId, ...lastTurnPage(s.idleTurn) });
+        "thread/turns/list", { threadId: s.threadId, ...lastTurnPage(s.idleTurn) }, remaining?.());
       if (!this.matchesSavedTurn(data[0], s.idleTurn)) return false;
       // Keep metadata reads independent of the sleeping transport.
-      s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
+      if (!sending) s.idleInventory = await this.capabilityPorts.sessionTools.inventory({ sessionId: id });
       return true;
-    }, () => {
+    };
+    const retire = () => {
       s.runtimeAlive = false;
       s.idleStop = stopIdleRuntime(() => s.runtime.dispose());
-    });
+    };
+    return { eligible, confirm, retire };
   }
 
   private async wake(s: CodexSession): Promise<CodexSession> {
@@ -1555,7 +1574,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const from = nativeHistoryRoot("codex", s.env), to = nativeHistoryRoot("codex", env);
       if (from !== to) await carryCodexThread({ from, to, threadId: s.threadId });
       const { session } = await this.bootSession({
-        ...s.boot, idleOwner: s, kind: "resume", resumeThreadId: s.threadId, zerosSessionId: id,
+        ...s.boot, idleOwner: s, idleConnection: update, kind: "resume", resumeThreadId: s.threadId, zerosSessionId: id,
         authenticationContext: update?.authenticationContext ?? s.boot.authenticationContext,
         cwd: s.cwd, env: { ...env, ZEROS_PERMISSION_MODE: s.modeId }, cliBinary: update?.cliBinary ?? s.cliBinary,
         territory: s.territory, executionBoundary: s.executionBoundary,
@@ -1619,6 +1638,40 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // toast that strands the composer) so the renderer rebuilds + resends.
     const staged = this.sessions.get(opts.sessionId);
     if (staged) staged.restoringIdleTurn = false;
+    let network = readSessionNetwork();
+    if (staged && !staged.idleStop && networkChanged(staged.lastNetwork, network)) {
+      const { eligible, confirm, retire } = this.idleChecks(staged, "send");
+      if (eligible("before") && !signal.aborted) {
+        const turn = staged.idleTurn;
+        const epoch = staged.backgroundRefreshEpoch;
+        const check = staged.networkCheck = new AbortController();
+        const stop = () => check.abort();
+        const deadline = Date.now() + NETWORK_CHECK_MS;
+        const timer = setTimeout(stop, NETWORK_CHECK_MS);
+        signal.addEventListener("abort", stop, { once: true });
+        try {
+          const interrupted = new Promise<false>(resolve =>
+            check.signal.addEventListener("abort", () => resolve(false), { once: true }));
+          const safe = await Promise.race([interrupted, confirm(() => {
+            const timeoutMs = deadline - Date.now();
+            if (timeoutMs <= 0) stop();
+            check.signal.throwIfAborted();
+            return { timeoutMs };
+          })]);
+          // A notification can invalidate an earlier queue or goal read, even
+          // while the last history request is settling. Commit without yielding.
+          if (check.signal.aborted || Date.now() >= deadline) network = undefined;
+          else if (safe && staged.idleTurn === turn && staged.backgroundRefreshEpoch === epoch && eligible()) retire();
+        } catch {
+          // Retain the previous network so the next send can check again.
+          network = undefined;
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", stop);
+          staged.networkCheck = undefined;
+        }
+      }
+    }
     if (staged?.idleStop) {
       await this.wake(staged);
       this.ctx.localRuntimeClocks?.cancel(opts.sessionId);
@@ -1880,6 +1933,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         }
       }
       session.translator.flushDeferredTerminalNotice();
+      if (result.turnId) session.steerReceipts?.complete(result.turnId);
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
@@ -1951,6 +2005,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const stopReason = session.cancelRequested
         ? "cancelled"
         : mapStopReason(result.status, session.translator.stopReason);
+      if (network && stopReason === "end_turn") session.lastNetwork = network;
       const effectiveModel = model ?? session.threadModel ?? undefined;
       // stopReason rides INSIDE the response too: the gateway returns only
       // the inner response (it discards the outer field), so omitting it here
@@ -1995,6 +2050,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // The turn has settled (completed, failed, or threw) — a subsequent
       // child exit is now an idle crash, not a mid-turn one.
       session.turnActive = false;
+      session.steerReceipts?.disconnect();
       // A turn that produced nothing must not hand its pending measurement to
       // whichever turn runs next.
       session.firstToken.endTurn();
@@ -2007,13 +2063,6 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
   }
 
-  /** Inject a user message into the RUNNING turn via `turn/steer`. The
-   *  app-server folds the input into the active turn (the model sees it at
-   *  its next inference step); the in-flight prompt()'s `turn/completed`
-   *  covers the steered input, so no turn bookkeeping changes here. Throws
-   *  when no turn is active (`expectedTurnId` is a server-side precondition
-   *  too — a completed-in-flight race fails the RPC rather than mis-routing
-   *  the message into a later turn). */
   async steer(opts: {
     sessionId: string;
     prompt: ContentBlock[];
@@ -2025,30 +2074,25 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!session.turnActive || !turnId || session.cancelRequested)
       return "queued";
     const input = await this.buildUserInput(session, opts.prompt);
-    if (
-      this.sessions.get(opts.sessionId) !== session ||
-      session.cancelRequested ||
-      !session.runtimeAlive ||
-      !session.turnActive ||
-      session.activeTurnId !== turnId
-    )
-      return "queued";
-    // A fresh turn would omit steering input that may already have been delivered.
-    session.translator.disallowTurnRetry();
-    try {
-      await session.runtime.requestTyped("turn/steer", {
-        threadId: session.threadId,
-        input,
-        expectedTurnId: turnId,
-      });
-      return "delivered";
-    } catch (error) {
-      // A native RPC rejection proves the injection was declined. A lost
-      // transport reply does not; never automatically resend that attempt.
-      return typeof (error as { code?: unknown })?.code === "number"
-        ? "queued"
-        : "interrupted";
-    }
+    const receipts = session.steerReceipts;
+    const clientUserMessageId = receipts ? randomUUID() : undefined;
+    const submit = async (): Promise<SteerOutcome> => {
+      if (this.sessions.get(opts.sessionId) !== session || session.cancelRequested ||
+          !session.runtimeAlive || !session.turnActive || session.activeTurnId !== turnId) return "queued";
+      // A fresh turn would omit steering input that may already have been delivered.
+      session.translator.disallowTurnRetry();
+      try {
+        const reply = await session.runtime.requestTyped<"turn/steer", TurnSteerResponse>("turn/steer", {
+          threadId: session.threadId, input, expectedTurnId: turnId,
+          ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        });
+        return !receipts || reply.turnId === turnId ? "delivered" : "interrupted";
+      } catch (error) {
+        // A native refusal proves non-delivery. A lost reply does not.
+        return typeof (error as { code?: unknown })?.code === "number" ? "queued" : "interrupted";
+      }
+    };
+    return receipts && clientUserMessageId ? receipts.send(turnId, clientUserMessageId, submit) : submit();
   }
 
   /** Run a real context compaction through `thread/compact/start`.
@@ -2792,6 +2836,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (!s) return;
     this.ctx.localRuntimeClocks?.cancel(sessionId);
     s.cancelRequested = true;
+    s.steerReceipts?.disconnect();
     s.notifications.endAgentActivity();
     this.clearBackgroundTaskPoll(s);
     this.drainPendingApprovals(s, s.runtimeAlive);
@@ -2837,6 +2882,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.latestRateLimitSnapshot = null;
     const all = Array.from(this.sessions.values());
     for (const s of all) {
+      s.steerReceipts?.disconnect();
       this.ctx.localRuntimeClocks?.cancel(s.zerosSessionId);
       s.cancelRequested = true;
       s.notifications.endAgentActivity();
@@ -2873,6 +2919,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
   /** Shared boot path for `newSession` and `loadSession`. */
   private async bootSession(opts: {
     idleOwner?: CodexSession;
+    idleConnection?: ProviderCredentialUpdate;
     authenticationContext?: string;
     cwd: string;
     env?: Record<string, string>;
@@ -3182,7 +3229,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         threadModel = result.model ?? null;
         modelProvider = nativeModelProvider(result.raw);
       }
-      if (opts.idleOwner && (threadId !== opts.idleOwner.threadId || startMode !== opts.idleOwner.modeId ||
+      if (opts.idleOwner && (threadId !== opts.idleOwner.threadId || !codexModeAllowed(opts.idleOwner.modeId, policyRequirements) ||
           this.sessions.get(zerosSessionId) !== opts.idleOwner)) throw codexDisconnectedFailure();
       const mismatch = exactModelFallbackError(opts.env, "OPENAI_MODEL", threadModel ?? "");
       if (mismatch) throw mismatch;
@@ -3313,6 +3360,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       reviewers: new Set([codexApprovalsReviewer(policyRequirements, threadModel, startMode).approvalsReviewer]),
       checkFailed: false,
       policyRequirements,
+      steerReceipts: supportsCodexSteerReceipts(runtime.cliVersion) ? new CodexSteerReceipts() : undefined,
       activeTurnId: null,
       activeTurns: new Map(),
       turnCommands: new Map(),
@@ -3350,6 +3398,11 @@ export class CodexAppServerAdapter implements AgentAdapter {
       goalSnapshotEpoch: 0,
     };
     if (opts.idleOwner) {
+      // Picker changes still belong to the old owner until this synchronous
+      // handoff. Preserve the connection used to launch the replacement.
+      session.modeId = opts.idleOwner.modeId;
+      const latest = opts.idleConnection ? withProviderConnection(opts.idleOwner.env, opts.idleConnection) : opts.idleOwner.env;
+      session.env = { ...latest, ZEROS_PERMISSION_MODE: session.modeId };
       session.threadModel ??= opts.idleOwner.threadModel;
       session.checkFailed = opts.idleOwner.checkFailed;
       session.modelSelection = opts.idleOwner.modelSelection;
@@ -3490,6 +3543,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     this.ctx.localRuntimeClocks?.cancel(session.zerosSessionId);
     session.runtimeAlive = false;
+    session.steerReceipts?.disconnect();
     session.runtimeExit = { code, signal };
     session.notifications.endAgentActivity();
     // Clear lifecycle state tied to the dead runtime:
@@ -4033,6 +4087,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     void this.refreshBackgroundTasks(session);
   }
 
+  private invalidateIdleCheck(sessionId: string, runtime: CodexAppServerHandle): void {
+    const session = this.sessions.get(sessionId);
+    if (session?.runtime !== runtime || session.idleStop) return;
+    session.networkCheck?.abort();
+    this.ctx.localRuntimeClocks?.changed(sessionId);
+  }
+
   /** Maintain `session.activeTurns` (threadId → in-flight turnId) from the
    *  child's turn/item notifications. One app-server child per session, so
    *  every notification on this runtime belongs to this session — including
@@ -4048,14 +4109,15 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     runtime: CodexAppServerHandle,
   ): void {
-    if (this.ctx.localRuntimeIdle) {
-      for (const method of ["thread/status/changed", "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
-        "turn/started", "turn/completed", "item/started", "item/completed", "mcpServer/oauthLogin/completed"]) {
-        runtime.onNotification(method, () => {
-          if (this.sessions.get(session.zerosSessionId) === session && !session.idleStop)
-            this.ctx.localRuntimeClocks?.changed(session.zerosSessionId);
-        });
-      }
+    for (const method of ["thread/status/changed", "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
+      "turn/started", "turn/completed", "item/started", "item/completed"]) {
+      runtime.onNotification(method, () => this.invalidateIdleCheck(session.zerosSessionId, runtime));
+    }
+    if (session.steerReceipts) {
+      for (const method of ["item/started", "item/completed"]) runtime.onNotification(method, params => {
+        const p = params as Pick<ItemStartedNotification, "threadId" | "turnId" | "item">;
+        if (p?.threadId === session.threadId) session.steerReceipts?.observe(p.turnId, p.item);
+      });
     }
     const track = (threadId: unknown, turnId: unknown): void => {
       if (typeof threadId !== "string" || typeof turnId !== "string") return;
@@ -4128,9 +4190,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
       track(p?.threadId, p?.turnId);
     });
     runtime.onNotification("turn/completed", (params) => {
-      const p = params as { threadId?: string; turn?: { id?: string; status?: string } };
+      const p = params as { threadId?: string; turn?: { id?: string; status?: string; items?: unknown } };
       if (typeof p?.threadId === "string") {
-        if (p.threadId === session.threadId && p.turn?.id && this.ctx.localRuntimeIdle) {
+        if (p.threadId === session.threadId && p.turn?.id) {
+          session.steerReceipts?.complete(p.turn.id, p.turn.items);
           const { id, status } = p.turn;
           // The prompt stays active while children drain. A tracked mailbox
           // turn can supersede the saved parent during that wait, but cannot
@@ -4562,6 +4625,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       "mcpServer/startupStatus/updated",
     ] as const) {
       runtime.onNotification(method, (params) => {
+        if (method === "mcpServer/oauthLogin/completed") this.invalidateIdleCheck(owner.zerosSessionId, runtime);
         const threadId = (params as { threadId?: unknown }).threadId;
         if (
           threadId !== null &&

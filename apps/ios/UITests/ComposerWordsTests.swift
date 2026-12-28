@@ -5,7 +5,7 @@ final class ComposerWordsTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-composer-lab"] + arguments
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(app.textViews["composer-text"].waitForExistence(timeout: 20))
         return app
     }

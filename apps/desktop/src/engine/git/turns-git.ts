@@ -42,6 +42,7 @@ import * as nodePath from "node:path";
 
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
 import { runFile, runGit, assertSafeGitRef } from "./git-exec";
+import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
 import { prepareSnapshotIndex } from "./snapshot-index";
 
 // ── Identity for snapshot commits (commit-tree needs an author/committer; we
@@ -160,6 +161,15 @@ export interface SnapshotTimings {
   reusedIndex: boolean;
 }
 
+/** The tracked files under a pathspec that are as in the last commit. */
+export async function unchangedFiles(cwd: string, pathspec: string, signal?: AbortSignal): Promise<string[]> {
+  const list = async (args: string[]) => (await runGit(cwd, args, { signal, readOnly: true, maxBufferBytes: 256 * 1024 * 1024 })).stdout.split("\0").filter(Boolean);
+  const files = await list(["ls-files", "-z", "--", pathspec]);
+  if (files.length === 0) return [];
+  const changed = new Set(await list(["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]));
+  return files.filter((file) => !changed.has(file));
+}
+
 /** Capture the whole working tree of `cwd` as a commit pinned at `ref`. Uses a
  *  scratch index so the user's real index is untouched — seeded from HEAD so a
  *  tracked path that is legitimately absent from the worktree (sparse-excluded
@@ -189,7 +199,8 @@ export async function snapshotWorkingTree(
      *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
      *  when it is told to exclude several paths. */
     newFiles?: readonly string[];
-    /** Tracked files recorded as HEAD has them, without reading them. */
+    /** Tracked files recorded as HEAD has them, without reading them. Unless given, those that Git LFS keeps elsewhere and
+     *  nobody changed: read without filters, a picture that arrives during a turn would look changed. */
     unchangedPaths?: readonly string[];
     onError?: (error: unknown) => void;
     onTiming?: (timings: SnapshotTimings) => void;
@@ -237,7 +248,8 @@ export async function snapshotWorkingTree(
       }
       return checkTurnFiles(files.others, skipped, opts.preSnapshot ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)));
     }).catch(() => null) : [];
-    const dir = await gitDir(cwd);
+    const [dir, unchanged] = await Promise.all([gitDir(cwd), opts.unchangedPaths ??
+      usesLfs(cwd).then(uses => uses ? unchangedFiles(cwd, ":(attr:filter=lfs)", opts.signal) : []).catch(() => [])]);
     if (!dir) return null;
     const scratch = nodePath.join(
       dir,
@@ -281,7 +293,7 @@ export async function snapshotWorkingTree(
       // Otherwise reset to HEAD, retaining only unchanged committed entries.
       // The final add always discovers and verifies current disk state.
       try {
-        await runGit(cwd, ["read-tree", "--reset", (cached && indexCache.tree) || "HEAD"], {
+        await runGit(cwd, ["read-tree", "--reset", (cached && !unchanged.length && indexCache.tree) || "HEAD"], {
           env,
           signal: opts.signal,
         });
@@ -302,7 +314,7 @@ export async function snapshotWorkingTree(
         if (paths.length > 0)
           await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
       };
-      await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
+      await updateIndex(["--assume-unchanged"], unchanged);
       const excluded = await checking;
       if (!excluded) return null;
       // A small untracked file can still be present in the warmed index after growing.
@@ -384,6 +396,8 @@ export async function snapshotWorkingTree(
       const tree = treeOut.trim();
       if (!tree) return null;
       if (opts.treeOnly) return tree;
+      // The next snapshot from this cache looks at them again.
+      if (cached) await updateIndex(["--no-assume-unchanged"], unchanged);
       if (opts.warmOnly) {
         // Only the engine's own stat cache is wanted: no commit, no ref.
         await indexCache.publish(tree).catch(() => {});
@@ -781,11 +795,23 @@ async function indexBlobOid(cwd: string, path: string): Promise<string | null> {
   }
 }
 
+/** Names the content of a blob. For a file of Git LFS that is the same for the real file and for its stand-in, because a
+ *  snapshot can hold either. */
+async function contentId(cwd: string, oid: string | null, lfs: boolean): Promise<string | null> {
+  if (!oid || !lfs) return oid;
+  return lfsContentId(await blobBytes(cwd, oid));
+}
+
+async function blobBytes(cwd: string, oid: string): Promise<Buffer> {
+  return (await runGit(cwd, ["cat-file", "blob", oid], { binary: true, readOnly: true, maxBufferBytes: 64 * 1024 * 1024 })).bytes!;
+}
+
 /** The OID the on-disk file at `path` (relative to `cwd`) would hash to, or null
  *  when it doesn't exist on disk. */
-async function diskBlobOid(cwd: string, path: string): Promise<string | null> {
+async function diskBlobOid(cwd: string, path: string, lfs: boolean): Promise<string | null> {
   const contents = await readTurnFile(cwd, path);
   if (!contents) return null;
+  if (lfs) return lfsContentId(contents);
   const { stdout } = await runGit(cwd, ["hash-object", `--path=${path}`, "--stdin"], { input: contents });
   const oid = stdout.trim();
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw new Error("Invalid file hash");
@@ -818,7 +844,7 @@ async function readTurnFile(cwd: string, path: string): Promise<Buffer | null> {
 
 /** Stage Git's binary-safe checkout outside the working tree; all publication
  * and deletion effects use the pinned destination directory. */
-async function restoreTurnPath(cwd: string, path: string, revision: string | null, expectedOid?: string | null): Promise<void> {
+async function restoreTurnPath(cwd: string, path: string, revision: string | null, lfs: boolean, expectedOid?: string | null): Promise<void> {
   const target = turnPath(cwd, path);
   openBoundedDirectorySync(nodePath.dirname(target), true).close();
   const directory = await openLocalDirectory(nodePath.dirname(target));
@@ -839,7 +865,7 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
       else if (stat.isFile()) await fs.copyFile(source, temporary, constants.COPYFILE_EXCL);
       else throw new Error("Unsupported turn file type.");
     }
-    if (expectedOid !== undefined && await diskBlobOid(cwd, path) !== expectedOid)
+    if (expectedOid !== undefined && await diskBlobOid(cwd, path, lfs) !== expectedOid)
       throw new Error("The file changed during turn reset; retry after reviewing it.");
     if (!revision) await fs.unlink(destination).catch(error => { if (error.code !== "ENOENT") throw error; });
     else if (expectedOid === null) { await fs.link(temporary, destination); await fs.unlink(temporary); }
@@ -852,7 +878,7 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
 }
 
 /** Text content of `path` in `rev`, or null if absent. `isBinary` flags a NUL
- *  byte (we won't 3-way-merge binary). */
+ *  byte (we won't 3-way-merge binary), or a stand-in whose file isn't here. */
 async function showText(
   cwd: string,
   rev: string,
@@ -862,7 +888,9 @@ async function showText(
     const { stdout } = await runGit(cwd, ["show", `${rev}:${path}`], {
       maxBufferBytes: 64 * 1024 * 1024,
     });
-    return { text: stdout, isBinary: stdout.includes("\0") };
+    const real = await lfsContent(cwd, Buffer.from(stdout.slice(0, 1_024)), 64 * 1024 * 1024);
+    const text = real instanceof Buffer ? real.toString() : stdout;
+    return { text, isBinary: real === "missing" || text.includes("\0") };
   } catch {
     return null;
   }
@@ -876,7 +904,7 @@ async function readDiskText(
     const buf = await readTurnFile(cwd, path);
     if (!buf) return null;
     const text = buf.toString("utf8");
-    return { text, isBinary: buf.includes(0) };
+    return { text, isBinary: buf.includes(0) || isLfsStandIn(buf) };
   } catch {
     return null;
   }
@@ -985,7 +1013,7 @@ export async function turnPatch(
   try {
     const { stdout } = await runGit(
       cwd,
-      ["diff", "--no-color", "-U3", pre, post, "--", ...paths],
+      ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", pre, post, "--", ...paths],
       { maxBufferBytes: 64 * 1024 * 1024 },
     );
     return stdout;
@@ -1051,14 +1079,21 @@ async function mergeText(
 // ── Reset (per-path restore) ─────────────────────────────
 
 function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>): TurnResetHost {
-  const available = new Map<string, Promise<boolean>>();
+  const available = new Map<string, Promise<boolean>>(), kept = new Map<string, Promise<boolean>>();
+  const uses = usesLfs(cwd).catch(() => false);
+  const isLfs = (path: string) => {
+    let checking = kept.get(path);
+    if (!checking) kept.set(path, checking = uses.then(async uses => uses &&
+      (await runGit(cwd, ["check-attr", "-z", "filter", "--", path], { readOnly: true })).stdout.split("\0")[2] === "lfs"));
+    return checking;
+  };
   return {
     snapshotAvailable: revision => {
       let checking = available.get(revision);
       if (!checking) { checking = runGit(cwd, ["cat-file", "-e", `${revision}^{tree}`]).then(() => true, () => false); available.set(revision, checking); }
       return checking;
     },
-    blobOid: (revision, path) => blobOid(cwd, revision, path),
+    blobOid: async (revision, path) => contentId(cwd, await blobOid(cwd, revision, path), await isLfs(path)),
     canReset: async path => {
       try {
         const info = await fs.lstat(turnPath(cwd, path));
@@ -1066,10 +1101,14 @@ function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>
         return info.isFile();
       } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
     },
-    diskBlobOid: path => diskBlobOid(cwd, path),
-    indexBlobOid: path => indexBlobOid(cwd, path),
-    restore: (path, revision, expected) => restoreTurnPath(cwd, path, revision, expected),
-    restoreIndex: (path, revision) => runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", path]),
+    diskBlobOid: async path => diskBlobOid(cwd, path, await isLfs(path)),
+    indexBlobOid: async path => contentId(cwd, await indexBlobOid(cwd, path), await isLfs(path)),
+    restore: async (path, revision, expected) => restoreTurnPath(cwd, path, revision, await isLfs(path), expected),
+    restoreIndex: async (path, revision) => {
+      // An older snapshot can hold the real file, and that is never staged.
+      if (await isLfs(path) && !isLfsStandIn(await blobBytes(cwd, (await blobOid(cwd, revision, path))!))) return;
+      await runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", path]);
+    },
     removeIndex: path => runGit(cwd, ["update-index", "--force-remove", "--", path]),
     readDiskText: path => readDiskText(cwd, path),
     showText: (revision, path) => showText(cwd, revision, path),

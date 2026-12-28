@@ -141,6 +141,14 @@ describe("workspace lifecycle Design scope", () => {
     }));
   });
 
+  it("lets repository repair suspend its own workspaces without the app-wide gate", async () => {
+    const state = engine(29_971);
+    const global = vi.spyOn(state, "withGlobalDesignTerritoryTransition");
+    await state.handleWorkspaceMessage(request("workspace.reconnectRepository", managed.id), client());
+    expect(global).not.toHaveBeenCalled();
+    expect(state.workspace.handle).toHaveBeenCalledOnce();
+  });
+
   it.each(LIFECYCLE_OPS)(
     "%s suspends only the managed workspace's Design grants",
     async (op) => {

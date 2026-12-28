@@ -74,7 +74,7 @@ function harness(backgroundAllowed = true) {
     forgetEmptyLocalChat: vi.fn(), rememberEmptyLocalChat: vi.fn(), forgetLocalChatPrompt: vi.fn(), noteLocalChatPrompt: vi.fn(),
     ...Object.fromEntries(resetMaps.map(name => [name, { current: new Map() }])),
     conversationResetFlightsRef: { current: flights }, bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, chatChangeTargets, isCloudCatchUp, cloudCatchUpRef: { current: null },
-    prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, cloudPrompts: { refresh: vi.fn() }, discardLocalQueueRef: { current: vi.fn() },
+    prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, cloudPrompts: { refresh: vi.fn() }, discardLocalQueueRef: { current: vi.fn() }, restoreLocalQueueRef: { current: vi.fn() },
   };
   Object.assign(context, remoteGuardGlobals(context));
   vm.runInNewContext(code, context);
@@ -83,6 +83,7 @@ function harness(backgroundAllowed = true) {
     reset: context.resetConversationContext as (id: string) => void, flights,
     subscribeChanges: context.subscribeChanges as () => () => void, changed: (value: unknown) => changed(value),
     rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
+    showsWaiting: (context.restoreLocalQueueRef as { current: ReturnType<typeof vi.fn> }).current,
     rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current };
 }
 const slot = () => useSessionsStore.getState().sessions[id];
@@ -92,6 +93,17 @@ beforeEach(() => {
   caches.cloudTranscriptCache.resetForTesting();
 });
 afterEach(() => { caches.cloudTranscriptCache.resetForTesting(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it("asks for the messages that still wait once the history is there, and each time the chat opens", async () => {
+  useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "cold" });
+  const h = harness(), opened = h.hydrate(id);
+  expect(h.showsWaiting).not.toHaveBeenCalled();
+  h.resolve({ messages: [user("before")], source: "worker", complete: true });
+  await opened;
+  expect([slot()?.transcriptState, h.showsWaiting.mock.calls]).toEqual(["resident", [[id]]]);
+  await h.hydrate(id);
+  expect(h.showsWaiting).toHaveBeenCalledTimes(2);
+});
 
 describe("cloud transcript replacement", () => {
   it.each([[], [user("restored"), agent("restored-answer")]].map(messages => ({ messages })))("replaces the exact chat after a context notification, even without overlap: $messages", async ({ messages }) => {

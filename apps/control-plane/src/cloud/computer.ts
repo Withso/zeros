@@ -1645,8 +1645,9 @@ export class CloudV2ComputerBuilder {
   }
 
   /** The same key and body replay an uncertain create. */
-  private builderInput(job: { id: string; baseSnapshot: string | null }) {
+  private builderInput(job: Pick<CloudV2Build, "id" | "organizationId" | "startedAt" | "createdAt">) {
     return {
+      kind: "computer-build" as const, organizationId: job.organizationId, requestedAt: job.startedAt ?? job.createdAt,
       key: job.id,
       name: cloudV2SandboxName(this.deps.channel, "build", job.id, this.deps.owner), env: {},
     };
@@ -1666,7 +1667,8 @@ export class CloudV2ComputerBuilder {
       await computers.retryCreate(id);
       assertHeld();
       try {
-        ({ sandboxId } = await compute.create(this.builderInput({ id: resource.id, baseSnapshot: resource.base_snapshot })));
+        ({ sandboxId } = await compute.create(this.builderInput({ id: resource.id, organizationId: resource.org_id,
+          startedAt: resource.started_at?.toISOString() ?? null, createdAt: resource.created_at.toISOString() })));
       } catch (error) {
         if (!notFound(error)) throw error;
         // Boat refuses the replay outright (its source is gone): nothing exists.

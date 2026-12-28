@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, renameSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -18,7 +18,6 @@ import {
   lstat,
 } from "node:fs/promises";
 import path from "node:path";
-import { lstatSync } from "node:fs";
 import { archiveContext, bringContextBack } from "../files/archived-contexts";
 import { ArchiveInspection } from "./archive-loss";
 import { removalChangeCount } from "./diff";
@@ -75,6 +74,7 @@ import {
   setWorkspaceMeta,
   insertWorkspaceWithLifecycle,
   listWorkspaceLifecycles,
+  refreshWorktreeSeed,
   writeWorktreeSeed,
   removeWorktreeSeed,
   sealWorkspaceArchiveCheckpoint,
@@ -124,7 +124,9 @@ import {
   restoreWorkspaceSettings,
   deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
-import { registeredRemovalRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
+import { openZerosDb } from "../db/database";
+import { withSettingsTransaction } from "../settings/store";
+import { registeredRemovalRoot, moveRepoRoot, projectForRoot, isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
 import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
 import {
   detectRemoteDefaultBranch,
@@ -326,6 +328,9 @@ type WorkspaceLifecycleFlight = {
 };
 const workspaceLifecycleFlights = new Map<string, WorkspaceLifecycleFlight>();
 const snapshotMaintenance = new Map<string, Promise<void>>();
+// Creates need admission before their first Git read, when no row exists yet.
+const creatingWorkspaces = new Map<Promise<CreatedWorkspace>, string>();
+const repairingRepositories = new Set<string>();
 
 /** Engine-side single flight is the authority across every renderer/device.
  * Same-operation repeats share one result. Conflicts fail before racing Git,
@@ -1728,7 +1733,14 @@ export function createWorkspace(
   // before the first async repo/fetch read so timeout recovery can prove that a
   // rowless create is still running, and duplicate submissions join the exact
   // same operation instead of racing on the announced branch/path.
-  const create = () => withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+  const create = () => {
+    const root = normalizePathForCompare(path.resolve(input.repoRoot));
+    if (repairingRepositories.has(root))
+      return Promise.reject(new GitError({ code: "VALIDATION_FAILED", message: "Workspace lifecycle operation in progress" }));
+    const pending = withGitActivity(() => createWorkspaceInner(input, internal), () => path.join(realpathSync(input.repoRoot), ".git"));
+    creatingWorkspaces.set(pending, root);
+    return pending.finally(() => creatingWorkspaces.delete(pending));
+  };
   return input.preparedId
     ? withWorkspaceLifecycleFlight(input.preparedId, "create", create)
     : create();
@@ -2739,6 +2751,9 @@ function stampPresence(ws: Workspace): Workspace {
     if (contents !== null) {
       const pointer = contents.match(/^gitdir:\s*(.+)$/);
       if (!pointer) return { ...ws, present: false };
+      // Git may have finished before the project transaction. Keep the retry available.
+      if (ws.placement !== "cloud" && ws.repoRoot && workspacePathIsAbsent(ws.repoRoot))
+        return { ...ws, present: false };
       gitdir = path.resolve(ws.path, pointer[1]);
     }
     present = existsSync(path.join(gitdir, "HEAD"));
@@ -4123,10 +4138,12 @@ async function recoverFromLatestTurnSnapshot(
   return false;
 }
 
+const CONTEXT_ROOT = "archive.context-root.v1";
 const contextOwner = (ws: Workspace) => ({
   sourceRoot: ws.path,
   channelRoot: path.dirname(worktreesRoot()),
-  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id, ws.repoRoot]),
+  identity: JSON.stringify(["local", ws.organizationId ?? null, ws.canonicalId ?? ws.id,
+    getWorkspaceMeta(ws.id, CONTEXT_ROOT) ?? ws.repoRoot]),
 });
 
 /** For a host: nobody there can open the visible copy from an app. */
@@ -4181,7 +4198,7 @@ async function readableWorkspaceSnapshot(
   }
 }
 
-function workspacePathIsAbsent(folder: string): boolean {
+export function workspacePathIsAbsent(folder: string): boolean {
   try {
     lstatSync(folder);
     return false;
@@ -4194,7 +4211,8 @@ function workspacePathIsAbsent(folder: string): boolean {
 
 /** Inspect only on recovery intent, never one Git subprocess per list row. */
 export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
-  action: "restore" | "locate" | "none";
+  action: "restore" | "locate" | "repository" | "none";
+  disk?: string;
   snapshotAt: number | null;
   deletable: boolean;
 }> {
@@ -4207,8 +4225,16 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
     deletable: (adopted || managed) && ws.placement !== "cloud" &&
       ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && workspacePathIsAbsent(ws.path),
   };
+  if (ws.placement === "cloud" || !ws.repoRoot) return none;
+  if (workspacePathIsAbsent(ws.repoRoot)) {
+    if (ws.archivedAt != null || workspacePathIsAbsent(ws.path) ||
+        workspacePathIsAbsent(path.join(ws.path, ".git"))) return none;
+    const disk = ws.repoRoot.match(/^\/Volumes\/([^/]+)\//)?.[1];
+    return { ...none, action: "repository",
+      ...(disk && workspacePathIsAbsent(path.join("/Volumes", disk)) ? { disk } : {}) };
+  }
+  if (ws.archivedAt == null && missingLinkedRoot(ws)) return { ...none, action: "repository" };
   if (adopted || !managed) return none;
-  if (workspacePathIsAbsent(ws.repoRoot)) return none;
   const hasFolder = !workspacePathIsAbsent(ws.path);
   let snapshotError: unknown;
   try {
@@ -4240,6 +4266,184 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   // A failed probe allows another confirmed recovery path, but never "none".
   if (snapshotError !== undefined) throw snapshotError;
   return none;
+}
+
+/** A linked checkout may have been on another disk when its siblings moved.
+ * Its saved project now points at the destination, but Git still names the
+ * missing original. Only the destination's backlink can confirm this. */
+function missingLinkedRoot(ws: Workspace): string | null {
+  if (ws.present !== false || workspacePathIsAbsent(ws.path)) return null;
+  const file = path.join(ws.path, ".git");
+  if (workspacePathIsAbsent(file)) return null;
+  const pointer = readWorktreeGitMetadata(file)?.match(/^gitdir: (.+)$/)?.[1];
+  if (!pointer || !path.isAbsolute(pointer)) return null;
+  const root = path.resolve(pointer, "../../..");
+  return pointer === path.join(root, ".git", "worktrees", path.basename(pointer)) &&
+    workspacePathIsAbsent(root) ? root : null;
+}
+
+type PointerChange = { file: string; before: string; admin: string; back: string };
+
+/** Walk the chosen registry, not arbitrary Git paths supplied by a checkout.
+ * Every present workspace must match exactly once before we write anything. */
+async function movedPointers(common: string, old: string, present: Workspace[], returning: boolean) {
+  const registry = path.join(common, "worktrees");
+  const required = new Set<string>();
+  for (const ws of present) required.add(path.join(await realpath(ws.path), ".git"));
+  if (required.size !== present.length || await realpath(registry) !== registry) return null;
+  const matched = new Set<string>();
+  const changes: PointerChange[] = [];
+  for (const entry of await readdir(registry, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const admin = path.join(registry, entry.name);
+    const backlink = path.join(admin, "gitdir");
+    if (workspacePathIsAbsent(backlink)) continue;
+    const back = readWorktreeGitMetadata(backlink);
+    if (!back) continue;
+    const file = path.resolve(admin, back);
+    const owned = required.has(file);
+    if (path.basename(file) !== ".git" || (!owned && returning) || workspacePathIsAbsent(file)) continue;
+    if (await realpath(file) !== file) continue;
+    const before = readWorktreeGitMetadata(file);
+    if (before === null) continue;
+    const original = path.join(old, ".git", "worktrees", entry.name);
+    const link = before.match(/^gitdir: (.+)$/)?.[1];
+    const pointer = link && path.resolve(path.dirname(file), link);
+    const stale = pointer && normalizePathForCompare(pointer) === normalizePathForCompare(original);
+    // External worktrees need an intact old link. Only a saved workspace with
+    // an exact backlink can recover from a torn write by a previous version.
+    if (!owned && !stale) continue;
+    if (!stale && pointer !== admin) {
+      if (pointer && !workspacePathIsAbsent(path.join(pointer, "HEAD"))) return null;
+      if (!`gitdir: ${original}`.startsWith(before) && !`gitdir: ${admin}`.startsWith(before)) return null;
+    }
+    const parent = readWorktreeGitMetadata(path.join(admin, "commondir"));
+    if (!parent || path.resolve(admin, parent) !== common || matched.has(file)) return null;
+    const head = readWorktreeGitMetadata(path.join(admin, "HEAD"));
+    const branch = head?.match(/^ref: (refs\/heads\/[^\s~^:?*[\\]+)$/)?.[1];
+    const ref = branch ?? head?.match(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)?.[0];
+    if (!ref) return null;
+    const opts = { readOnly: true, timeoutMs: 5000, env: { GIT_NO_LAZY_FETCH: "1" } };
+    try {
+      await runGit(path.dirname(common), ["rev-parse", "--verify", `${ref}^{commit}`], opts);
+    } catch {
+      // An unborn branch has a symbolic HEAD but no commit to verify.
+      if (!branch || (await runGit(path.dirname(common), ["rev-list", "--all", "-1"], opts)).stdout.trim()) return null;
+    }
+    matched.add(file);
+    if (pointer !== admin) changes.push({ file, before, admin, back });
+  }
+  return [...required].every(file => matched.has(file)) ? changes : null;
+}
+
+async function replaceMovedPointer({ file, before, admin, back }: PointerChange) {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  await writeGitTemporaryFile(temp, `gitdir: ${admin}\n`);
+  try {
+    if (realpathSync.native(file) !== file || realpathSync.native(admin) !== admin ||
+        readWorktreeGitMetadata(file) !== before || readWorktreeGitMetadata(path.join(admin, "gitdir")) !== back)
+      throw new Error("Worktree changed during repair");
+    renameSync(temp, file);
+  } finally {
+    await rm(temp, { force: true });
+  }
+}
+
+function publishMovedRepository(oldRoot: string, root: string, rows: Workspace[]) {
+  return withSettingsTransaction(tx => {
+    tx.moveRepository(oldRoot, root);
+    const project = moveRepoRoot(oldRoot, root, rows[0].repoSlug);
+    const update = openZerosDb().prepare("UPDATE workspaces SET repo_root = ?, repo_slug = ? WHERE id = ? AND repo_root = ?");
+    for (const ws of rows) {
+      if (update.run(root, project.repoSlug || ws.repoSlug, ws.id, ws.repoRoot).changes !== 1)
+        throw new Error("Workspace changed during repository repair");
+      // Keep the first archive key across moves, in the same commit as the row.
+      // The optional copy must never hold up checkout recovery.
+      try {
+        if (!getWorkspaceMeta(ws.id, CONTEXT_ROOT)) setWorkspaceMeta(ws.id, CONTEXT_ROOT, ws.repoRoot);
+      } catch {
+        console.warn("[archive] could not retain the context lookup key");
+      }
+    }
+    const nested = listKnownRepoRoots().filter(p => p.startsWith(oldRoot + path.sep));
+    rebindChatsFolder(oldRoot, root, undefined, folder =>
+      !nested.some(p => folder === p || folder.startsWith(p + path.sep)));
+    return project;
+  });
+}
+
+type RepairTransition = <T>(rows: Workspace[], repair: () => Promise<T>) => Promise<T>;
+
+export function reconnectRepository(
+  workspaceId: string, selected: string, working: (id: string) => boolean,
+  transition: RepairTransition = (_rows, repair) => repair(),
+) {
+  return withWorkspaceLifecycleFlight(workspaceId, "restore", () =>
+    reconnectRepositoryInner(workspaceId, selected, working, transition), `reconnect:${workspaceId}:${selected}`);
+}
+
+async function reconnectRepositoryInner(
+  workspaceId: string, selected: string, working: (id: string) => boolean, transition: RepairTransition,
+) {
+  const source = getWorkspace(workspaceId);
+  const different = { status: "different" } as const;
+  if (source.placement === "cloud" || source.archivedAt != null || !path.isAbsolute(source.repoRoot) ||
+      workspacePathIsAbsent(source.path) || !path.isAbsolute(selected)) return different;
+  const returning = !workspacePathIsAbsent(source.repoRoot);
+  const old = returning ? missingLinkedRoot(source) : source.repoRoot;
+  if (!old) return different;
+  const root = await realpath(selected);
+  if (returning && root !== await realpath(source.repoRoot)) return different;
+  const all = listWorkspacesFromDb().filter(ws => ws.placement !== "cloud");
+  const oldKey = normalizePathForCompare(path.resolve(old));
+  const newKey = normalizePathForCompare(root);
+  const key = (folder: string) => normalizePathForCompare(path.resolve(folder));
+  const involved = (folder: string) => key(folder) === oldKey || key(folder) === newKey;
+  const rows = returning ? [source] : all.filter(ws => key(ws.repoRoot) === oldKey);
+  const siblings = rows.filter(ws => ws.id !== workspaceId);
+  if (!rows.some(ws => ws.id === workspaceId)) return different;
+  const checkIdle = () => {
+    const pending = listWorkspaceLifecycles().some(entry => {
+      const ws = getWorkspaceById(entry.workspaceId);
+      return ws && ws.placement !== "cloud" && involved(ws.repoRoot);
+    });
+    if (pending || [...creatingWorkspaces.values()].some(involved))
+      throw new Error("Workspace lifecycle operation in progress");
+    const busy = rows.find(ws => working(ws.id));
+    return busy && { status: "working" as const, workspace: busy };
+  };
+  const busy = checkIdle();
+  if (busy) return busy;
+  let verified = false;
+  const repair = async () => withWorktreeRegistryLock(root, async common => {
+    if (common !== path.join(root, ".git") || workspacePathIsAbsent(source.path)) return different;
+    const present = rows.filter(ws => !workspacePathIsAbsent(ws.path));
+    const changes = await movedPointers(common, old, present, returning);
+    if (!changes) return different;
+    const active = checkIdle();
+    if (active) return active;
+    if (!workspacePathIsAbsent(old)) return different;
+    verified = true;
+    repairingRepositories.add(newKey);
+    for (const pointer of changes) await replaceMovedPointer(pointer);
+    const project = returning ? projectForRoot(root)! : publishMovedRepository(old, root, rows);
+    for (const ws of rows) refreshWorktreeSeed(ws.id);
+    return {
+      status: "repaired" as const, project, workspaces: rows.map(ws => getWorkspace(ws.id)),
+      count: present.filter(ws => ws.archivedAt == null).length,
+    };
+  }, { timeoutMs: 5000 }).catch(error => {
+    if (!verified && (isGitError(error) || (error as NodeJS.ErrnoException).code === "ENOENT")) return different;
+    throw error;
+  }).finally(() => {
+    if (verified) repairingRepositories.delete(newKey);
+  });
+  // The same lifecycle admission that protects restore also fences new agent
+  // starts. Acquire all rows synchronously before the first Git read.
+  const acquire = (i: number): ReturnType<typeof repair> => i === siblings.length
+    ? transition(rows, repair)
+    : withWorkspaceLifecycleFlight(siblings[i].id, "restore", () => acquire(i + 1), `reconnect:${workspaceId}:${selected}`);
+  return acquire(0);
 }
 
 /** Reconnect the original linked checkout in place. No working file is copied,

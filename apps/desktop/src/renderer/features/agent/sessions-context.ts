@@ -221,8 +221,8 @@ export interface SessionsActions {
   ): Promise<AgentConfigurationProvenance>;
   readProviderQuota(agentId: string): Promise<AgentProviderQuota | null>;
   /** Drop a still-pending queued send (by its placeholder message id) and
-   *  remove its greyed bubble, before it flushes. */
-  removeQueued(chatId: string, messageId: string): void;
+   *  remove its greyed bubble, before it flushes. False: it is on its way and stays. */
+  removeQueued(chatId: string, messageId: string): boolean;
   /** Move a waiting follow-up before `beforeId` (null = last). The new order
    *  is the send order, so Local saves and the cloud hand-off keep it. A row
    *  that is already being delivered never moves. */
@@ -232,23 +232,24 @@ export interface SessionsActions {
    *  flushes). Updates both the queued bubble and the prompt that will be
    *  sent. The payload is built by the composer's normal send pipeline
    *  (wire text with mentions expanded + display text + attachments), so
-   *  editing mention-bearing sends is safe. */
+   *  editing mention-bearing sends is safe. False: it is on its way, gone,
+   *  or not read back yet. */
   editQueued(
     chatId: string,
     messageId: string,
     payload: QueuedEditPayload,
-  ): void;
+  ): boolean;
   /** "Send now" for a queued message. While a turn is RUNNING and the agent
    *  supports steering, injects it into the running turn (AGENT_STEER) and
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
    *  steer was refused/failed — the message then STAYS queued. */
   steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
-  /** Park the send queue (the user is editing a queued message): a turn
-   *  completing while held leaves the queue in place instead of draining it,
-   *  so the edit target can't be yanked mid-edit. */
+  /** The user has a queued message open for editing on screen: a turn that
+   *  fails meanwhile leaves the queue in place. The message itself waits for
+   *  as long as its edit is kept (queued-edits.ts), on screen or not. */
   holdQueue(chatId: string): void;
-  /** Release a `holdQueue` park and drain the next queued send if the chat
+  /** Undo `holdQueue` and drain the next queued send if the chat
    *  is idle+ready. Idempotent. */
   releaseQueue(chatId: string): void;
   reset(chatId: string): void;

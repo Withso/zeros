@@ -870,10 +870,20 @@ export class CloudWorker {
       }
     }
     if (frame.type === "WORKSPACE_REQUEST") {
-      const mutation = frame.op === "workspace.rerunSetup" || frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" ||
-        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
+      const checkoutChange = frame.op === "file.write" || frame.op === "settings.write" || frame.op === "workspace.prepareGithub" || isGitMutation(frame.op, frame.params ?? {});
+      const mutation = checkoutChange || frame.op === "workspace.rerunSetup" ||
+        ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "codeReview.editComment", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op);
       let activeMutation = false;
       try {
+        if (checkoutChange && this.scope?.several && typeof frame.params?.repository !== "string") {
+          // Older editors retry WORKSPACE_ERROR silently. A file result keeps the draft and shows the refusal.
+          if (frame.op === "file.write" && frame.params?.project !== true) {
+            await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op,
+              result: { kind: "error", path: frame.params?.path, bytes: 0, error: "Couldn’t tell which repository this file belongs to. Try again." } }));
+            return;
+          }
+          throw new WorkspaceError("VALIDATION_FAILED", "Couldn’t tell which repository this change belongs to. Try again.");
+        }
         if (frame.op === "workspace.rerunSetup") {
           if (!client.setupRerun || this.parentBinding) return unsupported();
           if (typeof frame.params?.repository !== "string") throw new WorkspaceError("VALIDATION_FAILED", "Choose a repository for setup.");

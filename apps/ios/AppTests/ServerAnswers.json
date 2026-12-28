@@ -1001,6 +1001,19 @@
     "teamSharing": 1,
     "teamOwnership": 1
   },
+  "chats.tools": {
+    "tools": [
+      {
+        "id": "88888888-8888-4888-8888-888888888888",
+        "name": "Calendar",
+        "enabled": true,
+        "state": "unknown",
+        "observedAt": null,
+        "canToggle": false,
+        "canRetry": false
+      }
+    ]
+  },
   "chats.rename": {
     "chat": {
       "id": "contract-chat",

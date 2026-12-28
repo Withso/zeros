@@ -2029,7 +2029,7 @@ export class DeletionLifecycleProcessor {
       await tx.query("DELETE FROM cloud_workspace_environment_pins WHERE owner_user_id=$1", [request.target_user_id]);
       await tx.query("DELETE FROM cloud_environment_heads WHERE owner_user_id=$1", [request.target_user_id]);
       await tx.query("DELETE FROM cloud_environment_versions WHERE owner_user_id=$1", [request.target_user_id]);
-      await tx.query("SELECT public.purge_account_pro_configuration($1)", [
+      await tx.query("SELECT public.purge_account_pro_configuration($1), public.purge_organization_plan_actor($1)", [
         request.target_user_id,
       ]);
       await notify(tx, {

@@ -572,6 +572,8 @@ export interface AgentSteerMessage extends BaseMessage {
   /** Renderer's local user-message id — same contract as
    *  AGENT_PROMPT.userMessageId. */
   userMessageId?: string;
+  /** Local reload only. A missing attempt must never start a new delivery. */
+  receiptOnly?: boolean;
   /** Stable across retries of one steering attempt, new after a queued receipt. */
   attemptId?: string;
 }

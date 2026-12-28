@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { setCloudV2RetentionDocuments } from "../store.js";
+import { setCloudV2RetentionDocuments, setCloudV2SleepRuleDocuments } from "../store.js";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withSystemTx, withUserTx } from "../../db.js";
@@ -41,6 +41,34 @@ database("team follows, pins, provenance and paging", () => {
       .workspaces.find((row: { id: string }) => row.id === f.workspace.id);
     expect(await list(f.creator)).toMatchObject({ lostWork: { restored: "earlier" } });
     expect(await list()).not.toHaveProperty("lostWork");
+  });
+
+  it("shares one wake deadline across individual and team reads and preserves the old documents when off", async () => {
+    const id = f.workspace.id;
+    await pool.query("UPDATE cloud_v2_workspaces SET state='stopped', stopped_at='2025-01-01T10:30:15.123Z' WHERE id=$1", [id]);
+    const read = async () => [
+      await f.store.get(id, f.creator.id),
+      (await f.store.list(f.organizationId, f.creator.id)).find(row => row.id === id),
+      (await (await f.call(path())).json()).workspace,
+      (await (await f.call(`/v1/cloud-v2/workspaces?organizationId=${f.organizationId}`)).json()).workspaces.find((row: { id: string }) => row.id === id),
+    ];
+    const off = await read();
+    for (const document of off) expect(document).not.toHaveProperty("wakesOnUseUntil");
+    setCloudV2SleepRuleDocuments(true);
+    try {
+      const on = await read();
+      for (const [i, document] of on.entries()) {
+        const { wakesOnUseUntil, ...rest } = document;
+        expect(wakesOnUseUntil).toBe("2025-01-01T10:40:15.123Z");
+        expect(JSON.stringify(rest)).toBe(JSON.stringify(off[i]));
+      }
+      for (const state of ["creating", "running", "starting", "stopping", "failed", "deleting", "archived", "unknown"]) {
+        await pool.query(`UPDATE cloud_v2_workspaces SET state=$2,
+          archived_at=CASE WHEN $3 THEN now() END, stopped_at=CASE WHEN $4 THEN NULL ELSE stopped_at END WHERE id=$1`,
+        [id, ["archived", "unknown"].includes(state) ? "stopped" : state, state === "archived", state === "unknown"]);
+        expect(await f.store.get(id, f.creator.id)).toHaveProperty("wakesOnUseUntil", null);
+      }
+    } finally { setCloudV2SleepRuleDocuments(false); }
   });
 
   it("says on the team list that this server runs retention exactly when documents carry it; off, the reply is what it was", async () => {

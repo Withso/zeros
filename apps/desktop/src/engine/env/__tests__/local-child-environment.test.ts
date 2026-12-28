@@ -118,6 +118,7 @@ describe("Local admission at external process boundaries", () => {
     expect(gitProcessOptions(env).env).toEqual({
       ZEROS_INSTANCE: "checkout",
       PATH: "/usr/bin:/bin",
+      LANGUAGE: "C",
     });
     expect(env.ZEROS_LOCAL_DEVELOPMENT).toBe("1");
   });
@@ -130,7 +131,7 @@ describe("Local admission at external process boundaries", () => {
   });
   it("treats the launcher's legacy layout selection like Local admission", async () => {
     const env = { ZEROS_LOCAL_LAYOUT: "legacy", ZEROS_INSTANCE: "checkout", SAFE: "kept" };
-    expect(gitProcessOptions(env).env).toEqual({ ZEROS_INSTANCE: "checkout", SAFE: "kept" });
+    expect(gitProcessOptions(env).env).toEqual({ ZEROS_INSTANCE: "checkout", SAFE: "kept", LANGUAGE: "C" });
     expect(env.ZEROS_LOCAL_LAYOUT).toBe("legacy");
     expect(mergeSpawnEnv("", { ZEROS_LOCAL_LAYOUT: "legacy", SAFE: "kept" })).toEqual({ SAFE: "kept" });
     const server = materializeMcpServerRegistration(

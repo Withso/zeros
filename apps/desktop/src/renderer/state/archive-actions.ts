@@ -83,6 +83,7 @@ import {
   commitWorkspaceArchived,
   commitWorkspaceDeleted,
   commitWorkspaceRestored,
+  commitReconnectedRepository,
   notifyWorkspacesChanged,
   peekArchivedWorkspaces,
   peekLiveWorkspaceUnion,
@@ -140,6 +141,19 @@ function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace
     description: failure.summary,
     details: failure.detail,
   });
+}
+
+export function finishRepositoryRepair(original: Workspace, result: import("../platform/git").ReconnectedRepository): void {
+  const from = original.repoRoot;
+  const to = result.project.repoRoot;
+  unstable_batchedUpdates(() => {
+    moveChatPaneFolder(from, to, from);
+    useWorkspaceStore.getState().dispatch({
+      type: "MOVE_WORKSPACE_UI_STATE", fromFolder: from, toFolder: to, repoRoot: from,
+    });
+    commitReconnectedRepository(original, result);
+  });
+  toast.success(result.count === 1 ? "1 workspace works again" : `${result.count} workspaces work again`);
 }
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
