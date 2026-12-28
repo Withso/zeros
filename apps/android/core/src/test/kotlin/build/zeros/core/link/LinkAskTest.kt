@@ -220,6 +220,15 @@ class LinkAskTest {
         }
 
     @Test
+    fun `the frame limit also counts multibyte words`() =
+        phone { phone ->
+            phone.open()
+            val answer = phone.ask()
+            phone.machine.result(phone.received().single(), "\"${"ü".repeat(2_100_000)}\"")
+            assertEquals(Reason.Unreadable, answer.now.failure.reason)
+        }
+
+    @Test
     fun `what has no answer is sent, and its error is told to everyone`() =
         phone { phone ->
             phone.open()
