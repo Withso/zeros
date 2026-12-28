@@ -20,7 +20,10 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
   const current = () => {
     const slot = useSessionsStore.getState().sessions[chatId];
     if (!slot || !action.isCurrent() || folder && slot.cwd && slot.cwd !== folder) return false;
-    return slot.messages.at(-1)?.id === replacementId;
+    const at = slot.messages.findIndex(message => message.id === replacementId);
+    return at >= 0 && slot.messages.slice(at + 1).every(message =>
+      message.kind === "text" && message.queued ||
+      message.kind === "error_notice" && message.turnFailure?.turnId === replacementId);
   };
   const unsubscribe = useSessionsStore.subscribe((state, previous) => {
     if (state.sessions[chatId] !== previous.sessions[chatId] && !current()) dismiss();
@@ -50,5 +53,23 @@ export function offerEditUndo(chatId: string, folder: string | null | undefined,
   };
   toast.success(`${subject} removed`, {
     id, duration: Infinity, onDismiss: dismiss, action: { label: "Undo", onClick: () => void undo() },
+  });
+}
+
+export function warnResetFiles(result: Pick<import("@/renderer/platform/turns").TurnResetResult, "applied" | "conflicts" | "skipped">,
+  action?: { label: string; onClick: () => void }) {
+  const restored = result.applied.length, conflicts = result.conflicts.length, skipped = result.skipped.length;
+  if (!conflicts && !skipped) return;
+  const parts: string[] = [];
+  if (restored) parts.push(`${restored} restored`);
+  if (conflicts) parts.push(`${conflicts} conflicted`);
+  if (skipped) parts.push(`${skipped} skipped`);
+  toast.warning(`Reset — ${parts.join(" · ")}`, {
+    description:
+      conflicts > 0
+        ? "Conflicted files were left as-is (a concurrent edit overlapped); the conversation was still rolled back."
+        : "Those files had no snapshot to restore from — only the conversation was rolled back.",
+    action,
+    duration: 8000,
   });
 }

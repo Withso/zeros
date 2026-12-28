@@ -262,3 +262,13 @@ it("names a new cloud chat once the control plane accepts its first prompt, whil
     expect(cloudPromptAccepted(cloudPromptView(record, "provisioning"), "one")).toBe(false);
   }
 });
+
+it.each(["completed", "failed", "cancelled", "interrupted"] as const)("keeps a cut %s prompt and an undone replacement out of the restored cloud transcript while a later send waits", state => {
+  const record = journal();
+  record.entries[0]!.state = state;
+  record.entries.push({ ...record.entries[0]!, order: 2, state: "cancelled",
+    payload: { ...record.entries[0]!.payload, userMessageId: "edit-v1-example" } });
+  const slot = { ...BLANK, cwd, transcriptState: "resident" as const, transcriptHistoryState: { revision: 2 },
+    cloudOutbox: cloudPromptView(record, "ready") };
+  expect(projectCloudPromptSession(slot).messages.map(row => row.id)).toEqual(["two"]);
+});

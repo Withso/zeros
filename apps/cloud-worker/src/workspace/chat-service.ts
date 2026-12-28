@@ -1,5 +1,6 @@
 // Response shapes follow engine/workspace/service.ts at 4baf69ec. Only the
 // shared protocol is imported by the worker; Local remains a separate runtime.
+import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
 import { ExpectedHistorySchema, type CutGuard, type ResetUndo, type SessionStore, type WindowCursor } from "../sessions/session-store";
@@ -40,7 +41,29 @@ export class ChatService {
 
   private files<T>(action: () => Promise<T>): Promise<T> { return this.mutations.files ? this.mutations.files(action) : action(); }
 
-  async handle(op: string, params: Record<string, unknown>, client?: { cutRevision?: boolean }): Promise<unknown> {
+  async acceptEdit(delivery: CloudV2PromptDelivery) {
+    const { chatId, userMessageId } = delivery.payload;
+    const edit = this.store.pendingEdit(chatId, userMessageId);
+    if (edit?.rollbackFailed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
+    if (!edit) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+    try {
+      await this.handle("turns.reset", { chatId, turnId: edit.turnId, edit: true,
+        expectedHistory: { ...edit.expected, sequence: delivery.receipt.sequence },
+        mode: edit.files ? "filesAndTranscript" : "transcriptOnly" }, undefined, delivery);
+    } catch (error) {
+      if (error instanceof WorkspaceError) await this.store.update(chatId, draft => {
+        const pending = draft.pendingEdits?.find(item => item.id === userMessageId);
+        if (pending && error.message === "Couldn’t undo the reset") pending.rollbackFailed = true;
+        else draft.pendingEdits = draft.pendingEdits?.filter(item => item.id !== userMessageId);
+      });
+      throw error;
+    }
+    const entry = this.store.receipt(chatId, `outbox:${userMessageId}`);
+    if (!entry) throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+    return entry;
+  }
+
+  async handle(op: string, params: Record<string, unknown>, client?: { cutRevision?: boolean }, delivery?: CloudV2PromptDelivery): Promise<unknown> {
     this.scope.assertId(params.workspaceId);
     if (params.folder !== undefined) this.scope.folder(params.folder);
     const number = (key: string): number | undefined => typeof params[key] === "number" && Number.isFinite(params[key]) ? params[key] : undefined;
@@ -49,11 +72,42 @@ export class ChatService {
       case "turns.get": case "turns.list": case "turns.diff": case "turns.commits": return this.turns.handle(op, params);
       case "turns.reset": {
         const id = chatId(), turnId = reqString(params, "turnId"), mode = params.mode ?? "filesAndTranscript";
+        if (mode === "prepareEdit") {
+          if (!this.mutations.historyReplacement?.()) return unsupported();
+          const expected = { revision: this.store.historyRevision(id), userRevision: this.store.userRevision(id),
+            lastMsgId: reqString(params, "lastMsgId"), sequence: "0" };
+          const replacementId = `edit-v1-${randomUUID()}`;
+          // Only the matching accepted delivery can consume this intent. No history or files change here.
+          await this.store.update(id, draft => {
+            if (!this.store.checkCut(id, turnId, expected))
+              throw new WorkspaceError("CHAT_HISTORY_CHANGED", "This conversation changed. Reload it before editing.");
+            draft.pendingEdits = [...(draft.pendingEdits ?? []), { id: replacementId, turnId, expected, files: params.files === true }].slice(-5);
+          });
+          return { replacementId };
+        }
+        if (mode === "editResult") {
+          const key = reqString(params, "replacementId");
+          // The HTTPS receipt may beat delivery. Wait for the worker's own durable decision.
+          const waiting = () => {
+            const edit = this.store.pendingEdit(id, key);
+            return edit && !edit.rollbackFailed;
+          };
+          if (waiting()) await new Promise<void>(resolve => {
+            const done = () => { clearTimeout(timer); unsubscribe(); resolve(); };
+            const timer = setTimeout(done, 15_000);
+            const unsubscribe = this.store.onChange(change => {
+              if (change.chatId === id && !waiting()) done();
+            });
+          });
+          if (this.store.pendingEdit(id, key)?.rollbackFailed) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
+          return this.store.editResult(id, key) ?? {};
+        }
         if (!["filesAndTranscript", "filesOnly", "transcriptOnly"].includes(String(mode)))
           throw new WorkspaceError("VALIDATION_FAILED", "Invalid turn reset mode.");
         const truncate = mode !== "filesOnly";
         const editing = truncate && params.edit === true;
         const guard = this.guard(params, turnId);
+        if (guard && delivery) guard.preserveQueue = true;
         if (guard && !truncate) throw new WorkspaceError("VALIDATION_FAILED", "A history check requires a transcript reset.");
         const replay = () => {
           const saved = guard && this.store.previousReset(id, turnId, guard.expected, mode === "transcriptOnly");
@@ -64,13 +118,13 @@ export class ChatService {
         if (guard && (!this.store.checkCut(id, turnId, guard.expected) || !editing && !this.store.turnRecord(id, turnId))) return replay();
         return this.mutate(id, truncate, async () => {
           const turn = this.store.turnRecord(id, turnId);
-          if (editing && !turn) {
+          if (editing && !turn && !delivery) {
             const truncated = await this.store.truncateMessages(id, turnId, guard?.expected);
             return { applied: [], conflicts: [], skipped: [], resetId: "", resetPaths: [], truncated, preResetSnapshot: null };
           }
           // A duplicate may have waited for the first reset to finish.
-          if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
-          const span = resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
+          if (!turn && !delivery || truncate && !this.store.history(id).some(row => row.msgId === turnId)) return replay();
+          const span = !turn ? [] : resettableSpan(this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord));
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
             const resetUuid = randomUUID();
@@ -78,11 +132,11 @@ export class ChatService {
             let result: Awaited<ReturnType<TurnService["reset"]>> = {
               applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null };
             const reset: ResetUndo = {
-              ...(editing && { replacementId: randomUUID() }),
+              ...(editing && { replacementId: delivery?.payload.userMessageId ?? randomUUID() }),
               resetId, snapshot: null, postSnapshot: null, paths: resetPaths, rows: [], turns: [],
               ...(guard ? { expectedHistory: guard.expected, ...(mode === "transcriptOnly" ? { transcriptOnly: true } : {}) } : {}) };
             const apply = async () => {
-              if (mode === "transcriptOnly") return;
+              if (mode === "transcriptOnly" || !turn) return;
               result = await this.turns.reset(id, resetUuid, span);
               if (guard) reset.outcomes = { applied: result.applied, conflicts: result.conflicts, skipped: result.skipped };
               reset.paths = result.undoPaths ?? [];
@@ -90,7 +144,16 @@ export class ChatService {
               reset.postSnapshot = result.postResetSnapshot;
             };
             if (!guard) await apply();
-            const truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined);
+            let truncated;
+            try { truncated = await this.store.saveReset(id, reset, truncate ? turnId : undefined, guard ? apply : undefined, delivery); }
+            catch (error) {
+              if (delivery && reset.snapshot) {
+                const undone = await this.turns.undo(reset.snapshot, reset.paths, reset.postSnapshot, span).catch(() => null);
+                if (!undone || undone.some(row => row.result === "skipped" || row.result === "conflict"))
+                  throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Couldn’t undo the reset");
+              }
+              throw error;
+            }
             await this.turns.prune(id).catch(() => {});
             return { ...result, resetId, resetPaths: reset.paths, truncated, ...(editing && { replacementId: reset.replacementId }) };
           });

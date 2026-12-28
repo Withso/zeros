@@ -1384,6 +1384,7 @@ export class CloudWorker {
         switchIdleAgent: agents.switchIdleChatAgent.bind(agents),
         files: action => workspace!.git.mutate(action),
       });
+      agents.acceptEdit = item => chats.acceptEdit(item);
       history = new HistoryMirror(store, this.options.transport, () => this.historyReplacementEnabled, value => application.value(value),
         { enabled: () => this.historyDigestEnabled, restored: () => restored,
           delivered: () => { restoredHistoryDelivered = true; void settleRestoreMarker(); } },

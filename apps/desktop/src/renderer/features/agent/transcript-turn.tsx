@@ -56,6 +56,7 @@ export interface TranscriptTurnActions {
     attachments: ComposerAttachment[],
     segments?: ComposerSegment[],
     resetFiles?: boolean,
+    lastMsgId?: string,
   ) => void | boolean | Promise<void | boolean>;
   retryTurn: (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => Promise<void>;
   compactAndRetryTurn: (prompt: AgentTextMessage, events: AgentMessage[]) => Promise<void>;
@@ -196,8 +197,8 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     !!prompt &&
     !((shared.transcriptReadOnly && !rewinds) || prompt.autoAction || prompt.localFrom || prompt.queued || turn.isSteer);
   const onEdit = useCallback(
-    (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[], resetFiles?: boolean) =>
-      actions.editAndResubmit(promptId!, editedText, attachments, segments, resetFiles),
+    (editedText: string, attachments: ComposerAttachment[], segments: ComposerSegment[], resetFiles?: boolean, lastMsgId?: string) =>
+      actions.editAndResubmit(promptId!, editedText, attachments, segments, resetFiles, lastMsgId),
     [actions, promptId],
   );
   const providerEvents = turn.providerEvents;

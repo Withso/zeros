@@ -307,7 +307,7 @@ export interface AgentSessionControls {
     followUpBehavior?: import("../settings/follow-up-behavior").FollowUpBehavior,
     /** Durable cloud journal committed and its bubble published; not HTTPS acceptance. */
     onCommitted?: () => void,
-    replacementId?: string,
+    admitEdit?: () => Promise<string>,
   ): Promise<void>;
   /** Cancel the in-flight prompt (if any). */
   cancel(): Promise<void>;

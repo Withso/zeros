@@ -412,6 +412,36 @@ describe("reset provider context", () => {
     expect(JSON.stringify(prompt.mock.calls[1][2])).not.toContain("previous_conversation");
   });
 
+  it("accepts the replacement in the same commit as the cut and keeps it on restart", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly",
+      lastMsgId: "discard-answer", replacement: { id: "accepted", text: "new direction" } });
+    closeZerosDb();
+    expect(windowChatMessages("a", 20).map(row => row.msgId)).toEqual(["keep-user", "keep-answer", "accepted"]);
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe("discard-answer");
+  });
+
+  it("refuses an edit from a stale window before stopping the new session", async () => {
+    seed("claude");
+    await state.handleMessage({ type: "WORKSPACE_REQUEST", source: "browser", id: "edit", timestamp: 1, op: "turns.reset",
+      params: { chatId: "a", turnId: "keep-user", edit: true, mode: "transcriptOnly", lastMsgId: "keep-answer",
+        replacement: { id: "stale", text: "new" } } }, client);
+    expect(windowChatMessages("a", 20)).toHaveLength(4);
+    expect(state.agents.endSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps Undo after an accepted edit failed to start and identifies only its queued replacement", async () => {
+    seed("claude");
+    const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly",
+      lastMsgId: "discard-answer", replacement: { id: "accepted", text: "new direction" } });
+    upsertChatMessagesBulk("a", [{ msgId: "failure", kind: "error_notice", createdAt: 9,
+      payload: JSON.stringify({ kind: "error_notice", turnFailure: { turnId: "accepted" } }) }]);
+    expect(await request("turns.undoReset", { resetId })).toMatchObject({ transcriptRestored: true });
+    expect(windowChatMessages("a", 20).at(-1)?.msgId).toBe("discard-answer");
+    expect(replies).toContainEqual(expect.objectContaining({ type: "DB_CHANGED", undoneEditId: "accepted" }));
+  });
+
   it("undoes an edit before the queued prompt reaches the engine", async () => {
     seed("claude");
     const { resetId } = await request("turns.reset", { chatId: "a", turnId: "discard-user", edit: true, mode: "transcriptOnly" });

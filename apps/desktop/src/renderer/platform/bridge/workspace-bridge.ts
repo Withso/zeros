@@ -232,7 +232,7 @@ export async function bridgeTurnsDiff(
 
 export async function bridgeTurnsReset(
   bridge: RuntimeClient,
-  args: { chatId: string; turnId: string; mode?: TurnResetMode; edit?: boolean },
+  args: { chatId: string; turnId: string; mode?: TurnResetMode | "prepareEdit" | "editResult"; edit?: boolean },
 ): Promise<TurnResetResult> {
   // Reset can touch many files (snapshot + per-path merge) — allow more time.
   return (await workspaceOp(

@@ -269,6 +269,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
     attachments: ComposerAttachment[],
     segments: ComposerSegment[],
     resetFiles?: boolean,
+    lastMsgId?: string,
   ) => void | boolean | Promise<void | boolean>;
   /** Pills rendered in the edit toolbar, before its own Cancel and Send. */
   editToolbarPills?: React.ReactNode;
@@ -484,6 +485,7 @@ function TurnPromptEditor({
     attachments: ComposerAttachment[],
     segments: ComposerSegment[],
     resetFiles?: boolean,
+    lastMsgId?: string,
   ) => void | boolean | Promise<void | boolean>;
   onCancel: () => void;
   editToolbarPills?: React.ReactNode;
@@ -496,6 +498,7 @@ function TurnPromptEditor({
   const [resetFiles, setResetFiles] = useState(false);
   const messages = useSessionsStore(state => chatId && messageId && surfaceActive ? state.sessions[chatId]?.messages : undefined);
   const scope = chatId && messageId && messages ? editScope(chatId, messageId, messages) : undefined;
+  const lastSeen = useRef(scope?.lastMsgId);
   const later = scope?.later ?? 0;
   const count = useResetFileCount(later > 0, chatId ?? "", messageId ?? "", scope?.count ?? 0);
   const [submitting, setSubmitting] = useState(false);
@@ -664,8 +667,11 @@ function TurnPromptEditor({
     setSubmitting(true);
     editor?.setEditable(false);
     try {
-      const accepted = await onEdit(trimmed, attachments, s?.segments ?? [], resetFiles && later > 0 && count > 0);
-      if (accepted === false) return;
+      const accepted = await onEdit(trimmed, attachments, s?.segments ?? [], resetFiles && later > 0 && count > 0, lastSeen.current);
+      if (accepted === false) {
+        if (chatId && messageId) lastSeen.current = editScope(chatId, messageId, useSessionsStore.getState().sessions[chatId]?.messages ?? []).lastMsgId;
+        return;
+      }
       submittedRef.current = true;
       liveDraftOwnerRef.current?.update(null);
       onClearDraft();
@@ -684,6 +690,8 @@ function TurnPromptEditor({
     }
   }, [
     serialize,
+    chatId,
+    messageId,
     resetFiles,
     later,
     count,

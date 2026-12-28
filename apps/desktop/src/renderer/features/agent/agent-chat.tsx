@@ -161,10 +161,10 @@ import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type Desig
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
-import { turnReset, turnUndoReset } from "@/renderer/platform/turns";
+import { turnReset, type TurnResetResult } from "@/renderer/platform/turns";
 import { invalidateTurnRows } from "@/renderer/state/read-caches";
 import { editScope } from "./turn-reset-files";
-import { offerEditUndo } from "./edit-undo";
+import { offerEditUndo, warnResetFiles } from "./edit-undo";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
   Conversation,
@@ -844,8 +844,7 @@ function AgentChatBody({
   // last checkpoint consumes one (see the last-checkpoint effect below).
   const pendingSendScrollCountRef = useRef(0);
 
-  // Editing a past prompt truncates history at that message and resends it. It
-  // never reverts files on disk; that is a separate operation.
+  // Keep the visible transcript until the engine has accepted its replacement.
   // The canvas hook and bridge are declared below; read them at submission time.
   const cloudFrameCaptureRef = useRef<ReturnType<typeof useComposerDesignFrame>["captureCloud"]>(() => undefined);
   const designFrameCaptureRef = useRef<() => DesignFrameAttachmentSelection | null>(() => null);
@@ -858,6 +857,7 @@ function AgentChatBody({
       attachments: ComposerAttachment[],
       segments?: ComposerSegment[],
       resetFiles = false,
+      openedAt?: string,
     ) => {
       const trimmed = editedText.trim();
       if (chatId && rewindable) {
@@ -895,46 +895,64 @@ function AgentChatBody({
             name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
         }
         const messages = useSessionsStore.getState().sessions[chatId]?.messages ?? [];
-        const { later } = editScope(chatId, messageId, messages);
-        let result;
-        try {
-          result = await turnReset({ chatId, turnId: messageId, edit: true,
-            mode: later && resetFiles ? "filesAndTranscript" : "transcriptOnly" });
-          if (!result?.truncated) throw new Error();
-        } catch {
-          if (action.isCurrent()) toast.error("Couldn’t edit the message", { description: "The history change could not be confirmed. Your edit has been kept." });
-          return false;
-        }
-        if (!action.isCurrent()) return false;
-        // Truncation unmounts the editor before it can release its slot.
-        // Undo must bring back the bubble without reopening an old edit.
-        setEditingMessageId(current => current === messageId ? null : current);
-        invalidateTurnRows();
-        useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
-        const { resetId, replacementId } = result;
-        pendingSendScrollCountRef.current += 1;
-        // Wait for admission, not the answer. A durable cloud send already owns
-        // the edit even if its receipt is delayed or the connection drops.
+        const scope = editScope(chatId, messageId, messages);
+        const request = { chatId, turnId: messageId, edit: true, lastMsgId: openedAt ?? scope.lastMsgId };
+        const files = !!scope.later && resetFiles;
+        const replacement = { id: crypto.randomUUID(), text: trimmed, attachments: newBubbleMeta, segments: messageSegments };
+        let admitted = false;
+        const publish = (result: TurnResetResult, sequence?: string) => {
+          if (!action.isCurrent() || !result.replacementId) return;
+          admitted = true;
+          setEditingMessageId(current => current === messageId ? null : current);
+          invalidateTurnRows();
+          const store = useSessionsStore.getState(), slot = store.sessions[chatId];
+          const index = slot?.messages.findIndex(row => row.id === messageId) ?? -1;
+          if (slot && (index >= 0 || slot.leadingPrompt?.id === messageId)) {
+            const tail = slot.messages.slice(Math.max(index, 0));
+            const at = tail.findIndex(row => row.id === result.replacementId);
+            const waiting = tail.filter(row => row.kind === "text" && row.queued && row.id !== result.replacementId);
+            const next = at < 0 ? [{ ...replacement, id: result.replacementId, kind: "text" as const, role: "user" as const, createdAt: Date.now() }]
+              : tail.slice(at).filter(row => !waiting.includes(row));
+            store.patchSession(chatId, { messages: [...slot.messages.slice(0, Math.max(index, 0)), ...next, ...waiting],
+              ...(index < 0 && { leadingPrompt: null }) });
+          }
+          pendingSendScrollCountRef.current += 1;
+          warnResetFiles(result);
+          if (scope.later && result.resetId)
+            offerEditUndo(chatId, folder, result.resetId, result.replacementId, scope.later, () => session.hydrateChat(), sequence);
+        };
         try {
           await new Promise<void>((resolve, reject) => {
-            const accepted = (sequence?: string) => {
-              resolve();
-              if (later && resetId && replacementId) {
-                offerEditUndo(chatId, folder, resetId, replacementId, later, () => session.hydrateChat(), sequence);
-              }
+            let id: string;
+            const admit = async () => {
+              if (!action.isCurrent()) throw new Error();
+              const result = await turnReset(cloud ? { ...request, mode: "prepareEdit", files }
+                : { ...request, mode: files ? "filesAndTranscript" : "transcriptOnly", replacement });
+              if (!action.isCurrent() || !result?.replacementId) throw new Error();
+              id = result.replacementId;
+              if (!cloud) publish(result);
+              return id;
             };
+            const accepted = (sequence?: string) => {
+              if (!cloud) { resolve(); return; }
+              void turnReset({ ...request, mode: "editResult", replacementId: id }).then(result => {
+                if (!result?.replacementId) throw new Error();
+                publish(result, sequence);
+                resolve();
+              }).catch(reject);
+            };
+            let received = false;
             session.sendPrompt(trimmed, trimmed, newBlocks.length > 0 ? newBlocks : undefined,
               newBubbleMeta.length > 0 ? newBubbleMeta : undefined, messageSegments.length > 0 ? messageSegments : undefined,
-              accepted, undefined, undefined, undefined, resolve, replacementId).then(resolve, reject);
+              sequence => { received = true; accepted(sequence); }, undefined, undefined, undefined, undefined, admit)
+              .then(() => { if (!received) reject(new Error()); }, error => { if (!received) reject(error); });
           });
-        } catch {
-          if (!action.isCurrent()) return false;
-          if (resetId && replacementId) {
-            const restored = await turnUndoReset({ resetId }).catch(() => null);
-            if (action.isCurrent() && restored?.transcriptRestored) await session.hydrateChat();
+        } catch (error) {
+          if (action.isCurrent()) {
+            await session.hydrateChat().catch(() => {});
+            toast.error(String(error).includes("Couldn’t undo the reset") ? "Couldn’t undo the reset" : "Edited message wasn't sent");
           }
-          if (action.isCurrent()) toast.error("Edited message wasn't sent");
-          return false;
+          return admitted;
         }
       } finally { action.dispose(); }
     },

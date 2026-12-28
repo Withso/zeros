@@ -96,7 +96,7 @@ export function useChatSession(
     // with the chat's id baked in.
     startSession: (agentId, options) =>
       ctx.ensureSession(chatId, agentId, options),
-    sendPrompt: (text, displayText, attachments, bubbleAttachments, segments, onAccepted, cloudQueue, wakeIntent, followUpBehavior, onCommitted, replacementId) => {
+    sendPrompt: (text, displayText, attachments, bubbleAttachments, segments, onAccepted, cloudQueue, wakeIntent, followUpBehavior, onCommitted, admitEdit) => {
       const sendArgs: Parameters<typeof ctx.sendPrompt> = [
         chatId,
         text,
@@ -111,7 +111,7 @@ export function useChatSession(
       if (wakeIntent) sendArgs[9] = wakeIntent;
       if (followUpBehavior) sendArgs[10] = followUpBehavior;
       if (onCommitted) sendArgs[11] = onCommitted;
-      if (replacementId) sendArgs[12] = replacementId;
+      if (admitEdit) sendArgs[12] = admitEdit;
       // Composer sends, including a new workspace's first message, come through here. Read before sending adds it.
       const before = useSessionsStore.getState().sessions[chatId];
       const chat = useWorkspaceStore.getState().chats.find(candidate => candidate.id === chatId);

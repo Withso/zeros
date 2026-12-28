@@ -24,26 +24,31 @@ function harness(cwd = folder, selection: unknown = null, cloudSelection?: () =>
   const chatId = isCloudWorkspace(cwd) ? cloudId : "local-chat";
   const messages = [{ id: "old", kind: "text" as const, role: "user" as const, text: "old", createdAt: 1 }];
   useSessionsStore.getState().setSession(chatId, { ...BLANK, cwd, messages });
-  const undo = vi.fn(async () => ({ transcriptRestored: true })), hydrateChat = vi.fn();
+  const undo = vi.fn(async () => ({ transcriptRestored: true })), hydrateChat = vi.fn(async () => {});
   const offerEditUndo = vi.fn();
-  const send = vi.fn(async (..._args: unknown[]) => {}), truncate = vi.fn(async (_args: unknown) => {}), toast = { error: vi.fn(), warning: vi.fn() };
+  const dispatch = vi.fn();
+  const send = vi.fn(async (...args: unknown[]) => {
+    const id = await (args[10] as () => Promise<string>)();
+    dispatch(id);
+    (args[5] as (sequence?: string) => void)(isCloudWorkspace(cwd) ? "42" : undefined);
+  }), truncate = vi.fn(async (_args: unknown) => {}), toast = { error: vi.fn(), warning: vi.fn() };
   const encodeAttachments = vi.fn(async () => ({ blocks: [], bubbleAttachments: [], bubbleAttachmentById: new Map(), skipped: [] }));
   const resend = vi.fn(async () => true);
   let current = true;
   const dispose = vi.fn();
   const context = { chatId, chatThread: { folder: cwd }, transcriptReadOnly: elsewhere, rewindable: elsewhere ? new Set(["old"]) : null, resendRemoteMessage: resend, useSessionsStore, isCloudWorkspace,
-    turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
+    crypto: { randomUUID: () => "replacement" }, warnResetFiles: vi.fn(), turnUndoReset: undo, session: { hydrateChat, cwd, agentId: "codex", status: "ready", sendPrompt: send }, encodeAttachments, toast,
     trackCloudChatMutation: () => ({ isCurrent: () => current, dispose }),
     recordWorkspaceActivity: vi.fn(), reportSkippedAttachments: vi.fn(), toMessageSegments: () => [],
     turnReset: async (args: unknown) => {
       await truncate(args);
-      return { truncated: 1, resetId: "reset", replacementId: "replacement" };
+      return { truncated: 1, resetId: "reset", replacementId: "replacement", skipped: [], conflicts: [], applied: [] };
     }, setEditingMessageId: vi.fn(), editScope, offerEditUndo, invalidateTurnRows: vi.fn(), pendingSendScrollCountRef: { current: 0 },
     cloudFrameCaptureRef: { current: () => cloudSelection },
     designFrameCaptureRef: { current: () => selection }, capabilitiesBridgeRef: { current: {} },
     prepareDesignFrameAttachments: vi.fn(async () => [{ id: "att-design-context-now", name: "design-now.md", mimeType: "text/markdown", kind: "text" }]) };
   const edit = vm.runInNewContext(ts.transpileModule(`(${source})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context) as (id: string, text: string, attachments: unknown[], segments?: unknown[], reset?: boolean) => Promise<unknown>;
-  return { chatId, undo, hydrateChat, offerEditUndo, edit: (text = "edited", attachments: unknown[] = [], reset?: boolean) => edit("old", text, attachments, undefined, reset), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
+  return { chatId, dispatch, undo, hydrateChat, offerEditUndo, edit: (text = "edited", attachments: unknown[] = [], reset?: boolean) => edit("old", text, attachments, undefined, reset), resend, send, truncate, toast, encodeAttachments, dispose, prepare: context.prepareDesignFrameAttachments,
     retire: () => { current = false; }, rows: () => useSessionsStore.getState().sessions[chatId]?.messages, messages };
 }
 beforeEach(() => useSessionsStore.getState().clearAll());
@@ -51,7 +56,7 @@ beforeEach(() => useSessionsStore.getState().clearAll());
 it.each(["CLOUD_V2_UNSUPPORTED", "bridge closed", "request timed out"])("retains the cloud transcript and never sends after an uncertain/refused truncate: %s", async reason => {
   const h = harness(); h.truncate.mockRejectedValueOnce(new Error(reason));
   await h.edit();
-  expect(h.send).not.toHaveBeenCalled();
+  expect(h.dispatch).not.toHaveBeenCalled();
   expect(h.rows()).toEqual(h.messages);
   expect(h.toast.error).toHaveBeenCalled();
 });
@@ -60,10 +65,10 @@ it.each([folder, "/personal/repo", "/organization/repo"])("sends once only after
   const h = harness(cwd), held = deferred<void>();
   h.truncate.mockImplementationOnce(() => held.promise);
   const edit = h.edit(); await vi.waitFor(() => expect(h.truncate).toHaveBeenCalledOnce());
-  expect(h.send).not.toHaveBeenCalled();
+  expect(h.dispatch).not.toHaveBeenCalled();
   held.resolve(); await edit;
   expect(h.send).toHaveBeenCalledOnce();
-  expect(h.rows()).toEqual([]);
+  expect(h.rows()?.map(row => row.id)).toEqual(["replacement"]);
 });
 
 it.each(["attachments", "truncate"])("does not send or mutate a replacement owner after a held %s boundary", async boundary => {
@@ -73,7 +78,7 @@ it.each(["attachments", "truncate"])("does not send or mutate a replacement owne
   });
   else h.truncate.mockImplementationOnce(async () => { ready.resolve(); await held.promise; });
   const edit = h.edit(); await ready.promise; h.retire(); held.resolve(); await edit;
-  expect(h.send).not.toHaveBeenCalled();
+  expect(h.dispatch).not.toHaveBeenCalled();
   expect(h.rows()).toEqual(h.messages);
   if (boundary === "attachments") expect(h.truncate).not.toHaveBeenCalled();
 });
@@ -116,7 +121,7 @@ it("sends an edit in a chat on another computer to that computer alone, and keep
 it.each(["/personal/repo", folder])("uses a confirmed transcript reset for a last-message edit in %s", async cwd => {
   const h = harness(cwd);
   await h.edit();
-  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ edit: true, mode: "transcriptOnly", turnId: "old" }));
+  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ mode: cwd === folder ? "prepareEdit" : "transcriptOnly", turnId: "old", lastMsgId: "old" }));
   expect(h.send).toHaveBeenCalledOnce();
 });
 
@@ -125,36 +130,48 @@ it("retains the local edit when the engine cannot confirm the cut", async () => 
   h.truncate.mockRejectedValueOnce(new Error("offline"));
   expect(await h.edit()).toBe(false);
   expect(h.rows()).toEqual(h.messages);
-  expect(h.send).not.toHaveBeenCalled();
+  expect(h.dispatch).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("offers Undo only after acceptance and respects the file choice (%s)", async reset => {
   const h = harness();
   useSessionsStore.getState().patchSession(h.chatId, { messages: [...h.messages, { ...h.messages[0], id: "later" }] });
   await h.edit("new", [], reset);
-  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ mode: reset ? "filesAndTranscript" : "transcriptOnly" }));
-  expect(h.offerEditUndo).not.toHaveBeenCalled();
-  const args = h.send.mock.calls[0];
-  expect(args.at(-1)).toBe("replacement");
-  (args[5] as (sequence: string) => void)("42");
+  expect(h.truncate).toHaveBeenCalledWith(expect.objectContaining({ mode: "prepareEdit", files: reset, lastMsgId: "later" }));
+  expect(h.dispatch).toHaveBeenCalledWith("replacement");
   expect(h.offerEditUndo).toHaveBeenCalledWith(h.chatId, folder, "reset", "replacement", 1, expect.any(Function), "42");
 });
 
-it.each([folder, "/personal/repo"])("rolls back a cut when sending fails before admission in %s", async cwd => {
+it.each([folder, "/personal/repo"])("leaves history intact when sending fails before admission in %s", async cwd => {
   const h = harness(cwd);
   h.send.mockRejectedValueOnce(new Error("refused"));
   expect(await h.edit()).toBe(false);
-  expect(h.undo).toHaveBeenCalledWith({ resetId: "reset" });
-  expect(h.hydrateChat).toHaveBeenCalledOnce();
+  expect(h.truncate).not.toHaveBeenCalled();
+  expect(h.undo).not.toHaveBeenCalled();
+  expect(h.rows()).toEqual(h.messages);
   expect(h.toast.error).toHaveBeenCalled();
 });
 
-it("does not undo a cloud edit that already has a durable send", async () => {
+it("leaves a refused cloud submission and waiting messages in place", async () => {
   const h = harness();
-  h.send.mockImplementationOnce(async (...args) => {
-    (args[9] as () => void)();
-    throw new Error("lost acknowledgement");
-  });
-  await h.edit();
+  const rows = [...h.messages, { ...h.messages[0], id: "waiting", queued: true }];
+  useSessionsStore.getState().patchSession(h.chatId, { messages: rows });
+  h.send.mockImplementationOnce(async (...args) => { await (args[10] as () => Promise<string>)(); });
+  expect(await h.edit()).toBe(false);
+  expect(h.rows()).toEqual(rows);
   expect(h.undo).not.toHaveBeenCalled();
+});
+
+it("reports a failed file rollback with the existing Undo error", async () => {
+  const h = harness("/personal/repo");
+  h.truncate.mockRejectedValueOnce(new Error("Couldn’t undo the reset"));
+  expect(await h.edit()).toBe(false);
+  expect(h.toast.error).toHaveBeenCalledWith("Couldn’t undo the reset");
+});
+
+it("keeps waiting messages when accepting an edit", async () => {
+  const h = harness("/personal/repo");
+  useSessionsStore.getState().patchSession(h.chatId, { messages: [...h.messages, { ...h.messages[0], id: "waiting", queued: true }] });
+  await h.edit();
+  expect(h.rows()?.map(row => row.id)).toEqual(["replacement", "waiting"]);
 });

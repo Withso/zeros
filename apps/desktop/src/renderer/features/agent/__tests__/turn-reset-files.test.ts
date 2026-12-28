@@ -61,3 +61,9 @@ it("counts later sent prompts and distinct resettable files, hiding the last edi
   expect(editScope("chat", "t2", messages)).toMatchObject({ later: 1, count: 2 });
   expect(editScope("chat", "t3", messages).later).toBe(0);
 });
+
+it("does not offer files from a later turn when editing an older message without a turn", async () => {
+  const { editScope } = await import("../turn-reset-files");
+  turnRowCache.setData(turnRowKey("chat", "new"), row("new", ["a.ts"]));
+  expect(editScope("chat", "old", [prompt("old"), prompt("new")])).toMatchObject({ count: 0, later: 1 });
+});

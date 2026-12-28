@@ -29,7 +29,15 @@ export function editScope(chatId: string, turnId: string, messages: readonly Age
   const start = messages.findIndex(message => message.id === turnId);
   const later = start < 0 ? 0 : messages.slice(start + 1).filter(message =>
     isUserTurnMessage(message) && !userTurnSteeredId(message) && !(message.kind === "text" && message.queued)).length;
-  return { later, ...filesFromTurnOnward(chatId, turnId, messages) };
+  const opening = messages[start];
+  const saved = turnRowCache.peekSnapshot(turnRowKey(chatId, turnId)).data ||
+    (opening?.kind === "text" && opening.turnSummary);
+  let lastMsgId: string | undefined;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.kind !== "text" || !message.queued) { lastMsgId = message.id; break; }
+  }
+  return { later, lastMsgId, count: saved ? filesFromTurnOnward(chatId, turnId, messages).count : 0 };
 }
 
 export function resetFilesLabel(count: number) {

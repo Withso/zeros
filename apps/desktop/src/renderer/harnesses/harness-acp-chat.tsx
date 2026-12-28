@@ -63,9 +63,9 @@ let refuseNextOption = false;
 const request = async (message: AgentUpdateConfigMessage) => {
   if (editing) {
     const { op, params } = message as unknown as { op: string; params: { turnId: string } };
-    if (op === "turns.get") return { type: "WORKSPACE_RESPONSE", result: { turn: null, resetCount: 3 } };
+    if (op === "turns.get") return { type: "WORKSPACE_RESPONSE", result: { turn: { turnId: params.turnId }, resetCount: 3 } };
     if (op === "turns.reset") return { type: "WORKSPACE_RESPONSE", result: {
-      resetId: "undo", replacementId: "replacement", truncated: original.length - original.findIndex(row => row.id === params.turnId),
+      resetId: "undo", replacementId: "replacement", applied: [], skipped: [], conflicts: [], truncated: original.length - original.findIndex(row => row.id === params.turnId),
     } };
     if (op === "turns.undoReset") return { type: "WORKSPACE_RESPONSE", result: { transcriptRestored: true, restored: [] } };
   }
@@ -141,10 +141,11 @@ const actions = {
     getStore().settlePendingPermission(id, "fixture-permission");
   },
   cancel: async id => { getStore().patchSession(id, { status: "ready" }); },
-  sendPrompt: async (id, text, _display, _attachments, _bubble, _segments, _auto, accepted, _outbox, _wake, preferred, _committed, replacementId) => {
+  sendPrompt: async (id, text, _display, _attachments, _bubble, _segments, _auto, accepted, _outbox, _wake, preferred, _committed, admitEdit) => {
+    const replacementId = await admitEdit?.();
     const slot = getStore().sessions[id];
     sends.push({ id, text, followUp: providerFollowUpPolicy(slot) ?? preferred });
-    if (editing && replacementId) getStore().patchSession(id, { messages: [...slot.messages, {
+    if (editing && replacementId) getStore().patchSession(id, { messages: [...slot.messages.filter(row => row.id !== replacementId), {
       id: replacementId, kind: "text", role: "user", text, createdAt: Date.now(),
     }], status: "streaming" });
     accepted?.();

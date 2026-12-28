@@ -267,6 +267,14 @@ afterEach(() => {
   setFollowUpBehavior("queue");
 });
 
+it("keeps an admitted replacement active in front of earlier waiting prompts until dispatch", async () => {
+  const h = setup();
+  const queued = h.queue.get("chat")?.map(entry => entry.bubbleId) ?? [];
+  await h.actions.sendPrompt("chat", "edited", ...Array(10).fill(undefined), async () => "replacement");
+  expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["replacement", ...queued]);
+  expect(h.store.sessions.chat.messages.at(-1)).toMatchObject({ id: "replacement", queuedPresentation: "active-turn" });
+});
+
 it("excludes queued skill metadata from the Local failure recovery write", async () => {
   const h = setup();
   const message = {

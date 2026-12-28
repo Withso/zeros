@@ -39,3 +39,16 @@ it("accepts one click, hydrates the restored chat and confirms it", async () => 
   expect(undo).toHaveBeenCalledOnce();
   expect(toast.success.mock.calls[1][0]).toBe("2 later messages are back");
 });
+
+it("offers Undo while another prompt is waiting", () => {
+  state().patchSession("chat", { messages: [prompt, { ...prompt, id: "waiting", queued: true }] });
+  offerEditUndo("chat", "/repo", "reset", "edit", 2, vi.fn());
+  expect(toast.success).toHaveBeenCalledOnce();
+});
+
+it("keeps Undo through a failed start before the first answer", () => {
+  offerEditUndo("chat", "/repo", "reset", "edit", 2, vi.fn());
+  state().patchSession("chat", { messages: [prompt, { id: "error", kind: "error_notice", message: "failed",
+    severity: "error", recoverable: false, createdAt: 4, turnFailure: { turnId: "edit", kind: "unknown" } }] });
+  expect(toast.dismiss).not.toHaveBeenCalled();
+});

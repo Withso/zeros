@@ -9107,7 +9107,9 @@ export class ZerosEngine {
         const notification = createMessage({
             type: "DB_CHANGED",
             source: "engine",
-            kinds: contextReset ? ["messages", "chats", "conversationContext"] : ["messages"],
+            kinds: contextReset ? ["messages", "chats", "conversationContext",
+              ...(editing || op === "turns.undoReset" && String(params.resetId).startsWith("edit:") ? ["edit"] : [])] : ["messages"],
+            ...(op === "turns.undoReset" && { undoneEditId: (result as { undoneEditId?: string }).undoneEditId }),
             chatIds: [transcriptChat],
           });
         // Every surface, including the caller, must discard its live route and
