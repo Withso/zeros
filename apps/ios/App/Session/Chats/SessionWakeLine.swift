@@ -15,7 +15,7 @@ struct SessionWakeLine: SessionDockCard {
         VStack(spacing: 0) {
             switch model.wakeStage {
             case .asleep: button
-            case .waiting: words("Waiting for the workspace")
+            case .waiting: words("Waiting for workspace")
             case .failed:
                 words("The workspace didn’t start")
                 button
@@ -25,7 +25,7 @@ struct SessionWakeLine: SessionDockCard {
         .frame(maxWidth: .infinity)
         .onChange(of: model.wakeStage, initial: true) { _, stage in
             let spoken: String? = switch stage {
-            case .waiting: String(localized: "Waiting for the workspace")
+            case .waiting: String(localized: "Waiting for workspace")
             case .failed: String(localized: "The workspace didn’t start")
             case .asleep, nil: nil
             }
@@ -57,7 +57,7 @@ enum SessionWakeStage: Equatable { case asleep, waiting, failed }
 
 extension SessionModel {
     var wakeTitle: LocalizedStringKey { row?.wakesOnUseUntil == nil ? "Start" : "Wake workspace" }
-    var wakingLine: LocalizedStringResource { row?.wakesOnUseUntil == nil ? "Starting the workspace" : "Waiting for the workspace" }
+    var wakingLine: LocalizedStringResource { row?.wakesOnUseUntil == nil ? "Starting the workspace" : "Waiting for workspace" }
 
     /// What stands above the message field. Nil without the sleep rules, while the workspace runs, and while using the
     /// field still wakes it.
