@@ -15,16 +15,26 @@ final class SetupWork {
     @ObservationIgnored private let workspaceID: String
     @ObservationIgnored private let ask: @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue
     @ObservationIgnored private let document: () -> CloudWorkspaceDocument?
+    @ObservationIgnored private let saved: SavedCopy?
+    @ObservationIgnored private var restoring: Task<Void, Never>?
     private var retries: [String: Int] = [:]
     private var reports: [String: (attempt: Attempt, info: SetupInfo, lines: [String])] = [:]
     private(set) var asleep = false
     private(set) var missed = false
     var giving = false
 
-    init(workspaceID: String, document: @escaping () -> CloudWorkspaceDocument?, ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
+    init(workspaceID: String, saved: SavedCopy? = nil, document: @escaping () -> CloudWorkspaceDocument?,
+         ask: @escaping @MainActor (String, [String: CloudJSONValue]) async throws -> CloudJSONValue) {
         self.workspaceID = workspaceID
         self.document = document
         self.ask = ask
+        self.saved = saved
+        if let saved {
+            restoring = Task { [weak self] in
+                let starts = await saved.setupRetries(in: workspaceID)
+                self?.retries = starts
+            }
+        }
     }
 
     private var attempts: [(attempt: Attempt, stage: Stage?)] {
@@ -43,7 +53,10 @@ final class SetupWork {
             if state == .known(.failed) || start == status.startedAt && status.state == "failed" {
                 return (attempt, .failed)
             }
-            if state == .known(.stopped) { return (attempt, retries[repository] == start ? .failed : nil) }
+            // A hard stop is "interrupted" in the workspace and "stopped" in live output.
+            if state == .known(.stopped) || (start == status.startedAt && status.state == "interrupted") {
+                return (attempt, retries[repository] == start ? .failed : nil)
+            }
             if start > status.startedAt || status.state == "running" || state == .known(.running) {
                 return (attempt, .running(since: Date(timeIntervalSince1970: Double(start) / 1000)))
             }
@@ -60,7 +73,11 @@ final class SetupWork {
 
     var stage: Stage? { selected?.stage }
     var repository: String? { selected?.attempt.repository }
-    var retried: Bool { repository.map { retries[$0] != nil } ?? false }
+    func followRetry() async {
+        await restoring?.value
+        if let attempt = selected?.attempt, retries[attempt.repository] == attempt.start { await follow() }
+    }
+
     var info: SetupInfo? {
         guard let attempt = selected?.attempt, let report = reports[attempt.repository], report.attempt == attempt else { return nil }
         return report.info
@@ -79,6 +96,7 @@ final class SetupWork {
     }
 
     func read() async {
+        await restoring?.value
         guard let attempt = selected?.attempt else { return }
         do {
             let next = try await SetupInfo(answer: ask("workspace.setupInfo", [
@@ -97,6 +115,7 @@ final class SetupWork {
 
     /// Only an older workspace that explicitly refused the operation needs the agent.
     func retryTask() async -> AgentTask? {
+        await restoring?.value
         guard let attempt = selected?.attempt, stage == .failed else { return nil }
         do {
             let answer = try await ask("workspace.rerunSetup", [
@@ -105,6 +124,7 @@ final class SetupWork {
             ])
             guard case .integer(let next) = answer.objectValue?["startedAt"], next > attempt.start else { return nil }
             retries[attempt.repository] = Int(next)
+            await saved?.save(setupRetries: retries, in: workspaceID)
             await read()
         } catch let WorkspaceRequestFailure.refused(code, message) {
             let unknown = code == "CLOUD_V2_UNSUPPORTED" ||

@@ -4,7 +4,7 @@ import ZerosCore
 
 extension FixtureTransport {
     static let listExample = ProcessInfo.processInfo.environment["CHAT_LIST_EXAMPLE"]
-    static var holdsList: Bool { ["opening", "failure", "viewer", "paste"].contains(listExample ?? "") }
+    static var holdsList: Bool { ["opening", "failure", "viewer", "paste", "move-failure"].contains(listExample ?? "") }
 
     /// A previous visit saved this draft but the phone has no saved chat list.
     func seedListDraft(in workspace: ChatCacheKey.Workspace) async throws {
@@ -35,7 +35,10 @@ extension FixtureTransport {
                 ["repository": $0.0, "checkoutPath": $0.0, "branch": "work", "baseBranch": "main", "setup": $0.1]
             }
         }
-        if example == "setup" {
+        if example == "retry-stopped" {
+            row["setup"] = ["state": "interrupted", "startedAt": 1_800_000_002_000]
+        }
+        if example == "setup" || example == "retry-stop" {
             row["setup"] = ["state": "failed", "startedAt": 1_800_000_000_000, "finishedAt": 1_800_000_001_000, "exitCode": 1]
         }
     }
@@ -145,11 +148,13 @@ extension FixtureBridge {
             guard params["repository"] as? String == "example/second" else { return nil }
             result = ["hasCommand": true, "state": "failed", "truncated": false,
                       "log": answered.contains("second") ? "Tried second repository" : "Failed second repository"]
-        case ("setup", "workspace.rerunSetup"):
+        case ("setup", "workspace.rerunSetup"), ("retry-stop", "workspace.rerunSetup"):
             guard params["repository"] as? String == "example/project", params["expectedStartedAt"] as? Int == 1_800_000_000_000
             else { return nil }
             answered.insert("rerun")
             result = ["startedAt": 1_800_000_002_000]
+        case ("retry-stop", "workspace.setupInfo") where answered.contains("rerun"), ("retry-stopped", "workspace.setupInfo"):
+            result = ["hasCommand": true, "state": "stopped", "truncated": false, "log": "Stopped retry"]
         case ("setup", "workspace.setupInfo"):
             result = ["hasCommand": true, "command": "pnpm install", "state": "failed", "truncated": false,
                       "log": answered.contains("rerun") ? "Second attempt failed" : "First attempt failed"]

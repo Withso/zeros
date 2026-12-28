@@ -13,6 +13,8 @@ final class OpeningDraft {
     private struct Content: Codable {
         var text: ComposerText
         var pastes: [Paste]
+        var destination: String?
+        var started: Bool?
     }
 
     private let key: ChatCacheKey.Workspace
@@ -20,6 +22,12 @@ final class OpeningDraft {
     private let saves = SerialSaves()
     private var restored = false
     private var moving = false
+    private var committing = false
+    private(set) var destination: String?
+    private(set) var started = false
+    #if DEBUG
+    @ObservationIgnored var didWritePaste: (() -> Void)?
+    #endif
     private var saved: Data?
     private var pastes: [Paste] = [] { didSet { save() } }
     var selection = NSRange()
@@ -54,6 +62,8 @@ final class OpeningDraft {
         let typed = !isEmpty
         if let read, let prior = try? JSONDecoder().decode(Content.self, from: read) {
             saved = read
+            destination = prior.destination
+            started = prior.started == true
             let prefix = prior.text.parts + (prior.text.isBlank || text.isBlank ? [] : [.words("\n\n")])
             text = ComposerText(prefix + text.parts)
             selection.location += ComposerText(prefix).string.utf16.count
@@ -64,46 +74,75 @@ final class OpeningDraft {
     }
 
     private func save() {
-        guard restored, !moving, let files else { return }
-        let data = isEmpty ? nil : try? JSONEncoder().encode(Content(text: text, pastes: pastes))
+        guard restored, !committing, let files else { return }
+        if isEmpty { destination = nil; started = false }
+        let data = isEmpty ? nil : try? JSONEncoder().encode(Content(text: text, pastes: pastes, destination: destination, started: started))
         saved = data
         saves.enqueue { [key] in try? await files.saveOpening(data, in: key) }
     }
 
     func settled() async { await saves.settled() }
 
-    func move(to composer: ComposerModel) async {
-        guard !moving, composer.key.workspace == key, composer.files === files, !isEmpty else { return }
-        await composer.settled()
-        await settled()
-        guard !moving, let saved, let files, var draft = composer.lastDraft, !Task.isCancelled else { return }
-        let before = draft.text, addition = text, brought = pastes
-        func joined(_ words: ComposerText) -> ComposerText {
-            ComposerText(before.parts + (before.isBlank || words.isBlank ? [] : [.words("\n\n")]) + words.parts)
-        }
-        draft.text = joined(addition)
-        draft.items += brought.map(\.item)
+    /// Once chosen, only this chat may receive the words, even if a different one is newest on retry.
+    @discardableResult
+    func move(to composer: ComposerModel, startedHere: Bool = false) async -> Bool {
+        guard !moving, composer.key.workspace == key, composer.files === files, let files,
+              destination == nil || destination == composer.key.chatID else { return false }
+        if isEmpty { return true }
         moving = true
+        defer { moving = false; committing = false }
+        destination = composer.key.chatID
+        started = startedHere
+        save()
+        await composer.settled()
+        guard var draft = composer.lastDraft else { return false }
+        let before = draft.text
+        func joined() -> ComposerText {
+            ComposerText(before.parts + (before.isBlank || text.isBlank ? [] : [.words("\n\n")]) + text.parts)
+        }
         do {
-            for paste in brought { try await files.write(Data(paste.words.utf8), as: paste.item.id, in: composer.key) }
-            try Task.checkCancellation()
+            // Keep saving the field while copies are in flight. Take the final snapshot after the last copy.
+            var written = Set<String>()
+            while true {
+                for paste in pastes where written.insert(paste.item.id).inserted {
+                    try await files.write(Data(paste.words.utf8), as: paste.item.id, in: composer.key)
+                    #if DEBUG
+                    didWritePaste?()
+                    #endif
+                }
+                let previous = saved
+                await settled()
+                try Task.checkCancellation()
+                if saved == previous && pastes.allSatisfy({ written.contains($0.item.id) }) { break }
+            }
+            if isEmpty { return true }
+            guard let saved else { return false }
+            committing = true
+            draft.text = joined()
+            draft.items += items
             try await files.moveOpening(saved, draft: draft, to: composer.key)
         } catch {
-            moving = false
+            committing = false
             save()
-            return
+            await settled()
+            return false
         }
-        // The field stays live during file I/O. Keep a final keystroke with the words that just moved.
-        draft.text = joined(text)
+        // A keystroke during the rename now belongs to the chat. Flush it before showing the composer.
+        while draft.text != joined() {
+            draft.text = joined()
+            do { try await files.save(draft, for: composer.key) } catch { break }
+        }
         let offset = draft.text.string.utf16.count - text.string.utf16.count
         let cursor = NSRange(location: offset + selection.location, length: selection.length)
-        self.saved = nil
+        let moved = Set(draft.items.map(\.id))
+        let added = items.filter { moved.contains($0.id) }
+        saved = nil
         selection = NSRange()
         text = ComposerText()
-        let moved = Set(brought.map { $0.item.id })
         pastes.removeAll { moved.contains($0.item.id) }
-        moving = false
-        if !isEmpty { save() }
-        await composer.receiveOpening(draft, selection: cursor, added: brought.map(\.item))
+        committing = false
+        if isEmpty { destination = nil; started = false } else { save() }
+        await composer.receiveOpening(draft, selection: cursor, added: added)
+        return isEmpty
     }
 }

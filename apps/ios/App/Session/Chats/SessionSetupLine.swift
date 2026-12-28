@@ -28,7 +28,7 @@ struct SessionSetupLine: SessionDockCard {
         switch model.setupStage {
         case .running(let since):
             running(since).task(id: since) {
-                if model.work.setup.retried { await model.work.setup.follow() }
+                await model.work.setup.followRetry()
             }
         case .failed: failed
         case nil: EmptyView()
