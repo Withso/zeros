@@ -412,6 +412,44 @@ import ZerosCore
 
     // MARK: How an ask ended
 
+    @Test(arguments: [("answered", LiveAskSession.Ending.How.answeredElsewhere), ("expired", .tooLate),
+                      ("rule", .ended), ("parked", .ended), ("stopped", .ended), ("turn-ended", .ended), ("future", .ended)])
+    func aPermissionEndsForTheReasonTheWorkerGives(reason: String, expected: LiveAskSession.Ending.How) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        _ = try await approval(connection, .approval("a"))
+        worker.settle("a", nil, reason: reason, reply: reason == "answered" ? "remote" : nil)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [expected])
+    }
+
+    @Test(arguments: [true, false])
+    func theWinningReplyIdentifiesTheDeviceEvenAfterARetry(here: Bool) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        let question = try await asked(connection, .question("q", .item("route")))
+        try write("the coast", to: question, connection)
+        try await sessionWait { worker.answers.count == 1 }
+        let winning = here ? worker.answers[0].request : "another-phone"
+        try await reconnect(connection)
+        try await sessionWait { connection.canAnswerAgain(.question(question)) && !connection.asks.isEmpty }
+        connection.answerAgain(.question(question))
+        try await sessionWait { worker.answers.count == 2 }
+        worker.settle("q", "answered", reason: "answered", reply: winning)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [here ? .answeredHere : .answeredElsewhere])
+    }
+
+    @Test(arguments: ["rule", "stopped", "turn-ended", "future"])
+    func aNonHumanOrUnrecognizedResultOverridesAnOlderOutcome(reason: String) async throws {
+        let connection = connection(), run = try await listen(connection)
+        defer { run.cancel() }
+        _ = try await asked(connection, .question("q", .item("route")))
+        worker.settle("q", "declined", reason: reason)
+        try await sessionWait { connection.asks.isEmpty }
+        #expect(heard.endings == [.ended])
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func yourOwnAnswerEndsTheAskOnceInEitherOrder(receiptFirst: Bool) async throws {
         let connection = connection(), run = try await listen(connection)
@@ -811,12 +849,14 @@ nonisolated final class SessionTestWorker: @unchecked Sendable {
     }
 
     /// The ask is over; `outcome`: how, for a question.
-    func settle(_ id: String, _ outcome: String?) {
+    func settle(_ id: String, _ outcome: String?, reason: String? = nil, reply: String? = nil) {
         let question = lock.withLock { asks.first { $0.id == id } }?.frame.contains("AGENT_QUESTION_REQUEST") == true
         forget(id)
         let how = outcome.map { #","outcome":{"outcome":"\#($0)"}"# } ?? ""
-        socket?.push(question ? #"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"\#(id)"\#(how)}"#
-            : #"{"type":"AGENT_PERMISSION_SETTLED","chatId":"chat","permissionId":"\#(id)"}"#)
+        let winner = reply.map { #","replyId":"\#($0)""# } ?? ""
+        let result = reason.map { #","result":{"reason":"\#($0)"\#(winner)}"# } ?? ""
+        socket?.push(question ? #"{"type":"AGENT_QUESTION_SETTLED","chatId":"chat","questionId":"\#(id)"\#(how)\#(result)}"#
+            : #"{"type":"AGENT_PERMISSION_SETTLED","chatId":"chat","permissionId":"\#(id)"\#(result)}"#)
     }
 
     func refuse(_ id: String, _ code: String, _ message: String) {

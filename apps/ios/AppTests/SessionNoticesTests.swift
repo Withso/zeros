@@ -171,6 +171,22 @@ import ZerosCore
         #expect((page.pendingAsk != nil) == (status == "running"))
     }
 
+    @Test(arguments: ["", "Keep this first"])
+    func wordsForTheFirstPartReturnBelowTheCurrentDraft(_ existing: String) async throws {
+        let model = try await open("chats-idle")
+        let ask = SessionTestAsk.question("q", .item("route"), .item("day"))
+        guard case .ask(.question(let question)) = try BridgeServerFrame.parse(Data(ask.frame.utf8)) else {
+            throw SessionTestError.noAsk
+        }
+        var draft = model.desk.draft(for: question)
+        draft.write("the coast", for: question.items[0])
+        draft.page = 1
+        model.desk.keep(draft, for: question)
+        model.composer.text = ComposerText(existing)
+        model.store.asks.ended(.init(ask: .question(question), how: .ended))
+        #expect(model.composer.text.string == (existing.isEmpty ? "the coast" : "Keep this first\n\nthe coast"))
+    }
+
     @Test func aReaderHearsTheQuestionAndSeesItsAnswerWithoutLeaving() async throws {
         let app = AppDependencies(transport: FixtureTransport(viewerQuestion: true), credentials: { FixtureTransport.account },
                                   cache: GRDBChatCache.inMemory(), now: Date.init, uuid: UUID.init)
@@ -193,6 +209,7 @@ import ZerosCore
         try await sessionWait { !model.desk.hasAsk }
         #expect(model.chat.page?.items.filter { if case .answered = $0 { true } else { false } }.count == 1)
         #expect(model.status(of: model.key.chatID) != .needsYou)
+        #expect(model.notice?.spoken == "Answered on another device")
     }
 
     @Test func aReaderGetsTheSameFirstApprovalAndCounter() async throws {

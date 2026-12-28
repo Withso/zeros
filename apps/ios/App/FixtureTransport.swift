@@ -408,8 +408,10 @@ actor FixtureTransport: ShellTransport {
             }
         }
         let data = try JSONSerialization.data(withJSONObject: fields)
-        return ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
-                "payload": String(decoding: data, as: UTF8.self)]
+        var row: [String: Any] = ["index": 2, "msgId": "tool-" + id, "kind": "tool", "createdAt": 1700000220000,
+                                  "payload": String(decoding: data, as: UTF8.self)]
+        if answered { row["result"] = ["reason": "answered", "replyId": "other-device"] }
+        return row
     }
 
     private static var codexPlanID: String? {
@@ -732,6 +734,8 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
         guard let frame = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
               let type = frame["type"] as? String else { return }
         let chat = frame["chatId"] as? String ?? ""
+        let expired = ProcessInfo.processInfo.arguments.contains("-fixture-question-expired")
+        let elsewhere = ProcessInfo.processInfo.arguments.contains("-fixture-permission-elsewhere")
         let repeatApproval = ProcessInfo.processInfo.arguments.contains("-fixture-repeat-approval")
         switch type {
         case "WORKSPACE_REQUEST" where FixtureTransport.reviews && frame["op"] as? String == "attachment.write":
@@ -753,6 +757,20 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             feed.finish()
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
+            if elsewhere {
+                if !answered.contains("p:delete-runner") { push(Self.approval) }
+                return
+            }
+            if expired {
+                guard !answered.contains("q:runner-question") else { return }
+                var question = Self.question
+                var request = question["request"] as? [String: Any] ?? [:]
+                request["questions"] = [["id": "first", "prompt": "Which runner?", "allowOther": true, "options": []],
+                                        ["id": "second", "prompt": "Which suite?", "allowOther": true, "options": []]]
+                question["request"] = request
+                push(question)
+                return
+            }
             if repeatApproval {
                 var approval = Self.approval
                 if answered.contains("p:delete-runner") { approval["permissionId"] = "next-run" }
@@ -774,6 +792,17 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let question = type == "AGENT_QUESTION_RESPONSE"
             let id = (question ? frame["questionId"] : frame["permissionId"]) as? String ?? ""
             answered.insert((question ? "q:" : "p:") + id)
+            if elsewhere {
+                push(["type": "AGENT_PERMISSION_SETTLED", "agentId": "claude", "chatId": chat, "permissionId": id,
+                      "sessionId": "exec-7", "executionId": "exec-7", "permission": ["state": "denied"],
+                      "result": ["reason": "answered", "replyId": "other-device"]])
+                return
+            }
+            if expired {
+                push(["type": "AGENT_QUESTION_SETTLED", "agentId": "claude", "chatId": chat, "questionId": id,
+                      "outcome": ["outcome": "dismissed"], "result": ["reason": "expired"]])
+                return
+            }
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": type,
                   "result": ["accepted": true]])
             push(question ? ["type": "AGENT_QUESTION_SETTLED", "chatId": chat, "questionId": id, "outcome": "answered"]

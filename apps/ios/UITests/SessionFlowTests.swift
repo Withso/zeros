@@ -388,6 +388,25 @@ final class SessionFlowTests: SessionAsksCase {
         goes(app, "ask-plan", within: 10)
     }
 
+    @MainActor func testAnApprovalAnsweredElsewhereShowsTheNotice() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-permission-elsewhere")
+        press(app.buttons["ask-allow"])
+        XCTAssertTrue(words(app, "Answered on another device").waitForExistence(timeout: 5))
+        goes(app, "ask-approval")
+    }
+
+    @MainActor func testAnExpiredQuestionReturnsBothAnswersToTheField() throws {
+        let app = try open("Needs you", in: Self.own, "-fixture-question-expired")
+        XCTAssertTrue(element(app, "ask-question").waitForExistence(timeout: 10))
+        say("Vitest", app)
+        XCTAssertTrue(words(app, "Which suite?").waitForExistence(timeout: 5))
+        say("Parity", app)
+        XCTAssertTrue(words(app, "Too late, it has ended").waitForExistence(timeout: 5))
+        goes(app, "ask-question")
+        if app.buttons["composer-field"].exists { app.buttons["composer-field"].tap() }
+        XCTAssertTrue(eventually(5) { app.textViews["composer-text"].value as? String == "Vitest\nParity" })
+    }
+
     @MainActor func testOnlyTheActingUserCanAnswerTheSharedQuestion() throws {
         var app = try open("Needs you", in: Self.own, "-fixture-their-turn")
         let card = element(app, "ask-question")
