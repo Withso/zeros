@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
-import { beforeEach, expect, it, vi } from "vitest";
-import { logChildProcessGone, logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests, reviveMainWindow as revive } from "../main-window-lifecycle";
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { closePastPageQuestions, logChildProcessGone, logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests, reviveMainWindow as revive } from "../main-window-lifecycle";
 
 class Contents extends EventEmitter {
   crashed = false; destroyed = false;
@@ -91,4 +92,45 @@ it("logs a helper process that died by its type, service, reason and exit code o
     "warn [child-process] gone type=Sandbox-helper service=unknown reason=unknown exitCode=unknown",
     "warn [child-process] gone type=unknown service=none reason=unknown exitCode=unknown",
   ]);
+});
+
+describe("a page that asks to stay", () => {
+  const ask = (win: Win) => {
+    const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    win.webContents.emit("will-prevent-unload", event);
+    // Electron lets the page go when the event is prevented.
+    return event.defaultPrevented ? "goes" : "stays";
+  };
+  const open = () => { const win = new Win(); closePastPageQuestions(win as unknown as Shaped); return win; };
+
+  it("can't hold a closing window, whatever closes it and however many pages ask", () => {
+    const win = open();
+    win.emit("close");
+    expect([ask(win), ask(win)]).toEqual(["goes", "goes"]);
+  });
+
+  it("is still asked while the window stays open", () => {
+    const win = open(), other = open();
+    expect(ask(win)).toBe("stays");
+    other.emit("close");
+    expect(ask(win)).toBe("stays");
+  });
+});
+
+describe("the order of a quit", () => {
+  const main = readFileSync("apps/desktop/electron/main.ts", "utf8");
+  const quit = main.slice(main.indexOf('app.on("before-quit"'));
+
+  it("asks about working agents before the engine stops, and opens no window after that", () => {
+    expect(quit.indexOf("holdQuitForConfirm(event)")).toBeGreaterThan(0);
+    expect(quit.indexOf("holdQuitForConfirm(event)")).toBeLessThan(quit.indexOf("shutdownSidecar()"));
+    const reopen = main.slice(main.indexOf("const ensureMainWindow"), main.indexOf('createMainWindow("reopen")'));
+    expect(reopen.includes("engineStopped")).toBe(true);
+    expect(/engineStopped = true;\s+shutdownSidecar\(\)/.test(quit)).toBe(true);
+  });
+
+  it("lets every main window close past its pages", () => {
+    const create = main.slice(main.indexOf("function createMainWindow"), main.indexOf("setupDeepLink();"));
+    expect(create.includes("closePastPageQuestions(win)")).toBe(true);
+  });
 });

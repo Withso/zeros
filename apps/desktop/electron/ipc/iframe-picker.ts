@@ -61,6 +61,7 @@ import {
   parseBrowserIframeControl,
 } from "../iframe-frame-control";
 import { isOwnedMainRendererFrame } from "../preview-frame-ipc-authority";
+import { attachIframeLeaveAsks } from "./iframe-leave-asks";
 
 let mainWindowRef: BrowserWindow | null = null;
 // `window.name` is page-mutable. Pin the DOM iframe's original React-assigned
@@ -682,6 +683,12 @@ export function registerIframePickerCommands(opts: {
   iframeFaviconUrlByName.clear();
   mainWindowRef = opts.mainWindow;
   attachAutoInject(opts.mainWindow);
+  const leaveAsks = attachIframeLeaveAsks(opts.mainWindow, {
+    frame: (frameName) => currentBrowserFrame(opts.mainWindow, frameName),
+    name: (frame) => browserTabFrameName(frame, opts.mainWindow.webContents.mainFrame),
+    isWebPage: pickerAllowedForFrame,
+    restore: (frame) => void emitFinishedBrowserNavigation(frame),
+  });
   setCommand("iframe-picker:capture-region", async (args, event) => {
     if (!isOwnedMainRendererFrame({
       windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
@@ -731,20 +738,30 @@ export function registerIframePickerCommands(opts: {
   setCommand("browser:control-iframe", async (args, event) => {
     const request = parseBrowserIframeControl(args);
     if (!request) return { ok: false, frameTreeNodeId: null };
-    if (request.action === "replace" && !isOwnedMainRendererFrame({
+    const appOnly = request.action === "replace" || request.action === "close" || request.action === "form" || "leave" in request;
+    if (appOnly && !isOwnedMainRendererFrame({
       windowDestroyed: opts.mainWindow.isDestroyed(), senderWebContents: event.sender,
       ownerWebContents: opts.mainWindow.webContents, senderFrame: event.senderFrame,
       ownerMainFrame: opts.mainWindow.webContents.mainFrame,
     })) return { ok: false, frameTreeNodeId: null };
     const frame = currentBrowserFrame(opts.mainWindow, request.frameName);
     if (!frame) return { ok: false, frameTreeNodeId: null };
-    const control =
-      request.action === "navigate" || request.action === "replace"
-        ? { action: request.action, url: request.url }
-        : { action: request.action };
+    const { frameName } = request;
+    const frameTreeNodeId = frame.frameTreeNodeId;
+    if (request.action === "close")
+      return { ok: true, frameTreeNodeId, held: await leaveAsks.close(frame, frameName) };
+    if (request.action === "form")
+      return { ok: await leaveAsks.leaveWithForm(frame, frameName), frameTreeNodeId };
+    const control = () => controlBrowserIframe(frame, request);
+    if (request.action === "stop") leaveAsks.stopped(frameName);
+    if (request.action === "stop" || request.action === "replace")
+      return { ok: await control(), frameTreeNodeId };
+    const url = request.action === "navigate" ? request.url : undefined;
     return {
-      ok: await controlBrowserIframe(frame, control),
-      frameTreeNodeId: frame.frameTreeNodeId,
+      ok: request.leave
+        ? await leaveAsks.leave(frameName, control)
+        : await leaveAsks.run(frameName, request.action, url, control),
+      frameTreeNodeId,
     };
   });
 

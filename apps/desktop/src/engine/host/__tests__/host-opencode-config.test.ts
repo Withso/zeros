@@ -16,6 +16,7 @@ import { hostCursorFiles } from "../host-cursor-files";
 import { hostSupervisorScript } from "../supervisor-path";
 import { HostAgentSessions } from "../agent-sessions";
 import { CredentialTripwire } from "../credential-tripwire";
+import { hostText } from "./host-text";
 
 /**
  * A checkout's OpenCode configuration (opencode.json and .opencode/) can run
@@ -124,7 +125,7 @@ it.skipIf(process.platform === "win32").each([["opencode", "OpenCode", "2.4.4"],
       await vi.waitFor(() => expect(published).toContainEqual({ kind: "done", turnId, stopReason: "failed" }), { timeout: 20_000 });
     };
     await turn();
-    expect(published.flatMap(event => event.kind === "text" ? [event.text] : [])).toEqual([
+    expect(published.flatMap(hostText)).toEqual([
       `${name} can't run in this checkout: "AGENTS.md" links outside it, and ${name} would read that file as instructions. Replace the link with a plain file.`]);
     expect(existsSync(path.join(root, "STARTED"))).toBe(false);
     await rm(path.join(checkout, "AGENTS.md"));

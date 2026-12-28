@@ -74,7 +74,12 @@ it.each([1, 2, 3, 4])(
           op = rnd(10);
         if (op < 5 || files.length < 3) {
           const f = join(dir, ["a.md", "b.md", "sub/c.md", "d.md", "sub/e.md"][rnd(5)]);
-          const old = existsSync(f) ? readFileSync(f, "utf8") : "top\n\nmiddle\n\nend\n";
+          let old = "top\n\nmiddle\n\nend\n";
+          try {
+            old = readFileSync(f, "utf8");
+          } catch {
+            // The first line of a new file.
+          }
           const lines = old.split("\n");
           lines.splice(rnd(lines.length + 1), rnd(4) === 0 ? 1 : 0, "line " + ++n);
           mkdirSync(dirname(f), { recursive: true });

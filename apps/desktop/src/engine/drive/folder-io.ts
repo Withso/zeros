@@ -125,15 +125,15 @@ export async function readMark(root: string) {
   const folder = openBoundedDirectorySync(root);
   try {
     const file = join(folder.path, mark);
-    const stat = await lstat(file).catch((error) => {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error) => {
+      if (error.code === "ELOOP" || error.code === "ENXIO") throw new DriveError("Unexpected Drive mark.");
       if (!absent(error)) throw error;
     });
-    if (!stat) return;
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) throw new DriveError("Unexpected Drive mark.");
-
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!handle) return;
     try {
-      if (!same(stat, await handle.stat())) throw new DriveError("The Drive mark changed.");
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) throw new DriveError("Unexpected Drive mark.");
+      if (!same(stat, await lstat(file))) throw new DriveError("The Drive mark changed.");
       const bytes = Buffer.alloc(129);
       const { bytesRead } = await handle.read(bytes, 0, 129, 0);
       return { id: bytes.toString("utf8", 0, bytesRead).trim(), stat };

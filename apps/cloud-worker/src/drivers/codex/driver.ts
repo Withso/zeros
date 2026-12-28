@@ -1,3 +1,4 @@
+import { CodexSteerReceipts, supportsCodexSteerReceipts } from "@zeros/protocol/codex-steering";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
@@ -75,6 +76,7 @@ export class CodexDriver implements Driver {
   /** The account's usage limits as Codex last sent them, for when the one that stops a turn resets. */
   private limits: ReturnType<typeof mergeCodexLimits>;
   private rpc?: JsonRpcProcess;
+  private steerReceipts?: CodexSteerReceipts;
   private inventory?: CodexBackgroundWork;
   get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
   get backgroundWorkPending(): boolean { return !this.closed && (this.inventory?.checking ?? false); }
@@ -149,7 +151,8 @@ export class CodexDriver implements Driver {
       redact: (message) => this.redact(message),
     });
     try {
-      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
+      const initialized = await this.rpc.request<{ userAgent?: string }>("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
+      if (supportsCodexSteerReceipts(initialized?.userAgent)) this.steerReceipts = new CodexSteerReceipts();
       this.rpc.notify("initialized", {});
       const fastModels = this.readFastModels();
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
@@ -322,14 +325,20 @@ export class CodexDriver implements Driver {
     if (this.active !== turn || turn.stopping || turn.retryTimer || !turn.id) return "queued";
     // A fresh turn would omit steering input that may already have been delivered.
     this.mapper!.disallowTurnRetry();
-    try {
-      const response = await this.rpc!.request<{ turnId: string }>("turn/steer", { threadId: this.nativeSessionId, expectedTurnId: turn.id, input });
-      return response.turnId === turn.id ? "delivered" : "interrupted";
-    } catch (error) {
-      // Invalid params/turn preconditions prove non-delivery; losing a receipt
-      // after dispatch does not. The worker must never auto-replay the latter.
-      return error instanceof RpcError && error.code === -32602 ? "queued" : "interrupted";
-    }
+    const turnId = turn.id, receipts = this.steerReceipts;
+    const clientUserMessageId = receipts ? randomUUID() : undefined;
+    const submit = async (): Promise<SteerOutcome> => {
+      if (this.active !== turn || turn.stopping || turn.id !== turnId) return "queued";
+      try {
+        const response = await this.rpc!.request<{ turnId: string }>("turn/steer", {
+          threadId: this.nativeSessionId, expectedTurnId: turnId, input, ...(clientUserMessageId ? { clientUserMessageId } : {}),
+        });
+        return response.turnId === turnId ? "delivered" : "interrupted";
+      } catch (error) {
+        return error instanceof RpcError && error.code === -32602 ? "queued" : "interrupted";
+      }
+    };
+    return receipts && clientUserMessageId ? receipts.send(turnId, clientUserMessageId, submit) : submit();
   }
 
   async setModel(model: string): Promise<void> {
@@ -511,12 +520,14 @@ export class CodexDriver implements Driver {
     }
     if (nativeTurn !== undefined && nativeTurn !== turn.id) return;
     if (method === "item/started" || method === "item/completed") {
+      if (p.threadId === this.nativeSessionId) this.steerReceipts?.observe(p.turnId, p.item);
       const item = record(p.item), paths = codexFileChangePaths(item);
       if (item.type === "fileChange" && typeof item.id === "string" && paths.length) this.fileEditPathsByItemId.set(item.id, paths);
     }
     this.observe(turn);
     this.mapper!.handle(method, params);
     if (this.mapper!.sawTurnTerminal) {
+      this.steerReceipts?.complete(turn.id, record(p.turn).items);
       const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
       if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
         if (turn.retryTimer) return;
@@ -555,6 +566,7 @@ export class CodexDriver implements Driver {
   private settle(error?: Error, stopReason = this.mapper?.stopReason): void {
     const turn = this.active;
     if (!turn) return;
+    this.steerReceipts?.disconnect();
     this.active = undefined; turn.abort.abort();
     clearTimeout(turn.retryTimer);
     turn.buffered.length = 0;

@@ -134,10 +134,9 @@ export class Reconciler {
         }
         let marked = false;
         let version = match ? copy.version_id : null;
-        let hash = copy?.sha256;
         if (!version || opts.archive || place.retiring) {
           const data = await readSource(root, path);
-          hash = await digest(data);
+          const hash = await digest(data);
           version = copy?.sha256 === hash ? copy.version_id : null;
           let target = copy?.target ?? path;
           if (!version && opts.restore) {

@@ -556,6 +556,7 @@ final class WorkspaceStore {
         for key in agentOptions.keys where key.workspaceID.lowercased() == id { agentOptions.removeValue(forKey: key)?.invalidate() }
         started = started.filter { $0.key.workspace.workspaceID.lowercased() != id }
         openings = openings.filter { $0.key.workspaceID.lowercased() != id }
+        for (key, work) in works where key.workspaceID.lowercased() == id { work.tools.invalidate() }
         works = works.filter { $0.key.workspaceID.lowercased() != id }
         note { $0.forget(id) }
     }
@@ -1024,6 +1025,7 @@ final class WorkspaceStore {
         sessionLists.removeAll()
         started.removeAll()
         openings.removeAll()
+        for work in works.values { work.tools.invalidate() }
         works.removeAll()
         edits.removeAll()
         live.removeAll()

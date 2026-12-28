@@ -6,7 +6,7 @@ import {
 } from "@zeros/protocol/remote-history";
 import { remoteScopedId } from "@zeros/protocol/remote-host";
 import type { PanelHost } from "./remote-panel-requests";
-import { chatPrefix, toolContent } from "./remote-transcripts";
+import { chatPrefix, stoppedStep, toolContent } from "./remote-transcripts";
 import { RemoteRefusedError } from "./remote-unavailable";
 
 const PAGE = 200;
@@ -162,6 +162,10 @@ function messageOf({ msgId: id, createdAt, message }: RemoteHistoryRow): AgentMe
     }
     case "tool": {
       const { todos, questionStamp, content, toolKind, ...rest } = message;
+      if (toolKind === "execute" && rest.status === "completed" && rest.title === "Stopped" &&
+          content?.length === 1 && content[0]?.type === "text" && content[0].text.startsWith("Running ")) {
+        return { ...rest, ...row, toolKind, ...stoppedStep(content[0].text, toolKind) };
+      }
       return {
         ...rest, ...row, toolKind, ...(content && { content: toolContent(content) }),
         ...(todos && { rawInput: { todos } }), ...(questionStamp && { rawOutput: { zerosQuestion: questionStamp } }),

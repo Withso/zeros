@@ -12,6 +12,32 @@ const workspace = (id: string, patch: Partial<Workspace> = {}) =>
   ({ id, archivedAt: null, present: true, ...patch }) as Workspace;
 
 describe("workspace history", () => {
+  it("offers a project repair when only the original repository disappeared", () => {
+    expect(workspaceHistoryBanner(workspace("ws_one", { present: false }), {
+      action: "repository", snapshotAt: null, deletable: false,
+    })).toEqual({ message: "Repository folder moved", action: "Choose the new folder" });
+  });
+
+  it("keeps repository choices in the same bar and names the busy sibling", () => {
+    const missing = workspace("ws_one", { present: false });
+    const recovery = { action: "repository", snapshotAt: null, disk: "Backup" } as const;
+    expect(workspaceHistoryBanner(missing, recovery)).toEqual({
+      message: "The disk “Backup” isn’t connected", action: "Choose the new folder",
+    });
+    expect(workspaceHistoryBanner(missing, recovery, { status: "different" })).toEqual({
+      message: "That’s a different repository", action: "Choose again",
+    });
+    expect(workspaceHistoryBanner(missing, recovery, { status: "working", name: "boston" })).toEqual({
+      message: "Stop the agent in boston first", action: "Choose the new folder",
+    });
+    expect(workspaceHistoryBanner(missing, recovery, { status: "failed", name: "boston" })).toEqual({
+      message: `Couldn't restore "boston"`, action: "Choose the new folder",
+    });
+    for (const placement of ["remote", "cloud"] as const) {
+      expect(workspaceHistoryBanner({ ...missing, placement }, recovery).action).toBeNull();
+    }
+  });
+
   it("keeps read-only ownership exact across nested available workspaces and registered repositories", () => {
     const outer = workspace("outer", {
       path: "/repo/worktree",

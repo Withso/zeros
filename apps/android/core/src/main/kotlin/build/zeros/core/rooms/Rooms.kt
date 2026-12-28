@@ -101,5 +101,7 @@ public class Rooms internal constructor(
         )
     }
 
+    internal fun forgetTools(): Unit = all().forEach { it.tools.forget() }
+
     private fun all(): List<WorkspaceRooms> = synchronized(opened) { opened.values.toList() }
 }
