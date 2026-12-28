@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
+import { exchangeList, waitingFile } from "../../../../scripts/internal-release/exchange-files.mjs";
 import { diskRefused, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import { commandHere, nameCommands, removeStartFile } from "../../src/cli-name";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
@@ -846,9 +847,52 @@ function installUser() {
   console.log(`${did} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
 }
 
+/** A staged manager uses its own issuers to read the proposed installation. The
+ * caller owns the installation lock and kills this process after one minute. */
+function tryInstallationHere(root: string) {
+  const { versions, latest, dir, digest: release } = installedVersions(root);
+  const pins = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
+  if (!pins) throw unavailable();
+  const staged = join(root, waitingFile("bootstrap.json"));
+  const { newer, contents } = signed(read(lstatSync(staged, { throwIfNoEntry: false }) ? staged : join(root, "bootstrap.json")));
+  const { first, program, files } = parseBootstrap(contents, newer);
+  if ((first && first !== release) || files.length + 1 !== pins.length || digest(read(__filename, 8 * 1024 * 1024)) !== program)
+    throw unavailable();
+  for (const pin of pins) {
+    const file = files.find(item => item.name === pin.name);
+    if (pin.name === "manager.cjs") {
+      if (pin.digest !== program) throw unavailable();
+    } else if (!file || file.digest !== pin.digest || file.bytes !== pin.bytes) throw unavailable();
+    const waiting = waitingFile(pin.name);
+    checked(root, { ...pin, name: lstatSync(join(root, waiting), { throwIfNoEntry: false }) ? waiting :
+      pin.name === "manager.cjs" ? "zeros.cjs" : pin.name });
+  }
+
+  for (const version of versions) {
+    const folder = join(root, "build-" + version);
+    const build = inspect(folder, true);
+    if (build.version !== version) throw unavailable();
+    if (version !== latest && version !== versions.at(-2)) continue;
+    // Check the same path as build-version, including the fallback version.
+    if (!called(root, version) || build.compatibility?.node !== Number(process.versions.node.split(".")[0])) throw unavailable();
+    for (const name of ["sqlite.node", windows ? "terminal.exe" : "pty.node"]) {
+      if (!build.files.some(item => item.name === name)) throw unavailable();
+      const file = join(folder, name);
+      if (name === "terminal.exe") {
+        // With no arguments the terminal helper reports usage and starts nothing.
+        if (spawnSync(file, [], { timeout: 5000, windowsHide: true }).status !== 2) throw unavailable();
+      } else if (!Object.keys(createRequire(__filename)(file)).length) throw unavailable();
+    }
+  }
+  console.log(JSON.stringify({ versions }));
+}
+
 function main(args: string[]) {
   if (process.versions.node.split(".")[0] !== "24") throw unavailable();
   const [action, dest, source] = args;
+  if (standalone && action === "--try-installation" && args.length === 1 &&
+      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
+    return tryInstallationHere(dirname(__filename));
   if (action === "update" && __filename === join(dirname(__filename), "zeros.cjs")) {
     const root = dirname(__filename);
     if (dest === "--automatic") {

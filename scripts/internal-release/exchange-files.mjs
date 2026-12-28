@@ -29,3 +29,10 @@ export function exchangeList(version, platform) {
     throw new Error("Invalid installation file list.");
   return files;
 }
+
+// A name even the first installer accepts and takes away on uninstall.
+// The update lock protects these slots. No names from the network become paths.
+export function waitingFile(name) {
+  const id = createHash("sha256").update("zeros-installation:" + name).digest("hex");
+  return "update-" + [id.slice(0, 8), id.slice(8, 12), id.slice(12, 16), id.slice(16, 20), id.slice(20, 32)].join("-") + ".tmp";
+}
