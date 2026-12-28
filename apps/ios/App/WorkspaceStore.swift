@@ -334,7 +334,11 @@ final class WorkspaceStore {
         let order = order
         guard let row = try? await transport.detail(key).workspace, row.id == key.workspaceID,
               row.organizationId == owner.organizationID, valid, revoked[id] == nil else { return false }
-        confirm(row, order)
+        let newest = confirm(row, order)
+        if let copy = savedReads {
+            let at = now()
+            saves.enqueue { await copy.save([newest], at: at) }
+        }
         for (filter, list) in pages {
             // Each list shows only the archived or active ones of its ids.
             guard let page = list.value, !page.ids.contains(row.id), !filter.mine || row.creatorUserId == owner.account.accountID

@@ -68,10 +68,14 @@ nonisolated struct SavedCopy: Sendable {
         return (WorkspacePage(ids: rows.map(\.id), confirmedAt: read.savedAt), rows)
     }
 
-    @concurrent func save(_ rows: [CloudWorkspaceDocument], at date: Date, filter: ListFilter) async {
+    /// A hint updates just the shared row. Only a list read replaces the list's membership and date.
+    @concurrent func save(_ rows: [CloudWorkspaceDocument], at date: Date, filter: ListFilter? = nil) async {
         let encoder = JSONEncoder()
-        guard let list = try? encoder.encode(List(ids: rows.map(\.id))) else { return }
-        var changes = [SavedReadChange(Self.list(filter), in: organization, value: list)]
+        var changes: [SavedReadChange] = []
+        if let filter {
+            guard let list = try? encoder.encode(List(ids: rows.map(\.id))) else { return }
+            changes.append(SavedReadChange(Self.list(filter), in: organization, value: list))
+        }
         for row in rows where mine(row) {
             guard let value = try? encoder.encode(row) else { continue }
             changes.append(SavedReadChange(Self.row, in: workspace(row.id), value: value))
