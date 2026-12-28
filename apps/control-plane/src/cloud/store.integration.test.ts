@@ -4,7 +4,7 @@ import pg from "pg";
 import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
-import { CloudV2Store } from "./store.js";
+import { CloudV2Store, setCloudV2SleepRuleDocuments } from "./store.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes } from "./worker-routes.js";
 import { CLOUD_V2_IDLE_STOP_MS, CloudV2Lifecycle } from "./lifecycle.js";
@@ -44,6 +44,27 @@ d("cloud v2 store", () => {
   const create = () => store.createWorkspace({
     id: randomUUID(), organizationId: org, creatorUserId: creator, name: "zeros", repository: "withso/zeros", branch: "zeros/w", baseBranch: "main",
     computerBuildId: null,
+  });
+
+  it("omits the wake window until the first stop and keeps the field through a wake", async () => {
+    setCloudV2SleepRuleDocuments(true);
+    try {
+      const w = await create();
+      expect(w.state).toBe("creating");
+      expect(w).not.toHaveProperty("wakesOnUseUntil");
+      expect(await store.transition(w.id, ["creating"], "starting", { boatSandboxId: "bx_first" })).toMatchObject({ state: "starting" });
+      expect(await store.get(w.id, creator)).not.toHaveProperty("wakesOnUseUntil");
+      expect(await store.transition(w.id, ["starting"], "running")).toMatchObject({ state: "running" });
+      expect(await store.get(w.id, creator)).not.toHaveProperty("wakesOnUseUntil");
+      expect(await store.transition(w.id, ["running"], "stopping")).toMatchObject({ state: "stopping" });
+      expect(await store.get(w.id, creator)).not.toHaveProperty("wakesOnUseUntil");
+      expect(await store.transition(w.id, ["stopping"], "stopped", { stoppedAt: new Date("2026-01-02T12:00:00Z") })).toMatchObject({ state: "stopped" });
+      expect(await store.get(w.id, creator)).toHaveProperty("wakesOnUseUntil", "2026-01-02T12:10:00.000Z");
+      expect(await store.transition(w.id, ["stopped"], "starting")).toMatchObject({ state: "starting" });
+      expect(await store.get(w.id, creator)).toHaveProperty("wakesOnUseUntil", null);
+      expect(await store.transition(w.id, ["starting"], "running")).toMatchObject({ state: "running" });
+      expect(await store.get(w.id, creator)).toHaveProperty("wakesOnUseUntil", null);
+    } finally { setCloudV2SleepRuleDocuments(false); }
   });
 
   function checkoutFailureApi() {
@@ -688,6 +709,9 @@ d("cloud v2 store", () => {
     const w = await stopping("bx_lost");
     await save(w.id, "bx_lost", checkpoint(w.id));
     await store.transition(w.id, ["stopping"], "stopped");
+    const stoppedAt = async () => (await pool.query("SELECT stopped_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].stopped_at;
+    const stop = await stoppedAt();
+    expect(stop).toBeInstanceOf(Date);
     expect(await store.beginRestore(w.id, "bx_lost", request = attemptRequest())).toBeNull();
     await store.transition(w.id, ["stopped"], "starting");
     expect(await store.beginRestore(w.id, "bx_lost", request = attemptRequest())).toBe("no_computer");
@@ -711,6 +735,7 @@ d("cloud v2 store", () => {
     expect(await store.replaceSandbox(w.id, request.attempt, "bx_new2", new Date())).toBeNull();
     expect(await store.finishRestore(w.id, "bx_other")).toBe(false);
     expect(await store.finishRestore(w.id, "bx_new1")).toBe(true);
+    expect(await stoppedAt()).toEqual(stop);
     expect((await store.claimPending(4, 0)).find(row => row.id === w.id)).toMatchObject({ restorePending: false, boatSandboxId: "bx_new1" });
   });
 

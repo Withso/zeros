@@ -211,7 +211,7 @@ export type CloudV2Workspace = {
   /** Retention S3: exempt from automatic archive; never true while archived. The serializer always sends it from
    * this release; optional in the type so documents and fixtures built elsewhere stay valid. */
   keep?: boolean;
-  /** Present with the sleep rules. A past deadline still describes the same stop. */
+  /** With sleep rules, omitted until the first stop. A past deadline still describes the same stop. */
   wakesOnUseUntil?: string | null;
   /** Why it is archived; only while archivedAt is set. */
   archiveReason?: "manual" | "inactive" | "member_left";
@@ -500,7 +500,7 @@ function workspace(row: Row): CloudV2Workspace {
     ...(unrestoredSubmodules(row.submodules_unrestored).length ? { unrestoredSubmodules: unrestoredSubmodules(row.submodules_unrestored)
       .map(entry => ({ path: entry.folder, reason: entry.reason, since: entry.since })) } : {}),
     // Upkeep moves machine_stopped_at. Only the workspace's own stop starts a new wake window.
-    ...(sleepRuleDocuments ? { wakesOnUseUntil: row.state === "stopped" && !row.archived_at && row.stopped_at
+    ...(sleepRuleDocuments && (row.stopped_at || row.state === "stopped") ? { wakesOnUseUntil: row.state === "stopped" && !row.archived_at && row.stopped_at
       ? new Date(row.stopped_at.getTime() + CLOUD_V2_WAKE_ON_USE_MS).toISOString() : null } : {}),
     // Retention's fields only where retention runs: with the switch off a document is exactly what it was.
     ...(retentionDocuments ? { keep: Boolean(row.keep_set_at) && !row.archived_at, ...archiveFields(row) } : {}),

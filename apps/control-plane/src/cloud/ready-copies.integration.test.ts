@@ -354,7 +354,8 @@ d("cloud v2 ready copies", () => {
       sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
       sandboxName: () => `zeros-fixture-${id}`, sleep: async () => {}, now: () => clock, logger,
     }).tick();
-    const sandboxId = (await pool.query("SELECT boat_sandbox_id FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0].boat_sandbox_id;
+    const { boat_sandbox_id: sandboxId, stopped_at } = (await pool.query("SELECT boat_sandbox_id, stopped_at FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0];
+    expect(stopped_at).toBeNull();
     expect(boat.machine(sandboxId)!.source).toBe(copy.machineId);
     expect(boat.calls.filter(call => call.op === "hostPort" && call.args[0] === sandboxId)).toHaveLength(1);
     expect(boat.earlyRoutes).toEqual([]);
