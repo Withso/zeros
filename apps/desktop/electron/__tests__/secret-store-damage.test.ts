@@ -69,7 +69,7 @@ it.each(DAMAGED)("keeps a file that %s under a dated name, and saving works agai
   const kept = path.join(directory, keptFiles()[0]!);
   expect(fs.readFileSync(kept, "utf8")).toBe(content);
   if (process.platform !== "win32") for (const each of [file, kept]) expect(fs.statSync(each).mode & 0o777).toBe(0o600);
-  expect(store.secretDamage().file).toBe(true);
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(true);
   // Nothing is set aside a second time.
   store.setSecret("cursor-api-key", "another-value");
   expect(keptFiles()).toHaveLength(1);
@@ -92,7 +92,7 @@ it.each(DAMAGED)("reads nothing from a file that %s, sets it aside, and logs non
 it("never says a missing file was damaged", () => {
   expect(store.getSecret("auth-session:tokens")).toBeNull();
   store.setSecret("openai-api-key", "first-value");
-  expect(store.secretDamage()).toEqual({ file: false, entries: new Set() });
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(false);
   expect([keptFiles(), logged()]).toEqual([[], ""]);
 });
 
@@ -106,7 +106,7 @@ it.each(["EACCES", "EPERM", "EBUSY", "EIO", "EMFILE"])("leaves a file it can't o
 
   read.mockRestore();
   expect(fs.readFileSync(file, "utf8")).toBe(before);
-  expect([keptFiles(), store.secretDamage().file]).toEqual([[], false]);
+  expect([keptFiles(), store.savedSecretLost("auth-session:tokens")]).toEqual([[], false]);
 });
 
 it("waits for the disk before the swap, and for the folder after it", () => {
@@ -141,7 +141,7 @@ it.each(["writeFileSync", "fsyncSync", "renameSync"] as const)("keeps the old fi
   failing.mockRestore();
   expect(fs.readFileSync(file, "utf8")).toBe(before);
   expect(fs.readdirSync(directory)).toEqual(["secrets.json"]);
-  expect(store.secretDamage().file).toBe(false);
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(false);
   store.setSecret("openai-api-key", "new-value");
   expect(store.getSecret("openai-api-key")).toBe("new-value");
 });
@@ -187,7 +187,76 @@ it("doesn't rename a file another copy of the app repaired while it waited for t
   expect(store.getSecret("openai-api-key")).toBe("from the other copy");
   expect(keptFiles()).toEqual(["secrets.json.damaged-by-the-other-copy"]);
   // This copy lost its sign-in too, and has to be able to say why.
-  expect(store.secretDamage().file).toBe(true);
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(true);
+});
+
+it.each([["saved a new one", true], ["only set it aside", false]])("reads again when another copy %s while this one slept before its rename", (_, saves) => {
+  fs.writeFileSync(file, "");
+  const { readFileSync } = fs;
+  let reads = 0;
+  vi.spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof readFileSync>) => {
+    const content = readFileSync(...args);
+    // The first read is the one under the lock, which the other copy then takes over.
+    if (++reads === 1) {
+      fs.renameSync(file, `${file}.damaged-by-the-other-copy`);
+      if (saves) fs.writeFileSync(file, JSON.stringify({ "openai-api-key": blob("from the other copy") }));
+    }
+    return content;
+  }) as typeof readFileSync);
+
+  store.setSecret("cursor-api-key", "from this copy");
+
+  expect(saved()).toEqual({ ...saves && { "openai-api-key": blob("from the other copy") }, "cursor-api-key": blob("from this copy") });
+  expect(keptFiles()).toEqual(["secrets.json.damaged-by-the-other-copy"]);
+});
+
+it("gives up on a damaged file that is another one at every look", () => {
+  fs.writeFileSync(file, "");
+  const { statSync } = fs;
+  let looks = 0;
+  vi.spyOn(fs, "statSync").mockImplementation(((...args: Parameters<typeof statSync>) => {
+    if (++looks > 100) throw new Error("it never stops looking");
+    return Object.assign(statSync(...args)!, { ino: BigInt(looks) });
+  }) as typeof statSync);
+  expect(() => store.setSecret("openai-api-key", "value")).toThrow(store.SecretStoreReadError);
+  expect(looks).toBeLessThan(20);
+  expect(fs.readdirSync(directory)).toEqual(["secrets.json"]);
+});
+
+it("takes over an old lock, and stops waiting for one it can't delete", () => {
+  const lock = `${file}.lock`;
+  const leaveLock = () => { fs.writeFileSync(lock, ""); fs.utimesSync(lock, 1, 1); };
+  leaveLock();
+  store.setSecret("openai-api-key", "value");
+  expect(fs.readdirSync(directory)).toEqual(["secrets.json"]);
+
+  leaveLock();
+  const { openSync } = fs;
+  let tries = 0, now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 500));
+  vi.spyOn(fs, "openSync").mockImplementation((...args) => {
+    if (++tries > 100) throw new Error("it never stops trying");
+    return openSync(...args);
+  });
+  vi.spyOn(fs, "rmSync").mockImplementation(() => { throw failure("EPERM"); });
+  const wait = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+  expect(() => store.setSecret("openai-api-key", "new-value")).toThrow(/timed out/u);
+  expect(wait).toHaveBeenCalledTimes(tries - 1);
+  expect(store.getSecret("openai-api-key")).toBe("value");
+});
+
+it.skipIf(process.platform === "win32")("closes a leftover temporary file to others before it writes into it", () => {
+  const leftover = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(leftover, "half");
+  fs.chmodSync(leftover, 0o666);
+  const { writeFileSync } = fs;
+  const rights: number[] = [];
+  vi.spyOn(fs, "writeFileSync").mockImplementation((target, ...rest) => {
+    rights.push(fs.fstatSync(target as number).mode & 0o777);
+    writeFileSync(target, ...rest);
+  });
+  store.setSecret("openai-api-key", "value");
+  expect([...rights, fs.statSync(file).mode & 0o777]).toEqual([0o600, 0o600]);
 });
 
 it("lets only one of several processes rename the file, and loses none of their entries", async () => {
@@ -226,7 +295,7 @@ it("lets only one of several processes rename the file, and loses none of their 
 
 const NO_VALUE: Array<[string, unknown]> = [["null", null], ["a number", 7], ["true", true], ["an empty text", ""], ["a list", [PRIVATE]], ["an object", { value: PRIVATE }]];
 
-it.each(NO_VALUE)("drops one entry whose value is %s and keeps the rest", (_, value) => {
+it.each(NO_VALUE)("reads an entry that holds %s as no value and keeps it word for word", (_, value) => {
   const good = { "auth-session:tokens": blob("session"), "github-app": blob("github") };
   fs.writeFileSync(file, JSON.stringify({ ...good, "openai-api-key": value }));
 
@@ -234,14 +303,25 @@ it.each(NO_VALUE)("drops one entry whose value is %s and keeps the rest", (_, va
   expect(store.getSecret("openai-api-key")).toBeNull();
   expect(store.hasSecret("openai-api-key")).toBe(false);
   expect(store.readSecretValues(["openai-api-key", "github-app"])).toEqual({ "openai-api-key": null, "github-app": "github" });
-  expect(store.secretDamage()).toEqual({ file: false, entries: new Set(["openai-api-key"]) });
+  expect(["openai-api-key", "auth-session:tokens", "never-saved"].map(store.savedSecretLost)).toEqual([true, false, false]);
 
   store.setSecret("cursor-api-key", "cursor");
-  expect(saved()).toEqual({ ...good, "cursor-api-key": blob("cursor") });
-  store.setSecret("openai-api-key", "pasted again");
-  expect(store.getSecret("openai-api-key")).toBe("pasted again");
+  expect(saved()).toEqual({ ...good, "openai-api-key": value, "cursor-api-key": blob("cursor") });
   expect(keptFiles()).toEqual([]);
   for (const part of [PRIVATE, "openai", "auth-session"]) expect(logged()).not.toContain(part);
+});
+
+it.each<[string, () => unknown]>([
+  ["a save", () => store.setSecret("later", "new")],
+  ["a first save", () => store.createSecretIfAbsent("later", "new")],
+  ["a repair", () => store.repairSecretIf("later", "new", () => true)],
+  ["a shared save", () => store.updateSecretValues(["later"], (values) => ({ later: values.later ?? "new" }))],
+])("lets %s replace an entry without a value, and a removal delete it", (_, save) => {
+  fs.writeFileSync(file, JSON.stringify({ later: { value: PRIVATE }, other: 7 }));
+  save();
+  expect(saved()).toEqual({ later: blob("new"), other: 7 });
+  store.deleteSecret("other");
+  expect(saved()).toEqual({ later: blob("new") });
 });
 
 it("keeps entries of a newer version unchanged through every kind of save", () => {
@@ -249,22 +329,25 @@ it("keeps entries of a newer version unchanged through every kind of save", () =
     "kind-from-later:some/name": "v9.not base64, not ours",
     "auth-session:tokens:v2": "{\"later\":true}",
     "openai-api-key.team": blob("a known form under a new name"),
+    "a-number": 7, "a-list": [PRIVATE, null], "nested": { value: { deep: PRIVATE } }, "nothing": null, "empty": "",
   };
-  fs.writeFileSync(file, JSON.stringify({ ...unknown, broken: null }));
-  const untouched = () => { for (const [name, value] of Object.entries(unknown)) expect(saved()[name]).toBe(value); };
+  fs.writeFileSync(file, JSON.stringify(unknown));
+  const untouched = () => expect(saved()).toMatchObject(unknown);
 
   store.setSecret("a", "1"); untouched();
   expect(store.createSecretIfAbsent("b", "1")).toBe(true); untouched();
   expect(store.replaceSecretIfUnchanged("a", "1", "2")).toBe(true); untouched();
   expect(store.repairSecretIf("a", "3", () => true)).toBe(true); untouched();
-  store.updateSecretValues(["a", "b"], () => ({ a: "4", b: null })); untouched();
+  // A writer that saw no value and gives none has nothing to delete.
+  store.updateSecretValues(["a", "b", "nested", "nothing"], (values) => ({ a: "4", b: null, nested: values.nested! })); untouched();
   store.deleteSecret("a"); untouched();
   const older = path.join(directory, "older", "secrets.json");
   store.createSecretIfAbsent("cursor-api-key", "older", older);
-  store.migrateSecretsIfAbsent(older, ["cursor-api-key"], "migrated"); untouched();
+  store.createSecretIfAbsent("nested", "older", older);
+  fs.writeFileSync(older, JSON.stringify({ ...JSON.parse(fs.readFileSync(older, "utf8")), "openai-api-key": 7 }));
+  store.migrateSecretsIfAbsent(older, ["cursor-api-key", "openai-api-key", "nested"], "migrated"); untouched();
 
   expect(Object.keys(saved()).sort()).toEqual([...Object.keys(unknown), "cursor-api-key", "migrated"].sort());
-  expect(store.secretDamage().entries).toEqual(new Set(["broken"]));
   expect(keptFiles()).toEqual([]);
 });
 
@@ -273,7 +356,7 @@ it("never renames an older store it only copies from", () => {
   fs.writeFileSync(older, "");
   expect(() => store.migrateSecretsIfAbsent(older, ["cursor-api-key"], "migrated")).toThrow(store.SecretStoreReadError);
   expect(fs.readdirSync(directory)).toEqual(["older.json"]);
-  expect(store.secretDamage().file).toBe(false);
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(false);
 });
 
 it("doesn't blame the sign-ins when the shared callback mailbox is damaged", () => {
@@ -282,7 +365,7 @@ it("doesn't blame the sign-ins when the shared callback mailbox is damaged", () 
   fs.writeFileSync(mailbox, "");
   expect(store.createSecretIfAbsent("callback", "value", mailbox)).toBe(true);
   expect(store.getSecret("callback", mailbox)).toBe("value");
-  expect(store.secretDamage().file).toBe(false);
+  expect(store.savedSecretLost("auth-session:tokens")).toBe(false);
 });
 
 it("tells the watching app what went missing", async () => {
@@ -293,5 +376,16 @@ it("tells the watching app what went missing", async () => {
     fs.writeFileSync(file, "");
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith(["auth-session:tokens"]), 3_000);
     expect(keptFiles()).toHaveLength(1);
+  } finally { stop(); }
+});
+
+it("tells the watching app about a changed entry only, also beside entries without a value", async () => {
+  fs.writeFileSync(file, JSON.stringify({ "auth-session:tokens": { later: true }, "a-list": [1] }));
+  const changed = vi.fn();
+  const stop = store.watchSecrets(changed);
+  try {
+    store.setSecret("openai-api-key", "value");
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled(), 3_000);
+    expect(changed.mock.calls).toEqual([[["openai-api-key"]]]);
   } finally { stop(); }
 });

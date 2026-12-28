@@ -62,20 +62,29 @@ export function secretsFilePath(): string {
 export const ACP_CREDENTIAL_ACCOUNT = "acp-provider-connections";
 type EncryptedAccounts = Record<string, unknown>;
 
-/** What this run could not read from the app's own file. */
-let fileDamaged = false;
-const damagedEntries = new Set<string>();
+/** Every version writes a non-empty text. Anything else may be a newer
+ * version's: it reads as no value, and every save keeps it word for word until
+ * its name gets a new value or is deleted. A damaged provider record stays an
+ * error, because its owner repairs it. */
+function hasValue(data: EncryptedAccounts, account: string): boolean {
+  if (account === ACP_CREDENTIAL_ACCOUNT || account.startsWith(`${ACP_CREDENTIAL_ACCOUNT}:`)) return account in data;
+  return typeof data[account] === "string" && data[account] !== "";
+}
 
-/** `file`: the whole file was damaged. `entries`: the single
- * entries that had no value. A missing file or entry is not damage. */
-export function secretDamage(): { file: boolean; entries: ReadonlySet<string> } {
-  return { file: fileDamaged, entries: new Set(damagedEntries) };
+/** Whether this run found the app's own file damaged. */
+let fileDamaged = false;
+
+/** Whether `account` may have been saved but can't be read any more: with the
+ * whole file, or because its entry holds no value. Never saved is not lost. */
+export function savedSecretLost(account: string): boolean {
+  if (fileDamaged) return true;
+  const data = readAll();
+  return account in data && !hasValue(data, account);
 }
 
 /** The loss is over, for example because the person signed in again. */
 export function forgetSecretDamage(): void {
   fileDamaged = false;
-  damagedEntries.clear();
 }
 
 const failureCode = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "unknown";
@@ -85,10 +94,9 @@ const failureCode = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "un
 type Damage = "empty" | "not data" | "not a list of entries";
 
 function readFile(file: string): EncryptedAccounts | Damage {
-  const own = file === filePath();
   const damaged = (why: Damage) => {
     // Whichever app copy sets the file aside, every one that saw it lost its content.
-    if (own) fileDamaged = true;
+    if (file === filePath()) fileDamaged = true;
     return why;
   };
   let raw: string;
@@ -111,24 +119,17 @@ function readFile(file: string): EncryptedAccounts | Damage {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return damaged("not a list of entries");
   }
-  const data = Object.create(null) as EncryptedAccounts;
-  for (const [account, encrypted] of Object.entries(parsed)) {
-    // Retain damaged ACP ciphertext verbatim on unrelated writes. Its owning
-    // provider handles validation and explicit repair independently.
-    const scopedAcp = account === ACP_CREDENTIAL_ACCOUNT || account.startsWith(ACP_CREDENTIAL_ACCOUNT + ":");
-    // Every version writes a non-empty text, so anything else holds no secret:
-    // leave out that entry only. A text this version can't use, or a name it
-    // doesn't know, may be a newer version's and stays as it is.
-    if (!scopedAcp && (typeof encrypted !== "string" || encrypted.length === 0)) {
-      if (own && !damagedEntries.has(account)) {
-        damagedEntries.add(account);
-        console.warn("[secret-store] left out one saved entry without a value");
-      }
-      continue;
-    }
-    data[account] = encrypted;
+  return Object.assign(Object.create(null), parsed) as EncryptedAccounts;
+}
+
+/** Which file is at this path now: another one has another inode, size or time. */
+function identity(file: string): string {
+  try {
+    const { ino, size, mtimeNs } = fs.statSync(file, { bigint: true });
+    return `${ino}:${size}:${mtimeNs}`;
+  } catch {
+    return "none";
   }
-  return data;
 }
 
 /** The store as it is now. A damaged file is set aside under the lock first. */
@@ -145,20 +146,26 @@ function readAll(file = filePath()): EncryptedAccounts {
 }
 
 /** The same for a caller that holds the lock. Reading again under it lets only
- * one of several app copies rename the file, and never a repaired one. */
+ * one of several app copies rename the file, and never a repaired one. A copy
+ * that slept may have lost the lock, so it looks again right before the rename. */
 function readLocked(file = filePath()): EncryptedAccounts {
-  const data = readFile(file);
-  if (typeof data !== "string") return data;
-  const kept = `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  try {
-    fs.chmodSync(file, 0o600);
-    fs.renameSync(file, kept);
-  } catch (err) {
-    console.warn(`[secret-store] could not set the damaged file aside (${failureCode(err)})`);
-    throw new SecretStoreReadError("Encrypted secret store is damaged", { cause: err });
+  for (let look = 0; look < 5; look++) {
+    const read = identity(file);
+    const data = readFile(file);
+    if (typeof data !== "string") return data;
+    const kept = `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    if (identity(file) !== read) continue;
+    try {
+      fs.renameSync(file, kept);
+    } catch (err) {
+      console.warn(`[secret-store] could not set the damaged file aside (${failureCode(err)})`);
+      throw new SecretStoreReadError("Encrypted secret store is damaged", { cause: err });
+    }
+    try { fs.chmodSync(kept, 0o600); } catch { /* kept all the same, with the rights it had */ }
+    console.warn(`[secret-store] the saved sign-ins could not be read (${data}); the old file was kept as ${path.basename(kept)}`);
+    return {};
   }
-  console.warn(`[secret-store] the saved sign-ins could not be read (${data}); the old file was kept as ${path.basename(kept)}`);
-  return {};
+  throw new SecretStoreReadError("Encrypted secret store keeps changing");
 }
 
 function writeAll(data: EncryptedAccounts, file = filePath()): void {
@@ -170,6 +177,8 @@ function writeAll(data: EncryptedAccounts, file = filePath()): void {
   try {
     const fd = fs.openSync(tmp, "w", 0o600);
     try {
+      // A file left over from an earlier run keeps its old rights when opened.
+      fs.fchmodSync(fd, 0o600);
       fs.writeFileSync(fd, JSON.stringify(data));
       fs.fsyncSync(fd);
     } finally {
@@ -217,10 +226,10 @@ function withSecretsLock<T>(fn: () => T, file = filePath()): T {
       if (stale) {
         try {
           fs.rmSync(lock, { force: true });
+          continue;
         } catch {
-          /* raced with another stealer — retry */
+          /* it can't be deleted: wait for it like for a held one */
         }
-        continue;
       }
       if (Date.now() - start > STALE_MS) {
         // Never perform a whole-file read/modify/write without the lock. With
@@ -289,7 +298,7 @@ export function createSecretIfAbsent(account: string, value: string, file = file
   const encrypted = safeStorage.encryptString(value).toString("base64");
   return withSecretsLock(() => {
     const data = readLocked(file);
-    if (account in data) return false;
+    if (hasValue(data, account)) return false;
     data[account] = encrypted;
     writeAll(data, file);
     return true;
@@ -298,7 +307,7 @@ export function createSecretIfAbsent(account: string, value: string, file = file
 
 function selectedSecretValues(data: EncryptedAccounts, accounts: readonly string[]): Record<string, string | null> {
   return Object.fromEntries(accounts.map(account => {
-    if (!(account in data)) return [account, null];
+    if (!hasValue(data, account)) return [account, null];
     try {
       const encrypted = data[account];
       if (typeof encrypted !== "string" || !encrypted) throw new Error("Malformed encrypted value");
@@ -332,7 +341,7 @@ export function updateSecretValues(
     const next = update(before);
     let changed = false;
     for (const account of accounts) {
-      if (before[account] === next[account]) continue;
+      if (before[account] === (next[account] ?? null)) continue;
       if (next[account] == null) delete data[account];
       else data[account] = safeStorage.encryptString(next[account]).toString("base64");
       changed = true;
@@ -355,13 +364,13 @@ export function migrateSecretsIfAbsent(
   // Only copied from: a damaged source is the older app's file and stays put.
   const source = readFile(sourceFile);
   if (typeof source === "string") throw new SecretStoreReadError("Older encrypted secret store is damaged");
-  if (!accounts.some((account) => account in source)) return;
+  if (!accounts.some((account) => hasValue(source, account))) return;
   ensureEncryptionAvailable();
   withSecretsLock(() => {
     const current = readLocked(destination);
     if (migrationKey in current) return;
     for (const account of accounts) {
-      if (!(account in source) || account in current) continue;
+      if (!hasValue(source, account) || account in current) continue;
       // Verify the source is unlockable before publishing any part of a move.
       // Never replace an unreadable existing destination with an older value.
       const encrypted = source[account];
@@ -498,7 +507,8 @@ export function watchSecrets(
           ...Object.keys(next),
         ]);
         for (const account of changedAccounts) {
-          if (previous[account] === next[account]) {
+          // By content: an entry without a value can be a list or an object.
+          if (JSON.stringify(previous[account]) === JSON.stringify(next[account])) {
             changedAccounts.delete(account);
           }
         }

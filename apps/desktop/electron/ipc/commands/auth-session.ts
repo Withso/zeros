@@ -10,7 +10,7 @@ import {
   forgetSecretDamage,
   getSecret,
   replaceSecretIfUnchanged,
-  secretDamage,
+  savedSecretLost,
   SecretStoreReadError,
   secretsFilePath,
   setSecret,
@@ -85,8 +85,7 @@ function savedSignInLost(signedIn: boolean): boolean {
     lossAnnounced = false;
     return false;
   }
-  const damage = secretDamage();
-  return damage.file || damage.entries.has(TOKENS_KEY);
+  return savedSecretLost(TOKENS_KEY);
 }
 
 /** Damage found while the app runs ends the session without a sign-out, so
@@ -501,12 +500,12 @@ export const authGetAccessToken: CommandHandler = async (args) => {
   let tokens: StoredTokens | null;
   try {
     tokens = readTokens();
+    if (!tokens) announceLostSignIn();
   } catch (error) {
     if (error instanceof SecretStoreReadError) { logStoredSessionAbsent(error); return { access_token: null, account: null }; }
     throw error;
   }
   const session = await getValidSessionFromTokens(tokens, notExpiringBeforeArg(args));
-  if (!tokens) announceLostSignIn();
   return {
     access_token: session?.accessToken ?? null,
     account: session?.accountId ?? null,

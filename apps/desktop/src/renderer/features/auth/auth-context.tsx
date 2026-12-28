@@ -166,6 +166,7 @@ function AuthProviderInner({ children, onStoredIdentity }: {
   }, []);
   const refreshAccounts = useCallback(async () => { await readAccounts(); }, [readAccounts]);
   const [savedSignInLost, setSavedSignInLost] = useState(false);
+  const signInsStartedRef = useRef(0);
   // The engine binds remote devices to the owner account; another account
   // taking over must end that binding first, exactly as sign-out does.
   const previousAccountRef = useRef<string | null>(null);
@@ -211,9 +212,11 @@ function AuthProviderInner({ children, onStoredIdentity }: {
       // Just signed in: its token is still on the way. Signed out is said again only if none comes.
       if (user) setStatus(current => current === "unauthenticated" ? "loading" : current);
       const listed = readAccounts();
+      const signInsStarted = signInsStartedRef.current;
       if (user) setSavedSignInLost(false);
       else if (wasSignedIn) void listed.then(next => {
-        if (active && next?.savedSignInLost && getStoredAuthUser() === null) setSavedSignInLost(true);
+        // Starting a sign-in takes the note away; a late answer doesn't bring it back.
+        if (active && next?.savedSignInLost && getStoredAuthUser() === null && signInsStarted === signInsStartedRef.current) setSavedSignInLost(true);
       });
     };
     const offIdentity = onStoredIdentityChange(applyIdentity);
@@ -321,6 +324,7 @@ function AuthProviderInner({ children, onStoredIdentity }: {
   const startBrowserSignIn = useCallback(async (options?: { addAccount?: boolean }): Promise<AuthResult> => {
     // Clear any stale error from a prior attempt before starting fresh.
     setOAuthError(null);
+    signInsStartedRef.current++;
     setSavedSignInLost(false);
     try {
       // Opens the hosted Zeros sign-in page and keeps state + verifier in

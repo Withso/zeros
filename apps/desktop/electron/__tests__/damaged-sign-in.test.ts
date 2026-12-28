@@ -74,6 +74,29 @@ it("says the sign-in was lost when only its own entry is bad, and keeps the othe
   expect(store.getSecret("openai-api-key")).toBe("key");
 });
 
+it("keeps a sign-in in a form it doesn't know until a sign-out or a new one", async () => {
+  await signIn();
+  store.setSecret("openai-api-key", "key");
+  const later = { "auth-session:tokens": { later: true }, "auth-session:parked": { later: [1] } };
+  const change = (entries: object) => fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), ...entries }));
+  const saved = () => JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  change(later);
+  await start();
+  expect(list()).toEqual({ accounts: [], savedSignInLost: true });
+  store.setSecret("openai-api-key", "another key");
+  expect(saved()).toMatchObject(later);
+
+  await signIn();
+  expect(list()).toEqual(signedIn);
+  expect(saved()).toMatchObject({ "auth-session:tokens": expect.any(String), "auth-session:parked": later["auth-session:parked"] });
+
+  change(later);
+  await start();
+  await auth.authClearSession({}, {} as never);
+  expect(saved()).not.toHaveProperty("auth-session:tokens");
+  expect(list()).toEqual({ accounts: [], savedSignInLost: false });
+});
+
 it("stays signed in, and says nothing, when another entry is bad", async () => {
   await signIn();
   store.setSecret("openai-api-key", "key");

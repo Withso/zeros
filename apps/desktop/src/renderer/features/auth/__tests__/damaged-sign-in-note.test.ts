@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const io = vi.hoisted(() => ({
   user: null as { sub: string } | null,
   lost: false as boolean | undefined,
+  slow: undefined as Promise<void> | undefined,
   commands: [] as string[],
   events: new Map<string, (payload?: unknown) => unknown>(),
 }));
@@ -16,7 +17,7 @@ vi.mock("../../../platform/runtime", async original => ({
     io.commands.push(command);
     if (command === "auth_get_session_user") return io.user;
     if (command === "auth_get_access_token") return { access_token: io.user && "fixture", account: io.user?.sub };
-    if (command === "auth_list_accounts") return { accounts: [], savedSignInLost: io.lost };
+    if (command === "auth_list_accounts") { await io.slow; return { accounts: [], savedSignInLost: io.lost }; }
     if (command === "auth_clear_session") { io.user = null; return true; }
     if (command === "auth_start_signin") return { mode: "workos", expiresAt: Date.now() + 60_000 };
     return {};
@@ -62,7 +63,7 @@ const press = (label: string) => act(async () => {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
-  io.user = null; io.lost = false; io.commands.length = 0; io.events.clear();
+  io.user = null; io.lost = false; io.slow = undefined; io.commands.length = 0; io.events.clear();
 });
 afterEach(() => { stop(); vi.unstubAllGlobals(); });
 
@@ -86,6 +87,20 @@ it("says it once: not after Sign in was pressed, nor at the next start", async (
   expect(note()).toBeUndefined();
   stop();
   await start();
+  expect(note()).toBeUndefined();
+});
+
+it.each([["while the browser is open", false], ["after Cancel", true]])("doesn't bring it up %s when the answer comes late", async (_, cancel) => {
+  await wasSignedIn();
+  io.lost = true;
+  let answer!: () => void;
+  io.slow = new Promise(resolve => { answer = resolve; });
+  await start();
+  await press("Sign in");
+  if (cancel) await press("Cancel");
+  await act(async () => answer());
+  if (!cancel) await press("Cancel");
+  expect(page()).toContain("Sign in");
   expect(note()).toBeUndefined();
 });
 
