@@ -38,13 +38,13 @@ export async function runDesignDragRoomSmoke({ page, check }) {
     }, [ID, styles]);
     for (const [id, value] of Object.entries(styles ?? {})) for (const [name, wanted] of Object.entries(value)) await expect.poll(() => layer(id).evaluate((node, key) => node.style.getPropertyValue(key), name)).toBe(wanted);
   };
-  const select = async (id) => {
-    await page.evaluate(async ([workspaceId, nodeId]) => {
+  const select = async (id, ...others) => {
+    await page.evaluate(async ([workspaceId, ids]) => {
       const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
       const { useDesignRuntimeStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-runtime-store.ts");
       const { folder } = useDesignRuntimeStore.getState().byWorkspace[workspaceId];
-      await selectDesignTargets({ workspaceId, folder, targets: [{ frame: "home.html", nodeId }] });
-    }, [ID, `home-${id}`]);
+      await selectDesignTargets({ workspaceId, folder, targets: ids.map(nodeId => ({ frame: "home.html", nodeId })) });
+    }, [ID, [id, ...others].map(name => `home-${name}`)]);
     await expect(outline(id)).toBeVisible();
     await expect.poll(async () => near(await layer(id).boundingBox(), await outline(id).boundingBox())).toBe(true);
   };
@@ -260,6 +260,76 @@ export async function runDesignDragRoomSmoke({ page, check }) {
     await rests("copy,heading,action");
   }
   await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  for (const [name, styles] of [
+    ["siblings in a column", { hero: { "flex-direction": "column" } }],
+    ["one free layer and one in a grid", { hero: { display: "grid" }, heading: { position: "absolute", left: "320px" } }],
+  ]) {
+    await open(styles);
+    await select("heading", "copy");
+    const start = await boxes();
+    const first = await writes();
+    const source = () => page.evaluate(() => window.__zerosHarnessHomeSource());
+    const before = await source();
+    const x = start.heading.x + start.heading.width / 2;
+    const y = start.heading.y + start.heading.height / 2;
+    const notice = page.getByText("Move one layer at a time", { exact: true });
+    await page.mouse.click(x, y);
+    await expect(outline("copy")).toBeHidden();
+    await expect(notice).toHaveCount(0);
+    await select("heading", "copy");
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 1);
+    await expect(notice).toHaveCount(0);
+    await page.mouse.move(x, y + 5);
+    await expect(notice).toBeVisible();
+    await expect(page.getByText("Layers in a row or column can’t be moved together yet. Nothing was changed.", { exact: true })).toBeVisible();
+    await page.mouse.move(x, y + 75, { steps: 5 });
+    expect(await boxes()).toEqual(start);
+    await page.mouse.up();
+    await expect(notice).toHaveCount(1);
+    await expect(outline("heading")).toBeVisible();
+    await expect(outline("copy")).toBeVisible();
+    expect(await writes()).toBe(first);
+    expect(await source()).toBe(before);
+    check(`a drag of ${name} stops at the first move and leaves both selected`, true);
+  }
+
+  for (const timing of ["during drag", "at release", "conflict"]) {
+    await open(undefined, "&newDesignTab&autoLayout");
+    await select("heading", "copy");
+    const start = await boxes();
+    const first = await writes();
+    const x = start.heading.x + start.heading.width / 2;
+    const y = start.heading.y + start.heading.height / 2;
+    await page.keyboard.down("Control");
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 15, { steps: 5 });
+    await inHand("copy", start, { x: 0, y: 15 });
+    if (timing === "conflict") {
+      await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace("left:16px", "left:24px")));
+      await expect(layer("heading")).toHaveCSS("left", "24px");
+    } else {
+      await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace(">Action<", ">Agent<")));
+      await expect(layer("action")).toHaveText("Agent");
+    }
+    if (timing === "during drag") await page.mouse.move(x, y + 30, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.up("Control");
+    if (timing === "conflict") {
+      await expect(page.getByText("Couldn’t move the selected elements", { exact: true })).toBeVisible();
+      check("changing one member's position stops the entire move", await writes() === first);
+      await expect(layer("heading")).toHaveCSS("left", "24px");
+      await inHand("copy", start, { x: 0, y: 0 });
+      continue;
+    }
+    await expect.poll(writes).toBe(first + 1);
+    for (const id of ["heading", "copy"]) await inHand(id, start, { x: 0, y: timing === "during drag" ? 30 : 15 });
+    await expect(layer("action")).toHaveText("Agent");
+    check(`a write elsewhere keeps both selected layers together in one move (${timing})`, true);
+  }
 
   await open(undefined, "");
   {

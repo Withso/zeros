@@ -45,6 +45,8 @@ import { CloudAgentHandoverReads } from "./agent-handover-reads.js";
 import { CloudAgentHandovers } from "./agent-handovers.js";
 import { CloudBotConversations } from "./bot-conversations.js";
 import { CloudBots } from "./bots.js";
+import { wakeRuntimeFeature } from "./wake-runtime-feature.js";
+import { CLOUD_PROMPT_SPEED_FEATURE } from "./prompt-contract.js";
 import { botClaude56Ready, readBotAgents } from "./bot-options.js";
 import { CloudProjects, prepareProjects } from "./projects.js";
 import { organizationCloneToken, organizationSubmoduleRepository } from "./organization-github.js";
@@ -693,10 +695,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const botEvents = (projects && v2.botsEnabled) || previewBotHomes ? new CloudBotEvents(pool) : undefined;
-  const claude56Ready = botClaude56Ready(v2.runtime, async pin =>
-    (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features);
+  const runtimeFeatures = async (pin: string) =>
+    (await readRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000), verifiedPreview))?.features;
+  const claude56Ready = botClaude56Ready(v2.runtime, runtimeFeatures);
   const noBotProject = (): never => { throw new HttpError(404, "project_not_found", "Project not found."); };
   const routes: CloudV2RouteDeps = {
+    promptSpeedReady: wakeRuntimeFeature(v2.runtime, runtimeFeatures, CLOUD_PROMPT_SPEED_FEATURE),
     ...(botEvents ? { botEvents } : {}),
     ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
       promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
@@ -705,6 +709,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
     teamSharing,
+    ...(mcp ? { chatTools: mcp.store } : {}),
     execution,
     store,
     computers,
@@ -713,6 +718,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
       store: new CloudBots(pool),
+      // The menu stays closed. Only an isolated Dev preview can exercise the wire contract.
+      trialHandoff: !!verifiedPreview,
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
         if (!projects) noBotProject();
@@ -770,7 +777,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(deviceMachines && localCommands.machineTargets ? { deviceApprovals: { requests: localCommands, machines: deviceMachines, ...(workspaceCommands ? { workspaces: workspaceCommands } : {}) } } : {}),
     ...(fileLinks ? { fileLinks } : {}),
     workspaceGithubReadTokens,
-    agentOptions: (workspaceId, user) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user),
+    agentOptions: (workspaceId, user, features) => readCloudAgentOptions({ pool, logins: execution.deps.logins, execution }, workspaceId, user, features),
   };
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const observer = new CloudV2PromptSignals();

@@ -4,7 +4,7 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
-    static let account = ChatCacheKey.Account(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111")
+    static let account = ChatCacheKey.Account(environment: openingCache ?? "fixture", accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
     private let emptyID = "33333333-3333-4333-8333-333333333333"
     /// An organization with cloud workspaces turned off.
@@ -247,7 +247,8 @@ actor FixtureTransport: ShellTransport {
                            "nextCursor": matches.count > limit && query.cursor == nil ? cursor as Any : NSNull()])
     }
 
-    func detail(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse {
+    func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {
+        if key.workspaceID == Self.writableID { try await Self.openingRequest(list: false) }
         let owner = OrganizationKey(account: key.account, organizationID: key.organizationID)
         let list = try rows(owner)
         if key.organizationID == organizationID {
@@ -280,7 +281,12 @@ actor FixtureTransport: ShellTransport {
         try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
+    func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
+        if workspace.workspaceID == Self.writableID { try await Self.openingRequest(list: true) }
+        return try sessionList(workspace)
+    }
+
+    private func sessionList(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
             || (workspace.organizationID == organizationID && [Self.teamLinkID, Self.refusedLinkID].contains(workspace.workspaceID))
@@ -299,6 +305,7 @@ actor FixtureTransport: ShellTransport {
                  "agentId": "claude", "model": "claude-opus-5-5", "historyCache": ["revision": 1, "messageCount": 2]]
             }
         }
+        openingChats(&chats)
         // A session started on the phone is listed once its first message is accepted, as the server does.
         var started: [String] = []
         for receipt in sent where receipt.workspaceId == workspace.workspaceID && !started.contains(receipt.chatId)
@@ -314,13 +321,14 @@ actor FixtureTransport: ShellTransport {
     }
 
     private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
-        guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
+        guard let chat = try sessionList(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
             throw ShellError.mismatchedOwner
         }
         return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
-    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
+        if key.chatID == "chat-1" { try await Self.openingRange() }
         let history = try history(key)
         guard case let .range(chat, from, to) = request, chat == key.chatID,
               from >= 0, to >= from, to - from <= CloudHistoryRequest.rangeLimit else { throw ShellError.missingFixture }
@@ -352,6 +360,12 @@ actor FixtureTransport: ShellTransport {
                 let item = sample[index]
                 return ["index": index, "msgId": item.msgId, "kind": item.kind,
                         "payload": item.payload, "createdAt": item.createdAt]
+            }
+            if Self.longChat, key.chatID == "chat-2" {
+                let words = "Notebook entry " + String(index + 1) + String(repeating: "\nMore notes", count: 6)
+                let payload = try JSONEncoder().encode(["role": "user", "text": words])
+                return ["index": index, "msgId": "entry-\(index)", "kind": "text",
+                        "payload": String(decoding: payload, as: UTF8.self), "createdAt": index]
             }
             let role = index == 0 ? "user" : "agent"
             let payload = try JSONEncoder().encode(["role": role, "text": "Notebook entry \(index + 1)"])
@@ -387,7 +401,8 @@ actor FixtureTransport: ShellTransport {
                 "payload": String(decoding: try JSONSerialization.data(withJSONObject: fields), as: UTF8.self)]
     }
 
-    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+    func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         return try decode(["result": ["resync": revision != history.revision, "revision": history.revision,
                                       "fromRevision": revision, "messageCount": history.messageCount, "rows": []]])
@@ -415,6 +430,7 @@ actor FixtureTransport: ShellTransport {
         guard key.account == Self.account, key.organizationID == organizationID, writable(key.workspaceID) else {
             throw CloudRefusal(status: 403, code: "forbidden")
         }
+        if key.workspaceID == Self.writableID, let bridge = Self.pullBridge() { return bridge }
         return FixtureBridge(answered: answeredAsks)
     }
 

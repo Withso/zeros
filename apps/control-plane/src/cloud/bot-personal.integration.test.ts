@@ -175,6 +175,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Personal Cloud Bots", () => {
       advance() { now += CLOUD_SOURCE_ADMISSION_MS; },
       resetCache() { source = authority(); } };
   }
+  it("checks earlier machines before opening a Personal report without Pro", async () => {
+    const { file, respond } = await protectedHistory();
+    await pool.query("UPDATE cloud_v2_bot_turns SET workspace_id=gen_random_uuid(),chat_id=gen_random_uuid() WHERE id=$1",
+      [file.split("/").at(-2)]);
+    await expire();
+    expect((await f.call(file)).status).toBe(200);
+    respond(403);
+    expect((await f.call(file)).status).toBe(403);
+  });
   it("reuses active Pro verification through a temporary failure but never after expiry", async () => {
     const { path, messages, file, fetcher, authorize, respond, advance } = await protectedHistory();
     expect((await f.call(messages)).status).toBe(200);

@@ -58,6 +58,7 @@ nonisolated extension SessionSample {
         var sample = listing(SampleChange.turn)
         sample.workspace["github"] = ["repositoryId": "1", "baseBranch": "main", "prNumber": 1598, "prState": .string(state),
                                       "prUrl": "https://example.invalid/pull/1598"]
+        if state == "merged" { sample.answers["git.changeCounts"] = ["uncommitted": 0] }
         sample.answers["gh.prSync"] = pull
         sample.answers["gh.prGet"] = pull
         sample.answers["gh.prChecks"] = ["checks": .array(checks), "total": .integer(Int64(checks.count))]

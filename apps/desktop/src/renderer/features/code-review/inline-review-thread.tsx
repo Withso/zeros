@@ -516,7 +516,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                 <ChevronRight className="text-fg3 size-3 group-open:rotate-90" />
                 Original code
               </summary>
-              <div className="border-border1 bg-bg1-raised mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] overflow-hidden rounded-md border font-mono text-3xxs leading-5">
+              <div className="border-border1 bg-bg1-raised mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] overflow-hidden rounded-md border font-code text-3xxs leading-5">
                 {thread.anchor.context.split("\n").map((line, index) => (
                   <div key={index} className="contents">
                     <span className="text-fg3 py-px pr-2.5 pl-3 text-right tabular-nums select-none first:pt-1">

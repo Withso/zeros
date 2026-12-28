@@ -1673,14 +1673,25 @@ struct StoreTests {
         let name = "last-chats-\(UUID().uuidString)", settings = try #require(UserDefaults(suiteName: name))
         defer { settings.removePersistentDomain(forName: name) }
         let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "org")
-        func launched(_ settings: UserDefaults?) -> ChatRegistry {
-            ChatRegistry(owner: owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil },
+        func launched(_ settings: UserDefaults?, as account: OrganizationKey? = nil) -> ChatRegistry {
+            ChatRegistry(owner: account ?? owner, cache: GRDBChatCache.inMemory(), transport: FixtureTransport(), metadata: { _ in nil },
                          settings: settings)
         }
         let one = owner.workspace("ONE"), two = owner.workspace("two")
+        settings.set(["one/unknown"], forKey: ChatRegistry.lastChatsKey)
         let first = launched(settings)
+        #expect(first.lastShown(in: one) == nil)
         for (workspace, chat) in [(one, "a"), (two, "b"), (one, "c")] { first.shown(ChatCacheKey(workspace: workspace, chatID: chat)) }
         #expect(first.lastShown(in: one) == "c" && first.lastShown(in: two) == "b")
+
+        for other in [OrganizationKey(account: .init(environment: "other", accountID: owner.account.accountID), organizationID: "org"),
+                      OrganizationKey(account: .init(environment: owner.account.environment, accountID: "other"), organizationID: "org"),
+                      OrganizationKey(account: owner.account, organizationID: "other")] {
+            let visitor = launched(settings, as: other), shared = other.workspace("ONE")
+            #expect(visitor.lastShown(in: shared) == nil)
+            visitor.shown(ChatCacheKey(workspace: shared, chatID: "visitor"))
+            #expect(launched(settings).lastShown(in: one) == "c")
+        }
 
         // Leaving the organization or signing in again keeps them.
         first.invalidate()

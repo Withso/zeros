@@ -12,6 +12,18 @@ import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
 import { patchShortcutChanges, type ShortcutChanges, type ShortcutPatch } from "../../../shared/shortcut-changes";
 
 localStorage.clear();
+const openAppsPreview = new URLSearchParams(location.search).has("open-apps");
+const editor = {
+  id: "added:example", name: "Paperplane", kind: "ide", added: true,
+  iconDataUrl: "data:image/svg+xml," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="royalblue"/><path d="M3 10 21 4 14 21 11 14 18 7 9 13Z" fill="white"/></svg>',
+  ),
+};
+let removed = false;
+if (openAppsPreview) {
+  Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+  localStorage.setItem("zeros-open-in-default-app", JSON.stringify(editor.id));
+}
 const organizationA = "11111111-1111-4111-8111-111111111111";
 const organizationB = "44444444-4444-4444-8444-444444444444";
 const account = "55555555-5555-4555-8555-555555555555";
@@ -115,6 +127,20 @@ Object.assign(window, {
     on: () => () => {},
     invoke: async (op: string, params?: Record<string, unknown>) => {
       requests.push({ op, params });
+      if (openAppsPreview) {
+        if (op === "detect_open_apps") return [
+          { id: "finder", name: "Finder", kind: "system", iconDataUrl: null },
+          { id: "vscode", name: "VS Code", kind: "ide", iconDataUrl: null },
+          { id: "rider", name: "Rider", kind: "ide", iconDataUrl: null },
+          ...(removed ? [] : [editor]),
+          { id: "terminal", name: "Terminal", kind: "system", iconDataUrl: null },
+        ];
+        if (op === "resolve_open_item") return params?.path;
+        if (op === "open_in_app" && params?.appId === editor.id) throw new Error("Fixture refusal");
+        if (op === "remove_open_app") { removed = true; return "undo"; }
+        if (op === "undo_remove_open_app") removed = false;
+        if (op === "choose_open_app") { removed = false; return { app: editor }; }
+      }
       if (op === "app_info")
         return {
           runtimeMode: "dev",
@@ -213,6 +239,8 @@ const { AuthContext } = await import("../features/auth/auth-context");
 const { AddProjectProvider } = await import("../shell/add-project-provider");
 const { CommandPaletteController } =
   await import("../shell/command-palette-controller");
+const { OpenInDropdown } = await import("../shell/conversation/conversation-header");
+const { FileItemContextMenu } = await import("../shell/workbench/file-item-menu");
 const { ShortcutsPalette } = await import("../shell/shortcuts-palette");
 const { loadShortcuts } = await import("../state/shortcuts");
 await loadShortcuts();
@@ -418,11 +446,25 @@ function Harness() {
   return (
     <div className="bg-bg1 text-fg1 fixed inset-0 p-6 font-sans text-sm">
       <Toaster />
-      <div className="flex items-center gap-2">
-        <Button onClick={toggleCommands}>Open commands</Button>
-        <Input aria-label="Composer" placeholder="Write a message…" />
-      </div>
-      <p className="text-fg2 py-4">Workspace · {page}</p>
+      {openAppsPreview ? (
+        <>
+          <div className="flex items-center justify-between">
+            <span className="text-fg2">Example app / <span className="text-fg1">alpha</span></span>
+            <OpenInDropdown path={rows[0].path} sidePanelOpen={false} />
+          </div>
+          <FileItemContextMenu cwd={rows[0].path} path="README.md">
+            <Button variant="ghost">README.md</Button>
+          </FileItemContextMenu>
+        </>
+      ) : (
+        <>
+          <div className="flex items-center gap-2">
+            <Button onClick={toggleCommands}>Open commands</Button>
+            <Input aria-label="Composer" placeholder="Write a message…" />
+          </div>
+          <p className="text-fg2 py-4">Workspace · {page}</p>
+        </>
+      )}
       {(palette === "commands" || palette === "files") && (
         <CommandPaletteController
           initialCategory={palette === "files" ? "files" : "all"}
