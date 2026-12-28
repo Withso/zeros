@@ -6133,12 +6133,11 @@ export class ZerosEngine {
             );
           }
           const acceptingTurn = this.activeTurnSnapshots.get(msg.sessionId);
-          // Receipts are bounded to live executions. Once a route is retired
-          // (or the engine restarts), a missing receipt cannot prove that an
-          // earlier attempt was never delivered. Do not make it resendable or
-          // allocate a new ledger for arbitrary historical execution ids.
-          const receipt = !this.sessionAgent.has(msg.sessionId) || (msg.receiptOnly && !knownAttempt)
-            ? { outcome: "interrupted" as const }
+          // Restored Local Codex messages without a read receipt stay in
+          // the paused queue. A lookup must never inject into a later turn.
+          const missing = msg.receiptOnly && !knownAttempt;
+          const receipt = !this.sessionAgent.has(msg.sessionId) || missing
+            ? { outcome: missing && msg.agentId === "codex" ? "queued" as const : "interrupted" as const }
             : await this.steeringReceipts
                 .run(
                   msg.sessionId,

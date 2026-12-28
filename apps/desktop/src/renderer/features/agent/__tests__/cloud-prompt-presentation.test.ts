@@ -32,6 +32,22 @@ it("keeps a pending Codex steer in Waiting for agent across reload until read", 
   expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
 });
 
+it.each(["codex", "claude"] as const)("retains a stopped %s outbox correction exactly as a cancelled waiting prompt", agent => {
+  const record = journal();
+  for (const entry of record.entries) {
+    entry.payload.agentId = agent;
+    entry.state = "cancelled";
+    entry.cancelRequested = true;
+  }
+  record.entries[1].payload.mode = "steer";
+  const view = cloudPromptView(record, "ready");
+  const slot = { ...BLANK, cwd, agentId: agent };
+  const visible = projectCloudPromptSession({ ...slot, ...cloudPromptSessionPatch(slot, view) });
+  expect(visible.messages.map(row => row.id)).toEqual(["one", "two"]);
+  expect(visible.queuePaused).toBe(false);
+  expect(view.presentations?.two).toMatchObject({ status: "cancelled", stopReason: "cancelled" });
+});
+
 it("shows instant ordinary bubbles while running even with no bridge or driver, and queues only while the VM is unavailable", () => {
   const slot = { ...BLANK, cwd, agentId: "codex", status: "reconnecting" as const }, record = journal();
   for (const vmState of ["ready", "busy", "provisioning", "waking", "stopped"]) {

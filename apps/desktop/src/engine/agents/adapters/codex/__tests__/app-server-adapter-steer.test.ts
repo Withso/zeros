@@ -98,8 +98,10 @@ const tick = async (count = 8): Promise<void> => {
 
 function makeAdapter(
   onSessionUpdate: AgentAdapterContext["emit"]["onSessionUpdate"] = vi.fn(),
+  onHost = false,
 ): CodexAppServerAdapter {
   const ctx: AgentAdapterContext = {
+    ...(onHost ? { onHost: true as const, personAnswersPermissions: true as const } : {}),
     projectRoot: "/tmp/proj",
     mcpServers: [],
     sessionDirRoot: "/tmp/sessions",
@@ -201,10 +203,13 @@ describe("CodexAppServerAdapter.steer", () => {
     vi.useRealTimers();
   });
 
-  it.each(["read", "stop", "end", "read during Stop", "dispose", "shutdown"])(
-    "waits for the matching native user item and settles each send once (%s)", async action => {
+  it.each([
+    ...["read", "stop", "end", "read during Stop", "dispose", "shutdown"].map(action => ({ action, place: "Local" })),
+    ...["read", "stop"].map(action => ({ action, place: "Remote" })),
+  ])(
+    "$place waits for the matching native user item and settles each send once ($action)", async ({ action, place }) => {
       rt.version = "0.180.0";
-      const adapter = makeAdapter();
+      const adapter = makeAdapter(vi.fn(), place === "Remote");
       const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp/proj" });
       const prompt = adapter.prompt({ sessionId, prompt: text("initial") });
       await tick();

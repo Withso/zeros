@@ -1429,6 +1429,7 @@ export function AgentSessionsProvider({
   const sendQueueRef = useRef(
     new SendQueue<{
       steerRequest?: SteeringAttempt;
+      steerBatch?: symbol;
       receiptOnly?: boolean;
       args: Parameters<SessionsActions["sendPrompt"]>;
       cloud?: boolean;
@@ -5744,6 +5745,11 @@ export function AgentSessionsProvider({
                 (current.executionId ?? current.sessionId) !== route.sessionId) return false;
           }
         }
+        if (route.agentId === "codex") {
+          const sibling = sendQueueRef.current.get(chatId)?.find(other => other !== entry &&
+            other.steerRequest?.sessionId === route.sessionId && other.steerRequest.turnId === route.turnId);
+          entry.steerBatch = sibling?.steerBatch ?? Symbol();
+        }
         entry.steerRequest = route;
         if (!retryingReceipt && route.agentId === "codex") saveLocalQueue(chatId);
         const wireBubble = withoutQueueSkillMetadata(bubble);
@@ -5782,9 +5788,19 @@ export function AgentSessionsProvider({
         if (outcome === "queued") {
           // Native steering was declined: honor Send now at the next turn
           // boundary. A Stop during delivery retains the original FIFO order.
-          if (!restoring && !cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
-            prioritizeQueued(chatId, messageId);
-          }
+          const promote = !restoring && !cancelledSince(cancelGenerationsRef.current, chatId, generation);
+          if (entry.steerBatch) {
+            // Move overlapping sends together. Moving each reply to the
+            // front independently reverses them when the turn finishes.
+            if (promote) {
+              const queue = sendQueueRef.current.get(chatId)!;
+              sendQueueRef.current.set(chatId, [
+                ...queue.filter(row => row.steerBatch === entry.steerBatch),
+                ...queue.filter(row => row.steerBatch !== entry.steerBatch),
+              ]);
+            }
+            syncQueuedOrder(chatId);
+          } else if (promote) prioritizeQueued(chatId, messageId);
           return true;
         }
         // A transport failure after submission can leave delivery uncertain.
@@ -5853,6 +5869,7 @@ export function AgentSessionsProvider({
       flushQueuedPrompt,
       prepareForSend,
       prioritizeQueued,
+      syncQueuedOrder,
     ],
   );
 
