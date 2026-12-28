@@ -156,7 +156,21 @@ export type CloudV2ContextReason = z.infer<typeof CloudV2ContextReasonSchema>;
 const frame = z.unknown();
 
 /** The same row Local persists from `applyUpdate` (engine db/messages). */
+export const INTERACTION_RESULT_FEATURE = "interaction-result-v1";
+/** The choice made on the card, independent of later provider output or successful rule installation. */
+export const PermissionRecordSchema = z.union([
+  z.object({ state: z.literal("waiting") }).strict(),
+  z.object({ state: z.enum(["allowed", "denied"]), scope: z.enum(["session", "chat", "project", "rule"]).optional() }).strict(),
+]);
+export type PermissionRecord = z.infer<typeof PermissionRecordSchema>;
+export const InteractionResultSchema = z.union([
+  z.object({ reason: z.literal("answered"), replyId: z.string().min(1).max(256).optional() }).strict(),
+  z.object({ reason: z.enum(["expired", "stopped", "rule", "turn-ended", "parked"]) }).strict(),
+]);
+export type InteractionResult = z.infer<typeof InteractionResultSchema>;
 export const CloudV2MessageRowSchema = z.object({
+  result: InteractionResultSchema.optional(),
+  permission: PermissionRecordSchema.optional(),
   msgId: z.string().min(1).max(256),
   kind: z.string().max(64),
   payload: z.string().max(1_000_000),
@@ -271,7 +285,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     waiting: WaitingAcceptedSchema.optional(),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
-  z.object({ t: z.literal("open"), clientId, userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
+  z.object({ t: z.literal("open"), clientId, attachmentResume: z.literal(true).optional(), fileSizes: z.literal(true).optional(), interactionResults: z.literal(true).optional(), setupRerun: z.literal(true).optional(), mcpFormFields: z.literal(true).optional(), contextCompact: z.literal(true).optional(), userId: z.uuid().optional(), contextId: z.uuid().optional() }).strict(),
   z.object({ t: z.literal("revoke-context"), contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict(),
   z.object({ t: z.literal("close"), clientId }).strict(),
   z.object({ t: z.literal("frame"), clientId, frame }).strict(),
@@ -317,6 +331,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     historyBatch: z.literal(1).optional(),
     /** turn-events-v1: outcomes and retirements ride in the history batch (only with historyBatch). */
     turnEvents: z.literal(1).optional(),
+    interactionResults: z.literal(1).optional(),
     /** history-cadence-v1: the running turn's server-copy cadence (CLOUD_V2_HISTORY_CADENCE=conductor). */
     historyCadence: z.literal("turn-30s").optional(),
     /** history-gzip-v1: history/batch accepts a gzip body (CLOUD_V2_HISTORY_GZIP_ENABLED). */
@@ -561,7 +576,7 @@ export type CloudV2TerminalLease = z.infer<typeof CloudV2TerminalLeaseSchema>;
 export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
   "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch",
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
-  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",
+  "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "workspace.rerunSetup", "file.write", "attachment.write", "git.reset", "git.restore",
   "git.repoBranchCatalog", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment", "turns.reset", "turns.undoReset",
   "messages.truncateFrom", "codeReview.editComment"] as const;
 export const CloudV2ClientOperationSchema = z.enum(CLOUD_V2_CLIENT_OPERATIONS);

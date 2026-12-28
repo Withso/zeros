@@ -83,7 +83,9 @@ export function resolveDiffTheme(codeThemeId?: string): {
 function diffShadowCss(surface: "bg1" | "bg2" | "bg1-raised"): string {
   return `
   :host, pre, code {
-    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-family: var(--code-stack);
+    font-variant-ligatures: none;
+    font-synthesis: var(--code-synthesis, initial);
   }
   pre, code { background: transparent; }
   /* The document disables chrome selection. Opt only source lines back in
@@ -307,13 +309,15 @@ export function zerosCodeViewOptions<
   diffStyle?: "unified" | "split";
   disableFileHeader?: boolean;
   codeThemeId?: string;
+  fontRevision?: number;
   /** Diff surface bg. Workbench file-tab diffs use "bg1-raised" (default). */
   surface?: "bg1" | "bg2" | "bg1-raised";
 }): CodeViewOptions<LAnnotation, Caret> {
   const presentation = zerosSharedDiffPresentation(opts);
   return {
     ...presentation,
-    unsafeCSS: presentation.unsafeCSS + WORKBENCH_DIFF_CSS,
+    // Pierre resets offscreen line measurements when its stylesheet changes.
+    unsafeCSS: presentation.unsafeCSS + WORKBENCH_DIFF_CSS + `/* font ${opts?.fontRevision ?? 0} */`,
     ...(opts?.disableFileHeader ? { disableFileHeader: true } : {}),
     layout: {
       ...DEFAULT_CODE_VIEW_LAYOUT,

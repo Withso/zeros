@@ -341,10 +341,12 @@ it("asks an MCP server's form in the chat's question card and sends the answer b
     requestedSchema: { type: "object", properties: { file: { type: "string", title: "File" } }, required: ["file"] } };
   const pending = query.args.options.onElicitation!(form as never, { signal: new AbortController().signal } as never);
   await tick();
+  expect(onQuestion).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+    expect.objectContaining({ requestedSchema: expect.objectContaining({ required: ["file"] }) }));
   expect(onQuestion).toHaveBeenCalledOnce();
   const request = onQuestion.mock.calls[0]![0];
   expect(request).toMatchObject({ toolCallId: "mcp-elicitation:figma-1", nativeRequestId: "figma-1", blocking: true, allowDecline: true,
-    questions: [{ id: "file", header: "Figma" }] });
+    questions: [{ id: "file", header: "Figma", mcpField: { type: "string" } }] });
   // The question's row in the transcript is the same tool call the card answers.
   expect(events.some(event => event.update.sessionUpdate === "tool_call" && event.update.toolCallId === "mcp-elicitation:figma-1")).toBe(true);
   answer({ outcome: { outcome: "answered", answers: [{ questionId: "file", selectedOptionIds: [], freeText: "Design system v2" }] } });

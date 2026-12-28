@@ -44,10 +44,11 @@ const attachment = z.object({ name: z.string().max(1024), mimeType: z.string().m
 const attachmentGroup = z.object({ id: z.string().min(1).max(160), name: z.string().min(1).max(512) }).strict().optional();
 export const CLOUD_PLAN_REVIEW_FEATURE = "plan-review-v1";
 export const CLOUD_ANSWER_RECEIPTS_FEATURE = "answer-receipts-v1";
+export const CLOUD_PROMPT_SPEED_FEATURE = "prompt-speed-v1";
 export const CloudV2PromptSchema = z.object({
   chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
   agentId: CloudAgentProviderSchema, model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
-  mode: z.enum(["prompt", "steer"]).optional(),
+  speed: z.enum(["off", "fast"]).optional(), mode: z.enum(["prompt", "steer"]).optional(),
   permissionMode: z.enum(["plan", "bypass"]).optional(),
   planReview: z.object({ id: z.string().uuid(), decision: z.enum(["approve", "reject"]) }).strict().optional(),
   prompt: z.array(content).min(1).max(256), startedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -75,17 +76,23 @@ export type CloudV2PromptState = z.infer<typeof CloudV2PromptStateSchema>;
 export const CLOUD_PROMPT_START_FAILED_FEATURE = "prompt-start-failed-v1";
 /** X-Zeros-Client-Features opt-in for `cancelCause`. A reader decodes only these values, so a new cause needs a new feature. */
 export const CLOUD_PROMPT_CANCEL_CAUSE_FEATURE = "prompt-cancel-cause-v1";
+/** Opt-in for stoppedByUserId. Null unless a current member is known to have stopped this message. */
+export const CLOUD_PROMPT_STOPPER_FEATURE = "prompt-stopper-v1";
 /** What asked to cancel a message: a person's Stop, or the control plane's stop of a silent worker or an idle workspace. */
 export const CloudV2PromptCancelCauseSchema = z.enum(["user", "worker_silent", "idle_stop"]);
 export type CloudV2PromptCancelCause = z.infer<typeof CloudV2PromptCancelCauseSchema>;
 /** X-Zeros-Client-Features opt-in for `begun`, so released strict decoders never receive it. */
 export const CLOUD_PROMPT_BEGUN_FEATURE = "prompt-begun-v1";
+export const CLOUD_MODEL_OVERLOAD_FEATURE = "model-overload-v1";
+/** On an individual failed outcome only. Older control planes reject extra body fields. */
+export const MODEL_OVERLOADED_HEADER = "x-zeros-model-overloaded";
 /** startFailed: cancelled because the workspace failed to start, not by a Stop. cancelCause: a cancelled message's
  * recorded cause; absent when none was recorded, which reads as a Stop. begun: a failed message whose turn began, so
  * an agent ran it; absent for one refused before any agent ran (never delivered). */
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
   payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional(),
-  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional() }).strict();
+  cancelCause: CloudV2PromptCancelCauseSchema.optional(), begun: z.literal(true).optional(), modelOverloaded: z.literal(true).optional(),
+  stoppedByUserId: z.string().uuid().nullable().optional() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
 /** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake
@@ -111,6 +118,16 @@ export const CloudPromptReceiptStreamFrameSchema = z.object({ type: z.literal("C
 export type CloudPromptReceiptStreamFrame = z.infer<typeof CloudPromptReceiptStreamFrameSchema>;
 export const CloudV2PromptStopSchema = z.object({ chatId: CloudV2PromptIdSchema, throughEpoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema }).strict();
+/** Only the person-facing Stop accepts a target. Worker stops and acknowledgements stay strict. */
+export const CLOUD_PROMPT_STOP_TARGET_FEATURE = "prompt-stop-target-v1";
+export const CloudV2TargetedStopSchema = CloudV2PromptStopSchema.extend({
+  expectedSequence: CloudV2PromptCounterSchema.refine(value => value !== "0"),
+  expectedUserMessageId: CloudV2PromptIdSchema,
+});
+export const CloudV2TargetedStopReplySchema = CloudV2PromptStopReplySchema.extend({
+  result: z.enum(["stopped", "already_finished", "newer_turn"]),
+});
+export type CloudV2TargetedStopReply = z.infer<typeof CloudV2TargetedStopReplySchema>;
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),
   held: z.array(CloudV2PromptIdSchema).max(128).optional() }).strict();
 /** A chat name chosen through the Zeros API: 1..120 characters once trimmed,

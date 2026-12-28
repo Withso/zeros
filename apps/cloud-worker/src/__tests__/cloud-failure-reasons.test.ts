@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -188,6 +189,37 @@ it.each(["rpc", "event"])("names Codex and calls a busy OpenAI server unavailabl
   const notice = store.snapshot("chat")!.messages.find(message => message.kind === "error_notice");
   expect(notice).toMatchObject({ ...failure, turnFailure: { turnId: "busy", kind: "transport-closed" } });
   expect(JSON.stringify(notice)).not.toContain(privateDetail);
+});
+
+it.each(["codex", "claude", "cursor"] as const)("keeps %s context evidence on the exact saved turn", async agentId => {
+  const sdk = harness();
+  const driver = agentId === "claude" ? new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} })
+    : agentId === "cursor" ? new FakeDriver() : new CodexDriver({ command: process.execPath, environment: {},
+        args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] });
+  const f = await setup(undefined, undefined, () => driver);
+  // Turn summaries belong to a checkout with a pre-turn snapshot.
+  execFileSync("git", ["init", "--quiet"], { cwd: f.configuration.workspace.checkoutPath });
+  const opened = await f.open(agentId);
+  if (opened.type !== "AGENT_SESSION_CREATED") throw new Error("Expected session");
+  const error = { message: "fixture", codexErrorInfo: "contextWindowExceeded" };
+  const sent = f.request("AGENT_PROMPT", { agentId, sessionId: opened.session.sessionId, userMessageId: "full",
+    prompt: [{ type: "text", text: `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}` }] });
+  if (agentId === "claude") {
+    await vi.waitFor(() => expect(sdk.queries.length).toBeGreaterThan(0));
+    const query = sdk.queries[0]!, { uuid } = await query.read();
+    query.push(result(uuid, { is_error: true, terminal_reason: "prompt_too_long" }));
+  } else if (driver instanceof FakeDriver) {
+    await vi.waitFor(() => expect(driver.prompts.length).toBe(1));
+    driver.fail(Object.assign(new Error("fixture"), { code: "context_length_exceeded" }));
+  }
+  await sent;
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.state, "sessions"), WORKSPACE_KEY);
+  const rows = store.snapshot("chat")!.messages;
+  expect(rows).toContainEqual(expect.objectContaining(agentId === "claude"
+    ? { id: "full", turnSummary: expect.objectContaining({ stopReason: "prompt_too_long" }) }
+    : { kind: "error_notice", turnFailure: expect.objectContaining({ turnId: "full" }),
+        code: agentId === "cursor" ? "context_length_exceeded" : "contextWindowExceeded" }));
 });
 
 it.each(["codex", "claude"] as const)("keeps when %s's usage limit resets in the saved chat", async agentId => {

@@ -34,8 +34,10 @@ function preparesArchive(request: z.infer<typeof record>): boolean {
 
 /** New and unknown operations retain current admission until their worker behavior is reviewed. */
 export function cloudClientReadFrame(frame: unknown): boolean {
+  // Merge previews are relay-only so both the app and the worker must opt in.
   const parsed = record.safeParse(frame);
-  if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op || !READ_OPERATIONS.has(parsed.data.op)) return false;
+  if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op ||
+      (parsed.data.op !== "git.mergePreview" && !READ_OPERATIONS.has(parsed.data.op))) return false;
   if (preparesArchive(parsed.data)) return false;
   if (parsed.data.op === "git.status") return (parsed.data.params as { includeFirstPush?: unknown } | null)?.includeFirstPush !== true;
   return parsed.data.op !== "git.repoBranchCatalog" || (parsed.data.params as { fetch?: unknown } | null)?.fetch !== true;

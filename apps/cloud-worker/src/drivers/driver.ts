@@ -1,3 +1,4 @@
+import type { McpElicitationRequestLike } from "@zeros/protocol/mcp-elicitation";
 import type { BotMode } from "./bot-parent";
 import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import type { ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
@@ -53,7 +54,7 @@ interface DriverSession {
   onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
   modeId?: string;
-  onQuestion?: (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionResponse>;
+  onQuestion?: (request: QuestionRequest, signal?: AbortSignal, form?: McpElicitationRequestLike) => Promise<QuestionResponse>;
   onPermission?: (request: RequestPermissionRequest, signal?: AbortSignal) => Promise<RequestPermissionResponse>;
 }
 
@@ -103,7 +104,8 @@ export interface Driver {
      * files), so a fresh one was opened: the conversation is replayed to it, as after any
      * provider-confirmed expiry. Only a driver that can tell exactly sets it. */
     resumedFresh?: true }>;
-  prompt(content: ContentBlock[]): Promise<PromptResponse>;
+  /** Only an explicit outbox choice is immutable across live updates and native retries. */
+  prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse>;
   steer(content: ContentBlock[]): Promise<SteerOutcome>;
   setModel(model: string): Promise<void>;
   setMode?(modeId: string): Promise<void>;

@@ -188,7 +188,7 @@ export class ClaudeDriver implements Driver {
     return false;
   }
 
-  async prompt(content: ContentBlock[]): Promise<PromptResponse> {
+  async prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse> {
     // The SDK loads on the first turn, not at worker start. A Stop or dispose
     // while it loads cancels this turn before it starts, as it would a running
     // one. Checks follow the await, so a concurrent prompt meets the active turn.
@@ -204,6 +204,8 @@ export class ClaudeDriver implements Driver {
     const configured = this.input?.reviewModel;
     const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
       ? configured : undefined;
+    if (frozenSpeed && (frozenSpeed === "fast") !== (reviewModel && this.input?.reviewFast ? true : this.fast))
+      throw new WorkspaceError("agent-unavailable", "This Claude session cannot use the selected Fast setting. Try again with another setting.");
     const process = this.ensureQuery(start, reviewModel), uuid = randomUUID();
     const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: reviewModel ?? this.model };
     this.active = turn; this.mapper!.beginTurn();
@@ -558,13 +560,13 @@ export class ClaudeDriver implements Driver {
     const session = this.input!, questionId = randomUUID();
     const nativeRequestId = native.elicitationId || `${native.serverName || "mcp"}:${questionId}`;
     const request = buildMcpElicitationQuestion({ sessionId: session.sessionId, questionId, nativeRequestId,
-      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
+      toolCallId: `mcp-elicitation:${nativeRequestId}`, request: native, fieldHints: true, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS });
     request.toolCallId = this.mapper!.emitBlockingQuestionToolCall(request.toolCallId!, "MCP input requested", mcpElicitationAuditInput(native), request.toolCallId);
     const combined = signal ? AbortSignal.any([signal, process.abort.signal]) : process.abort.signal;
     const dismissed = { outcome: { outcome: "dismissed" } } as QuestionResponse;
     const response = await nativeInputResponse(() => this.process === process && !this.disposed && !combined.aborted
-      ? session.onQuestion!(cleanInteraction(request, session), combined) : Promise.resolve(dismissed), combined, dismissed);
-    const answer = answerMcpElicitation(native, response);
+      ? session.onQuestion!(cleanInteraction(request, session), combined, native) : Promise.resolve(dismissed), combined, dismissed);
+    const answer = answerMcpElicitation(native, response, true);
     // The cloud can't open a link on the person's device; an accepted link request is cancelled.
     if (answer.openUrl) return { action: "cancel" };
     return { action: answer.response.action, ...(answer.response.content ? { content: answer.response.content as ElicitationResult["content"] } : {}) };

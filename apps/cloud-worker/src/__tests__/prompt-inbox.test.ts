@@ -1,3 +1,6 @@
+import { fileURLToPath } from "node:url";
+import type { Driver } from "../drivers/driver";
+import { CodexDriver } from "../drivers/codex/driver";
 import { ClaudeDriver } from "../drivers/claude/driver";
 import { harness, result, tick } from "../drivers/claude/__tests__/fake-query";
 import * as parent from "../bot-parent";
@@ -68,14 +71,15 @@ class PullRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => FakeDriver; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
+async function setup(options: { relay?: PullRelay; driver?: FakeDriver; createDriver?: () => Driver; checkoutPath?: string; directory?: string; enabled?: boolean; interactions?: boolean; agent?: "codex" | "claude"; refresh?: CheckoutRefresh } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-outbox-"));
   if (!options.directory) directories.push(directory);
   const relay = options.relay ?? new PullRelay(), driver = options.driver ?? new FakeDriver();
   const worker = new CloudWorker({ directory, transport: relay, workspaceId: WORKSPACE_ID,
     prepareCheckout: async () => ({ createdBranch: true, refresh: options.refresh }), drivers: { [options.agent ?? "codex"]: options.createDriver ?? (() => driver) } });
   workers.push(worker); worker.start();
-  await relay.receive({ ...config, ...(options.interactions ? { agentInteractions: 1 } : {}),
+  await relay.receive({ ...config, ...(options.checkoutPath ? { workspace: { ...config.workspace, checkoutPath: options.checkoutPath } } : {}),
+    ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.agent === "claude" ? { agents: { claude: { apiKey: "fixture-claude-token" } } } : {}),
     ...(options.enabled === false ? {} : { promptOutbox: 1 }) });
   return { worker, relay, driver, directory };
@@ -90,6 +94,70 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
   vi.restoreAllMocks();
 });
+
+it.each(["rpc", "event", "claude"])("reports an explicit model overload only on the failed outcome (%s)", async mode => {
+  const sdk = harness();
+  const agent = mode === "claude" ? "claude" : "codex";
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent, checkoutPath, createDriver: () => agent === "claude"
+    ? new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} })
+    : new CodexDriver({ command: process.execPath, environment: {},
+        args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", agent);
+  const error = { message: "fixture", codexErrorInfo: "serverOverloaded", data: { codexErrorInfo: "serverOverloaded" } };
+  if (agent === "codex") item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  if (agent === "claude") {
+    await expect.poll(() => sdk.queries.length).toBe(1);
+    const query = sdk.queries[0]!, { uuid } = await query.read();
+    query.push({ type: "assistant", uuid: "busy", error: "overloaded", message: {
+      id: "busy", role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "fixture" }] } });
+    query.push(result(uuid, { is_error: true, result: "fixture" }));
+  }
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.filter(call => call.body.modelOverloaded)).toEqual([{ op: "outcome", body: {
+    userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, dispatchId: expect.any(String), state: "failed", modelOverloaded: true,
+  } }]);
+  const saved = (await persisted(f.directory))[0];
+  expect(saved.inbox[0].failure.cloud).toEqual({ source: "provider", provider: agent, reason: "provider-unavailable" });
+  expect(saved.inbox[0].modelOverloaded).toBe(true);
+  expect(JSON.stringify(saved.rows)).not.toContain("modelOverloaded");
+});
+
+it.each([
+  ["rpc", { data: { status: 429 }, message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["rpc", { data: { status: 503 }, message: 'diagnostic {"code":"overloaded_error"}' }],
+  ["rpc", { data: { status: 429, codexErrorInfo: "serverOverloaded" } }],
+  ["rpc", { status: 429, data: { codexErrorInfo: "serverOverloaded" } }],
+  ["event", { message: 'diagnostic {"code":"serverOverloaded"}' }],
+  ["event", { message: "fixture", additionalDetails: '{"error":{"code":"serverOverloaded"}}' }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", status: 429 }],
+  ["event", { message: "fixture", codexErrorInfo: "serverOverloaded", data: { status: 503 }, statusCode: 429 }],
+])("does not flag diagnostic or rate-limited Codex failures (%s %j)", async (mode, error) => {
+  const checkoutPath = await mkdtemp(join(tmpdir(), "overload-"));
+  directories.push(checkoutPath);
+  const f = await setup({ agent: "codex", checkoutPath, createDriver: () => new CodexDriver({ command: process.execPath,
+    environment: {}, args: [fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] }) });
+  const item = delivery(randomUUID(), "chat", "0", "1", "codex");
+  item.payload.prompt[0]!.text = mode === "rpc" ? `refusal:${JSON.stringify(error)}`
+    : `fixture:${JSON.stringify([{ method: "error", params: { error, willRetry: false } }])}`;
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await expect.poll(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  expect((await persisted(f.directory))[0].inbox[0]).not.toHaveProperty("modelOverloaded");
+});
+
+it.each([{ status: 503 }, { code: "ECONNRESET" }, { status: 429 }, { code: "model_not_found" }, {}])(
+  "does not infer an overload from a failure message or unrelated native evidence %j", async detail => {
+    const f = await setup();
+    f.relay.enqueue({ prompts: [delivery()], stops: [] });
+    await until(() => f.driver.prompts.length).toBe(1);
+    f.driver.fail(Object.assign(new Error("Server overloaded"), detail));
+    await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+    expect(f.relay.calls.some(call => "modelOverloaded" in call.body)).toBe(false);
+  });
 
 it("fences outbox delivery before driver startup without treating empty polls as activity", async () => {
   const gate = defer(), touch = vi.fn(() => gate.promise);
@@ -184,7 +252,7 @@ it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "p
     call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
 });
 
-it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+it.each(["settings", "speed", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
   const drivers: FakeDriver[] = [];
   const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
     const driver = new FakeDriver(); drivers.push(driver); return driver;
@@ -193,6 +261,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
   const later = delivery(randomUUID(), "chat", "0", "3", "claude");
   const payload = { ...followUp.payload,
+    ...(reason === "speed" ? { speed: "fast" as const } : {}),
     ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
     ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
   };
@@ -221,6 +290,7 @@ it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev 
   await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
   expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
   const nextDriver = drivers.at(-1)!;
+  if (reason === "speed") expect(nextDriver.opened).toMatchObject({ speed: "fast", fast: true });
   if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
   if (reason === "plan") expect(nextDriver.modes).toContain("plan");
   nextDriver.complete();
@@ -234,6 +304,23 @@ it("does not call the provider when Stop wins the dispatch fence", async () => {
   await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
   await until(async () => (await persisted(f.directory))[0].inbox[0].state).toBe("cancelled");
   expect(f.driver.prompts).toHaveLength(0);
+});
+
+it("lets a new epoch pass an unacknowledged older message on disk and survive its late Stop", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-epoch-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), old = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox(old);
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "1", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+  expect((await reopened.prepareOutboxDispatch("chat", next.requestId))?.state).toBe("running");
+  await reopened.stopOutbox("chat", "1");
+  const entries = reopened.outboxEntries("chat").map(item => item.entry);
+  expect(entries[0]).toMatchObject({ state: "cancelled", cancelRequested: true });
+  expect(entries[1]!.state).toBe("running");
+  expect(entries[1]!.cancelRequested).not.toBe(true);
 });
 
 it("applies Stop to older epochs only and does not cancel the next explicit send", async () => {
@@ -332,6 +419,125 @@ it("requires a fresh delivery ACK after restart before any acknowledged queued i
     const recovered = await setup({ directory: copy, relay });
     await until(() => recovered.driver.prompts.length).toBe(1); recovered.driver.complete();
   } finally { ready.resolve(); }
+});
+
+it.each(["fast", "off"] as const)("leaves no blocking %s head when a fallback boot cannot accept the saved delivery", async speed => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-speed-pre-ack-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), first = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  await store.receiveOutbox({ ...first, payload: { ...first.payload, speed } });
+  // Crash before ACK. A released worker has no speed support and never receives this delivery again.
+  const disk = JSON.parse(await readFile(join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!), "utf8"));
+  expect(disk.inbox).toEqual([]);
+  expect(disk.awaitingRedelivery).toMatchObject([{ speed }]);
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const next = await reopened.receiveOutbox(delivery(randomUUID(), "chat", "0", "2"));
+  await reopened.acknowledgeOutbox("chat", next.requestId, "inboxed");
+  expect((await reopened.claim("chat"))?.requestId).toBe(next.requestId);
+});
+
+it("keeps Fast while begin is pending and uses the new picker setting for the next message", async () => {
+  const relay = new PullRelay(), first = delivery(), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [first], stops: [] });
+    await until(() => relay.calls.some(call => call.op === "begin")).toBe(true);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(() => drivers[0]!.prompts.length + relay.calls.filter(call => call.body.state === "failed").length).toBe(1);
+    expect(drivers[0]!.prompts).toHaveLength(1);
+    expect(drivers[0]!.configs).toEqual([]);
+    drivers[0]!.complete();
+    relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "2")], stops: [] });
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ fast: false });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("persists speed across restart without changing the old worker's strict outbox record and fences replay", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-outbox-speed-")); directories.push(directory);
+  const store = await SessionStore.open(directory, WORKSPACE_KEY), item = delivery();
+  await store.selectAgent({ id: "chat", folder: directory, agentId: "codex", agentName: "Codex", executionId: "run" }, () => {});
+  const first = { ...item, payload: { ...item.payload, speed: "fast" as const } };
+  const queued = await store.receiveOutbox(first, () => {});
+  await store.acknowledgeOutbox("chat", queued.requestId, "inboxed");
+  const reopened = await SessionStore.open(directory, WORKSPACE_KEY);
+  const saved = reopened.outboxEntries("chat")[0]!.entry;
+  expect(saved).toMatchObject({ speed: "fast", outbox: { acknowledged: false } });
+  expect(saved.outbox).not.toHaveProperty("speed");
+  await expect(reopened.receiveOutbox({ ...item, payload: { ...item.payload, speed: "off" } }, () => {})).rejects.toThrow("different content");
+  await expect(reopened.receiveOutbox(item, () => {})).rejects.toThrow("different content");
+  await reopened.receiveOutbox({ ...first, deliveryId: randomUUID() }, () => {});
+  expect(reopened.outboxEntries("chat")).toHaveLength(1);
+});
+
+it("saves an explicit Off even if the earlier message omitted speed", async () => {
+  const f = await setup(), next = delivery(randomUUID(), "chat", "0", "2");
+  Object.assign(next.payload, { speed: "off" });
+  f.relay.enqueue({ prompts: [delivery()], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.complete();
+  f.relay.enqueue({ prompts: [next], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  f.driver.complete();
+});
+
+it("rechecks speed when steering approval arrives after a live settings change", async () => {
+  const relay = new PullRelay(), first = delivery(), next = delivery(randomUUID(), "chat", "0", "2"), gate = defer<unknown>();
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(next.payload, { speed: "fast", mode: "steer" });
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ relay, createDriver: () => drivers[opens++]! });
+  relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  relay.onBegin = () => gate.promise;
+  try {
+    relay.enqueue({ prompts: [next], stops: [] });
+    await until(() => relay.calls.filter(call => call.op === "begin").length).toBe(2);
+    const frame = browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", chatId: "chat", sessionId: drivers[0]!.opened!.sessionId,
+      env: { ZEROS_FAST_MODE: "0", ZEROS_THINKING_EFFORT: "low" } });
+    const agents = (f.worker as unknown as { agents: Agents }).agents;
+    await agents.handle({ id: CLIENT_A, send: async () => {} }, frame as Parameters<Agents["handle"]>[1]);
+    await until(async () => (await persisted(f.directory))[0].chat.speed).toBe("off");
+    gate.resolve({ dispatch: true, state: "dispatching" });
+    await until(async () => (await persisted(f.directory))[0].inbox[1].outbox.steerDeclined).toBe(true);
+    expect(drivers[0]!.steers).toHaveLength(0);
+    drivers[0]!.complete();
+    await until(() => drivers[1]!.prompts.length).toBe(1);
+    expect(drivers[1]!.opened).toMatchObject({ speed: "fast", fast: true });
+    drivers[1]!.complete();
+  } finally { gate.resolve({ dispatch: true, state: "dispatching" }); }
+});
+
+it("steers only at the running speed and runs the queued Off choice on the next turn", async () => {
+  const drivers = [new FakeDriver(), new FakeDriver()]; let opens = 0;
+  const f = await setup({ createDriver: () => drivers[opens++]! });
+  const first = delivery(), same = delivery(randomUUID(), "chat", "0", "2"), changed = delivery(randomUUID(), "chat", "0", "3");
+  Object.assign(first.payload, { speed: "fast" });
+  Object.assign(same.payload, { mode: "steer", speed: "fast" });
+  Object.assign(changed.payload, { mode: "steer", speed: "off" });
+  f.relay.enqueue({ prompts: [first], stops: [] });
+  await until(() => drivers[0]!.prompts.length).toBe(1);
+  expect(drivers[0]!.opened).toMatchObject({ fast: true, speed: "fast" });
+  f.relay.enqueue({ prompts: [same], stops: [] });
+  await until(() => drivers[0]!.steers.length).toBe(1);
+  f.relay.enqueue({ prompts: [changed], stops: [] });
+  await until(async () => (await persisted(f.directory))[0].awaitingRedelivery?.[0]?.outbox?.acknowledged).toBe(true);
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: true, speed: "fast" });
+  drivers[0]!.complete();
+  await until(() => drivers[1]!.prompts.length).toBe(1);
+  expect(drivers[0]!.steers).toHaveLength(1);
+  expect(drivers[1]!.opened).toMatchObject({ fast: false, speed: "off" });
+  expect((await persisted(f.directory))[0].chat).toMatchObject({ fast: false, speed: "off" });
+  drivers[1]!.complete();
 });
 
 it("honors the saved model and effort of each message in FIFO order", async () => {
