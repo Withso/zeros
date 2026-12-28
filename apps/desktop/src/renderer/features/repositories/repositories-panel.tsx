@@ -1362,7 +1362,7 @@ function GitSection({
           <p className="text-fg2 text-xs">
             This repository has no git remotes. New workspaces branch from local
             branches; add a remote (e.g.{" "}
-            <code className="bg-bg2-hover rounded-sm px-1 py-0.5 font-mono">
+            <code className="bg-bg2-hover rounded-sm px-1 py-0.5 font-code">
               git remote add origin &lt;url&gt;
             </code>
             ) to push and open pull requests.
@@ -1573,7 +1573,7 @@ function ActionsSection({
                 placeholder={asString(effective.value) || placeholder}
                 rows={rows}
                 spellCheck={false}
-                className="font-mono"
+                className="font-code"
               />
             </SettingsField>
           );

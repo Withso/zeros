@@ -149,6 +149,7 @@ const SPECS: readonly Spec[] = [
   ["preferences.removed_terminal_agents", "json", PERSONAL, "mac", "agents"],
   ["preferences.analytics_opt_out", "boolean", PERSONAL, "account", "general"],
   ["preferences.analytics_notice_seen", "boolean", PERSONAL, "account", "general"],
+  ["preferences.code_font", "json", PERSONAL, "mac", "appearance"],
   ["preferences.color_theme", "json", PERSONAL, "mac", "appearance"],
   ["preferences.model_favorites", "json", PERSONAL, "mac", "models"],
 

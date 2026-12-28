@@ -135,7 +135,7 @@ const ToolInput = React.forwardRef<
   <div
     ref={ref}
     className={cn(
-      "bg-bg2/60 border-b px-3 py-2 font-mono text-xs leading-relaxed [&_pre]:m-0 [&_pre]:bg-transparent [&_pre]:p-0",
+      "bg-bg2/60 border-b px-3 py-2 font-code text-xs leading-relaxed [&_pre]:m-0 [&_pre]:bg-transparent [&_pre]:p-0",
       className,
     )}
     {...props}

@@ -29,6 +29,7 @@ import build.zeros.core.turns.Merge
 import build.zeros.core.turns.Working
 import build.zeros.core.turns.WorkspaceFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOf
@@ -53,8 +54,9 @@ public data class ChatFacts(
     val isAskingPerson: Boolean = false,
     /** The setting "In-between messages". */
     val showsInBetween: Boolean = true,
-    /** Who wrote a message, by its id. Only other people than the one who reads. */
-    val authors: Map<String, Author> = emptyMap(),
+    /** Who wrote a message, by its id. A present key with no author is the viewer. */
+    val authors: Map<String, Author?> = emptyMap(),
+    val unknownWriter: Author? = null,
     /** Messages of this phone that the chat doesn't have yet. */
     val outgoing: List<Asked> = emptyList(),
     /** The message that the first of them is said instead of. That one and all after it are gone. */
@@ -85,6 +87,7 @@ public fun rememberLiveChat(
     chat: Chat,
     /** Null for a person who may only read. */
     link: WorkspaceLink?,
+    sentIds: StateFlow<Set<String>?>,
     facts: ChatFacts,
     requests: ChatRequests,
     clock: () -> Long = System::currentTimeMillis,
@@ -103,18 +106,42 @@ public fun rememberLiveChat(
     val current by rememberUpdatedState(facts)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val pages = remember(chat) { Pages() }
-    LaunchedEffect(opened, pages, chat, agent, lifecycle) {
+    LaunchedEffect(opened, pages, chat, agent, link, sentIds, lifecycle, facts.isNew) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            combine(chat.state, agent?.now ?: flowOf(AgentNow()), snapshotFlow { current }, ::Triple)
-                .conflate()
-                .collect { (state, now, known) -> opened.state = pages.contentOf(state, now, known) }
+            val shown = if (current.isNew) chat.state else chat.showing(link, pages.hasSeenLiveRows)
+            val activity = agent?.now ?: flowOf(AgentNow())
+            combine(shown, activity, snapshotFlow { current }, sentIds) { state, now, known, _ ->
+                Triple(state, now, known)
+            }.conflate()
+                .collect { (state, now, known) ->
+                    // A worker echo can overtake the notification from the queue that sent it.
+                    val ids = sentIds.value
+                    if (ids == null && known.unknownWriter != null) return@collect
+                    if (link != null && !known.isNew) pages.hasSeenLiveRows = true
+                    opened.show(pages.contentOf(state, now, known, ids.orEmpty()))
+                }
         }
     }
     return opened
 }
 
+/** A selection belongs to the laid out words of one row. Its offsets can become invalid when Markdown closes. */
+private fun OpenedChat.show(next: ChatContentState) {
+    val asked = held.menu?.item as? Asked
+    if (asked != null && (next as? ChatContentState.Messages)?.chat?.page?.asked(asked.id) != asked) held.close()
+    val key = held.selecting
+    if (key != null) {
+        fun ChatContentState.selected() =
+            (this as? ChatContentState.Messages)?.chat?.let { it.lines.getOrNull(it.place(key)) }
+        if (state.selected() != next.selected()) held.stopSelecting()
+    }
+    state = next
+}
+
 /** Makes the pages of one chat, each from the one before. Another agent may come while one is being made. */
 private class Pages {
+    // Losing write access during this visit must not discard a visible answer.
+    var hasSeenLiveRows = false
     private val reader = ChatReader()
     private var last: Page? = null
     private val turn = Mutex()
@@ -126,12 +153,14 @@ private class Pages {
         state: ChatState,
         now: AgentNow,
         facts: ChatFacts,
-    ): ChatContentState = turn.withLock { make(state, now, facts) }
+        sentIds: Set<String>,
+    ): ChatContentState = turn.withLock { make(state, now, facts, sentIds) }
 
     private suspend fun make(
         state: ChatState,
         now: AgentNow,
         facts: ChatFacts,
+        sentIds: Set<String>,
     ): ChatContentState {
         if (facts.isNew) hasBegunHere = true
         val transcript = state.transcript.takeUnless { facts.isNew }
@@ -148,6 +177,8 @@ private class Pages {
                 isAskingPerson = facts.isAskingPerson,
                 showsInBetween = facts.showsInBetween,
                 authors = facts.authors,
+                unknownWriter = facts.unknownWriter,
+                sentIds = sentIds,
                 background = now.background,
                 merges = facts.merges,
                 stopped = facts.stopped,
@@ -161,7 +192,7 @@ private class Pages {
             last?.takeIf { it.transcript === transcript && it.live == live && it.isOf(facts) }
                 ?: withContext(Dispatchers.Default) {
                     val read = reader.read(transcript, live).before(facts.replaced).with(facts.outgoing)
-                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read))
+                    Page(transcript, live, facts.outgoing, facts.replaced, ShownChat(read, last?.shown))
                 }.also { last = it }
         return ChatContentState.Messages(
             chat = page.shown,

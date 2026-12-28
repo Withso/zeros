@@ -9,9 +9,11 @@ import build.zeros.core.StreamTransport
 import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceState
 import build.zeros.core.live.LiveState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,8 +58,9 @@ import java.util.concurrent.CopyOnWriteArraySet
  * What the app asks a workspace over its socket goes into [operations], and any other frame into [answers]. A test can
  * change all three as well, such as to hold a reply back or to refuse it. What has no answer fails the test by name.
  */
-internal class SampleCloud :
-    HttpTransport,
+internal class SampleCloud(
+    private val scope: () -> CoroutineScope,
+) : HttpTransport,
     StreamTransport {
     private val content = SampleContent(Instant.now().truncatedTo(ChronoUnit.SECONDS))
     val running = content.running
@@ -83,6 +86,8 @@ internal class SampleCloud :
     /** Questions and approvals that nobody has answered. */
     private val asks = mutableListOf<JsonObject>()
     private var starts = 1
+    private val pending = mutableSetOf<SampleChat>()
+    private val pacing = mutableSetOf<SampleChat>()
 
     private val composer = SampleComposer()
 
@@ -114,6 +119,8 @@ internal class SampleCloud :
     /** By operation, what a workspace answers to its parameters. */
     val operations: MutableMap<String, (SampleWorkspace, JsonObject) -> JsonElement> =
         composer.operations.toMutableMap().apply {
+            put("messages.window") { workspace, params -> workspace.messages(params, changes = false) }
+            put("messages.changes") { workspace, params -> workspace.messages(params, changes = true) }
             put("messages.truncateFrom") { workspace, message -> prompts.takeOut(workspace, message) }
         }
 
@@ -156,8 +163,94 @@ internal class SampleCloud :
         vararg messages: SampleMessage,
         at: Instant = Instant.now(),
     ) {
-        chat.store(messages.asList(), at)
+        if (messages.isEmpty()) {
+            chat.store(emptyList(), at)
+        } else {
+            chat.store(messages.asList(), at, workspace(chat).feed.changed(chat, messages))
+            pending -= chat
+            changed(chat)
+        }
         announce(chat, "messages") { put("revision", chat.revision) }
+    }
+
+    private fun SampleWorkspace.messages(
+        params: JsonObject,
+        changes: Boolean,
+    ): JsonObject {
+        val id = params.requiredString("chatId")
+        val chat = chats.find { it.id == id }
+        val window =
+            chat?.window(params, feed.epoch, historyReplacement)
+                ?: SampleWindow(
+                    emptyList(),
+                    params,
+                    feed.epoch,
+                    history =
+                        if (historyReplacement) {
+                            buildJsonObject {
+                                put("revision", 0)
+                            }
+                        } else {
+                            null
+                        },
+                )
+        return if (changes) window.changes(chat != null) else window.window()
+    }
+
+    /** The worker announces the first edit immediately and the latest one in each quarter second. */
+    fun stream(
+        chat: SampleChat,
+        vararg messages: SampleMessage,
+        at: Instant = Instant.now(),
+    ) {
+        chat.write(messages.asList(), at, workspace(chat).feed.changed(chat, messages))
+        if (!pacing.add(chat)) {
+            pending += chat
+            return
+        }
+        changed(chat)
+        scope().launch {
+            while (true) {
+                delay(250)
+                if (!pending.remove(chat)) break
+                changed(chat)
+            }
+            pacing -= chat
+        }
+    }
+
+    private fun changed(
+        chat: SampleChat,
+        replaced: Boolean = false,
+    ) {
+        val workspace = workspace(chat)
+        val feed = workspace.feed
+        if (replaced) feed.chatSequence++
+        links(workspace).forEach { link ->
+            link.tell("DB_CHANGED") {
+                putJsonArray("kinds") {
+                    if (replaced) add("chats")
+                    add("messages")
+                    if (replaced) add("conversationContext")
+                }
+                putJsonArray("chatIds") { add(chat.id) }
+                if (replaced) {
+                    putJsonArray("chats") { add(chat.workerChat("/home/user/${workspace.repository}")) }
+                    putJsonObject("chatFeed") {
+                        put("epoch", feed.epoch)
+                        put("sequence", feed.chatSequence)
+                    }
+                }
+            }
+        }
+    }
+
+    var holdReplacement = false
+
+    fun replaced(chat: SampleChat) {
+        pending -= chat
+        changed(chat, replaced = true)
+        if (!holdReplacement) say(chat, at = chat.updatedAt)
     }
 
     /** What the agent of [chat] does from now on. */
@@ -251,6 +344,8 @@ internal class SampleCloud :
     /** The machine runs again, with a new process that knows nothing of the connections before. */
     fun wake(workspace: SampleWorkspace) {
         starts++
+        workspace.feed = SampleFeed()
+        workspace.chats.forEach(SampleChat::restart)
         change(workspace, WorkspaceState.Running)
         workspace.chats.forEach(prompts::goOn)
     }
@@ -535,11 +630,29 @@ internal class SampleCloud :
         val chat = { chat(workspace, parameters.text("chatId")) }
         val result =
             when (val operation = request.body.text("op")) {
-                "chats.list" -> chats(workspace)
-                "messages.range" -> chat().range(number("fromIndex").int, number("toIndex").int)
-                "messages.since" -> chat().since(number("revision").long)
-                "messages.senders" -> senders(workspace, parameters.getValue("userMessageIds").jsonArray)
-                else -> unanswered("$request with $operation")
+                "chats.list" -> {
+                    chats(workspace)
+                }
+
+                "messages.range" -> {
+                    chat().range(number("fromIndex").int, number("toIndex").int)
+                }
+
+                "messages.since" -> {
+                    chat().since(number("revision").long)
+                }
+
+                "messages.senders" -> {
+                    senders(
+                        workspace.creatorId,
+                        chat(),
+                        parameters.getValue("userMessageIds").jsonArray,
+                    )
+                }
+
+                else -> {
+                    unanswered("$request with $operation")
+                }
             }
         return buildJsonObject {
             put("result", result)
@@ -550,16 +663,19 @@ internal class SampleCloud :
         }
     }
 
-    /** Whoever made the workspace also wrote in it. */
-    val writers = mutableMapOf<String,String>()
-
     private fun senders(
-        workspace: SampleWorkspace,
+        creator: String,
+        chat: SampleChat,
         ids: JsonArray,
     ): JsonObject =
         buildJsonObject {
             putJsonObject("senders") {
-                for (id in ids) putJsonObject(id.jsonPrimitive.content) { put("userId", writers[id.jsonPrimitive.content] ?: workspace.creatorId) }
+                for (id in ids) {
+                    val message = id.jsonPrimitive.content
+                    putJsonObject(message) {
+                        put("userId", chat.senders[message] ?: creator)
+                    }
+                }
             }
         }
 

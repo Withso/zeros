@@ -3,7 +3,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, 
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { PopoverOutlet, usePopoverOpenControl } from "../../shared/ui/primitives";
 import {
-  designCanvasOf, designCardCanvas, designSurfaceAround, hideDesignCard, leaveDesignCard, markDesignCardMoved, observeDesignCardPlace, showDesignCard, standDesignCard, type DesignCardPlace,
+  designCanvasOf, designCardCanvas, designCardMovesAtOnce, designSurfaceAround, hideDesignCard, leaveDesignCard, markDesignCardMoved, observeDesignCardPlace, showDesignCard, standDesignCard, type DesignCardPlace,
 } from "./design-card-frame";
 import { moveDesignCardByHead } from "./design-card-move";
 import type { DesignCanvasRect } from "./design-canvas-math";
@@ -154,10 +154,11 @@ function placeBeside({ element, parent, outlet, row, canvas, workspaceId }: {
     const x = at.x + usual.x, place = insideDesignArea({ x, y: at.y + usual.y }, size(), room());
     return Math.abs(place.x - x) <= 1 ? place : null;
   };
-  const place = () => {
+  const place = (resized = false) => {
     if (!around) return;
     const spot = designCardSpot(element), area = room();
-    const softly = markDesignCardMoved(element, spot !== null) || spot !== null && !element.hasAttribute("data-dragging");
+    const softly = markDesignCardMoved(element, spot !== null) ||
+      (spot !== null || resized && !designCardMovesAtOnce()) && !element.hasAttribute("data-dragging");
     element.style.setProperty("--design-card-room", `${Math.max(0, area.bottom - area.top)}px`);
     const kept = spot ? placeMovedDesignCard(spot, size(), area) : keep(around);
     if (kept) return standDesignCard(element, kept, softly, size(), around);
@@ -181,16 +182,16 @@ function placeBeside({ element, parent, outlet, row, canvas, workspaceId }: {
     place();
     showDesignCard(element);
   };
-  const again = () => {
-    place();
+  const again = (resized = false) => {
+    place(resized);
     if (!looksAgain) showDesignCard(element);
   };
   const followPanel = () => follow({ ...measure.inCanvas(parent), aside: false });
   if (inPanel) followPanel();
   const stopFollowing = inPanel ? undefined : observeDesignCardPlace(parent, follow);
-  const stopMoving = moveDesignCardByHead({ element, card: element, canvas, area: measure.whole, place: again });
+  const stopMoving = moveDesignCardByHead({ element, card: element, canvas, area: measure.whole, place: () => again() });
   element.addEventListener("pointerdown", press);
-  const sizes = new ResizeObserver(again), rooms = new ResizeObserver(() => { usual = null; again(); }), panel = new ResizeObserver(followPanel);
+  const sizes = new ResizeObserver(() => again(true)), rooms = new ResizeObserver(() => { usual = null; again(); }), panel = new ResizeObserver(followPanel);
   sizes.observe(element);
   rooms.observe(canvas);
   if (inPanel) panel.observe(parent);

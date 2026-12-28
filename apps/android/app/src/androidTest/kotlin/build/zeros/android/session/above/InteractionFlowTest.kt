@@ -68,7 +68,7 @@ class InteractionFlowTest : AboveFlow() {
                 """,
             ).jsonObject
         }
-        app.cloud.writers["theirs"] = "other"
+        chat.senders["theirs"] = "other"
         app.cloud.say(chat, SampleMessages.person("Plan this", "theirs", "completed"), plan)
         open()
         waitFor(hasText("Plan ready for review"))

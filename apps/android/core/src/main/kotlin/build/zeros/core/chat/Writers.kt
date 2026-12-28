@@ -8,18 +8,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-/** Someone else who wrote a message. */
+/** A confirmed message writer. */
 public data class Writer(
-    /** Null for a person who isn't in the organization any more. */
+    /** Null for the viewer or a person who isn't in the organization any more. */
     val name: String?,
+    val isViewer: Boolean = false,
 )
 
 /**
@@ -46,15 +48,18 @@ internal class Writers(
     /** By account. Null for one that isn't in the organization. */
     private val people = mutableMapOf<String, Writer?>()
 
-    /** The others who wrote in [chat], by the id of the message. */
+    /** Send receipts can identify a writer before the message arrives in history. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun of(chat: Chat): Flow<Map<String, Writer>> =
-        chat.state
-            .mapNotNull { it.transcript }
+    fun of(
+        chat: Chat,
+        includeViewer: Boolean = false,
+    ): Flow<Map<String, Writer>> =
+        chat.forWriters
+            .filterNotNull()
+            .map { known.getOrPut(chat.address, ::Known).asked(it) }
             .distinctUntilChanged()
-            .transformLatest { transcript ->
-                val known = known.getOrPut(chat.address, ::Known)
-                val ids = known.asked(transcript)
+            .transformLatest { ids ->
+                val known = known.getValue(chat.address)
                 while (true) {
                     try {
                         read(chat.address, known, ids)
@@ -64,7 +69,7 @@ internal class Writers(
                     }
                 }
                 chat.mine.value = known.writers.filterValues { it == viewerId }.keys
-                emit(others(known))
+                emit(authors(known, includeViewer))
             }.distinctUntilChanged()
             .flowOn(scope.coroutineContext.minusKey(Job))
 
@@ -89,10 +94,17 @@ internal class Writers(
         members.forEach { people[it.id] = it.writer }
     }
 
-    private fun others(known: Known): Map<String, Writer> =
+    private fun authors(
+        known: Known,
+        includeViewer: Boolean,
+    ): Map<String, Writer> =
         buildMap {
             for ((message, writer) in known.writers) {
-                if (writer != null && writer != viewerId) put(message, people[writer] ?: Writer(null))
+                if (writer == viewerId) {
+                    if (includeViewer) put(message, Writer(null, isViewer = true))
+                } else if (writer != null) {
+                    put(message, people[writer] ?: Writer(null))
+                }
             }
         }
 
