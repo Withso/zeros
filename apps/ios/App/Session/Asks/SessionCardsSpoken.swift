@@ -33,7 +33,7 @@ extension SessionDesk {
             case .pausedByStop: .stopped(face.count)
             // The card about the error says it.
             case .pausedByError: nil
-            case .agent, .workspace, .connection, .maintenance, .until: .queued(face.count)
+            case .agent, .files, .workspace, .connection, .maintenance, .until: .queued(face.count)
             }
         }
         return heard

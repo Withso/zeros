@@ -271,6 +271,9 @@ extension ChatStore {
                 guard await screen.sendInNewChat(content, options: options, moving: moving) else { throw SendError.inProgress }
                 await sender.stopEditing()
             } else {
+                var ready = upload
+                ready.items = upload.items.map { tapped in composer.items.first { $0.id == tapped.id } ?? tapped }
+                let files = ready.items.isEmpty ? nil : ready
                 switch upload.target {
                 case .answer(let id):
                     guard let screen, screen.canWrite, screen.desk.answering == id,
@@ -280,7 +283,7 @@ extension ChatStore {
                     }
                     return
                 case .queued(let id, let picked):
-                    try await sender.change(id, to: content, options: picked ? options : nil)
+                    try await sender.change(id, to: content, options: picked ? options : nil, files: files)
                 case .sent(let id, _):
                     guard let screen else { throw SendError.notSaved }
                     try await sender.check(content, options: options)
@@ -295,7 +298,7 @@ extension ChatStore {
                     try await screen.replace(id) { try await self.sender.send(content, options: options, first: true, replaced: $0) }
                     if let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                 case .message:
-                    try await sender.send(content, options: options, id: waits ? upload.id : nil)
+                    try await sender.send(content, options: options, id: waits || files != nil ? upload.id : nil, files: files)
                     if let screen, let shared = screen.shared { screen.scope.shared?.sent(to: shared) }
                     return
                 }

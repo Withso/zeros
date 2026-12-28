@@ -929,7 +929,12 @@ final class SessionDesk {
             defer { starting = nil }
             do {
                 let failed = workspaces.document(key)?.state == .known(.failed)
-                _ = failed ? try await requests.recoverWorkspace(key) : try await requests.startWorkspace(key)
+                let guarded = try await sender.wakeForRetry(id, recover: failed)
+                if !guarded {
+                    _ = failed ? try await requests.recoverWorkspace(key) : try await requests.startWorkspace(key)
+                }
+            } catch let refusal as CloudRefusal where refusal.code == "workspace_stopped" {
+                return
             } catch let refusal as CloudRefusal where refusal.code == "workspace_not_recoverable" {
                 return hooks.say(String(localized: "This workspace can’t be started again"))
             } catch {

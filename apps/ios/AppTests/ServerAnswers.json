@@ -667,6 +667,17 @@
       }
     ]
   },
+  "prompts.delayed": {
+    "receipt": {
+      "workspaceId": "44444444-4444-4444-8444-444444444444",
+      "chatId": "contract-chat",
+      "userMessageId": "77777777-7777-4777-8777-777777777777",
+      "sequence": "1",
+      "epoch": "0",
+      "acceptedAt": "2026-01-01T00:00:00.000Z",
+      "workspaceState": "running"
+    }
+  },
   "prompts.send": {
     "receipt": {
       "workspaceId": "44444444-4444-4444-8444-444444444444",
@@ -678,7 +689,20 @@
       "workspaceState": "running"
     }
   },
+  "prompts.start": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
+  "prompts.recover": {
+    "workspace": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "organizationId": "22222222-2222-4222-8222-222222222222"
+    }
+  },
   "prompts.list": {
+    "stopCount": "0.0.0",
     "epoch": "0",
     "items": [
       {

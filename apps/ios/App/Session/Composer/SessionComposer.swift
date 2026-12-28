@@ -261,7 +261,12 @@ struct SessionComposer: View {
     private var savesTheChange: Bool { model.editing != nil && !model.changesSent }
 
     private func addMenu(_ side: CGFloat) -> some View {
-        ComposerAddMenu(side: side, photos: { field.showsPhotos = true }, camera: camera,
+        ComposerAddMenu(side: side, photos: {
+            #if DEBUG
+            if FixtureTransport.missingPhoto { return composer.pickMissingPhoto() }
+            #endif
+            field.showsPhotos = true
+        }, camera: camera,
                         files: { showsFiles = true }, chat: { showsChats = true }, repositoryFile: { start(.files) },
                         pullRequest: { start(.pullRequests) }, commands: { start(.commands) })
     }

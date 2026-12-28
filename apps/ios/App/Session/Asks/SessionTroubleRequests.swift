@@ -46,6 +46,22 @@ extension LiveTransport {
         try await change(.dismissLostWork, "lost-work/dismiss", key)
     }
 
+    nonisolated struct WakeReply: Decodable, Sendable {
+        struct Owner: Decodable { let id: String, organizationId: String }
+        let workspace: Owner
+    }
+
+    func wake(_ key: ChatCacheKey, count: String, recover: Bool) async throws {
+        let path = recover ? "recover" : "start"
+        var request = try Self.post(["chatId": key.chatID, "expectedStopCount": count],
+                                    to: workspace(key.workspace).appending(path: path))
+        request.setValue("prompt-wake-v1", forHTTPHeaderField: "X-Zeros-Client-Features")
+        let result: WakeReply = try await read(recover ? .recover : .start, request, key.workspace.account)
+        guard result.workspace.id == key.workspace.workspaceID, result.workspace.organizationId == key.workspace.organizationID else {
+            throw ShellError.mismatchedOwner
+        }
+    }
+
     /// A change that needs no words of its own. The answer is the workspace as the server has it now.
     private func change(_ route: CloudReadRoute, _ path: String,
                         _ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse {

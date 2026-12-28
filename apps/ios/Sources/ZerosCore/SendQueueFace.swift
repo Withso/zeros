@@ -7,7 +7,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public enum Wait: Sendable, Equatable {
         /// The agent's turn.
         case agent
-        case workspace, connection
+        case workspace, connection, files
         /// The server is being updated.
         case maintenance
         /// A time that you agreed to.
@@ -34,7 +34,7 @@ public struct SendQueueFace: Sendable, Equatable {
     /// Something is on its way without you: the loader turns beside the words.
     public var loads: Bool {
         switch wait {
-        case .workspace, .connection, .maintenance: true
+        case .workspace, .connection, .maintenance, .files: true
         case .agent, .until, .pausedByStop, .pausedByError, .unconfirmed, .refused: false
         }
     }
@@ -43,7 +43,7 @@ public struct SendQueueFace: Sendable, Equatable {
     public var isBad: Bool {
         switch wait {
         case .unconfirmed, .refused: true
-        case .agent, .workspace, .connection, .maintenance, .until, .pausedByStop, .pausedByError: false
+        case .agent, .workspace, .connection, .maintenance, .files, .until, .pausedByStop, .pausedByError: false
         }
     }
 
@@ -79,6 +79,8 @@ public struct SendQueueFace: Sendable, Equatable {
         guard count > 0 else { return nil }
         if let lost = entries.first(where: { $0.state == .unconfirmed }), !now.confirming {
             (wait, action, first) = (.unconfirmed, .check, lost.id)
+        } else if queue.pause == nil, let failed = entries.first(where: { $0.fileFailure != nil }) {
+            (wait, action, first) = (.refused(failed.fileFailure), nil, failed.id)
         } else if let failed = entries.first(where: { $0.state == .notSent && !$0.wasStopped })
                     ?? (waiting == nil && queue.pause != .stop && entries.allSatisfy(\.wasStopped) ? entries.first : nil) {
             wait = .refused(failed.reason)
@@ -95,6 +97,8 @@ public struct SendQueueFace: Sendable, Equatable {
         } else if let pause = queue.pause {
             wait = pause == .stop ? .pausedByStop : .pausedByError
             (action, first) = (.resume, entries.first?.id)
+        } else if let head = queue.head, head.needsFiles {
+            (wait, action, first) = (now.running ? .files : .workspace, nil, head.id)
         } else if let time = queue.wakes(after: now.at) {
             (wait, action, first) = (.until(time), nil, entries.first?.id)
         } else {
@@ -128,7 +132,7 @@ public struct SendQueueFace: Sendable, Equatable {
             $0.steer && $0.state != .notSent && ($0.state != .unconfirmed || now.confirming) && !($0.state == .waiting && away)
         }
         shown += steering.map { .init(id: $0.id, text: $0.text, sending: true) }
-        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.head, !head.steer,
+        guard !now.held, now.online, !now.maintenance, now.running, let head = queue.head, !head.steer, !head.needsFiles,
               !head.waits(at: now.at) else { return shown }
         switch head.state {
         case .waiting, .sending: shown.append(.init(id: head.id, text: head.text, sending: true))

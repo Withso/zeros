@@ -4,10 +4,14 @@ import Synchronization
 import ZerosCore
 
 actor FixtureTransport: ShellTransport {
-    /// The upload test releases the write by typing in the still occupied field. Finishing also
-    /// releases a write that starts after the typing, on a busy simulator.
+    /// Typing the next message releases the write, even if the request hasn't started yet.
     static let uploadAfterNext = ProcessInfo.processInfo.arguments.contains("-fixture-upload-after-next")
+    static let stopDuringUpload = ProcessInfo.processInfo.arguments.contains("-fixture-stop-during-upload")
+    static let uploadStopped = Mutex(false)
     static let uploadGate = AsyncStream<Void>.makeStream()
+    static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
+    static let photoGate = AsyncStream<Void>.makeStream()
+    static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
     static let account = ChatCacheKey.Account(environment: openingCache ?? countEnvironment, accountID: "11111111-1111-4111-8111-111111111111")
     private let organizationID = "22222222-2222-4222-8222-222222222222"
@@ -314,6 +318,14 @@ actor FixtureTransport: ShellTransport {
         return try sessionList(workspace)
     }
 
+    private var closedChats: Set<ChatCacheKey> = []
+
+    func editChat(_ key: ChatCacheKey, _ edit: CloudChatEdit) throws -> CloudChatEditReply.Chat {
+        guard ownsChat(key), case .closed(let closed) = edit else { throw ShellError.missingFixture }
+        if closed { closedChats.insert(key) } else { closedChats.remove(key) }
+        return try decode(["id": key.chatID, "archived": closed] as [String: Any])
+    }
+
     private func sessionList(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
         let list = try rows(OrganizationKey(account: workspace.account, organizationID: workspace.organizationID))
         guard list.contains(where: { $0["id"] as? String == workspace.workspaceID })
@@ -337,6 +349,9 @@ actor FixtureTransport: ShellTransport {
         openingChats(&chats)
         if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
             chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
+        }
+        for key in closedChats where key.workspace == workspace {
+            if let index = chats.firstIndex(where: { $0["id"] as? String == key.chatID }) { chats[index]["archived"] = true }
         }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
@@ -595,6 +610,8 @@ actor FixtureTransport: ShellTransport {
         return try JSONDecoder().decode(T.self, from: Data(contentsOf: url))
     }
 
+    private var stopCount: String?
+    func stopsAt(_ count: String) { stopCount = count }
     private var sent: [CloudPromptReceipt] = []
     /// What you sent, which the chat's history keeps as the server's does.
     private var written: [(workspace: String, chat: String, id: String, text: String, retryText: String?)] = []
@@ -630,6 +647,9 @@ actor FixtureTransport: ShellTransport {
         }
         if mine.isEmpty && epoch == 0 {
             guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
+            if let count = stopCount ?? (Self.stopDuringUpload ? Self.uploadStopped.withLock({ $0 ? "0.1.0" : "0.0.0" }) : nil) {
+                return try decode(["epoch": "0", "items": [], "nextAfter": NSNull(), "queueRevision": 0, "stopCount": count])
+            }
             return try decode("FixturePrompts")
         }
         // Fixture turns finish as soon as they are read.
@@ -659,6 +679,11 @@ actor FixtureTransport: ShellTransport {
         }
         if let trouble = FixtureTrouble.chosen, !trouble.accepts(prompt, compacted: answeredAsks.contains("compact")) {
             return .refused("invalid_request")
+        }
+        if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
+           let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let expected = fields["expectedStopCount"] as? String, expected != "0.1.0" {
+            return .refused("workspace_stopped")
         }
         guard let receipt: CloudPromptReceipt = try? decode([
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": prompt.userMessageId,
@@ -823,6 +848,7 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             guard let params = frame["params"] as? [String: Any], let id = params["attachmentId"] as? String,
                   let name = params["filename"] as? String, let encoded = params["base64"] as? String,
                   let data = Data(base64Encoded: encoded) else { return }
+            if FixtureTransport.stopDuringUpload, !data.isEmpty { FixtureTransport.uploadStopped.withLock { $0 = true } }
             // A small transcript in one piece, after the empty first write.
             let path = ".context/attachments/\(id)/\(name)"
             let result: [String: Any] = data.isEmpty

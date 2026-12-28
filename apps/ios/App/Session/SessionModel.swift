@@ -134,7 +134,11 @@ final class SessionModel {
                                  permissionMode: request.permissionMode?.rawValue ?? "")
         editing = SessionEditing(message: .queued(id: id), choice: choice)
         fieldFocused = true
-        Task { await composer.beginEditing(request) }
+        if let upload = store.sender.queue.entries.first(where: { $0.id == id })?.upload {
+            composer.editingUpload(upload)
+        } else {
+            Task { await composer.beginEditing(request) }
+        }
     }
 
     func pickForEdit(_ choice: AgentChoice) {

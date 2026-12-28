@@ -106,7 +106,9 @@ import ZerosCore
                                         effort: options.effort, permissionMode: options.permissionMode,
                                         prompt: PromptAttachment.prompt(text: "Hello", attachments: [photo]), startedAt: 1,
                                         bubble: PromptAttachment.bubble(text: "Hello", attachments: [photo]))
-        let body = try CloudPendingSend(prompt).body
+        let pending = try CloudPendingSend(prompt)
+        var delayed = QueuedSend(pending, id: Self.request, text: "Hello", createdAt: Date())
+        delayed.expectedStopCount = "0.0.0"
 
         func entry<Answer: Decodable>(_ id: String, _ answer: Answer.Type, _ call: () async throws -> Void) async throws -> CloudJSONValue {
             let sample = try sample(id)
@@ -138,7 +140,10 @@ import ZerosCore
             entry("repositories.list", RepositoryListing.self) { _ = try await transport.repositories(owner) },
             entry("repositories.icons", RepositoryIconList.self) { _ = try await transport.repositoryIcons(owner) },
             entry("repositories.branches", CloudSourceBranches.self) { _ = try await transport.branches(owner, repository: "example/project") },
-            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: body) },
+            entry("prompts.send", CloudPromptReply.self) { _ = await transport.send(chat, body: pending.body) },
+            entry("prompts.delayed", CloudPromptReply.self) { _ = await transport.send(chat, body: try delayed.guardedBody()) },
+            entry("prompts.start", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: false) },
+            entry("prompts.recover", LiveTransport.WakeReply.self) { try await transport.wake(chat, count: "0.0.0", recover: true) },
             entry("prompts.list", CloudPromptListResponse.self) {
                 _ = try await transport.prompts(chat, query: .init(chatId: chat.chatID, includePayload: .omitted))
             },
