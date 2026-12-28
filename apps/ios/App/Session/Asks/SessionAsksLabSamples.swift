@@ -365,12 +365,19 @@ actor SessionSampleServer: ShellTransport {
     }
 
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        let claude: String
+        if case .refused(CloudSendOutcome.creatorLoginRequired) = sample.queue.first, sample.queue.agent == .claude {
+            claude = #""available":false,"defaultModel":null,"models":[]"#
+        } else {
+            claude = #"""
+            "available":true,"defaultModel":"claude-opus-5-6",
+            "models":[{"id":"claude-opus-5-6","label":"Opus 5.6","effortLevels":["medium","high"],"defaultEffort":"high"}]
+            """#
+        }
         let options: CloudAgentOptions = try Self.read(#"""
         {"workspaceId":"\#(key.workspaceID)","defaultPermissionMode":"bypass",
          "permissionModes":[{"id":"bypass","label":"Full access"},{"id":"plan","label":"Plan"}],
-         "agents":[{"id":"claude","name":"Claude","available":true,"defaultModel":"claude-opus-5-6",
-                    "models":[{"id":"claude-opus-5-6","label":"Opus 5.6","effortLevels":["medium","high"],
-                               "defaultEffort":"high"}]},
+         "agents":[{"id":"claude","name":"Claude",\#(claude)},
                    {"id":"cursor","name":"Cursor","available":false,"defaultModel":null,"models":[]}]}
         """#)
         return options

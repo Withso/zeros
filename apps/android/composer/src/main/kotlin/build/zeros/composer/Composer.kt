@@ -350,7 +350,11 @@ public class Composer internal constructor(
         left: Words,
         deliver: suspend (Draft, String?) -> Boolean,
     ) {
-        if (draft.moving.value != null || ready.sendState != SendState.Ready) return
+        if (draft.moving.value != null || ready.sendState == SendState.Blocked ||
+            ready.sendState == SendState.Empty
+        ) {
+            return
+        }
         val current = draft.of(changed) ?: return
         val sent = ready.copy(revision = null).send()
         val rest =
@@ -408,6 +412,7 @@ public class Composer internal constructor(
         val words = state.words.words
         if (words == known || isEarly) return
         known = words
+        if (!words.isBlank) session.writing()
         if (attaching.leftOut > 0) attaching.closeProblem()
         val selected = choice()
         draft.change {

@@ -594,6 +594,7 @@ class ComposerFlowTest {
 
     @Test
     fun aBigFileKeepsTheAppRunning() {
+        grantUploadNotifications()
         desk.workspace.isTaking.value = false
         onMain { composer.add(listOf(desk.other.offer(ByteArray(11_000_000), "film-of-home.mp4", "video/mp4"))) }
         waitFor(20_000) { composer.look.value.takesLong }

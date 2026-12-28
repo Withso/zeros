@@ -4,6 +4,7 @@ import build.zeros.core.CloudClient
 import build.zeros.core.home.changesFiles
 import build.zeros.core.link.WorkspaceLink
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 
@@ -12,6 +13,8 @@ public class ComposerLink(
     public val workspaceId: String,
     public val link: WorkspaceLink,
     private val client: CloudClient,
+    /** The network of the account that can queue files. Null for a standalone field. */
+    public val online: StateFlow<Boolean>? = null,
     private val open: suspend () -> Unit,
 ) : SuggestionSource by LinkedSuggestions(link, client, workspaceId) {
     public val fileChanges: Flow<Unit> get() = link.frames.filter { it.changesFiles }.map {}

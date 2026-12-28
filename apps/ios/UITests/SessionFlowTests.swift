@@ -171,6 +171,17 @@ final class SessionFlowTests: SessionUploadCase {
         XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
     }
 
+    @MainActor func testALargeFileContinuesAfterLeavingTheAppAndLosingAReply() {
+        let app = sendWithHeldFile("-fixture-resume-file")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        XCUIDevice.shared.press(.home)
+        // iOS may keep the process running. The fixture accepts the first chunk only in the background.
+        _ = app.wait(for: .runningBackgroundSuspended, timeout: 10)
+        app.activate()
+        XCTAssertTrue(message(app, "Check this").waitForExistence(timeout: 25))
+        goes(app, "queue-card")
+    }
+
     @MainActor func testAStopElsewhereDuringUploadNeedsResume() {
         let app = sendWithHeldFile("-fixture-stop-during-upload")
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))

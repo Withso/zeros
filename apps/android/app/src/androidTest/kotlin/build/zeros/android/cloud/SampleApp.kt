@@ -60,6 +60,7 @@ internal class SampleApp(
 
     private val crashes = mutableListOf<Throwable>()
     private val dispatcher by lazy { StandardTestDispatcher(compose.mainClock.scheduler) }
+    var clock: java.time.Clock = java.time.Clock.systemUTC()
     var disk: AccountStore? = null
     var queue: SavedSends? = null
 
@@ -84,6 +85,7 @@ internal class SampleApp(
             clearFiles = generation == 0,
             disk = disk,
             savedQueue = queue ?: disk,
+            clock = clock,
             resolver = resolver ?: compose.activity.contentResolver,
         )
 

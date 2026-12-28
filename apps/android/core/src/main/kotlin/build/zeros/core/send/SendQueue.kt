@@ -51,6 +51,8 @@ public data class SendQueue internal constructor(
     internal val localRetry: LocalRetry? = null,
     /** After a Stop everything waits for the person. */
     public val isPaused: Boolean = false,
+    /** An offline Resume after a restart still has to notice the next Stop. */
+    internal val pausedCount: String? = null,
     internal val stop: PendingStop? = null,
     /** The turns that this phone stopped, the last ones. */
     public val stoppedTurns: List<String> = emptyList(),
@@ -86,8 +88,12 @@ public data class SendQueue internal constructor(
 
     internal val slipped: QueuedMessage? get() = messages.find { it.hasSlipped }
 
+    internal val planned: QueuedMessage? get() = messages.find { it.isPlanned }
+
+    internal fun unplanned(): SendQueue = planned?.let { without(it.id) } ?: this
+
     /** What a person counts as waiting. */
-    internal val waiting: List<QueuedMessage> get() = messages.filter { it.state != State.Delivered }
+    internal val waiting: List<QueuedMessage> get() = messages.filter { it.state != State.Delivered && !it.isPlanned }
 
     internal val isFull: Boolean get() = waiting.size >= LIMIT
 
@@ -97,7 +103,7 @@ public data class SendQueue internal constructor(
     internal fun next(isBusy: Boolean): QueuedMessage? {
         if (stop != null) return null
         if (handoff != null && delivered.isNotEmpty()) return null
-        val ready = messages.filter { it.state == State.Waiting && it.id != editing }
+        val ready = messages.filter { it.state == State.Waiting && !it.isPlanned && it.id != editing }
         // It also ends what runs, and nothing may go before it that it would take out of the session again.
         ready.find { it.mustReplace && !isPaused }?.let { return it }
         ready.find { it.joinsTurn }?.let { return it }
@@ -115,6 +121,7 @@ public data class SendQueue internal constructor(
         stopped: Boolean = false,
     ): SendQueue {
         if (get(message.id) != null) return this
+        if (planned != null) return unplanned().with(message, place, stopped)
         if (message.replaces != null) return with(message, firstPlace).resumed()
         // A retry belongs to its own turn, even when another message goes first.
         val pending = message.content.handoff?.takeUnless { message.isRetry }
@@ -203,7 +210,15 @@ public data class SendQueue internal constructor(
     ): SendQueue {
         val message = get(id) ?: return this
         val delivered =
-            message.copy(state = State.Delivered, receipt = receipt, deliveredAt = at, problem = null, agent = null)
+            message.copy(
+                state = State.Delivered,
+                receipt = receipt,
+                deliveredAt = at,
+                problem = null,
+                agent = null,
+                notBefore = null,
+                continueTurn = null,
+            )
         val (before, after) = (messages - message).partition { it.state == State.Delivered }
         // A plan answer carries no speed and doesn't change the chat's choice.
         val queue =
@@ -240,6 +255,7 @@ public data class SendQueue internal constructor(
             it.copy(
                 content = content,
                 options = options,
+                continueTurn = null,
                 state = State.Waiting,
                 problem = null,
                 agent = null,
@@ -264,10 +280,26 @@ public data class SendQueue internal constructor(
             queue.copy(messages = queue.messages.map { if (it.state == State.Delivered) it.copy(isCut = true) else it })
         }
 
+    internal fun opened(id: String): SendQueue = changed(id) { it.copy(reopen = false) }
+
     internal fun freeze(message: QueuedMessage): SendQueue = changed(message.id) { message }
 
     /** What [id] is said instead of has left the session, which waits for these words now, unless someone stopped it. */
-    internal fun replaced(id: String): SendQueue = changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }
+    internal fun replaced(id: String): SendQueue =
+        changed(id) { it.copy(hasReplaced = true, isFirst = !isPaused) }.afterEdit()
+
+    /** Cutting history and taking back a prompt both advance the chat epoch. Keep the workspace comparison. */
+    internal fun afterEdit(count: String? = null): SendQueue =
+        copy(
+            messages =
+                messages.map {
+                    if (it.state == State.Waiting && it.body == null && it.stopCount != null) {
+                        it.copy(stopCount = count, refreshWake = count == null)
+                    } else {
+                        it
+                    }
+                },
+        )
 
     /** Another ID, because the server ended this one, or has something else under it. */
     internal fun renamed(
@@ -280,6 +312,8 @@ public data class SendQueue internal constructor(
                 it.copy(
                     id = newId,
                     state = State.Waiting,
+                    notBefore = null,
+                    continueTurn = null,
                     problem = null,
                     joinsTurn = false,
                     isFirst = false,
@@ -365,14 +399,66 @@ public data class SendQueue internal constructor(
     }
 
     /** The person says "go on", also while a Stop is on its way. */
-    internal fun resumed(): SendQueue = copy(isPaused = false, goesOn = goesOn?.let { true })
+    internal fun resumed(): SendQueue =
+        copy(
+            isPaused = false,
+            goesOn = goesOn?.let { true },
+            messages = if (isPaused) messages.map { it.forResume() } else messages,
+        )
+
+    /** Only a new decision may replace the comparison saved with a tap. */
+    private fun QueuedMessage.forResume(): QueuedMessage {
+        if (!isHere || body != null) return this
+        val read = stopCount != null || lastStop != null || refreshWake
+        return copy(
+            stopCount = null,
+            lastStop = null,
+            hasWoken = false,
+            refreshWake = read,
+            observedThrough = null,
+            observedTurn = null,
+            observedStopped = false,
+            reopen = false,
+        )
+    }
+
+    internal fun checked(
+        count: String?,
+        last: String?,
+        acknowledged: String? = null,
+    ): SendQueue =
+        copy(
+            messages =
+                messages.map {
+                    if (it.state != State.Waiting || it.stopCount != null || it.body != null) {
+                        it
+                    } else {
+                        it.copy(
+                            stopCount = count,
+                            lastStop = it.lastStop ?: last,
+                            refreshWake = false,
+                            observedTurn = acknowledged ?: it.observedTurn,
+                            observedStopped = acknowledged != null || it.observedStopped,
+                        )
+                    }
+                },
+        )
+
+    internal fun withWake(woken: Boolean): SendQueue = copy(messages = messages.map { it.copy(hasWoken = woken) })
+
+    internal fun checkedAfterStart(
+        id: String,
+        count: String?,
+        last: String?,
+    ): SendQueue =
+        changed(id) { it.copy(stopCount = count, lastStop = last ?: "none", hasWoken = true, refreshWake = false) }
 
     /** Someone stops the session, so what waits needs the person. */
     internal fun held(): SendQueue =
         copy(
             isPaused = waiting.any(),
             goesOn = false,
-            messages = messages.map { if (it.isHere) it.plain else it },
+            messages = messages.filterNot { it.isPlanned }.map { if (it.isHere) it.plain else it },
         )
 
     /** The person closed the session. That isn't a Stop, but "go on" doesn't count any more. */
@@ -439,7 +525,10 @@ public data class SendQueue internal constructor(
     internal fun read(from: Long): SendQueue = copy(readFrom = maxOf(readFrom, from))
 
     /** The app was closed while a message was on its way, or while one was being changed. */
-    internal fun restored(editedId: String? = null): SendQueue {
+    internal fun restored(
+        editedId: String? = null,
+        chatId: String? = null,
+    ): SendQueue {
         val restored =
             copy(
                 messages =
@@ -449,7 +538,12 @@ public data class SendQueue internal constructor(
                                 it.copy(state = State.Unsure)
                             }
 
-                            it.state == State.Waiting && it.notBefore != null -> {
+                            // Upgrade only timers that have never left the phone.
+                            it.isPlanned && chatId != null && it.body == null -> {
+                                it.copy(id = continuationId(chatId, checkNotNull(it.continueTurn)))
+                            }
+
+                            it.state == State.Waiting && it.notBefore != null && !it.isPlanned -> {
                                 it
                                     .failed(
                                         SendProblem.NotDelivered,
@@ -470,6 +564,8 @@ public data class SendQueue internal constructor(
     private fun QueuedMessage.failed(problem: SendProblem) =
         copy(
             state = State.NotSent,
+            notBefore = null,
+            continueTurn = null,
             problem = problem,
             joinsTurn = false,
             isFirst = false,

@@ -1,13 +1,15 @@
 import type { ILink, Terminal } from "@xterm/xterm";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { handleWorkspaceLoopback } from "../../platform/workspace-links";
 import { shellOpenUrl } from "../../platform/app";
 
 const MAX_LINK_CELLS = 4096;
 
-export function activateTerminalLink(event: MouseEvent, text: string): void {
-  if (!event.metaKey || !normalizeExternalHttpUrl(text)) return;
-  event.preventDefault();
-  void shellOpenUrl(text).catch(() => {});
+export function activateTerminalLink(cwd: string, event: MouseEvent, text: string): void {
+  if ((!event.metaKey && event.button !== 1) || !normalizeExternalHttpUrl(text)) return;
+  const handled = handleWorkspaceLoopback(cwd, text);
+  if (handled || event.metaKey) event.preventDefault();
+  if (!handled && event.metaKey) void shellOpenUrl(text).catch(() => {});
 }
 
 function trimLink(text: string): string {
@@ -26,7 +28,7 @@ function trimLink(text: string): string {
   return text;
 }
 
-export function terminalLinksAt(terminal: Terminal, line: number): ILink[] {
+export function terminalLinksAt(terminal: Terminal, line: number, cwd: string): ILink[] {
   const buffer = terminal.buffer.active;
   const row = line - 1;
   let first = row;
@@ -69,7 +71,7 @@ export function terminalLinksAt(terminal: Terminal, line: number): ILink[] {
     const start = starts[match.index];
     const end = ends[match.index + url.length - 1];
     if (start.y <= line && end.y >= line)
-      links.push({ text: url, range: { start, end }, activate: activateTerminalLink });
+      links.push({ text: url, range: { start, end }, activate: (event, text) => activateTerminalLink(cwd, event, text) });
   }
   return links;
 }

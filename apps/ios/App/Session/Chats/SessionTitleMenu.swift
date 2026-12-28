@@ -58,7 +58,9 @@ private struct SessionTitleChats: View {
                 let words = SessionChatWords.state(model.status(of: chat.id), of: chat)
                 // A tick is a toggle's in Apple's menus; choosing the chat you are in changes nothing.
                 Toggle(isOn: Binding { chat.id == model.key.chatID } set: { _ in model.show(chat) }) {
-                    Text(verbatim: chat.name)
+                    // The menu can read the title and subtitle directly, skipping the toggle’s label.
+                    let name = Text(verbatim: chat.name)
+                    draft ? name.accessibilityLabel(SessionChatWords.draftLabel(chat, state: "")) : name
                     if !words.isEmpty { Text(verbatim: words) }
                     if draft { Image("lucide-pencil") }
                 }

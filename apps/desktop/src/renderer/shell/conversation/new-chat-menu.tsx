@@ -17,6 +17,7 @@ import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useExperimentalFeature } from "../../features/settings/experimental-features";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { spawnNewChatTab } from "../../state/spawn-default-chat";
+import { isRemoteDestinationValue } from "../../state/remote-destination";
 import { spawnTerminalTab } from "../../state/spawn-terminal-tab";
 import { useShortcutAriaKeys, useShortcutText } from "../../state/shortcuts";
 import { useWorkspaceDispatch } from "../../state/store";
@@ -44,7 +45,8 @@ export function NewChatMenu({
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
   const beginAssignNextChat = useChatPanesStore((s) => s.beginAssignNextChat);
-  const [terminalAgentsEnabled] = useExperimentalFeature("terminalAgents");
+  const [terminalAgents] = useExperimentalFeature("terminalAgents");
+  const terminalAgentsEnabled = terminalAgents && !isRemoteDestinationValue(workspaceFolder);
 
   const openChat = useCallback(() => {
     // Reserve THIS pane for the chat about to be created — otherwise

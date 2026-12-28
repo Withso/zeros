@@ -1,6 +1,5 @@
 package build.zeros.android.session.above
 
-import android.Manifest
 import android.app.AppComponentFactory
 import android.app.Notification
 import android.app.NotificationManager
@@ -17,6 +16,7 @@ import build.zeros.android.cloud.SampleAccount
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.text
 import build.zeros.android.session.composer.OtherApp
+import build.zeros.android.session.composer.grantUploadNotifications
 import build.zeros.android.session.composer.runUploadJob
 import build.zeros.android.session.workspace.pictureWithDialogs
 import build.zeros.core.composer.AttachmentPolicy
@@ -49,14 +49,7 @@ class ResumeUploadFlowTest : AboveFlow() {
     }
 
     @Before
-    fun allowUploadNotifications() {
-        if (Build.FINGERPRINT != "robolectric" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            InstrumentationRegistry
-                .getInstrumentation()
-                .uiAutomation
-                .grantRuntimePermission(compose.activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
+    fun allowUploadNotifications() = grantUploadNotifications()
 
     private fun share(big: Boolean) {
         val film =

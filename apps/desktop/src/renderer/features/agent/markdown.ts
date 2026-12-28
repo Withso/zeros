@@ -40,6 +40,16 @@ export { fileRefLocation, fileRefPath } from "./markdown-file-path";
 marked.use({
   gfm: true,
   breaks: false,
+  tokenizer: {
+    // GFM's bare URL rule requires a letter or number after the scheme.
+    url(src) {
+      const match = /^https?:\/\/\[::1\][^\s<>"'`]*/i.exec(src);
+      if (!match) return false;
+      const raw = this.rules.inline._backpedal.exec(match[0])?.[0];
+      if (!raw || !normalizeExternalHttpUrl(raw)) return false;
+      return { type: "link", raw, href: raw, text: raw, tokens: [{ type: "text", raw, text: raw }] };
+    },
+  },
 });
 
 // A table carries its Markdown through the sanitizer in a title only this
@@ -48,6 +58,15 @@ const TABLE_SOURCE = crypto.getRandomValues(new Uint32Array(4)).join("-");
 const TABLE_TAG = new RegExp(`<table(?: title="${TABLE_SOURCE}([^"]*)")?([^>]*)>`, "g");
 
 class ProseRenderer extends Renderer {
+  override link(token: Tokens.Link): string {
+    const html = super.link(token);
+    // marked encodes even the brackets delimiting an IPv6 host. Preserve
+    // its escaping for the path, label, title and all other destinations.
+    return /^https?:\/\/\[::1\]/i.test(token.href)
+      ? html.replace(/^(<a href="https?:\/\/)%5B::1%5D/i, "$1[::1]")
+      : html;
+  }
+
   override table(token: Tokens.Table): string {
     const html = super.table(token);
     // The address of a reference link ([x][1]) is outside the table.

@@ -1,14 +1,17 @@
 package build.zeros.core.send
 
 import build.zeros.core.AgentId
+import build.zeros.core.CloudClient
 import build.zeros.core.ServerValue
 import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspaceState
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.FakeHistory
+import build.zeros.core.chat.Transcript
 import build.zeros.core.home.HomePhone
 import build.zeros.core.live.LiveState
+import build.zeros.core.trouble.Trouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -36,11 +39,19 @@ internal class SendPhone(
     private val sends: Boolean = true,
 ) {
     val server = FakePrompts()
+    var targeted = false
+    var transcript: Transcript? = null
     val saved = FakeSavedSends()
     val live = MutableStateFlow<LiveState?>(LiveState.Idle)
     val workspace =
-        MutableStateFlow<Workspace?>(HomePhone.workspace("a").copy(state = ServerValue.Known(WorkspaceState.Running)))
+        MutableStateFlow<Workspace?>(
+            HomePhone.workspace("a").copy(readOnly = false, state = ServerValue.Known(WorkspaceState.Running)),
+        )
     val isOnline = MutableStateFlow(true)
+    val foreground = MutableStateFlow<Any?>(null)
+    var currentLimit: suspend () -> Trouble.UsageLimit? = { null }
+    var stillOpen: (suspend () -> Boolean)? = null
+    var shift = 0L
 
     private val clock =
         object : Clock() {
@@ -48,7 +59,7 @@ internal class SendPhone(
 
             override fun withZone(zone: ZoneId): Clock = this
 
-            override fun instant(): Instant = Instant.ofEpochMilli(START + test.currentTime)
+            override fun instant(): Instant = Instant.ofEpochMilli(START + test.currentTime + shift)
         }
 
     /** The messages that the session has. */
@@ -95,7 +106,7 @@ internal class SendPhone(
             ChatSender(
                 chat = FakeHistory.CHAT,
                 account = AccountKey("alpha", "me"),
-                client = server.client,
+                client = if (targeted) CloudClient("https://api.example.com", true, server::send) else server.client,
                 saved = saved,
                 signs =
                     SendSigns(
@@ -104,6 +115,10 @@ internal class SendPhone(
                         isOnline = isOnline,
                         isInChat = { (it.id in chat).takeIf { isChatReadable } },
                         open = { open() },
+                        stillOpen = stillOpen,
+                        foreground = foreground,
+                        currentLimit = { currentLimit() },
+                        transcript = { transcript },
                     ),
                 files = { address, content -> files.prepare(address, content) },
                 takeOut = { id, _, check ->

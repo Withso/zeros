@@ -52,6 +52,7 @@ class FakeGateway implements HostSessionGateway {
   newBinding?: (sessionId: string) => ProviderBinding;
   /** Fails a load with this error; otherwise runs `onLoad` (the provider replaying) before the load settles. */
   failLoad?: Error;
+  resumedAsFresh?: ProviderBinding;
   onLoad?: (sessionId: string) => void;
   /** The modes a session reports it offers, and runs in, when it opens; none reported when unset. */
   modes?: (opts: HostSessionOpen) => { currentModeId: string; availableModes: Array<{ id: string; name: string }> };
@@ -75,6 +76,7 @@ class FakeGateway implements HostSessionGateway {
     if (this.failLoad) throw this.failLoad;
     this.onLoad?.(executionId);
     this.sessions.push({ agentId, sessionId: executionId, opts, loaded: binding });
+    if (this.resumedAsFresh) return { executionId, providerBinding: this.resumedAsFresh, resumedFresh: true };
     return { executionId, providerBinding: binding, ...(this.modes ? { modes: this.modes(opts) } : {}) };
   }
   /** As the Local adapters do, a mode change is reported as the session's mode. */
@@ -1173,6 +1175,70 @@ describe("host sessions resumed from a chat's binding", () => {
       await h.done(turnId);
       return h.gateway.given.get(turnId)!;
     };
+
+    it("restores a deleted Codex chat once, only in the replacement thread", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      const earlier = vi.fn(said("Check the sign-in", "The redirect is broken"));
+      const input = { provider: "codex" as const, prompt: "Fix it", said: earlier };
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      expect(await run(h, input)).toEqual([
+        expect.stringContaining("<user>Check the sign-in</user>\n<assistant>The redirect is broken</assistant>"), "Fix it",
+      ]);
+      expect(bindings.rows.get("chat-1")?.binding).toEqual(h.gateway.resumedAsFresh);
+      expect(await run(h, { ...input, prompt: "Test it" })).toEqual(["Test it"]);
+      expect(h.gateway.sessions).toHaveLength(1);
+      expect(h.events.filter(event => event.kind === "text")).toEqual([]);
+      await h.sessions.stop();
+      const restarted = harness({ bindings });
+      expect(await run(restarted, { ...input, prompt: "Continue" })).toEqual(["Continue"]);
+      expect(restarted.gateway.calls).toContain("load:replacement");
+      expect(earlier).toHaveBeenCalledOnce();
+    });
+
+    it("restores a fresh Codex binding reported by a running session only on the next send", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      const input = { provider: "codex" as const, prompt: "First" };
+      const { turnId } = h.start(input), sessionId = await h.session();
+      const replacement = binding("replacement", "codex");
+      h.gateway.update(sessionId, { sessionUpdate: "provider_binding_update", providerBinding: replacement, resumedFresh: true });
+      h.gateway.finish(sessionId);
+      await h.done(turnId);
+      const next = { ...input, prompt: "Second", said: said("First") };
+      expect(await run(h, next)).toEqual([expect.stringContaining("<user>First</user>"), "Second"]);
+      expect(bindings.rows.get("chat-1")?.binding).toEqual(replacement);
+      expect(await run(h, { ...next, prompt: "Third" })).toEqual(["Third"]);
+    });
+
+    it("keeps the deleted Codex chat recoverable if the first send stops or history is unavailable", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      const input = { provider: "codex" as const, prompt: "Continue", said: said("Earlier") };
+      const cancelled = h.start(input);
+      h.gateway.finish(await h.session(), "cancelled");
+      await h.done(cancelled.turnId);
+      expect(bindings.rows.get("chat-1")?.binding.resumeId).not.toBe("replacement");
+      const failed = h.start({ ...input, said: () => { throw new Error("unavailable"); } });
+      expect(await h.done(failed.turnId)).toMatchObject({ stopReason: "failed" });
+      expect(h.gateway.given.has(failed.turnId)).toBe(false);
+      expect(await run(h, input)).toEqual([expect.stringContaining("<user>Earlier</user>"), "Continue"]);
+      expect(bindings.rows.get("chat-1")?.binding.resumeId).toBe("replacement");
+    });
+
+    it("keeps a finished Codex reply if the replacement binding cannot be saved", async () => {
+      const bindings = bindingStore(), h = harness({ bindings });
+      bindings.set("chat-1", "codex", binding("deleted", "codex"));
+      h.gateway.resumedAsFresh = binding("replacement", "codex");
+      bindings.set = () => { throw new Error("disk full"); };
+      const input = { provider: "codex" as const, prompt: "Continue", said: said("Earlier") };
+      const { turnId } = h.start(input), sessionId = await h.session();
+      h.gateway.text(sessionId, "Done");
+      h.gateway.finish(sessionId);
+      expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+      expect(h.texts(turnId)).toEqual(["Done"]);
+      expect(await run(h, { ...input, prompt: "Next" })).toEqual(["Next"]);
+    });
 
     it("goes to a new session before the message, and to none that knows it", async () => {
       const bindings = bindingStore(), h = harness({ bindings }), asked = vi.fn(said("Look at the login", "It is broken"));

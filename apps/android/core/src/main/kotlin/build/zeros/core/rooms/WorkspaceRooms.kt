@@ -285,7 +285,7 @@ public class WorkspaceRooms internal constructor(
     }
 
     private fun begin(id: String) {
-        drafts[id] = RoomDraft(clock.millis(), hasWords = id in unsent.orEmpty())
+        drafts[id] = RoomDraft(clock.millis(), hasWords = id in unsent.orEmpty(), createdHere = true)
         present(id)
     }
 
@@ -316,7 +316,7 @@ public class WorkspaceRooms internal constructor(
 
     private fun isOnServer(id: String): Boolean = id in sent || chats?.containsKey(id) == true
 
-    private fun newDraft(): String = newId().also { drafts[it] = RoomDraft(clock.millis()) }
+    private fun newDraft(): String = newId().also { drafts[it] = RoomDraft(clock.millis(), createdHere = true) }
 
     private fun leaveDraft(id: String) {
         drafts[id]?.let { left[id] = it }
@@ -368,6 +368,16 @@ public class WorkspaceRooms internal constructor(
         isMissing(id) && id !in vanished.value && id !in dropped.value && id != justClosed?.room?.id
 
     // What the server says.
+
+    internal suspend fun stillOpen(id: String): Boolean =
+        awaited {
+            restoring.join()
+            // A new ID belongs only to this phone until its first receipt, even while the list is late.
+            if (drafts[id]?.createdHere == true && !isOnServer(id) && id !in vanished.value) return@awaited true
+            val read = reading.fromNow()
+            failure?.let { throw it }
+            read && !needsOpening(id) && id !in vanished.value
+        }
 
     /** Reads the list once more. False when that failed. */
     public suspend fun refresh(): Boolean = awaited { reading.fromNow() }
