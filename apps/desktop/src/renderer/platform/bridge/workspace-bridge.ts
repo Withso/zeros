@@ -576,6 +576,11 @@ export async function bridgeWorkspaceBaseRefresh(bridge: RuntimeClient, workspac
   return await workspaceOp(bridge, "workspace.baseRefresh", { workspaceId, receipt, retry, shown }, 15_000) as import("../../../../shared/workspace-base-refresh").BaseRefreshResult;
 }
 
+export async function bridgeLfsFileState(bridge: RuntimeClient, workspaceId: string, path: string, retry: boolean) {
+  const answer = await workspaceOp(bridge, "file.lfsState", { workspaceId, path, retry }, 15_000) as { state: import("../../../../shared/lfs-file-state").LfsFileState };
+  return answer.state;
+}
+
 export async function bridgeWorkspaceCreate(
   bridge: RuntimeClient,
   args: Record<string, unknown>,
