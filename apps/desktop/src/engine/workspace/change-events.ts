@@ -52,6 +52,7 @@ const WORKSPACE_MUTATIONS = new Set([
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
+  "workspace.reconnectRepository",
   "workspace.deleteSnapshot",
   "workspace.delete",
   "workspace.deleteFromRepository",
@@ -155,6 +156,7 @@ export const LONG_LIFECYCLE_OPS = new Set([
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
+  "workspace.reconnectRepository",
   "workspace.archive",
   "workspace.continueOnNewBranch",
 
@@ -215,6 +217,9 @@ export function dbChangedKinds(op: string, result?: unknown): string[] | null {
       (result as { result?: { dryRun?: boolean } }).result?.dryRun === true) return null;
   if (CHAT_MUTATIONS.has(op))
     return chatMutationTitledWorkspaces(result).length > 0 ? ["chats", "workspaces"] : ["chats"];
+  if (op === "workspace.reconnectRepository")
+    return (result as { status?: string } | undefined)?.status === "repaired"
+      ? ["projects", "workspaces", "chats", "settings"] : null;
   if (op === "project.reconcileGithubRemote")
     return result && typeof result === "object" && (result as { changed?: boolean }).changed === true
       ? ["projects", "workspaces"] : null;

@@ -869,6 +869,7 @@ export function rebindChatsFolder(
   oldFolder: string,
   newFolder: string,
   workspaceIdOverride?: string,
+  owns?: (folder: string) => boolean,
 ): number {
   if (!oldFolder || !newFolder || oldFolder === newFolder) return 0;
   const db = openZerosDb();
@@ -887,12 +888,13 @@ export function rebindChatsFolder(
     folder: string | null;
     updated_at: number;
   }[];
-  if (rows.length === 0) return 0;
+  const owned = rows.filter(({ folder }) => folder && (folder === oldFolder || folder.startsWith(prefix)) && (!owns || owns(folder)));
+  if (owned.length === 0) return 0;
   const upd = db.prepare(
     "UPDATE chats SET folder = ?, workspace_id = ?, updated_at = ?, rev = ? WHERE id = ?",
   );
   const tx = db.transaction(() => {
-    for (const r of rows) {
+    for (const r of owned) {
       // Exact match → newFolder; a subfolder → re-root its tail under newFolder
       // so a chat opened in a worktree subdir keeps its relative location.
       const folder =
@@ -909,7 +911,7 @@ export function rebindChatsFolder(
     }
   });
   tx();
-  return rows.length;
+  return owned.length;
 }
 
 export interface ChatSummaryRow {

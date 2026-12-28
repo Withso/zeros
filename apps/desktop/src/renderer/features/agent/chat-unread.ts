@@ -77,6 +77,8 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+export const chatsInView = (): ReadonlySet<string> => inView;
+
 const viewListeners = new Set<(chatIds: ReadonlySet<string>) => void>();
 /** The on-screen set as it changes (NotifyUser tells main which chats need no
  *  OS notification). Called at once with the current set. */

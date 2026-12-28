@@ -14,6 +14,7 @@ import {
   clearChatMessages, queueStreamingChatMessages, reinsertChatMessages, searchMessages, upsertChatMessage,
   upsertChatMessagesBulk, windowChatMessages,
 } from "../messages";
+import { formerRepoRoots, movedFolder, moveRepoRoot } from "../projects";
 import { saveResetUndo } from "../reset-undo";
 import { tombstonesSince } from "../sync";
 import { finishTurn, getRawTurnsFrom, listTurnsForChat, reinsertTurns, startTurn } from "../turns";
@@ -244,6 +245,26 @@ describe("deleting many chats", () => {
     expect(leftovers("back").messages).toBe(3);
     expect(eraseNotedChat("back")).toBeNull();
     expect(leftovers("back").messages).toBe(3);
+  });
+});
+
+describe("following a repository that was moved", () => {
+  const move = (from: string, to: string) => openZerosDb().transaction(() => moveRepoRoot(from, to, "repo"))();
+
+  it("finds the present folder after several moves, and every folder from before", () => {
+    move("/w/a", "/w/b");
+    move("/w/b", "/v/c");
+    expect(["/w/a", "/w/a/docs/x", "/w/b", "/w/ab", "/v/c/docs", "/"].map(movedFolder)).toEqual(["/v/c", "/v/c/docs/x", "/v/c", "/w/ab", "/v/c/docs", "/"]);
+    expect(formerRepoRoots("/v/c").sort()).toEqual(["/w/a", "/w/b"]);
+    move("/v/c", "/w/a");
+    expect(["/w/a/docs", "/w/b/docs", "/v/c"].map(movedFolder)).toEqual(["/w/a/docs", "/w/a/docs", "/w/a"]);
+    expect(formerRepoRoots("/w/a").sort()).toEqual(["/v/c", "/w/b"]);
+  });
+
+  it("does not run in a circle", () => {
+    move("/w/a", "/w/b/x");
+    move("/w/b", "/w/a/y");
+    expect(movedFolder("/w/a/docs")).toBe("/w/a/y/x/docs");
   });
 });
 

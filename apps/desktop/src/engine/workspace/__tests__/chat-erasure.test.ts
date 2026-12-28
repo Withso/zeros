@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -56,7 +56,7 @@ describe("chats of a removed repository or workspace", () => {
     upsertChat(row(id, folder, over));
     upsertChatMessage(id, text(`${id}-1`, `zebrafish in ${id}`));
     const top = await git(folder, "rev-parse", "--show-toplevel");
-    const snapshot = await snapshotWorkingTree(top, snapshotRef(id, `${id}-1`, "pre"));
+    const snapshot = await snapshotWorkingTree(top, snapshotRef(id, `${id}-1`, "pre"), { largeFiles: [] });
     startTurn({ chatId: id, turnId: `${id}-1`, workspaceId: getChat(id) ? openZerosDb().prepare<[string], { w: string | null }>("SELECT workspace_id w FROM chats WHERE id = ?").get(id)!.w : null,
       folder: top, agentId: "claude", summary: null, startedAt: 1, preSnapshot: snapshot });
   }
@@ -221,6 +221,10 @@ describe("chats of a removed repository or workspace", () => {
     await service.handle("workspace.deleteMissing", { workspaceId: ws.workspaceId }).catch(() => remove(ws.workspaceId, { expectedUncommitted: null }));
     await settled();
     expect(found()).toEqual([]);
+    // As long as Zeros lists the repository, it can be found again in another folder.
+    expect(notes()).toBe(1);
+    await service.handle("project.remove", { repoRoot });
+    await settled();
     expect(notes()).toBe(0);
   });
 
@@ -387,6 +391,80 @@ describe("chats of a removed repository or workspace", () => {
     await new WorkspaceService(repoRoot).chatErasures.start();
     expect(await copies(repoRoot)).toEqual([]);
     expect(notes()).toBe(0);
+  });
+
+  describe("when the repository was moved to another folder", () => {
+    let moved: string;
+    /** As a person does it: the folder first, then its new place in Zeros. */
+    async function move() { await rename(repoRoot, moved = path.join(base, "moved")); }
+    const reconnect = async (workspaceId: string) =>
+      expect(await service.handle("workspace.reconnectRepository", { workspaceId, path: moved })).toMatchObject({ status: "repaired" });
+
+    it.each([["is new in Zeros", false], ["was added before", true]])("deletes everything with it when that folder %s", async (_name, added) => {
+      const ws = await createWorkspace({ repoRoot });
+      await used("main", repoRoot);
+      await used("work", ws.path);
+      review(repoRoot);
+      const other = await repository("other");
+      review(other);
+      await move();
+      if (added) upsertRepoByRoot({ repoRoot: moved });
+      await reconnect(ws.workspaceId);
+      expect(await copies(moved)).toEqual(["main", "work"]);
+      await service.handle("workspace.deleteFromRepository", { workspaceId: ws.workspaceId, expectedRepoRoot: moved });
+      await service.handle("project.remove", { repoRoot: moved, deleteChats: true });
+      await settled();
+      expect(listChats()).toEqual([]);
+      expect(found()).toEqual([]);
+      expect(reviews()).toEqual([other]);
+      expect(await copies(moved)).toEqual([]);
+      expect(notes()).toBe(0);
+    });
+
+    it("keeps the review comments of a repository that is at the old place now", async () => {
+      const ws = await createWorkspace({ repoRoot });
+      await move();
+      await reconnect(ws.workspaceId);
+      await repository("repo-again");
+      await rename(path.join(base, "repo-again"), repoRoot);
+      upsertRepoByRoot({ repoRoot });
+      review(repoRoot);
+      await service.handle("project.remove", { repoRoot: moved, deleteChats: true });
+      expect(reviews()).toEqual([repoRoot]);
+    });
+
+    it("deletes the file copies once it is found again", async () => {
+      const ws = await createWorkspace({ repoRoot }), gone = await createWorkspace({ repoRoot });
+      await used("gone", gone.path);
+      await used("kept", ws.path);
+      // The app is quit in between.
+      await service.chatErasures.stop();
+      await remove(gone.workspaceId);
+      await move();
+      service = new WorkspaceService(repoRoot);
+      await settled();
+      expect(found()).toEqual(["kept"]);
+      expect(await copies(moved)).toEqual(["gone", "kept"]);
+      expect(notes()).toBe(1);
+      await reconnect(ws.workspaceId);
+      await settled();
+      expect(await copies(moved)).toEqual(["kept"]);
+      expect(notes()).toBe(0);
+    });
+
+    it("deletes the notes copied when a workspace was archived", async () => {
+      const ws = await createWorkspace({ repoRoot }), archived = await createWorkspace({ repoRoot });
+      await mkdir(path.join(archived.path, ".context"), { recursive: true });
+      await writeFile(path.join(archived.path, ".context", "notes.md"), "zebrafish");
+      await archiveWorkspace({ workspaceId: archived.workspaceId, stashUncommitted: true });
+      const copied = async () => (await readdir(path.join(base, "state", "archived-contexts"), { recursive: true }).catch(() => [])).filter(name => name.endsWith("notes.md"));
+      expect(await copied()).toHaveLength(1);
+      await move();
+      await reconnect(ws.workspaceId);
+      const { uncommitted } = await service.handle("project.removalChanges", { workspaceId: archived.workspaceId, repoRoot: moved }) as { uncommitted: number };
+      await remove(archived.workspaceId, { expectedRepoRoot: moved, expectedUncommitted: uncommitted });
+      expect(await copied()).toEqual([]);
+    });
   });
 
   it("is done for a worktree inside another repository when its own repository is gone", async () => {

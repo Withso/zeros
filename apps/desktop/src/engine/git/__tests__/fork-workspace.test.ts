@@ -2,7 +2,7 @@
 // case runs real Git in a temporary repository with a local remote.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { truncateSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -108,6 +108,19 @@ afterEach(() => {
   closeState();
   setStateRootForTesting(null);
   rmSync(workdir, { recursive: true, force: true });
+});
+
+it("keeps a new 51 MB file through both fork and archive/restore", async () => {
+  const from = await source();
+  const file = path.join(from.path, "movie.mov");
+  writeFileSync(file, "video");
+  truncateSync(file, 51_000_000);
+  const expected = git(from.path, "hash-object", "movie.mov");
+  const to = await forkWorkspace({ repoRoot }, { workspaceId: from.id });
+  expect(git(to.path, "hash-object", "movie.mov")).toBe(expected);
+  await archiveWorkspace({ workspaceId: from.id, stashUncommitted: true });
+  await restoreWorkspace(from.id);
+  expect(git(from.path, "hash-object", "movie.mov")).toBe(expected);
 });
 
 /** One commit of its own, then one change of every kind, part of it staged. */

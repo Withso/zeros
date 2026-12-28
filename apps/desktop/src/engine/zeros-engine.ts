@@ -1,3 +1,4 @@
+import { ArchiveLossSchema } from "@zeros/protocol/remote-archive";
 import { LOCAL_QUEUE_CAPABILITY } from "@zeros/protocol/messages";
 import { LocalRuntimeClocks } from "./agents/local-runtime-idle";
 import { pendingLocalNotifications } from "./db/local-orchestration";
@@ -367,7 +368,7 @@ import {
   clearTurnSnapshots,
   type TurnFile,
 } from "./db/turns";
-import { cleanTurnRun, type TurnRunInfo } from "@zeros/protocol/turns";
+import { cleanTurnRun, observedFiles, savedUntracked, type SkippedFile, type TurnRunInfo } from "@zeros/protocol/turns";
 import {
   attachChatProviderIdentityIfUnbound,
   clearChatProviderIdentity,
@@ -413,6 +414,8 @@ interface TurnSnapshotContext {
   startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
+  beforeUntracked: string[];
+  skippedFiles: SkippedFile[];
   isGit: boolean;
   backgroundPaths?: Set<string>;
   observeBackgroundChanges?: boolean;
@@ -615,8 +618,10 @@ const STOPS_AGENTS_OF_CHATS = new Set([
 ]);
 
 /** A copy that is finished after its chat was deleted for good would stay in the repository: nothing names it any more. */
-async function snapshotTurn(root: string, chatId: string, turnId: string, which: SnapshotWhich): Promise<string | null> {
-  const commit = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, which));
+async function snapshotTurn(
+  root: string, chatId: string, turnId: string, which: SnapshotWhich, opts: Parameters<typeof snapshotWorkingTree>[2],
+): Promise<string | null> {
+  const commit = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, which), opts);
   if (!commit || !isChatErased(chatId)) return commit;
   await deleteSnapshotRefs(root, chatId, [turnId]);
   return null;
@@ -1558,7 +1563,7 @@ export class ZerosEngine {
     );
     const agentsAtWork = (workspaceId: string) =>
       [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
-    this.workspace.setAgentsAtWork(agentsAtWork);
+    this.workspace.setAgentsAtWork(id => !!this.workspaceAgentAdmissions.get(id)?.size || agentsAtWork(id));
     const archiveInUse = (workspaceId: string, root: string) => {
       if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
           this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
@@ -8314,6 +8319,8 @@ export class ZerosEngine {
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
+      const untracked: string[] = [];
+      const skippedFiles: SkippedFile[] = [];
       if (isGit) {
         // A warm already hashing this checkout finishes sooner than a fresh
         // capture would; wait for it (bounded) and reuse its cache.
@@ -8326,7 +8333,8 @@ export class ZerosEngine {
         do {
           refresh = previous?.backgroundRefresh;
           if (refresh) await refresh;
-          pre = await snapshotTurn(root, chatId, turnId, "pre");
+          untracked.length = skippedFiles.length = 0;
+          pre = await snapshotTurn(root, chatId, turnId, "pre", { largeFiles: skippedFiles, beforeUntracked: untracked });
         } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
       }
       // A reset/close can retire this execution while snapshotting is still in
@@ -8335,6 +8343,8 @@ export class ZerosEngine {
         if (isGit) await deleteSnapshotRefs(root, chatId, [turnId]);
         return null;
       }
+      if (isGit && !pre) skippedFiles.push({ path: "" });
+      const beforeUntracked = savedUntracked(untracked);
       startTurnRow({
         chatId,
         turnId,
@@ -8347,7 +8357,7 @@ export class ZerosEngine {
         agentId,
         summary,
         startedAt,
-        preSnapshot: pre,
+        preSnapshot: pre, skippedFiles, beforeUntracked,
       });
       const checkpoint: TurnSnapshotContext = {
         sessionId,
@@ -8358,7 +8368,7 @@ export class ZerosEngine {
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
         startedAt,
-        pre,
+        pre, skippedFiles, beforeUntracked: beforeUntracked ?? [],
         isGit,
       };
       this.latestTurnCheckpoints.set(sessionId, checkpoint);
@@ -8421,7 +8431,8 @@ export class ZerosEngine {
       const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
       const snapshotStartedAt = Date.now();
       const post = ctx.isGit
-        ? await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "post")
+        ? await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "post",
+            { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked })
         : null;
       // What this turn's own shell tools reported committing, kept only when
       // the commit exists here, so the Review tab can name the chat behind it.
@@ -8447,7 +8458,10 @@ export class ZerosEngine {
         // surface is Git-backed anyway), so snapshot-less turns record no files.
         files = [];
       }
+      if (ctx.isGit && !post) ctx.skippedFiles.push({ path: "" });
+      files = observedFiles(files, ctx.skippedFiles, paths);
       finishTurnRow(ctx.chatId, ctx.turnId, {
+        skippedFiles: ctx.skippedFiles,
         endedAt: Date.now(),
         stopReason,
         status,
@@ -8545,7 +8559,9 @@ export class ZerosEngine {
         if (file.oldPath) paths.add(file.oldPath);
       }
       const snapshotStartedAt = Date.now();
-      const post = await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "observed");
+      const authored = new Set(paths);
+      const post = await snapshotTurn(ctx.root, ctx.chatId, ctx.turnId, "observed",
+        { largeFiles: ctx.skippedFiles, preSnapshot: ctx.pre, beforeUntracked: ctx.beforeUntracked });
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
           !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
@@ -8561,7 +8577,7 @@ export class ZerosEngine {
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
         // Late captures can include edits made after this turn settled.
-        postSnapshot: post, files,
+        postSnapshot: post, files: observedFiles(files, ctx.skippedFiles, authored), skippedFiles: ctx.skippedFiles,
         resetBaseline: reset, commits: settled.commits,
       });
       ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
@@ -9132,9 +9148,10 @@ export class ZerosEngine {
       }
     } catch (err) {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
-      const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
+      const archive = (op === "workspace.archive" || (op === "workspace.get" && params.archiveCheck === true)) && isGitError(err) ? err.context : undefined;
       const unpushedHead = archive?.unpushedHead;
       const unsavedSubmodules = archive?.unsavedSubmodules;
+      const archiveLoss = archive ? ArchiveLossSchema.safeParse(archive.archiveLoss).data : undefined;
       const githubHttpsOffer = isGitError(err) ? err.context?.githubHttpsOffer : undefined;
       client.send(
         createMessage({
@@ -9149,7 +9166,7 @@ export class ZerosEngine {
             typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
               ? { context: { unpushedHead } }
               : Array.isArray(unsavedSubmodules) && unsavedSubmodules.every(name => typeof name === "string")
-              ? { context: { unsavedSubmodules: unsavedSubmodules as string[] } }
+              ? { context: { unsavedSubmodules: unsavedSubmodules as string[], ...(archiveLoss ? { archiveLoss } : {}) } }
               : typeof githubHttpsOffer === "string" && /^[0-9a-f-]{36}$/.test(githubHttpsOffer)
                 ? { context: { githubHttpsOffer } } : {}),
         }),

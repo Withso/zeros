@@ -181,6 +181,7 @@ import ZerosCore
             },
             entry("history.since", CloudHistoryReply<CloudMessageDeltaResult>.self) { _ = try await transport.since(chat, revision: 1) },
             entry("history.prompts", CloudHistoryReply<CloudSentMessages>.self) { _ = try await transport.sentMessages(chat) },
+            entry("chats.tools", CloudChatTools.self) { _ = try await transport.chatTools(chat) },
             entry("chats.rename", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .rename("Example title")) },
             entry("chats.suggestTitle", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .suggestTitle("Example title")) },
             entry("chats.close", CloudChatEditReply.self) { _ = try await transport.editChat(chat, .closed(true)) },

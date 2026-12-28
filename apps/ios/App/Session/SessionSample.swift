@@ -373,6 +373,7 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
     let sample: SessionSample
     private let feed: AsyncStream<Data>.Continuation
     private var incoming: AsyncStream<Data>.Iterator
+    private var toolsRead = false
 
     init(_ sample: SessionSample) {
         self.sample = sample
@@ -439,7 +440,14 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
                     return
                 }
             }
-            if let result = sample.answers[op + path] ?? sample.answers[op] {
+            if op == "tools.session.repositoryInventory", FixtureTransport.toolsExample == "connecting", !toolsRead {
+                toolsRead = true
+                let entries: CloudJSONValue = [
+                    ["id": "Calendar_aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa", "name": "Calendar", "status": "connecting"]
+                ]
+                push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op),
+                      "result": ["state": "ready", "entries": entries, "groups": [["kind": "mcp", "state": "ready", "entries": entries]]]])
+            } else if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {
                 let code = op == "workspace.rerunSetup" ? "CLOUD_V2_UNSUPPORTED" : "NOT_FOUND"

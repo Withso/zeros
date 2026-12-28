@@ -16,7 +16,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import { canCutFromWindow, coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2Prompt, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { TurnInfo, TurnResetResult } from "@zeros/protocol/turns";
+import type { SkippedFile, TurnInfo, TurnResetResult } from "@zeros/protocol/turns";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { messageSearchInput, MessageSearchIndex, MessageSearchError, boundMessageSearchHits, type MessageSearchDatabase, type MessageSearchHit } from "@zeros/protocol/agent-messages";
 
@@ -76,6 +76,8 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
 /** Worker-only reset authority. Legacy rows use their authored file list. */
 // Older workers read files and postSnapshot directly when resetting a turn.
 export type StoredTurn = TurnInfo & {
+  beforeUntracked?: string[];
+  skippedFiles?: SkippedFile[];
   observation?: Pick<TurnInfo, "postSnapshot" | "files">;
   /** Start of the snapshot used as the next background attribution baseline. */
   snapshotStartedAt?: number;
@@ -646,7 +648,7 @@ export class SessionStore {
     }
   }
 
-  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): TurnInfo[] {
+  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): StoredTurn[] {
     return structuredClone([...this.sessions.values()].filter(session => session.chat && (!chatId || session.chatId === chatId))
       .flatMap(session => (session.turns ?? []).map(turn => this.turnInfo(turn, options?.resettableOnly))));
   }
@@ -662,7 +664,8 @@ export class SessionStore {
     return turn ? structuredClone(turn) : undefined;
   }
 
-  private turnInfo({ observation, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+  private turnInfo({ observation, beforeUntracked: _beforeUntracked, skippedFiles, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): StoredTurn {
+    if (resettableOnly && skippedFiles !== undefined) return { ...turn, skippedFiles };
     return !resettableOnly && observation
       ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
       : turn;

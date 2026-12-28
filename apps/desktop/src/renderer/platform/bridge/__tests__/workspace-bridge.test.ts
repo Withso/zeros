@@ -885,7 +885,8 @@ describe("workspace archive / restore bridge", () => {
     expect(out).toEqual(result);
   });
 
-  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }, { unsavedSubmodules: ["vendor/lib"] }])(
+  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }, { unsavedSubmodules: ["vendor/lib"] },
+    { unsavedSubmodules: ["backend"], archiveLoss: { files: 2, commits: 1, unchecked: 0, unreadable: 0 } }])(
     "preserves archive retry and confirmation fields (%j)", async (context) => {
       await expect(bridgeWorkspaceArchive(fakeBridge({
         type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Archive deferred", context,

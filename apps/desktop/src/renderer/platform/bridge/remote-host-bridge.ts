@@ -1,3 +1,4 @@
+import type { RemoteChatFocus } from "@zeros/protocol/remote-agents";
 import { scriptResults } from "./remote-panel-scripts";
 import { z } from "zod";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
@@ -109,6 +110,7 @@ export interface RemoteHostView {
 }
 
 export type RemoteHostsMessage =
+  | { kind: "focus"; hostId: string; stream: string; chats: RemoteChatFocus }
   | { kind: "hosts"; enabled: boolean; hosts: RemoteHostView[] }
   | { kind: "event"; hostId: string; stream: string; seq: number; order: unknown; event: unknown }
   | { kind: "sync"; hostId: string; stream: string; seq: number; mode: "replayed" | "resynced"; snapshot: unknown; requests: readonly unknown[] }
@@ -435,6 +437,7 @@ export function watchRemoteActivity(watcher: () => void): () => void {
 export class RemoteHostBridge implements RemoteRouter {
   private hosts = new Map<string, RemoteHostView>();
   private enabled = false;
+  private readonly focused = new Map<string, Set<string>>();
   private readonly streams = new Map<string, RemoteHostContent>();
   private readonly recovering = new Map<string, Promise<unknown>>();
   /**
@@ -549,7 +552,11 @@ export class RemoteHostBridge implements RemoteRouter {
       }
     },
   });
-  private readonly transcripts = new RemoteTranscripts({ follows: hostId => this.streams.has(hostId), now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles });
+  private readonly transcripts = new RemoteTranscripts({
+    follows: hostId => this.streams.has(hostId),
+    hidden: (hostId, key) => this.focused.get(hostId)?.has(key) === false,
+    now: () => this.deps.now?.() ?? Date.now(), files: this.messageFiles,
+  });
   private readonly stored = new RemoteStoredHistory({ follows: hostId => this.streams.has(hostId) });
   /** What was taken back here, by the number that undoes it. */
   private readonly rewound = new Map<string, { chatKey: string; messages: number }>();
@@ -566,7 +573,10 @@ export class RemoteHostBridge implements RemoteRouter {
     hosts: () => this.live() ? this.hosts.values() : [],
     connected: hostId => this.connectedHost(hostId),
     list: (hostId, archived) => this.listed(hostId, archived),
-    offers: async hostId => hostOffers(await this.deps.commands.operations(hostId)),
+    offers: async hostId => {
+      const listed = await this.deps.commands.operations(hostId);
+      return { operations: hostOffers(listed), archiveDetails: takesRevision(listed, "workspace.archive", 2) };
+    },
     source: row => this.sourceOf(row.key),
     updatedAt: (hostId, workspaceId) => Math.max(0, ...(this.content(hostId)?.workspaces[workspaceId]?.chats ?? []).map(chat => chat.updatedAt)),
     saved: () => [...this.hosts.values()].some(host => host.savesHistory) ? this.history({ do: "list" }, result => result) : Promise.resolve(null),
@@ -858,6 +868,7 @@ export class RemoteHostBridge implements RemoteRouter {
       if (outcome.kind !== "applied") return;
       // The host sends a snapshot instead of what this window missed.
       if (message.kind === "sync") {
+        this.focused.delete(hostId);
         if (message.mode === "resynced") {
           this.transcripts.forget(hostId);
           this.forgetNames(hostId);
@@ -904,6 +915,7 @@ export class RemoteHostBridge implements RemoteRouter {
   private unfollow(hostId: string): void {
     this.kept.delete(hostId);
     this.forgetNames(hostId);
+    this.focused.delete(hostId);
     this.streams.delete(hostId);
     this.saved.forget(`remote:${hostId}:`);
     promptsMoved();
@@ -985,7 +997,9 @@ export class RemoteHostBridge implements RemoteRouter {
 
   private messagesMoved(target: RemoteWorkspaceTarget, chatId: string): void {
     const chat = remoteScopedId(target, chatId);
+    clearTimeout(this.rereads.get(chat));
     this.rereads.delete(chat);
+    if (this.focused.get(target.hostId)?.has(chat) === false) return;
     notifyRemoteRouter({ type: "DB_CHANGED", kinds: ["messages"], workspaceId: remoteWorkspaceKey(target), chatIds: [chat] });
   }
 
@@ -1030,6 +1044,23 @@ export class RemoteHostBridge implements RemoteRouter {
     if (message.kind === "prompts") {
       const { kind: _, hostId, workspaceId, chatId, ...device } = message;
       if (this.live() && this.hosts.has(hostId)) this.queues.device(remoteScopedId({ hostId, workspaceId }, chatId), device);
+      return;
+    }
+    if (message.kind === "focus") {
+      const { hostId, stream, chats } = message;
+      if (!this.live() || this.streams.get(hostId)?.stream !== stream) return;
+      const previous = this.focused.get(hostId);
+      if (!chats) {
+        this.focused.delete(hostId);
+        this.reread(hostId);
+        return;
+      }
+      const keys = new Set(chats.map(({ workspaceId, chatId }) => remoteScopedId({ hostId, workspaceId }, chatId)));
+      this.focused.set(hostId, keys);
+      if (previous) for (const { workspaceId, chatId } of chats) {
+        const target = { hostId, workspaceId };
+        if (!previous.has(remoteScopedId(target, chatId))) this.messagesMoved(target, chatId);
+      }
       return;
     }
     if (message.kind === "access") return this.accessMoved(message);
@@ -1112,6 +1143,7 @@ export class RemoteHostBridge implements RemoteRouter {
     this.enabled = false;
     this.hosts = new Map();
     this.deps.hostsChanged?.([]);
+    this.focused.clear();
     this.streams.clear();
     this.kept.clear();
     this.transcripts.forget();
@@ -1499,14 +1531,19 @@ export class RemoteHostBridge implements RemoteRouter {
   }
 
   /** Or what that computer asks before it stops or loses anything there. */
-  async archiveWorkspace(key: string, params: z.infer<typeof RemoteWorkspaceArchiveParamsSchema>): Promise<RemoteWorkspaceArchiveResult> {
-    const target = workspaceTarget(key), left = this.rows.leaving(target.hostId, target.workspaceId);
+  async archiveWorkspace(key: string, params: z.infer<typeof RemoteWorkspaceArchiveParamsSchema>, allowUnchecked = false): Promise<RemoteWorkspaceArchiveResult | null> {
+    const target = workspaceTarget(key);
+    const details = this.rows.archiveDetails(target.hostId) ??
+      takesRevision(await this.deps.commands.operations(target.hostId), "workspace.archive", 2);
+    // Never send a check-only request to a host that might treat it as Archive.
+    if (!details && (!allowUnchecked || params.checkOnly)) return null;
+    const left = params.checkOnly ? undefined : this.rows.leaving(target.hostId, target.workspaceId);
     let archivedAt: number | null = null;
     try {
-      const result = await this.followed(target, "workspace.archive", params, RemoteWorkspaceArchiveResultSchema);
+      const result = await this.followed(target, "workspace.archive", details ? { ...params, details: true } : params, RemoteWorkspaceArchiveResultSchema);
       if ("archivedAt" in result) archivedAt = result.archivedAt;
       return result;
-    } finally { left(archivedAt); }
+    } finally { left?.(archivedAt); }
   }
 
   async restoreWorkspace(key: string): Promise<RemoteWorkspaceRestoreResult> {

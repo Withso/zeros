@@ -5,6 +5,7 @@ import type { GithubIssue, GithubIssueList } from "@zeros/protocol/github-issues
 import type { RemotePullRequestAction } from "@zeros/protocol/remote-github";
 import { parseRemoteWorkspaceKey } from "@zeros/protocol/remote-host";
 
+import type { CloneSnapshot } from "../../../shared/clone-progress";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 import type {
   GithubAuthMethod,
@@ -99,7 +100,7 @@ import {
   bridgeWorkspaceListSnapshot,
   type WorkspaceListSnapshot,
   bridgeWorkspaceDelete,
-  bridgeWorkspaceArchive,
+  bridgeWorkspaceArchive, type WorkspaceArchiveArgs,
   bridgeWorkspaceSetMode,
   bridgeWorkspaceSetStatus,
   bridgeWorkspaceReassignLocalOrganization,
@@ -1049,6 +1050,10 @@ export async function workspaceListSnapshot(
 }
 
 /** See create-journal rows hidden from lists to distinguish provisioning from rollback. */
+export async function workspaceArchiveCheck(args: WorkspaceArchiveArgs): Promise<void> {
+  await bridgeWorkspaceGet(requireBridge("check the workspace"), args.workspaceId, args);
+}
+
 export async function workspaceGet(workspaceId: string): Promise<Workspace> {
   return bridgeWorkspaceGet(requireBridge("read the workspace"), workspaceId);
 }
@@ -1137,7 +1142,8 @@ export async function workspaceRecover(args: {
 }
 
 export interface WorkspaceRecoveryInfo {
-  action: "restore" | "locate" | "none";
+  action: "restore" | "locate" | "repository" | "none";
+  disk?: string;
   snapshotAt: number | null;
   /** Older Local engines omit this; only an explicit true enables deletion. */
   deletable?: boolean;
@@ -1150,6 +1156,18 @@ export function workspaceRecoveryInfo(
     requireBridge("check workspace recovery"),
     workspaceId,
   );
+}
+
+export type ReconnectedRepository = {
+  status: "repaired";
+  project: import("../state/projects-store").Project;
+  workspaces: Workspace[];
+  count: number;
+};
+
+export async function workspaceReconnectRepository(workspaceId: string, path: string) {
+  return await workspaceOp(requireBridge("locate the workspace"), "workspace.reconnectRepository",
+    { workspaceId, path }, 60_000) as ReconnectedRepository | { status: "different" } | { status: "working"; workspace: Workspace };
 }
 
 export function workspaceLocate(args: {
@@ -1196,10 +1214,7 @@ export interface RestoreResult {
 }
 
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
-export async function workspaceArchive(args: {
-  workspaceId: string;
-  keepBranch?: boolean; confirmedUnpushedHead?: string; confirmedSubmodules?: string[]; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
-}): Promise<ArchiveResult> {
+export async function workspaceArchive(args: WorkspaceArchiveArgs): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,
     ...args,
@@ -1420,8 +1435,17 @@ export interface CloneRepoResult {
   defaultBranch: string;
 }
 
+export async function listWorkspaceClones() {
+  return isNativeRuntime() ? nativeInvoke<(CloneRepoArgs & { resumeId: string })[]>("workspace_clone_list") : [];
+}
+
+export function forgetWorkspaceClone(id: string) {
+  if (isNativeRuntime()) void nativeInvoke("workspace_clone_forget", { id }).catch(() => {});
+}
+
 export async function workspaceClone(
-  args: CloneRepoArgs,
+  args: CloneRepoArgs & { resumeId?: string },
+  watch?: { id?: string; signal: AbortSignal; onProgress: (state: CloneSnapshot) => void },
 ): Promise<CloneRepoResult> {
   if (!isNativeRuntime()) {
     throw new Error(
@@ -1429,7 +1453,20 @@ export async function workspaceClone(
     );
   }
   refuseRemoteValues(args.parentFolder);
-  return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  if (!watch) return nativeInvoke<CloneRepoResult>("workspace_clone", args);
+  const id = watch.id ?? crypto.randomUUID();
+  const unlisten = await nativeListen<{ id: string; progress: CloneSnapshot }>("workspace-clone-progress", event => {
+    if (event.id === id) watch.onProgress(event.progress);
+  });
+  const cancel = () => { void nativeInvoke("workspace_clone_cancel", { id }).catch(() => {}); };
+  try {
+    watch.signal.throwIfAborted();
+    watch.signal.addEventListener("abort", cancel, { once: true });
+    return await nativeInvoke<CloneRepoResult>("workspace_clone", { ...args, id });
+  } finally {
+    watch.signal.removeEventListener("abort", cancel);
+    unlisten();
+  }
 }
 
 export interface InspectFolderResult {

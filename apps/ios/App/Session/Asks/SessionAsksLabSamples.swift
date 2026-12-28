@@ -466,7 +466,7 @@ actor SessionSampleServer: ShellTransport {
         return try detail(key)
     }
 
-    func toolSignIn(_ owner: OrganizationKey, server: String) async throws -> URL {
+    func toolSignIn(_ owner: OrganizationKey, server: String, repositories: [String]) async throws -> URL {
         try await Task.sleep(for: .seconds(1))
         guard let page = URL(string: "https://linear.app/oauth/authorize") else { throw ShellError.missingFixture }
         return page

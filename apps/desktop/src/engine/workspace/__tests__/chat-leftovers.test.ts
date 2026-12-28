@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bulkUpsertChats, deleteChat, listChats, upsertChat, type ChatRow } from "../../db/chats";
 import { openZerosDb, zerosDbFile } from "../../db/database";
 import { searchMessages, upsertChatMessagesBulk } from "../../db/messages";
-import { removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
+import { moveRepoRoot, removeRepoByRoot, upsertRepoByRoot } from "../../db/projects";
 import { saveResetUndo } from "../../db/reset-undo";
 import { startTurn } from "../../db/turns";
 import { closeState, setStateRootForTesting } from "../../git";
@@ -153,6 +153,21 @@ it("keeps the chat of a removed repository that has a workspace inside", async (
   removeRepoByRoot(repo);
   await pass();
   expect(texts()).toEqual(["outer"]);
+});
+
+it.each([["is new in Zeros", false], ["was added before", true]])("keeps the chat of a repository that only moved, until it is removed (its folder %s)", async (_name, added) => {
+  const moved = path.join(base, "moved");
+  leave("turn", { turn: { workspaceId: "local-main", folder: repo } });
+  leave("newer", { turn: { workspaceId: repo, folder: path.join(repo, "docs") } });
+  renameSync(repo, moved);
+  if (added) upsertRepoByRoot({ repoRoot: moved });
+  openZerosDb().transaction(() => moveRepoRoot(repo, moved, "repo"))();
+  await pass();
+  expect(texts()).toEqual(["newer", "turn"]);
+  openZerosDb().prepare("DELETE FROM janitor_state WHERE key = 'chat-leftovers'").run();
+  removeRepoByRoot(moved);
+  await pass();
+  expect(texts()).toEqual([]);
 });
 
 it("goes on where it was interrupted, and runs only once", async () => {

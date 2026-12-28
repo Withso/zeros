@@ -2,8 +2,9 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import {
-  emptyWriteAheadLog, eraseNotedChat, finishChatErasure, pendingChatErasures, type ChatErasure,
+  emptyWriteAheadLog, eraseNotedChat, finishChatErasure, keepChatErasure, pendingChatErasures, type ChatErasure,
 } from "../db/chat-deletion";
+import { isKnownRepoRoot, movedFolder } from "../db/projects";
 import { deleteChatsSnapshotRefs, isNoRepository } from "../git/turns-git";
 
 const isMissing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
@@ -26,18 +27,19 @@ function hasRepository(folder: string): boolean {
   }
 }
 
-/** A repository that is gone took its file copies with it. False: Git refused, so a later start tries again. */
-async function deleteFileCopies({ chatId, roots }: ChatErasure): Promise<boolean> {
-  let done = true;
-  for (const root of new Set(roots)) {
+/** Returns the folders that a later start has to try again: Git refused, or a repository that is still in Zeros was
+ *  moved or is on a disk that is not connected. One that is gone took its file copies with it. */
+async function deleteFileCopies({ chatId, roots }: ChatErasure): Promise<string[]> {
+  const left: string[] = [];
+  for (const root of new Set(roots.flatMap(folder => [folder, movedFolder(folder)]))) {
     try {
       statSync(root);
       await deleteChatsSnapshotRefs(root, [chatId]);
     } catch (error) {
-      if (!isMissing(error) && !(isNoRepository(error) && !hasRepository(root))) done = false;
+      if (isMissing(error) ? isKnownRepoRoot(root) : !isNoRepository(error) || hasRepository(root)) left.push(root);
     }
   }
-  return done;
+  return left;
 }
 
 /** Finishes the chat deletions that the database has a note of, one chat at a time and never in the way of a request. */
@@ -67,7 +69,10 @@ export class ChatErasures {
       await nextTurn();
       if (signal.aborted) return;
       const erasure = eraseNotedChat(chatId);
-      if (erasure && await deleteFileCopies(erasure)) finishChatErasure(chatId);
+      if (!erasure) continue;
+      const left = await deleteFileCopies(erasure);
+      if (left.length) keepChatErasure(chatId, left);
+      else finishChatErasure(chatId);
     }
     for (let attempt = 0; attempt < 5 && !emptyWriteAheadLog(); attempt++) {
       try { await delay(1_000, undefined, { signal }); } catch { return; }

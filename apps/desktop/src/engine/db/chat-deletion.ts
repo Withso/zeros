@@ -10,7 +10,7 @@ import { openZerosDb } from "./index";
 import { forgetLocalChat } from "./local-orchestration";
 import { deleteMcpChatNotices } from "./mcp-servers";
 import { flushStreamingChatMessages, forgetChatMessages } from "./messages";
-import { registeredRemovalRoot } from "./projects";
+import { formerRepoRoots, movedFolder, registeredRemovalRoot } from "./projects";
 import { nextRev, recordTombstone } from "./sync";
 
 export interface ChatErasure {
@@ -194,7 +194,13 @@ export const repositoryFolders = (repoRoot: string, chatFolder?: string): string
 export const isRepositoryFolder = (folder: string, ownFolders: readonly string[]): boolean =>
   onlyOwner(folderOwners(ownFolders)(folder), REPOSITORY);
 
-/** Review comments of a workspace, or of a repository's own folder. */
+/** Review comments of a repository's own folder, also from before it was moved. */
+export function deleteRepositoryReviewComments(repoRoot: string): void {
+  const root = registeredRemovalRoot(repoRoot);
+  deleteReviewComments([repoRoot, root, ...formerRepoRoots(root)]);
+}
+
+/** Review comments of a workspace. */
 export function deleteReviewComments(owners: readonly string[]): void {
   const db = openZerosDb();
   overwriting(() => {
@@ -224,9 +230,10 @@ function goneOwner(chatId: string): string[] | null {
   const gone = records.every(({ id, folder }) => {
     // A repository's own folder has its path for an id, or one that every repository shared.
     const workspace = id && id !== "local-main" && !path.isAbsolute(id) ? id : null;
-    const places = [folder, workspace ? null : id].filter((place): place is string => !!place && path.isAbsolute(place)).map(spelling);
+    const before = [folder, workspace ? null : id].filter((place): place is string => !!place && path.isAbsolute(place));
+    const places = before.map((place) => spelling(movedFolder(place)));
     // A turn names the Git root too, so a live folder inside can be where the chat was.
-    if (places.some((place) => inside(place, live) || live.some((folder) => inside(folder, [place])))) return false;
+    if ([...before.map(spelling), ...places].some((place) => inside(place, live) || live.some((folder) => inside(folder, [place])))) return false;
     // A folder alone can be one that the workspace had before, so it only counts in a repository that was removed.
     return workspace ? !workspaces.some((row) => row.id === workspace) : places.length > 0 && places.every((place) => inside(place, removed));
   });
@@ -247,6 +254,11 @@ export function eraseLeftover(chatId: string): "erased" | "kept" | "nothing" {
   }).immediate());
   if (result === "erased") forgetChatMessages(chatId);
   return result;
+}
+
+/** The rows are gone, but not the file copies in these folders. */
+export function keepChatErasure(chatId: string, roots: readonly string[]): void {
+  openZerosDb().prepare("UPDATE janitor_state SET value = ? WHERE key = ?").run(JSON.stringify({ roots }), NOTE + chatId);
 }
 
 /** Rows and file copies are gone. */

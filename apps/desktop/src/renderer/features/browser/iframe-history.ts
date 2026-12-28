@@ -13,6 +13,33 @@ export function snapshotIframeHistory(
   return { entries: [...entries], index };
 }
 
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+};
+
+/** The only way a page can have gone when it moved through its own history, or
+ * null when it could be either: repeating a guess could lead the wrong way.
+ * The page sees every entry of its own site, this record the other sites too.
+ * A page that moved by itself is recorded as a new step, so its address is
+ * there twice, and another site's page in between may really lie ahead. */
+export function onlyHistoryStep(
+  entries: string[],
+  index: number,
+  page: { back: boolean; forward: boolean },
+): "back" | "forward" | null {
+  const here = entries[index] ?? "";
+  const earlier = entries.slice(0, Math.max(index, 0)).lastIndexOf(here);
+  const mayLieAhead =
+    earlier >= 0 && entries.slice(earlier, index).some((url) => originOf(url) !== originOf(here));
+  const back = index > 0 || page.back;
+  const forward = index < entries.length - 1 || page.forward || mayLieAhead;
+  return back === forward ? null : back ? "back" : "forward";
+}
+
 /** Reconcile a trusted committed URL with the renderer-owned history stack.
  * Same-document history traversal reports the destination through
  * `did-navigate-in-page`, just like pushState/hash navigation. Matching an

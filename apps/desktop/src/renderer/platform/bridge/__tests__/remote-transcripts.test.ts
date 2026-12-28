@@ -134,7 +134,7 @@ function setup({ goesBack = false, files, agentId = "claude" }: { agentId?: stri
     sync();
     return show(chatId);
   };
-  return { bridge, client, read, resync, sync, record, say, message, paused, rewind, slow, show, afresh, operate, checkStatus };
+  return { bridge, client, read, resync, sync, deliver, record, say, message, paused, rewind, slow, show, afresh, operate, checkStatus };
 }
 const text = (value: string) => ({ kind: "text", text: value });
 /** A person's message, by the operation that sent it. */
@@ -802,6 +802,51 @@ it("shows older messages with their files too", async () => {
     found = rows.map(({ payload }) => JSON.parse(payload) as { text?: string }).find(row => row.text === "Look");
   }
   expect(found).toMatchObject({ attachments: [{ name: "plan.png" }] });
+});
+
+it("keeps the last real number across omitted chunks and shares the history read on a quick return", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  await host.show();
+  host.say(1, text("A"));
+  host.record(1, text("B"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  host.record(1, text("C"));
+  host.say(1, text("D"));
+  const release = host.slow();
+  const first = host.show(), back = host.show();
+  await vi.waitFor(() => expect(host.read).toHaveBeenCalledTimes(2));
+  host.say(1, text("E"));
+  release();
+  const [one, two] = await Promise.all([first, back]);
+  expect(one).toEqual(two);
+  expect(one.at(-1)?.text).toBe("ABCDE");
+  host.say(1, done);
+  host.message(2, "next", "running");
+  host.say(2, text("F"));
+  const live = await host.show();
+  expect(host.read).toHaveBeenCalledTimes(2);
+  expect(host.resync).not.toHaveBeenCalled();
+  expect(content(live)).toEqual(content(await host.afresh()));
+});
+
+it("does not count an early read of a hidden turn as the end of the omission", async () => {
+  const host = setup();
+  host.record(1, prompt("first"));
+  await host.show();
+  const focus = (visible: boolean) => host.bridge.apply({
+    kind: "focus", hostId: HOST, stream: STREAM(2), chats: visible ? [{ workspaceId: WS, chatId: CHAT }] : [],
+  });
+  focus(false);
+  host.record(1, text("a"));
+  host.deliver({ kind: "deferred", turnId: TURN(1) });
+  await host.show();
+  host.record(1, text("b"));
+  focus(true);
+  host.say(1, text("c"));
+  expect((await host.show()).at(-1)?.text).toBe("abc");
+  host.say(1, done);
+  expect(content(await host.show())).toEqual(content(await host.afresh()));
 });
 
 it.each(["claude", "codex", "cursor"])("limits interrupted command rows to Claude chats (%s)", async agentId => {
