@@ -212,6 +212,24 @@ describe("turns-git", () => {
     expect((await exec("git", ["ls-files"], { cwd: root })).stdout).toBe("seed.txt\n");
   });
 
+  it("archives private Drive files, except one the person agreed to leave behind", async ({ skip }) => {
+    const folder = path.join(root, ".context/drive"), locked = path.join(folder, "locked");
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "kept"), "kept");
+    await writeFile(locked, "locked");
+    await writeFile(path.join(root, ".git/info/exclude"), "/.context/drive\n");
+    await chmod(locked, 0);
+    try {
+      if (await readFile(locked).then(() => true, () => false)) skip("This account can read mode 000 files");
+      const archive = (omitForcedPaths?: string[]) =>
+        snapshotWorkingTree(root, "refs/zeros/archive/drive", { largeFiles: "keep", keepContext: true, omitForcedPaths });
+      expect(await archive()).toBeNull();
+      const saved = (await archive([".context/drive/locked"]))!;
+      expect(await blobOid(root, saved, ".context/drive/kept")).toBeTruthy();
+      expect(await blobOid(root, saved, ".context/drive/locked")).toBeNull();
+    } finally { await chmod(locked, 0o600); }
+  });
+
   it("retries an unreadable file without losing a readable turn edit", async ({ skip }) => {
     const report = path.join(root, "report.txt");
     await writeFile(report, "private");
