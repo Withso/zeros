@@ -24,6 +24,7 @@ internal class EditReply(
         val id: String,
         val title: String,
         val archived: Boolean,
+        val closedAt: Long? = null,
     )
 }
 
@@ -32,7 +33,14 @@ internal suspend fun CloudClient.edit(
     request: EditRequest,
 ): EditReply.Edited {
     val path = "chats/${encoded(chat.chatId)}/edit"
-    val edited = post(chat.workspace, path, WireJson.encodeToString(request), EditReply.serializer()).chat
+    val edited =
+        post(
+            chat.workspace,
+            path,
+            WireJson.encodeToString(request),
+            EditReply.serializer(),
+            feature = if (request.archived == true) "chat-closed-at-v1" else null,
+        ).chat
     if (edited.id != chat.chatId) throw CloudFailure(CloudFailure.Reason.Unreadable)
     return edited
 }

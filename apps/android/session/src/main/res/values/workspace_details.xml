@@ -38,8 +38,10 @@
     <string name="workspace_setup_ended_only_today">Today at %1$s</string>
     <string name="workspace_setup_exit">Exit %1$d</string>
     <string name="workspace_setup_exit_command">%1$s, exit %2$d</string>
+    <string name="workspace_setup_retry_failed">Couldn’t start setup</string>
     <string name="workspace_setup_failed">The setup failed</string>
     <string name="workspace_setup_not_awake">The workspace isn’t running</string>
+    <string name="workspace_setup_action">%1$s, %2$s</string>
     <string name="workspace_setup_not_given">Couldn’t give it to the agent</string>
     <string name="workspace_setup_not_read">Couldn’t read the output</string>
     <string name="workspace_setup_nothing">It printed nothing</string>

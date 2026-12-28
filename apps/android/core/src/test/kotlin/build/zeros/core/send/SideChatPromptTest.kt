@@ -62,6 +62,47 @@ class SideChatPromptTest {
         }
 
     @Test
+    fun `a model retry can shorten a review without losing its private question or changing the bubble`() =
+        runTest {
+            val document = "Root" + "earlier ".repeat(500) + "Newest"
+            val source = CommentSource("repo", 1, document, listOf(4, document.length - 6), bodyStart = 0)
+            val comment = TileContent.Comment("id", "Writer", "Root", null, null, null, source)
+            val tile = Tile("review", comment, TileState.Ready())
+            val original = Draft(Words("Fix"), listOf(tile), handoff = handoff).message(null)
+            val content = original.sideChatRetry(handoff, null, "Continue", continuing = false)
+            val result = content.body().encodedWithHandoff(content, 4096)
+            assertFalse(result.missing)
+            assertTrue(result.body.encodeToByteArray().size <= 4096)
+            val request = WireJson.decodeFromString<PromptBody>(result.body)
+            assertEquals(PromptPart.Text(handoff.prefix + "Fix"), request.prompt.first())
+            assertEquals("Continue", request.bubble?.displayText)
+            assertNull(request.bubble?.retryText)
+            assertEquals(LocalRetry("message", handoff, "Fix"), result.localRetry)
+            assertEquals(tile, original.asDraft.tiles.single())
+        }
+
+    @Test
+    fun `only the first recovered message takes the pending side chat history`() {
+        val one = QueuedMessage("one", MessageContent("First", handoff = handoff), OPTIONS, 1)
+        val two = QueuedMessage("two", MessageContent("Second"), OPTIONS, 2)
+        val queue = SendQueue().with(one, SendPlace.Last).with(two, SendPlace.Last)
+        val deleted = queue.afterDeletion()
+        assertEquals(
+            handoff.prefix,
+            deleted.messages
+                .first()
+                .content.asDraft.handoff
+                ?.prefix,
+        )
+        assertNull(
+            deleted.messages
+                .last()
+                .content.asDraft.handoff,
+        )
+        assertNull(deleted.handoff)
+    }
+
+    @Test
     fun `the queue keeps one private copy across an edit and a restart`() =
         runTest {
             val phone = SendPhone(this)
@@ -99,6 +140,7 @@ class SideChatPromptTest {
                 val base = Draft(Words("independent"))
                 val move = DraftMove(original, destination, { changed }, base) {}
                 assertEquals(true, source.tap { moveEdit(saved.id, move) })
+                assertFalse(source.state.rows.any { it.message.id == saved.id })
                 source.start()
                 val fields = source.saved.drafts.mapValues { WireJson.decodeFromString<Draft>(it.value) }
                 assertEquals(base, fields[original])
@@ -182,7 +224,7 @@ class SideChatPromptTest {
         val other = QueuedMessage("other", MessageContent("Next"), OPTIONS, 13)
         val queue =
             SendQueue()
-                .with(again, SendPlace.Last, isRetry = true)
+                .with(again.copy(isRetry = true), SendPlace.Last)
                 .with(other, SendPlace.Last)
                 .moved(other.id, again.id)
         assertEquals(other, queue.next(isBusy = false))
@@ -232,14 +274,21 @@ class SideChatPromptTest {
                     .message.content
             val request = queued.body().encodedWithHandoff(queued, limit)
             assertTrue(request.body.encodeToByteArray().size <= limit)
-            assertNotNull(request.localRetry)
+            assertNotNull(request.localRetry?.handoff)
         }
 
     @Test
     fun `a second cut preserves the end of an already shortened answer and counts the continuation`() {
         val answer = "💡".repeat(74_000) + "Conclusion"
         val first = MessageContent("Again", handoff = Handoff(start + "## Assistant\n\n" + answer + end))
-        val shortened = assertNotNull(first.body().encodedWithHandoff(first, limit).localRetry)
+        val shortened =
+            assertNotNull(
+                first
+                    .body()
+                    .encodedWithHandoff(first, limit)
+                    .localRetry
+                    ?.handoff,
+            )
         val next =
             first.copy(
                 text = "Continue",
@@ -267,8 +316,10 @@ class SideChatPromptTest {
         assertEquals(handoff.prefix + words, (prompt.prompt.first() as PromptPart.Text).text)
         assertEquals(words, prompt.bubble?.displayText)
         assertNull(prompt.bubble?.retryText)
-        val retry = LocalRetry("first", assertNotNull(encoded.localRetry))
-        val queue = SendQueue(localRetry = retry).finished("first")
+        val retry = assertNotNull(encoded.localRetry)
+        assertEquals(handoff, retry.handoff)
+        assertEquals("message", retry.id)
+        val queue = SendQueue(localRetry = retry).finished(retry.id)
         val saved = queue.changeFrom(SendQueue())
         val restored = SavedSendQueue(assertNotNull(saved.head), saved.messages).queue()
         assertEquals(queue, restored)

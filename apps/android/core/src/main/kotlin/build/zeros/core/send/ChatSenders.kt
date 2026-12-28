@@ -55,6 +55,15 @@ public class ChatSenders internal constructor(
     private val lane = Mutex()
     private val mutableUnsent = MutableStateFlow(emptySet<ChatAddress>())
 
+    private val mutableRecoveries = MutableStateFlow(emptyMap<ChatAddress, QueuedMessage>())
+
+    /** One at a time per chat, including refusals saved by an earlier launch. */
+    public val recoveries: StateFlow<Map<ChatAddress, QueuedMessage>> = mutableRecoveries.asStateFlow()
+
+    internal fun deleted(chat: ChatAddress) {
+        synchronized(opened) { opened[chat] }?.deleted()
+    }
+
     /** The sessions with something that only this phone has. */
     public val unsent: StateFlow<Set<ChatAddress>> = mutableUnsent.asStateFlow()
 
@@ -136,8 +145,19 @@ public class ChatSenders internal constructor(
                 onGone = onGone,
             )
         scope.launch {
-            val isUnsent = sender.state.map { it.isUnsent }.distinctUntilChanged()
-            isUnsent.collect { note(address, it) }
+            sender.state
+                .map { state ->
+                    val waiting =
+                        state.rows.filter {
+                            it.message.isHere && it.message.problem == SendProblem.SessionDeleted
+                        }
+                    val next = waiting.find { it.message.id == state.editing } ?: waiting.firstOrNull()
+                    state.isUnsent to next?.message
+                }.distinctUntilChanged()
+                .collect { (unsent, next) ->
+                    note(address, unsent)
+                    mutableRecoveries.update { if (next == null) it - address else it + (address to next) }
+                }
         }
         return sender
     }
@@ -173,6 +193,7 @@ public class ChatSenders internal constructor(
                 opened.filterKeys { it.workspace.workspaceId == id }.also { opened.keys.removeAll(it.keys) }
             }
         ended.values.forEach { it.end() }
+        mutableRecoveries.update { it - ended.keys }
         scope.launch {
             lane.withLock {
                 ended.values.forEach { it.lastSaved() }

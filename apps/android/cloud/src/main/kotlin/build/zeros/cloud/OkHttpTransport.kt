@@ -91,6 +91,13 @@ public class OkHttpTransport :
         callbackFlow {
             val listener =
                 object : WebSocketListener() {
+                    override fun onOpen(
+                        webSocket: WebSocket,
+                        response: Response,
+                    ) {
+                        request.onProtocol?.invoke(response.header("Sec-WebSocket-Protocol"))
+                    }
+
                     override fun onMessage(
                         webSocket: WebSocket,
                         text: String,
@@ -103,7 +110,7 @@ public class OkHttpTransport :
                         code: Int,
                         reason: String,
                     ) {
-                        end(SocketClosed(code))
+                        end(SocketClosed(code, reason))
                     }
 
                     override fun onFailure(

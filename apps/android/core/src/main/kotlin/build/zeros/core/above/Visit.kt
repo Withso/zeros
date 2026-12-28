@@ -58,7 +58,7 @@ internal class Visit(
     private val clock: Clock,
     private val dismissed: (turnId: String?) -> Set<String>,
     /** The session has these messages. */
-    private val onShown: (messageIds: Set<String>) -> Unit,
+    private val onShown: suspend (messageIds: Set<String>) -> Unit,
     private val onNews: () -> Unit,
 ) {
     /** How many screens show it. */
@@ -104,7 +104,7 @@ internal class Visit(
     fun message(id: String): Message? {
         val opening = transcript?.opening?.takeIf { it.id == id }
         return transcript?.messages?.find { it.id == id }
-            ?: opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt) }
+            ?: opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt, contextFull = it.contextFull) }
     }
 
     // Sources
@@ -229,6 +229,7 @@ internal class Visit(
                 availableAgents = logins,
                 stoppedHere = sending.stoppedTurns,
                 dismissed = dismissed(turn?.id),
+                canCompact = asks.state.value.canCompact,
             )
         if (next != facts) judged = next.judgement
         // Usually it says so a moment after the agent ended.
@@ -270,7 +271,11 @@ internal class Visit(
             val end = ends.find { it.messageId == turn.id }
             val isSaid =
                 when {
-                    turn.isStopped -> end != null || turn.id in stoppedHere
+                    turn.status?.known == TurnStatus.Failed && judged.trouble is Trouble.StoppedWorking -> end != null
+
+                    // A local tap can lose to someone else's Stop. Ask who reached it first.
+                    turn.isStopped -> end?.isOver == true
+
                     else -> turn.hasEnded || end?.isOver == true
                 }
             return if (isOver && !isSaid) Question(turn.id, turn.status, live, workspace?.state?.known) else null

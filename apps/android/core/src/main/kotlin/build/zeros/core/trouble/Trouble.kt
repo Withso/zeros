@@ -99,6 +99,7 @@ public sealed interface Trouble {
         /** False with Cursor and where several people can write, because the server refuses it there. */
         val canCompact: Boolean,
         override val actions: List<Action>,
+        val failed: Boolean = false,
     ) : OfTurn
 
     public data class CutOff(

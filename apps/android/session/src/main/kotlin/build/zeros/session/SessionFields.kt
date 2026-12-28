@@ -7,7 +7,9 @@ import build.zeros.core.composer.UnsentDraft
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.send.QueuedMessage
 import build.zeros.core.send.asDraft
+import build.zeros.core.send.choice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 /**
  * What a person writes in the sessions of one account, from the sign-in to its end. All of it belongs to the main
@@ -80,10 +83,45 @@ public class SessionFields(
         follow(home)
     }
 
+    /** A refused row and its replacement field must change owners in the same store transaction. */
+    private suspend fun recover(
+        home: OrganizationHome,
+        chat: ChatAddress,
+        message: QueuedMessage,
+    ) {
+        val drafts = composers.drafts
+        val workspace = chat.workspace.workspaceId
+        val rooms = home.rooms.open(workspace)
+        rooms.refusedAsDeleted(chat.chatId)
+        drafts.awaitSubmission(chat)
+        if (home.senders.recoveries.value[chat] != message) return
+        val sender = home.senders.open(workspace, chat.chatId)
+        val next = chat.copy(chatId = UUID.randomUUID().toString())
+        val edit = drafts[chat].revision?.takeIf { !it.isInSession && it.id == message.id }
+        val original = message.content.asDraft
+        val recovered =
+            (edit?.message ?: original).copy(
+                choice = edit?.choice ?: message.options.choice,
+                handoff = original.handoff,
+            )
+        val moved =
+            drafts
+                .move(chat, next, isEdit = true, read = { recovered }) { move ->
+                    sender.recover(message, move)
+                }.await()
+        if (moved) rooms.recovered(chat.chatId, next.chatId)
+    }
+
     /** The phone keeps nothing for messages that arrived and for workspaces that this account lost. */
     private fun follow(home: OrganizationHome) {
         work.launch(start = CoroutineStart.UNDISPATCHED) {
             home.settled.collect { composers.letGo(it.asDraft) }
+        }
+        work.launch {
+            composers.drafts.restored()
+            home.senders.recoveries.collect { pending ->
+                for ((chat, message) in pending) recover(home, chat, message)
+            }
         }
         work.launch {
             val forgotten = mutableSetOf<String>()

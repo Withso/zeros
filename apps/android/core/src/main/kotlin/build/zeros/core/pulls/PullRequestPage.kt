@@ -64,6 +64,7 @@ public class PullRequestPage internal constructor(
     private val clock: Clock = Clock.systemUTC(),
     /** Null where only GitHub is asked. */
     private val local: LocalBranch? = null,
+    private val history: MergeHistory? = null,
 ) {
     /** What came of one question. */
     private class Answer<out T>(
@@ -159,6 +160,12 @@ public class PullRequestPage internal constructor(
         }
     }
 
+    public suspend fun conflicts(revision: PullRequestRevision): ConflictFiles? {
+        val shown = state.value
+        if (shown.isViewOnly || shown.pull?.revision != revision || !shown.pull.hasConflicts) return null
+        return ask { local?.conflicts(revision) }.value
+    }
+
     /** The last lines of a check that has a log. */
     public suspend fun log(check: PullRequestCheck): CheckLog {
         val number = number ?: return CheckLog.Missed
@@ -244,11 +251,13 @@ public class PullRequestPage internal constructor(
         val number = number ?: github.find()?.number ?: return null
         this.number = number
         return coroutineScope {
-            val checks = async { ask { github.checks(number) } }
+            // On refresh the head can have changed, and the checks reply doesn't identify its commit.
+            val initialChecks = if (pull == null) async { ask { github.checks(number) } } else null
             val reviews = async { ask { github.reviews(number) } }
             val inline = async { ask { github.inlineReview(number) } }
             val local = async { readLocal() }
             val pull = ask { github.pull(number) }
+            val checks = initialChecks ?: async { ask { github.checks(number) } }
             // The first time, the page doesn't wait for the rest.
             if (this@PullRequestPage.pull == null && pull.value != null && merges == before) {
                 accept(pull.value)
@@ -348,6 +357,7 @@ public class PullRequestPage internal constructor(
     private fun accept(next: GithubReply<GithubPull>) {
         val last = pull?.result
         val new = next.result
+        if (new.isMerged) history?.observed(place.repository, new)
         if (last?.headSha != new.headSha) checks = null
         if (last?.number != new.number || pull?.authority != next.authority) {
             clearComments()

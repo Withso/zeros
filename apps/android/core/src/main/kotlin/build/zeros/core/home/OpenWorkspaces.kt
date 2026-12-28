@@ -14,6 +14,8 @@ import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.LocalBranch
+import build.zeros.core.pulls.MergeHistory
+import build.zeros.core.pulls.MergeRecord
 import build.zeros.core.pulls.PullRequestPage
 import build.zeros.core.pulls.PullRequestPlace
 import build.zeros.core.pulls.RepositoryInstructions
@@ -22,7 +24,9 @@ import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsChanges
 import build.zeros.core.rooms.RoomSearch
 import build.zeros.core.rooms.Setup
+import build.zeros.core.rooms.SetupRepairs
 import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.rooms.setupRepositories
 import build.zeros.core.send.isBusy
 import build.zeros.core.transcripts.TranscriptRequest
 import build.zeros.core.transcripts.Transcripts
@@ -34,6 +38,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
@@ -41,6 +47,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
+import kotlinx.coroutines.supervisorScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Clock
@@ -55,7 +62,7 @@ public class OpenWorkspace internal constructor(
     public val changes: WorkspaceChanges,
     /** Finds a session by its name or by what was said in it. */
     public val search: RoomSearch,
-    public val setup: Setup,
+    public val setups: StateFlow<List<Setup>>,
     /** Archives it and brings it back. */
     public val details: DetailsChanges,
     /** Reads a session to copy or share it. */
@@ -63,6 +70,7 @@ public class OpenWorkspace internal constructor(
     /** What the person's settings of the repository add to the jobs for an agent. */
     public val instructions: RepositoryInstructions,
     private val page: PullPages,
+    private val history: MergeHistory,
     private val scope: CoroutineScope,
 ) {
     /**
@@ -70,6 +78,10 @@ public class OpenWorkspace internal constructor(
      * less. Null for a workspace that can't be opened.
      */
     public val pullRequest: StateFlow<PullRequestPage?> get() = page.state
+
+    public suspend fun refreshMerges(repository: String): Unit = history.read(repository)
+
+    public val merges: StateFlow<List<MergeRecord>> get() = history.state
 
     /** All checkouts share the same page per repository. Only the visible page polls GitHub. */
     public val pullRequests: StateFlow<Map<String, PullRequestPage>> get() = page.pages
@@ -152,6 +164,7 @@ public class OpenWorkspaces internal constructor(
     private val scope: CoroutineScope,
     private val clock: Clock,
     private val parsing: CoroutineContext = Dispatchers.Default,
+    private val delivered: suspend (String, String, String) -> Boolean,
 ) {
     private class Opened(
         val workspace: OpenWorkspace,
@@ -202,11 +215,37 @@ public class OpenWorkspaces internal constructor(
                 parsing = parsing,
             )
         scope.launch { link.frames.collect { frame -> heard(frame, changes) } }
+        val repairs =
+            SetupRepairs(account, address, known.repository, saved, scope, clock) { chat, message ->
+                delivered(known.id, chat, message)
+            }
+        val setups = MutableStateFlow<List<Setup>>(emptyList())
+        scope.launch {
+            workspace.map { it.setupRepositories }.distinctUntilChanged().collectLatest { names ->
+                supervisorScope {
+                    setups.value =
+                        names.map { name ->
+                            Setup(
+                                account,
+                                address,
+                                workspace,
+                                link.computer { name },
+                                repairs,
+                                this,
+                                name,
+                                refresh = { onChange(workspace.value) },
+                            )
+                        }
+                }
+            }
+        }
+        val history = MergeHistory(address, client, account, saved, scope, clock, changes::merged)
         return OpenWorkspace(
+            history = history,
             sleep = sleep,
             changes = changes,
             search = RoomSearch(client, address, rooms(known.id).state, scope),
-            setup = Setup(account, address, workspace, computer, saved, scope, clock),
+            setups = setups,
             details = DetailsChanges(client, scope, onChange),
             transcript = TranscriptRequest(transcripts, scope),
             instructions = instructions,
@@ -217,7 +256,7 @@ public class OpenWorkspaces internal constructor(
                     { place, isViewOnly ->
                         val local =
                             LocalBranch(known.id, link.computer { place.askedRepository }, sleep.state, link.news)
-                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local)
+                        PullRequestPage(place, isViewOnly, account, client, saved, scope, clock, local, history)
                     },
                     scope,
                 ),

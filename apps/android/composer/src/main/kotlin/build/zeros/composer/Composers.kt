@@ -29,6 +29,7 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.Drafts
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
+import build.zeros.core.composer.PlanHints
 import build.zeros.core.composer.SavedDrafts
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
@@ -73,6 +74,7 @@ public class Composers(
     /** The copies of what is attached. */
     public val intake: Intake = Intake(context, folder, MessageRules, resolver)
 
+    private val hints = PlanHints(account, savedReads, scope, clock)
     private val choices = AgentChoices(account, savedReads, scope, clock)
     private val bigUploads = BigUploads(BackgroundUpload(context, R.drawable.ic_composer_upload, ::stopUpload), scope)
 
@@ -122,6 +124,15 @@ public class Composers(
             val waiting = waiting() ?: return@launch
             intake.forgetAllBut((drafts.all.value.values + waiting).ids)
         }
+    }
+
+    /** Waits only for sends already awaiting files in this chat. Returns whether there was one. */
+    public suspend fun awaitUploads(chat: ChatAddress): Boolean {
+        val address = chat.lowercase()
+        val waiting = open[address.workspace]?.desk?.waiting ?: return false
+        if (waiting.current.none { it.chat == address }) return false
+        waiting.changes.first { messages -> messages.none { it.chat == address } }
+        return true
     }
 
     /** Like a share, this goes to the named draft even if another field is now on screen. */
@@ -208,7 +219,7 @@ public class Composers(
         val chat = named.lowercase()
         val desk = desk(chat.workspace, link, place)
         val draft = rebuilt.remove(chat) ?: OpenDraft(chat, drafts)
-        val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears)
+        val composer = Composer(draft, attaching(draft), desk, session, bigUploads.running, scope, ears, hints, clock)
         val before = paused.remove(chat)?.takeIf { it.edited.words == draft.now.words }
         if (before != null) composer.state.words.show(before.edited)
         if (before?.reference != null) {

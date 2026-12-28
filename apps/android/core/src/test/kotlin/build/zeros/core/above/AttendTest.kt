@@ -31,6 +31,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 private const val LOAD = "AGENT_LOAD_SESSION"
+private const val QUESTION_REPLY = "AGENT_QUESTION_RESPONSE"
 private const val ANSWER = "AGENT_PERMISSION_RESPONSE"
 
 /** A session on screen: its link, its asks and its queue, from opening it to signing out. */
@@ -45,6 +46,142 @@ class AttendTest {
         home.links
             .open(workspaceId)
             .state.value
+
+    private fun DeskPhone.loadQuestion(running: Boolean) {
+        connects()
+        val sent = machine.socket.received()
+        assertFalse(sent.any { it.text("type") == QUESTION_REPLY })
+        machine.answer(
+            sent.single { it.text("type") == LOAD },
+            "AGENT_SESSION_LOADED",
+            """"sessionId":"exec-1","executionId":"exec-1","promptActive":$running""",
+        )
+        pass()
+    }
+
+    private fun DeskPhone.owner(actor: String) =
+        says(
+            json(
+                """{"type":"AGENT_SESSION_UPDATE","chatId":"$CHAT",
+                "executionId":"exec-1","notification":{"update":{
+                "sessionUpdate":"turn_state","state":"running","turnId":"u1",
+                "actingUserId":"$actor"}}}""",
+            ),
+        )
+
+    private fun DeskPhone.question() =
+        says(
+            Frames.question(
+                """{"sessionId":"exec-1","executionId":"exec-1",
+                "questionId":"q","nativeRequestId":"t","toolCallId":"tool-1",
+                "source":"native_dialog","blocking":true,"questions":[{"id":"a",
+                "prompt":"Why?","options":[],"allowOther":true,"multiSelect":false}]}""",
+            ),
+        )
+
+    private fun DeskPhone.openQuestion(): DeskPhone.Screen {
+        workspace = workspace?.copy(creatorUserId = "other", following = true, canExecute = true, readOnly = false)
+        works()
+        val screen = opens()
+        loadQuestion(running = true)
+        owner(home.viewerId)
+        question()
+        pass()
+        return screen
+    }
+
+    private fun DeskPhone.tap(screen: DeskPhone.Screen) {
+        assertTrue(screen.asks.single().mayAnswer)
+        screen.desk.answer("question:q", Answer.Picks(mapOf("a" to Pick(words = "My answer"))))
+        pass()
+    }
+
+    private fun DeskPhone.disconnect() {
+        machine.socket.end(java.io.IOException())
+        pass(2.seconds)
+    }
+
+    @Test
+    fun `an offline answer waits for both the question and its owner`() =
+        desk { phone ->
+            val screen = phone.openQuestion()
+            phone.disconnect()
+            phone.tap(screen)
+            phone.loadQuestion(running = true)
+            phone.question()
+            assertTrue(
+                phone.machine.socket
+                    .received()
+                    .none { it.text("type") == QUESTION_REPLY },
+            )
+            phone.owner(phone.home.viewerId)
+            phone.owner(phone.home.viewerId)
+            val replies =
+                phone.machine.socket
+                    .received()
+                    .filter { it.text("type") == QUESTION_REPLY }
+            assertTrue(replies.single().toString().contains("My answer"))
+        }
+
+    @Test
+    fun `an offline answer never goes to another writer's turn`() =
+        desk { phone ->
+            val screen = phone.openQuestion()
+            phone.disconnect()
+            phone.tap(screen)
+            phone.loadQuestion(running = true)
+            phone.owner("other")
+            phone.question()
+            phone.pass(30.seconds)
+            assertTrue(
+                phone.machine.socket
+                    .received()
+                    .none { it.text("type") == QUESTION_REPLY },
+            )
+            assertFalse(
+                screen.state.asks.cards
+                    .single()
+                    .mayAnswer,
+            )
+        }
+
+    @Test
+    fun `an offline answer does not leave before replay`() = stoppedQuestion(disconnectBeforeTap = true)
+
+    @Test
+    fun `a stopped question returns unconfirmed words once`() = stoppedQuestion(disconnectBeforeTap = false)
+
+    private fun stoppedQuestion(disconnectBeforeTap: Boolean) =
+        desk { phone ->
+            val screen = phone.openQuestion()
+            if (!disconnectBeforeTap) {
+                phone.tap(screen)
+                phone.hears(QUESTION_REPLY)
+            }
+            phone.disconnect()
+            phone.live(LiveState.Idle)
+            phone.shows {
+                prompt("u1", "cancelled")
+                tool(
+                    "question",
+                    extra = ""","rawOutput":{"zerosQuestion":{
+                        "outcome":"skipped","summary":"dismissed when the turn stopped"}}""",
+                )
+            }
+            if (disconnectBeforeTap) phone.tap(screen)
+            phone.loadQuestion(running = false)
+            phone.pass(30.seconds)
+            assertTrue(
+                phone.machine.socket
+                    .received()
+                    .none { it.text("type") == QUESTION_REPLY },
+            )
+            assertEquals(listOf(DeskEvent.Returned("My answer", false)), screen.events)
+            assertTrue(
+                screen.state.asks.cards
+                    .isEmpty(),
+            )
+        }
 
     @Test
     fun `a new turn does not inherit a permission from another turn`() =

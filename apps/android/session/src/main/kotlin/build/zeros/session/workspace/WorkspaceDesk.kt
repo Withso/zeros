@@ -12,6 +12,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -43,9 +45,7 @@ import build.zeros.core.home.hasOpenTurn
 import build.zeros.core.live.LiveState
 import build.zeros.core.pulls.AgentJob
 import build.zeros.core.pulls.JobOutcome
-import build.zeros.core.pulls.MergedPullRequest
 import build.zeros.core.pulls.PullRequestPageState
-import build.zeros.core.pulls.merged
 import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.DetailsLinks
 import build.zeros.core.rooms.Room
@@ -53,10 +53,13 @@ import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionNotice
 import build.zeros.core.rooms.SessionNotices
 import build.zeros.core.rooms.SessionRights
+import build.zeros.core.rooms.Setup
 import build.zeros.core.rooms.SetupRun
+import build.zeros.core.rooms.SetupState
 import build.zeros.core.rooms.WorkspaceRooms
 import build.zeros.core.transcripts.ReadTranscript
 import build.zeros.core.transcripts.TranscriptUse
+import build.zeros.core.turns.Merge
 import build.zeros.session.WhileStarted
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -193,16 +196,38 @@ public class WorkspaceDesk internal constructor(
         modifier: Modifier = Modifier,
         isAsking: Boolean = false,
     ) {
-        val setup = around?.setup ?: return
+        val all = around ?: return
+        // This weighted slot gets the room left after the title and field have been measured.
+        val place =
+            modifier.layout { cards, room ->
+                val card = cards.measure(room.copy(maxHeight = room.maxHeight / 3))
+                layout(card.width, card.height) { card.place(0, 0) }
+            }
+        val setups by all.setups.collectAsState()
+        val setup = setups.singleOrNull()
+        if (setup == null) {
+            val cards =
+                setups.map { key(it) { it.state.collectAsState().value } }.filter {
+                    it.needsCard &&
+                        (!isAsking || it.run?.state != SetupRun.State.Running)
+                }
+            RepositorySetups(
+                cards,
+                ::showSetup,
+                { name -> setups.find { it.repository == name }?.let(::trySetup) },
+                place,
+            )
+            return
+        }
         val state by setup.state.collectAsState()
         if (isAsking && state.run?.state == SetupRun.State.Running) return
         SetupCard(
             state = state,
-            onShow = { open(DeskSheet.SetupOutput) },
-            onRepair = repair,
+            onShow = { showSetup(setup.repository) },
+            onRepair = trySetup(setup),
             // Each card in this place leaves that much below itself.
             modifier = Modifier.padding(bottom = 6.dp),
-            place = modifier,
+            place = place,
         )
     }
 
@@ -237,16 +262,34 @@ public class WorkspaceDesk internal constructor(
         )
     }
 
-    /** The pull request of the branch once it was merged, for its line between the messages. */
     @Composable
-    public fun merged(): MergedPullRequest? {
-        val merged = pull()?.pull?.merged
-        val page = around?.pullRequest?.collectAsState()?.value
-        // Wherever it was merged, the workspace knows that it was, but not when.
-        if (merged == null && page != null && workspace?.pullRequestPlace()?.known?.state == "merged") {
-            WhileStarted(page) { page.refresh() }
+    internal fun merges(): List<Merge> {
+        val opened = around ?: return emptyList()
+        val place = workspace?.pullRequestPlace() ?: return emptyList()
+        val page = opened.pullRequest.collectAsState().value
+        val records by opened.merges.collectAsState()
+        WhileStarted(opened, place.repository, place.known?.number, place.known?.state) {
+            opened.refreshMerges(place.repository)
         }
-        return merged
+        // Wherever it was merged, the workspace knows that it was, but not when.
+        if (page != null && place.known?.state == "merged") {
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+        return remember(records, place.repository) {
+            records
+                .filter {
+                    it.repository.equals(
+                        place.repository,
+                        ignoreCase = true,
+                    )
+                }.map { Merge(it.number, it.mergedAt) }
+        }
     }
 
     @Composable
@@ -265,12 +308,28 @@ public class WorkspaceDesk internal constructor(
         around?.let { WorkspaceAsleepPage(it.sleep) }
     }
 
+    internal fun openReview(url: String): Boolean {
+        val pages = around?.pullRequests?.value ?: return false
+        val repository = pages.keys.firstOrNull { url.matchesReview(it, null) } ?: return false
+        val place = workspace?.pullRequestPlace(repository) ?: return false
+        val pull = pages[repository]?.state?.value?.pull
+        val number = place.known?.number ?: pull?.number
+        if (number == null && rights?.mayWrite != true) return false
+        if (!url.matchesReview(place.repository, number)) return false
+        if (pull != null && !url.matchesReview(pull.repository, pull.number)) return false
+        openPullRequestFor(repository, url)
+        return true
+    }
+
     public fun openPullRequest(): Unit = openPullRequestFor(null)
 
-    internal fun openPullRequestFor(repository: String?) {
+    internal fun openPullRequestFor(
+        repository: String?,
+        link: String? = null,
+    ) {
         visit.begin(sessions.current?.id)
         visit.repository = repository
-        open(DeskPage.PullRequest)
+        open(DeskPage.PullRequest, link)
     }
 
     internal fun openComment(tile: TileContent.Comment) {
@@ -297,12 +356,21 @@ public class WorkspaceDesk internal constructor(
         opened.menu = menu
     }
 
+    internal fun showSetup(repository: String?) {
+        opened.repository = repository
+        open(DeskSheet.SetupOutput)
+    }
+
     internal fun open(sheet: DeskSheet) {
         phone.focus.clearFocus()
         opened.sheet = sheet
     }
 
-    internal fun open(page: DeskPage) {
+    internal fun open(
+        page: DeskPage,
+        reviewLink: String? = null,
+    ) {
+        if (page == DeskPage.PullRequest) opened.reviewLink = reviewLink
         phone.focus.clearFocus()
         opened.sheet = null
         opened.pages = opened.pages - page + page
@@ -337,22 +405,40 @@ public class WorkspaceDesk internal constructor(
 
     // What the person asks for.
 
-    /** Null where nothing can be sent. */
-    internal val repair: (() -> Unit)?
-        get() {
-            val send = requests.send ?: return null
-            val around = around ?: return null
-            return {
-                // The computer is asked for the output first, and the person can be somewhere else by then.
-                val asked = sessions.current
-                around.carryOut {
-                    around.setup.repair { job -> send(agentSession(asked?.let { sessions.room(it.id) }), job) }
-                    if (!around.setup.state.value.needsCard && opened.sheet == DeskSheet.SetupOutput) {
-                        opened.sheet = null
-                    }
+    internal fun repair(setup: Setup): (() -> Unit)? {
+        val workspace = around ?: return null
+        val assign = assignment(setup) ?: return null
+        return {
+            workspace.carryOut {
+                assign()
+                if (setup.state.value.repair == SetupState.Repair.Given && opened.sheet == DeskSheet.SetupOutput &&
+                    opened.repository == setup.repository
+                ) {
+                    opened.sheet = null
                 }
             }
         }
+    }
+
+    /** Capture the visible chat before either an output read or an older worker's refusal. */
+    private fun assignment(setup: Setup): (suspend () -> Unit)? {
+        val send = requests.send ?: return null
+        val id = sessions.current?.id ?: return null
+        return {
+            setup.repair(id, { rooms.state.value.run { if (isGone) null else room(id) } }) { job ->
+                send(id, job)
+            }
+        }
+    }
+
+    private fun trySetup(setup: Setup): (() -> Unit)? {
+        val from =
+            setup.state.value.run
+                ?.startedAt ?: return null
+        val workspace = around ?: return null
+        val assign = assignment(setup) ?: return null
+        return { workspace.carryOut { setup.rerun(from, assign) } }
+    }
 
     /** Null where nothing can be sent. */
     internal val createPullRequest: (() -> Unit)?
@@ -456,6 +542,16 @@ private const val IN_BETWEEN = "in-between-messages"
 
 internal enum class DeskMenu { Sessions, More, Share }
 
+internal fun String.matchesReview(
+    repository: String,
+    number: Int?,
+): Boolean {
+    val address = substringBefore('#').substringBefore('?').removeSuffix("/")
+    val requested = address.substringAfterLast('/').toIntOrNull()?.takeIf { it > 0 } ?: return false
+    return (number == null || number == requested) &&
+        address.equals("https://github.com/$repository/pull/$requested", ignoreCase = true)
+}
+
 internal enum class DeskPage { Sessions, Changes, PullRequest }
 
 internal enum class DeskSheet { Details, SetupOutput, Messages }
@@ -464,7 +560,9 @@ internal enum class DeskSheet { Details, SetupOutput, Messages }
 @Stable
 internal class OpenedOnDesk(
     pages: List<DeskPage> = emptyList(),
+    reviewLink: String? = null,
     sheet: DeskSheet? = null,
+    repository: String? = null,
     renaming: String? = null,
 ) {
     var menu: DeskMenu? by mutableStateOf(null)
@@ -472,18 +570,32 @@ internal class OpenedOnDesk(
     /** The ID of the session whose new name is being written. */
     var renaming: String? by mutableStateOf(renaming)
 
+    var reviewLink: String? by mutableStateOf(reviewLink)
+
     /** The last one is on top. */
     var pages: List<DeskPage> by mutableStateOf(pages)
     var sheet: DeskSheet? by mutableStateOf(sheet)
+    var repository: String? by mutableStateOf(repository)
 
     companion object {
         val Saver: Saver<OpenedOnDesk, Any> =
             listSaver(
-                save = { opened -> listOf(opened.sheet?.name, opened.renaming) + opened.pages.map { it.name } },
+                save = { opened ->
+                    val sheet = opened.sheet?.name
+                    val name = opened.repository?.takeIf { opened.sheet == DeskSheet.SetupOutput }
+                    listOf(if (name == null) sheet else "$sheet:$name", opened.renaming) +
+                        opened.pages.map {
+                            if (it == DeskPage.PullRequest) opened.reviewLink ?: it.name else it.name
+                        }
+                },
                 restore = { names ->
+                    val pages = names.drop(2).filterNotNull()
+                    val link = pages.firstOrNull { it.startsWith("https://", ignoreCase = true) }
                     OpenedOnDesk(
-                        pages = names.drop(2).filterNotNull().map(DeskPage::valueOf),
-                        sheet = names[0]?.let(DeskSheet::valueOf),
+                        pages = pages.map { if (it == link) DeskPage.PullRequest else DeskPage.valueOf(it) },
+                        reviewLink = link,
+                        sheet = names[0]?.substringBefore(':')?.let(DeskSheet::valueOf),
+                        repository = names[0]?.substringAfter(':', "")?.ifEmpty { null },
                         renaming = names[1],
                     )
                 },
@@ -547,7 +659,8 @@ public fun rememberWorkspaceDesk(
         }
     DisposableEffect(desk) { onDispose(desk.observeDisplay()) }
     if (around != null) {
-        WhileStarted(around) { around.setup.stayCurrent() }
+        val setups by around.setups.collectAsState()
+        WhileStarted(setups) { for (setup in setups) launch { setup.stayCurrent() } }
         WhileStarted(around, desk) {
             around.transcript.read
                 .filterNotNull()

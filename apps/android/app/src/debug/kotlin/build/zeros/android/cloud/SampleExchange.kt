@@ -68,10 +68,15 @@ internal class SampleRefusal(
         reply(
             status,
             buildJsonObject {
-                putJsonObject("error") {
-                    put("code", code)
+                if (code == "maintenance") {
+                    put("error", code)
                     put("message", message)
-                    fields.forEach { (key, value) -> put(key, value) }
+                } else {
+                    putJsonObject("error") {
+                        put("code", code)
+                        put("message", message)
+                        fields.forEach { (key, value) -> put(key, value) }
+                    }
                 }
             },
         )

@@ -49,8 +49,13 @@ internal class RoomEdits(
         var takenAt: Int? = null
     }
 
+    private class Closing(
+        val closed: Boolean,
+        var at: Long? = null,
+    )
+
     private val titles = mutableMapOf<String, Edit<String>>()
-    private val closings = mutableMapOf<String, Edit<Boolean>>()
+    private val closings = mutableMapOf<String, Edit<Closing>>()
 
     /** The server keeps what comes last, so the changes of one session go one after the other. */
     private val lanes = mutableMapOf<String, Mutex>()
@@ -68,7 +73,15 @@ internal class RoomEdits(
 
     fun title(id: String): String? = titles[id]?.value
 
-    fun isClosed(id: String): Boolean? = closings[id]?.value
+    fun isClosed(id: String): Boolean? = closings[id]?.value?.closed
+
+    fun closedAt(
+        id: String,
+        reported: Long?,
+    ): Long? {
+        val closing = closings[id]?.value ?: return reported
+        return closing.at
+    }
 
     /** For a list that is asked for now. */
     fun nextRequest(): Int = ++requests
@@ -92,7 +105,7 @@ internal class RoomEdits(
         }
 
     suspend fun reopen(id: String): CloudFailure? =
-        change(id, closings, false) { isWanted ->
+        change(id, closings, Closing(false)) { isWanted ->
             patiently(isWanted) { client.edit(ChatAddress(address, id), EditRequest(archived = false)) }
             true
         }
@@ -102,8 +115,9 @@ internal class RoomEdits(
         id: String,
         stopsAgent: Boolean,
         isIdle: suspend () -> Unit,
-    ): CloudFailure? =
-        change(id, closings, true) { isWanted ->
+    ): CloudFailure? {
+        val closing = Closing(true)
+        return change(id, closings, closing) { isWanted ->
             val chat = ChatAddress(address, id)
             if (stopsAgent) client.stop(chat)
             var tries = if (stopsAgent) STOP_TRIES else 1
@@ -111,7 +125,8 @@ internal class RoomEdits(
                 tries--
                 if (stopsAgent) isIdle()
                 try {
-                    client.edit(chat, EditRequest(archived = true))
+                    closing.at = client.edit(chat, EditRequest(archived = true)).closedAt
+                    if (isWanted()) changed()
                     return@change true
                 } catch (failure: CloudFailure) {
                     if (failure.code != BUSY || tries <= 0) throw failure
@@ -119,6 +134,7 @@ internal class RoomEdits(
             }
             false
         }
+    }
 
     private suspend fun <T> change(
         id: String,

@@ -94,7 +94,7 @@ public class Rooms internal constructor(
         if (ids.isEmpty()) return
         saves.save(
             ids.flatMap { id ->
-                listOf(RoomCopy.NAME, Setup.GIVEN).map {
+                listOf(RoomCopy.NAME, SetupRepairs.GIVEN, SetupRepairs.OTHERS).map {
                     SavedReadChange(SavedReadOwner.Workspace(address(id)), it, value = null)
                 }
             },

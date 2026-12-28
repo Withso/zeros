@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
@@ -144,6 +145,7 @@ public class OrganizationHome internal constructor(
             { lists.changed(it.id) },
             scope,
             clock,
+            delivered = { workspace, chat, message -> senders.open(workspace, chat).delivered(message) },
         )
 
     public val rooms: Rooms =
@@ -167,6 +169,7 @@ public class OrganizationHome internal constructor(
     public suspend fun start(workspaceId: String) {
         withContext(scope.coroutineContext.minusKey(Job)) {
             val workspace = lists.state.value.find(workspaceId) ?: return@withContext
+            if (workspace.archivedAt != null) return@withContext
             client.start(workspace)
             lists.changed(workspaceId)
         }
@@ -227,15 +230,19 @@ public class OrganizationHome internal constructor(
             open = { rooms.open(it.workspace.workspaceId).openFor(it.chatId) },
         )
 
-    private var drafts: Drafts? = null
+    @Volatile private var drafts: Drafts? = null
 
     /** The message fields are created lazily on the main thread. */
     public fun attachDrafts(fields: Drafts) {
-        scope.launch { drafts = fields }
+        drafts = fields
     }
 
     private inner class SenderMessages : WaitingMessages {
         private val ChatAddress.sender get() = senders.open(workspace.workspaceId, chatId)
+
+        override fun withdrawSend(chat: ChatAddress): Boolean = drafts?.withdrawSend(chat) == true
+
+        override fun deleted(chat: ChatAddress) = senders.deleted(chat)
 
         override suspend fun count(chat: ChatAddress) =
             chat.sender.state
@@ -300,6 +307,8 @@ public class OrganizationHome internal constructor(
             .map { it?.following != null }
             .distinctUntilChanged()
             .flatMapLatest { isShared -> if (isShared) writers.of(chat, includeViewer = true) else flowOf(emptyMap()) }
+
+    public fun stopperNames(ids: Set<String>): Flow<Map<String, Writer>> = flow { emit(writers.names(ids)) }
 
     /** A shared chat lists only messages this phone or the server can identify as ours. */
     @OptIn(ExperimentalCoroutinesApi::class)

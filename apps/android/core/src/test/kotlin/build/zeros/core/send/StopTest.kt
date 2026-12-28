@@ -1,8 +1,11 @@
 package build.zeros.core.send
 
+import build.zeros.core.CloudClient
+import build.zeros.core.CloudFailure
 import build.zeros.core.HttpRequest
 import build.zeros.core.HttpResponse
 import build.zeros.core.WorkspaceState
+import build.zeros.core.chat.FakeHistory
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.FakePrompts.Fault
 import build.zeros.core.send.SendPhone.Companion.OPTIONS
@@ -14,6 +17,7 @@ import java.io.IOException
 import java.net.ConnectException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -62,15 +66,166 @@ class StopTest {
     }
 
     @Test
+    fun `a late receipt cannot turn an unexplained refusal into a stop of the whole chat`() =
+        working { phone ->
+            val client = CloudClient("https://api.example.com", true, phone.server::send)
+            val chat = FakeHistory.CHAT
+            val receipt =
+                client
+                    .stopSnapshot(chat, 0)
+                    .items
+                    .single()
+                    .receipt
+            phone.server.faults += Fault.Answer(400)
+            assertFalse(client.stopLate(chat, receipt))
+            assertEquals(0, phone.stops)
+        }
+
+    @Test
+    fun `an older server only stops a late receipt while it is still current`() {
+        for (newer in listOf(false, true)) {
+            working { phone ->
+                val client = CloudClient("https://api.example.com", true, phone.server::send)
+                val chat = FakeHistory.CHAT
+                val receipt = checkNotNull(client.stopSnapshot(chat, 0).current).receipt
+                if (newer) phone.server.others("follow-up").state = PromptState.Completed
+                phone.server.faults +=
+                    Fault.Answer(400, """{"error":{"code":"invalid_request","message":"Invalid conversation Stop"}}""")
+                assertEquals(!newer, client.stopLate(chat, receipt))
+                assertEquals(if (newer) 0 else 1, phone.stops)
+            }
+        }
+    }
+
+    @Test
+    fun `an incomplete or invalid target never reaches the legacy fallback`() =
+        working { phone ->
+            val client = CloudClient("https://api.example.com", true, phone.server::send)
+            for ((sequence, id) in listOf(0L to "first", 1L to null, 1L to "", 1L to "cloud:reserved")) {
+                assertFailsWith<CloudFailure> { client.stop(FakeHistory.CHAT, 0, sequence, id) }
+            }
+            assertEquals(0, phone.stops)
+        }
+
+    @Test
+    fun `only another tap can repeat a lost Stop, and only on its own turn`() {
+        for (newer in listOf(false, true)) {
+            working { phone ->
+                phone.next("/stop") {
+                    phone.server.isOnline = false
+                    throw IOException()
+                }
+                phone.tap { stop("m1") }
+                phone.wait(5.seconds)
+                assertEquals(StopState.Unsure, phone.state.stop)
+                phone.tap { checkStop() }
+                assertEquals(0, phone.stops)
+                if (newer) {
+                    phone.server.end("first")
+                    phone.server.others("next").state = PromptState.Accepted
+                }
+                phone.server.isOnline = true
+                phone.tap { stop("m1") }
+                if (newer) {
+                    assertEquals(0, phone.stops)
+                    assertFalse(phone.server["next"].isCancelRequested)
+                    assertEquals(StopNotice.NewerTurn, phone.state.stopNotice)
+                } else {
+                    assertEquals(1, phone.stops)
+                    assertTrue(phone.server["first"].isCancelRequested)
+                    assertEquals(StopState.Stopping, phone.state.stop)
+                    phone.endStopped("first")
+                    assertEquals(StopState.Idle, phone.state.stop)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a replacement chat with the same sequence survives another tap`() =
+        working { phone ->
+            phone.next("/stop") {
+                phone.server.isOnline = false
+                throw IOException()
+            }
+            phone.tap { stop("m1") }
+            phone.wait(4.seconds)
+            assertEquals(StopState.Unsure, phone.state.stop)
+            val first = phone.server.items.single()
+            val next = FakePrompts.Item("replacement", first.body, first.sequence, first.epoch, first.workspaceState)
+            next.state = PromptState.Accepted
+            phone.server.items[0] = next
+            phone.server.isOnline = true
+            phone.tap { stop() }
+            assertEquals(StopNotice.NewerTurn, phone.state.stopNotice)
+            assertEquals(0, phone.stops)
+            assertFalse(next.isCancelRequested)
+        }
+
+    @Test
+    fun `an accepted Stop is still stopping after a restart and a lost connection`() =
+        working { phone ->
+            phone.tap { stop() }
+            phone.server.isOnline = false
+            phone.start()
+            phone.wait(10.seconds)
+            assertEquals(StopState.Stopping, phone.state.stop)
+            phone.server.isOnline = true
+            phone.endStopped("first")
+            phone.wait(5.seconds)
+            assertEquals(StopState.Idle, phone.state.stop)
+            assertEquals(1, phone.stops)
+        }
+
+    @Test
+    fun `a completed steer is still part of the turn until the opening ends`() =
+        working { phone ->
+            phone.type("steer", SendPlace.ThisTurn)
+            phone.server.end("steer")
+            phone.tap { stop("m1") }
+            assertEquals(1, phone.stops)
+            assertEquals(StopState.Stopping, phone.state.stop)
+            phone.wait(5.seconds)
+            assertEquals(StopState.Stopping, phone.state.stop)
+            phone.endStopped("first")
+            assertEquals(StopState.Idle, phone.state.stop)
+        }
+
+    @Test
+    fun `a failed read cannot move a retry past a steer into the next turn`() =
+        working { phone ->
+            phone.type("steer", SendPlace.ThisTurn)
+            phone.server.end("steer")
+            phone.server.faults += Fault.Before(ConnectException())
+            phone.tap { stop("m1") }
+            assertEquals(StopState.Failed, phone.state.stop)
+            phone.server.end("first")
+            phone.server.others("next").state = PromptState.Accepted
+            phone.tap { stop("next") }
+            assertEquals(0, phone.stops)
+            assertEquals(StopNotice.NewerTurn, phone.state.stopNotice)
+        }
+
+    @Test
+    fun `a queued successor protects the entire chat from a legacy Stop`() =
+        working { phone ->
+            phone.server.others("next")
+            phone.tap { stop("m1") }
+            assertEquals(0, phone.stops)
+            assertEquals(StopNotice.NewerTurn, phone.state.stopNotice)
+        }
+
+    @Test
     fun `a Stop ends the turn, and what waits stays until the person lets it go on`() =
         working("one", "two") { phone ->
             assertTrue(phone.state.canStop)
             phone.tap { stop("turn") }
             assertTrue(phone.server["first"].isCancelRequested)
-            assertEquals(StopState.Idle, phone.state.stop)
+            assertEquals(StopState.Stopping, phone.state.stop)
             assertEquals(setOf("m1", "turn"), phone.state.stoppedTurns)
             assertEquals(listOf("one: Paused", "two: Paused"), phone.card)
             phone.endStopped("first")
+            assertEquals(StopState.Idle, phone.state.stop)
             phone.wait(10.minutes)
             assertEquals(listOf("one: Paused", "two: Paused"), phone.card)
             assertTrue(phone.state.isPaused)
@@ -117,7 +272,7 @@ class StopTest {
                 phone.tap { stop() }
                 assertEquals(StopState.Stopping, phone.state.stop)
                 phone.wait(3.seconds)
-                assertEquals(if (arrived) StopState.Idle else StopState.Failed, phone.state.stop)
+                assertEquals(if (arrived) StopState.Stopping else StopState.Failed, phone.state.stop)
                 assertEquals(arrived, phone.server["first"].isCancelRequested)
                 assertEquals(setOf("m1").takeIf { arrived }.orEmpty(), phone.state.stoppedTurns)
                 phone.wait(10.minutes)
@@ -147,9 +302,11 @@ class StopTest {
             assertEquals(StopState.Unsure, phone.state.stop)
             phone.server.isOnline = true
             phone.tap { stop() }
-            assertEquals(StopState.Idle, phone.state.stop)
+            assertEquals(StopState.Stopping, phone.state.stop)
             assertEquals(1, phone.stops)
             assertEquals(1L, phone.server.epoch)
+            phone.endStopped("first")
+            assertEquals(StopState.Idle, phone.state.stop)
         }
 
     @Test
@@ -161,8 +318,10 @@ class StopTest {
             assertEquals(0, phone.stops)
             assertEquals(listOf("one: Paused"), phone.card)
             phone.tap { stop() }
-            assertEquals(StopState.Idle, phone.state.stop)
+            assertEquals(StopState.Stopping, phone.state.stop)
             assertTrue(phone.server["first"].isCancelRequested)
+            phone.endStopped("first")
+            assertEquals(StopState.Idle, phone.state.stop)
         }
 
     @Test
@@ -171,6 +330,8 @@ class StopTest {
             phone.saved.isFull = true
             phone.tap { stop() }
             assertTrue(phone.server["first"].isCancelRequested)
+            assertEquals(StopState.Stopping, phone.state.stop)
+            phone.endStopped("first")
             assertEquals(StopState.Idle, phone.state.stop)
         }
 
@@ -549,7 +710,7 @@ class StopTest {
                 phone.start()
                 assertEquals(StopState.Stopping, phone.state.stop)
                 phone.wait(3.seconds)
-                assertEquals(if (arrived) StopState.Idle else StopState.Failed, phone.state.stop, "$arrived")
+                assertEquals(if (arrived) StopState.Stopping else StopState.Failed, phone.state.stop, "$arrived")
                 assertEquals(if (arrived) setOf("m1", "turn") else emptySet(), phone.state.stoppedTurns)
                 phone.end("first")
                 phone.wait(10.minutes)

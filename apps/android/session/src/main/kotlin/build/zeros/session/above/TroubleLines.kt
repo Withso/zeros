@@ -23,6 +23,7 @@ public enum class AboveNotice(
     /** The question, the approval or the plan went without an answer from this phone. */
     AnsweredElsewhere(R.string.above_notice_answered),
     TooLate(R.string.above_notice_too_late),
+    Rule(R.string.above_notice_rule),
     ChatGone(R.string.chat_gone),
     QuoteMissing(R.string.above_notice_quote_missing),
 
@@ -37,6 +38,7 @@ public enum class AboveNotice(
 
     /** The button of a card did nothing. */
     NotDone(R.string.above_notice_not_done),
+    AttachAgain(R.string.above_notice_attach_again),
     ;
 
     public val words: String

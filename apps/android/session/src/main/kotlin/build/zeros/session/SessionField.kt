@@ -30,14 +30,18 @@ import build.zeros.core.above.DeskState
 import build.zeros.core.chat.ChatAddress
 import build.zeros.core.composer.SuggestionPlace
 import build.zeros.core.composer.TileContent
+import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
 import build.zeros.core.rooms.Room
 import build.zeros.core.rooms.RoomsState
+import build.zeros.core.send.WaitReason
 import build.zeros.core.turns.Asked
 import build.zeros.session.above.AboveMenuLayer
 import build.zeros.session.above.AboveNotice
+import build.zeros.session.above.PlanHint
 import build.zeros.session.above.abovePill
+import build.zeros.session.above.cards
 import build.zeros.session.chat.ChatContentState
 import build.zeros.session.chat.OpenedChat
 import kotlinx.coroutines.delay
@@ -74,6 +78,8 @@ internal class SessionField(
     fun Above() {
         val model = desk.trouble?.modelName(look.agent, room.last)
         cards.Show(desk, composer, chat, workspace, model, creator, isHidden = look.list != null)
+        val clear = look.list == null && !desk.isCloudOff && desk.cards(cards.above.isNotSaved).isEmpty()
+        PlanHint(look.planHint.takeIf { clear }, composer)
         ComposerAbove(look, composer, composer.dictation)
     }
 
@@ -130,6 +136,7 @@ internal fun rememberField(
     room: Room,
     /** The messages that it writes to. */
     opened: OpenedChat,
+    connection: Connection,
 ): SessionField {
     val workspaceId = chat.workspace.workspaceId
     val session = remember(home, fields, chat) { fields.session(home, chat) }
@@ -144,6 +151,7 @@ internal fun rememberField(
                 },
             session = session,
         )
+    WhileStarted(composer) { composer.followUsage() }
     LaunchedEffect(session, opened) {
         session.quoted.collectLatest { id ->
             opened.goTo(id)
@@ -163,6 +171,19 @@ internal fun rememberField(
     }
     val desk by session.desk.state.collectAsState()
     val cards = rememberCards(session, composer, opened, room)
+    val link by home.links
+        .open(workspaceId)
+        .interruption
+        .collectAsState()
+    val waiting = link != Connection.Live || desk.send.isUpdating
+    var lasting by remember(session, waiting) { mutableStateOf(false) }
+    LaunchedEffect(session, waiting) {
+        if (waiting) {
+            delay(Connection.PATIENCE)
+            lasting = true
+        }
+    }
+    val shown = desk.showConnection(connection, link, lasting)
     val creator =
         if (desk.trouble != null ||
             desk.send.rows.isNotEmpty()
@@ -171,7 +192,49 @@ internal fun rememberField(
         } else {
             null
         }
-    return SessionField(session, composer, look, addable(chat, sessions), cards, desk, opened, workspace, room, creator)
+    return SessionField(
+        session,
+        composer,
+        look,
+        addable(chat, sessions),
+        cards,
+        shown,
+        opened,
+        workspace,
+        room,
+        creator,
+    )
+}
+
+/** A lost live link explains a wait, but says nothing about whether a message reached the server. */
+private fun DeskState.showConnection(
+    account: Connection,
+    link: Connection,
+    lasting: Boolean,
+): DeskState {
+    val server = lasting && (link == Connection.Updating || send.isUpdating)
+    val updating = account != Connection.Offline && (account == Connection.Updating || server)
+    if (!lasting && account == Connection.Live) {
+        if (!send.isUpdating) return this
+        val rows = send.rows.map { if (it.reason == WaitReason.Update) it.copy(reason = WaitReason.Nothing) else it }
+        return copy(send = send.copy(rows = rows, isUpdating = false))
+    }
+    val wait = if (updating) WaitReason.Update else WaitReason.Connection
+    val rows =
+        send.rows.map { row ->
+            when (row.reason) {
+                WaitReason.Agent, WaitReason.Nothing, WaitReason.Connection, WaitReason.Update -> {
+                    row.copy(
+                        reason = wait,
+                    )
+                }
+
+                else -> {
+                    row
+                }
+            }
+        }
+    return copy(send = send.copy(rows = rows, isUpdating = updating))
 }
 
 @Composable

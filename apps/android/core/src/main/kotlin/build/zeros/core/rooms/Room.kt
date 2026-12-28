@@ -49,6 +49,7 @@ public data class Room(
     val last: AgentChoice? = null,
     /** It exists only on this phone, because nothing was sent in it yet. */
     val isNew: Boolean = false,
+    val closedAt: Instant? = null,
 ) {
     /** Its agent has something to do still, so closing it ends that. */
     val isAtWork: Boolean get() = state == RoomState.Working || state == RoomState.NeedsYou

@@ -149,7 +149,7 @@ public class Chat internal constructor(
                     if (hasEnded) return@withLock
                     mutableState.update { it.copy(isLoading = true) }
                     try {
-                        val transcript = next()
+                        val transcript = withOpening(next())
                         if (hasEnded) return@withLock
                         mutableState.update {
                             it.copy(
@@ -169,6 +169,31 @@ public class Chat internal constructor(
                     }
                 }
             }.await()
+
+    /** History may start at a steer and omit the person who began that turn. */
+    private suspend fun withOpening(page: Transcript): Transcript {
+        var current = page
+        while (!current.isComplete && current.messages.none { it.beginsTurn }) {
+            val opening = current.opening
+            val before = opening?.let { Message(0, it.id, it.kind, it.payload, it.createdAt) }
+            if (before?.beginsTurn == true) break
+            if (current.messages.none { it.isByPerson } && before?.isByPerson != true) break
+            val more =
+                try {
+                    older(current)
+                } catch (failure: CloudFailure) {
+                    // Keep the page already on the phone. The outer read reports the failure and retries.
+                    if (!hasEnded && failure.reason == CloudFailure.Reason.Unreachable) {
+                        mutableState.update { it.copy(transcript = current, readAt = clock.instant()) }
+                        save(current)
+                    }
+                    throw failure
+                }
+            if (more.first >= current.first) break
+            current = more
+        }
+        return current
+    }
 
     private suspend fun restored(): Transcript? {
         if (!isRestored) {

@@ -14,7 +14,7 @@
     <string name="above_approval_rule">Always allow this command</string>
     <!-- One of the choices above once more, as a question. -->
     <string name="above_approval_sure">%1$s?</string>
-    <string name="above_approval_sure_chat">The agent won’t ask about this again in this chat. You can’t undo that on the phone.</string>
+    <string name="above_approval_sure_chat">Zeros will allow this command in this chat until you close the app.</string>
     <string name="above_approval_sure_edits">The agent won’t ask about any change to a file again in this project. You can’t undo that on the phone.</string>
     <string name="above_approval_sure_later">This also counts the next time. You can’t undo that on the phone.</string>
     <string name="above_approval_sure_project">The agent won’t ask about this again in this project. You can’t undo that on the phone.</string>

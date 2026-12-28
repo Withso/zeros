@@ -25,6 +25,7 @@ class StoppedTest {
     @Test
     fun `a Stop of this phone is told from one that came from somewhere else`() {
         assertEquals(Stopped.Here, stopped(person, here = setOf("u7")))
+        assertEquals(Stopped.By("other"), stopped(person.copy(stoppedByUserId = "other"), here = setOf("u7")))
         assertEquals(Stopped.Elsewhere, stopped(person, here = setOf("u6")))
         assertEquals(Stopped.Elsewhere, stopped(cancelled), "without a cause it was a Stop")
         assertEquals(Stopped.Elsewhere, stopped(person, "running", null), "the transcript is behind")

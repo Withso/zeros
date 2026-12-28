@@ -162,7 +162,8 @@ internal class SampleScenes(
         val id = "${UUID.randomUUID()}"
         val expires = System.currentTimeMillis() + OPEN_FOR
         val frame = """{"type":"$type","$key":"$id","request":${request.trimIndent()}}"""
-        cloud.ask(chat, WireJson.parseToJsonElement(frame.replace("{id}", id).replace("{end}", "$expires")).jsonObject)
+        val sent = frame.replace("{id}", id).replace("{end}", "$expires").replace("{execution}", "execution-${chat.id}")
+        cloud.ask(chat, WireJson.parseToJsonElement(sent).jsonObject)
     }
 
     companion object {
@@ -193,7 +194,7 @@ internal class SampleScenes(
             """.trimIndent()
 
         private const val QUESTION = """
-            {"sessionId":"s","questionId":"{id}","toolCallId":"{id}","source":"native_dialog","blocking":true,
+            {"sessionId":"{execution}","executionId":"{execution}","questionId":"{id}","toolCallId":"{id}","source":"native_dialog","blocking":true,
             "expiresAt":{end},"questions":[{"id":"q0","prompt":"Which loader should a working row show?","header":
             "Loader","multiSelect":false,"options":[{"id":"o0","label":"Run stream (Recommended)","description":
             "The same as on the desktop"},{"id":"o1","label":"Agent puzzle","description":"As it is today"}],
@@ -201,7 +202,7 @@ internal class SampleScenes(
         """
 
         private const val APPROVAL = """
-            {"sessionId":"s","executionId":"s","toolCall":{"toolCallId":"{id}","title":"Run: pnpm test:ios","kind":
+            {"sessionId":"{execution}","executionId":"{execution}","toolCall":{"toolCallId":"{id}","title":"Run: pnpm test:ios","kind":
             "execute","status":"pending","rawInput":{"command":"pnpm test:ios","description":"Run the iOS tests"}},
             "options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"allow_always",
             "name":"Allow for this chat","kind":"allow_always"},{"optionId":"reject_once","name":"Deny","kind":
@@ -209,7 +210,7 @@ internal class SampleScenes(
         """
 
         private const val PLAN = """
-            {"sessionId":"s","executionId":"s","allowLocalPolicies":false,"toolCall":{"toolCallId":"{id}","title":
+            {"sessionId":"{execution}","executionId":"{execution}","allowLocalPolicies":false,"toolCall":{"toolCallId":"{id}","title":
             "ExitPlanMode","kind":"switch_mode","status":"pending","rawInput":{"plan":
             "# Make the loader faster\n\n1. Change the beat from 95 to 80 ms\n2. Run the tests\n3. Compare both phones"}},
             "options":[{"optionId":"allow_once","name":"Allow once","kind":"allow_once"},{"optionId":"reject_once",

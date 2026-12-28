@@ -7,6 +7,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -16,10 +17,12 @@ import build.zeros.core.changes.FileChange
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
+import build.zeros.core.pulls.ConflictFiles
 import build.zeros.core.pulls.MergeMethod
 import build.zeros.core.pulls.PullRequestCheck
 import build.zeros.core.pulls.PullRequestFix
 import build.zeros.core.pulls.PullRequestRevision
+import build.zeros.core.pulls.pullRequestPlace
 import build.zeros.core.rooms.Details
 import build.zeros.core.rooms.DetailsChange
 import build.zeros.core.rooms.DetailsProgress
@@ -101,6 +104,19 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 @Composable
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
+    val review by around.pullRequest.collectAsState()
+    if (workspace.pullRequestPlace()?.known?.state == "merged") {
+        // The first read in the chat may have failed before it learned the merged head.
+        review?.let { page ->
+            WhileStarted(page) {
+                if (page.state.value.pull
+                        ?.mergedAt == null
+                ) {
+                    page.refresh()
+                }
+            }
+        }
+    }
     FollowChanges(around, isPage = true)
     ChangesScreen(
         opened = around,
@@ -135,11 +151,28 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     val pages by around.pullRequests.collectAsState()
     val repository = visit.repository
     val page = if (repository == null) pages.values.firstOrNull() else pages[repository.lowercase()]
+    val link = opened.reviewLink
+    val state = page?.state?.collectAsState()?.value
+    val pull = state?.pull
+    // The ordinary workspace page follows a replacement. A link is to one particular review, even after rotation.
+    if (link != null && (
+            state == null || (pull == null && state.failure != null) ||
+                (pull != null && !link.matchesReview(pull.repository, pull.number))
+        )
+    ) {
+        LaunchedEffect(link) {
+            if (opened.pages.lastOrNull() == DeskPage.PullRequest && opened.reviewLink == link) {
+                closePage()
+                browse(link)
+            }
+        }
+        return
+    }
     if (page == null) {
         LaunchedEffect(Unit) { closePage() }
         return
     }
-    val state by page.state.collectAsState()
+    if (state == null) return
     val changes by around.changes.state.collectAsState()
     val conflicts =
         remember(changes.files) {
@@ -149,6 +182,8 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
                 ?.map { it.path }
                 ?.ifEmpty { null }
         }
+    val revision = state.pull?.takeIf { it.hasConflicts }?.revision
+    var preview by remember(page, revision) { mutableStateOf<ConflictFiles?>(null) }
     val comments = remember(page, this) { PullCommentActions(this) }
     WhileStarted(page) { page.stayCurrent { comments.hasRead = true } }
     DisposableEffect(page) {
@@ -156,14 +191,17 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
         onDispose { if (DeskPage.PullRequest !in opened.pages) page.close() }
     }
     if (state.pull?.hasConflicts == true && opened.pages.lastOrNull() == DeskPage.PullRequest) {
-        // Only the computer of the workspace knows the files.
+        if (revision != null) {
+            WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
+        }
         FollowChanges(around)
     }
     PullRequestPage(
         state = state,
         comments = comments,
         actions = remember(this, page) { PageActions(this, page) },
-        conflictingFiles = conflicts,
+        conflictingFiles = preview?.paths ?: conflicts,
+        conflictsTruncated = preview?.truncated == true,
         isAgentWorking = isAgentWorking,
         // A job for a workspace that can't work, such as an archived one, would wait where nobody sees it.
         isFixHidden = requests.send == null || rights?.mayWrite != true,
@@ -311,27 +349,45 @@ private fun WorkspaceDesk.Sheets() {
             DetailsActions(
                 onCopyBranch = ::copy,
                 onPullRequest = ::openPullRequest,
-                onSetup = { open(DeskSheet.SetupOutput) },
+                onSetup = ::showSetup,
                 onCopyLink = workspace?.let { links?.workspace(it) }?.let { { copy(it) } },
                 onChange = { change -> workspace != null && around?.details?.make(change, workspace) == true },
             ),
         onClose = close,
     )
 
-    if (around != null) {
-        val setup by around.setup.state.collectAsState()
-        val isOpen = sheet == DeskSheet.SetupOutput
-        if (isOpen) WhileStarted(around) { around.setup.followOutput() }
-        SetupOutputSheet(
-            state = setup.takeIf { isOpen },
-            actions =
-                SetupOutputActions(
-                    onReadAgain = around.setup::readAgain,
-                    onRepair = repair,
-                    onStart = around.sleep::start,
-                ),
-            onClose = close,
-        )
+    val setups =
+        around
+            ?.setups
+            ?.collectAsState()
+            ?.value
+            .orEmpty()
+    val selected = setups.find { it.repository == opened.repository }
+    // A sheet can lose its content without a dismissal gesture. Release the covered session too.
+    val missing =
+        when (sheet) {
+            DeskSheet.Details -> details == null
+            DeskSheet.Messages -> chat == null
+            DeskSheet.SetupOutput -> details?.setups?.none { it.repository == opened.repository } != false
+            null -> false
+        }
+    if (missing) LaunchedEffect(sheet) { if (opened.sheet == sheet) close() }
+    if (around != null && selected != null) {
+        key(selected) {
+            val setup by selected.state.collectAsState()
+            val isOpen = sheet == DeskSheet.SetupOutput
+            if (isOpen) WhileStarted(selected) { selected.followOutput() }
+            SetupOutputSheet(
+                state = setup.takeIf { isOpen },
+                actions =
+                    SetupOutputActions(
+                        onReadAgain = selected::readAgain,
+                        onRepair = repair(selected),
+                        onStart = around.sleep::start,
+                    ),
+                onClose = close,
+            )
+        }
     }
     Messages(sheet == DeskSheet.Messages, close)
 }

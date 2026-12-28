@@ -18,6 +18,18 @@ import kotlin.test.assertTrue
 class TurnRecordTest {
     private fun latest(build: TroubledChat.() -> Unit) = assertNotNull(TurnRecord.latest(chat(build).transcript))
 
+    @Test
+    fun missingWorkCannotBeTreatedAsAnEmptyTurn() {
+        val page =
+            chat {
+                prompt("u7", "failed")
+                answer()
+                failure("u7", provider("model-unavailable"))
+            }.withoutOpening
+        val partial = page.copy(messages = page.messages.drop(1))
+        assertTrue(assertNotNull(TurnRecord.latest(partial)).worked)
+    }
+
     private fun notices(build: TroubledChat.() -> Unit) = latest(build).notices
 
     @Test
