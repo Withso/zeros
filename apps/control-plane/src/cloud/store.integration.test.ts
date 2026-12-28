@@ -742,7 +742,8 @@ d("cloud v2 store", () => {
   it("keeps a replacement findable when a stop or deletion wins the race, and forgets the checkpoint once deleted", async () => {
     await activeComputer();
     const w = await stopping("bx_lost");
-    await save(w.id, "bx_lost", checkpoint(w.id));
+    const original = checkpoint(w.id);
+    await save(w.id, "bx_lost", original);
     await store.transition(w.id, ["stopping"], "stopped");
     await store.transition(w.id, ["stopped"], "starting");
     expect(await store.beginRestore(w.id, "bx_lost", request = attemptRequest())).toMatchObject({ attempt: request.attempt, create: { from: expect.any(String) } });
@@ -751,9 +752,13 @@ d("cloud v2 store", () => {
     expect((await store.claimPending(4, 0)).find(row => row.id === w.id)).toMatchObject({ state: "deleting", boatSandboxId: "bx_new1", restorePending: true });
     // A replacement that never received the checkpoint can never replace it.
     expect(await save(w.id, "bx_new1", checkpoint(w.id))).toBe(false);
+    const read = async () => (await pool.query("SELECT checkpoint_object, checkpoint_key, restore_pending FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0];
+    expect(await store.transition(w.id, ["deleting"], "deleted")).toBeNull();
+    expect(await read()).toEqual({ checkpoint_object: original.object, checkpoint_key: original.key, restore_pending: true });
+    expect(await store.keptMachinesForDeletion(w.id)).toEqual(["bx_lost"]);
+    await store.keptMachineRemoved(w.id, "bx_lost");
     await store.transition(w.id, ["deleting"], "deleted");
-    const row = (await pool.query("SELECT checkpoint_object, checkpoint_key, restore_pending FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0];
-    expect(row).toEqual({ checkpoint_object: null, checkpoint_key: null, restore_pending: false });
+    expect(await read()).toEqual({ checkpoint_object: null, checkpoint_key: null, restore_pending: false });
   });
 
   it("records the base commit once while creating and serves it to the first worker's configuration", async () => {
