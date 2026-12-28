@@ -103,6 +103,7 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if Self.uploadAfterNext { revisited["chatEdits"] = 1 }
         if Self.sharedActor != nil {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true

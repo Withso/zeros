@@ -268,9 +268,8 @@ final class ChatSender {
     @ObservationIgnored var chatAgent: () -> String? = { nil }
     private var closing = false
     private var savingID: String?
-    @ObservationIgnored private var stopReads: [String: Task<String?, Never>] = [:]
+    @ObservationIgnored private(set) var lastStopCount: String?
     private var waking: String?
-    private var resumed: String?
     private var drainAgain = false
     private var sleeping = false
     private var draining = false
@@ -432,7 +431,8 @@ final class ChatSender {
     @discardableResult
     func send(_ content: SendContent, options: SendOptions, at time: Date? = nil, joins: Bool = false,
               first: Bool = false, waits: Bool = false, id known: String? = nil,
-              replaced: QueuedSend.Replaced? = nil, files: WaitingUpload? = nil) async throws -> String {
+              replaced: QueuedSend.Replaced? = nil, files: WaitingUpload? = nil, waitedForFiles: Bool = false) async throws -> String {
+        let countAtTap = files == nil ? lastStopCount : files?.stopCountAtTap
         while waits, submitting { await withCheckedContinuation { inLine.append($0) } }
         guard !content.isEmpty else { throw SendError.empty }
         guard !submitting else { throw SendError.inProgress }
@@ -448,10 +448,10 @@ final class ChatSender {
         stopNote = nil
         var entry = QueuedSend(pending, id: id, text: content.text, attachments: content.names, createdAt: created,
                                notBefore: time, replaced: replaced, sideChatBreaks: breaks)
-        entry.upload = files
-        if held || time != nil || !pathOnline || unreachable || !queue.entries.isEmpty || machineStopped() {
+        if let files, !files.items.isEmpty { entry.upload = files }
+        if waitedForFiles || held || time != nil || !pathOnline || unreachable || !queue.entries.isEmpty || machineStopped() {
             entry.needsStopCount = true
-            captureStopCount(id)
+            entry.expectedStopCount = countAtTap
         }
         savingID = id
         defer { savingID = nil }
@@ -460,7 +460,6 @@ final class ChatSender {
             // Only this message comes back out: what changed while it saved stays. A later save may already hold it,
             // so the queue is saved again without it.
             if queue.withdraw(id, wasPaused: wasPaused, afterError: afterError) {
-                stopReads.removeValue(forKey: id)?.cancel()
                 try? await persist()
                 throw saveFailure(error)
             }
@@ -549,7 +548,7 @@ final class ChatSender {
         while valid, pathOnline, !closing, !holdsQueue, editing == nil, let head = queue.next(busy: busy, at: now()) {
             guard head.id != savingID, head.needsStopCount != true else { return }
             let missing = await missingChoice(head)
-            guard valid, !holdsQueue, editing == nil else { return }
+            guard valid, !closing, !holdsQueue, editing == nil else { return }
             guard queue.next(busy: busy, at: now()) == head else { continue }
             if let missing {
                 queue.settle(head.id, .refused(missing), at: now())
@@ -569,8 +568,9 @@ final class ChatSender {
                 return
             }
             // You began to change it while that was saved: it hasn't left, so it waits for you.
-            if editing != nil {
+            if editing != nil || closing || queue.needsResume == true {
                 queue.settle(head.id, .neverLeft, at: now())
+                if closing || queue.needsResume == true { queue.workspaceStopped() }
                 try? await persist()
                 return
             }
@@ -658,8 +658,8 @@ final class ChatSender {
         let payload: CloudPromptListQuery.PayloadFlag = entry.mayHaveEarlierWords ? .included : .omitted
         var after = "0"
         for _ in 0..<100 {
-            guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
-                                                                             includePayload: payload)), valid else { return }
+            guard let page = try? await prompts(.init(chatId: key.chatID, after: after,
+                                                       includePayload: payload)), valid else { return }
             if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
                 queue.confirm(entry.id, receipt: found.receipt, held: found.payload, at: now())
                 queue.observe(found, at: now(), pausing: pausesAfterError, inChat: inChat(entry.id))
@@ -690,9 +690,9 @@ final class ChatSender {
         var after = String(max(0, first.place - 1)), left = Set(asked.map(\.id)), epoch: String?
         // They went close behind each other, so one page has them all; more is read only for a chat that others wrote in.
         for _ in 0..<5 where !left.isEmpty {
-            guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
-                                                                             limit: asked.count == 1 ? 1 : 100,
-                                                                             includePayload: .omitted)), valid else { break }
+            guard let page = try? await prompts(.init(chatId: key.chatID, after: after,
+                                                       limit: asked.count == 1 ? 1 : 100,
+                                                       includePayload: .omitted)), valid else { break }
             for status in page.items where left.remove(status.receipt.userMessageId) != nil {
                 readStopResult(status)
                 queue.observe(status, at: now(), pausing: pausesAfterError, inChat: inChat(status.receipt.userMessageId))
@@ -859,7 +859,7 @@ final class ChatSender {
         var epoch = delivered?.epoch
         while true {
             let query = CloudPromptListQuery(chatId: key.chatID, after: after, limit: lookup ? 100 : 1, includePayload: .omitted)
-            let page = try await transport.prompts(key, query: query)
+            let page = try await prompts(query)
             // If history failed, the old completion says nothing. A receipt after the tap still rules out a Stop.
             if missingHistory, let tapped = stopTappedAt, page.items.contains(where: {
                 guard let accepted = CloudWorkspaceDocument.instant($0.receipt.acceptedAt) else { return false }
@@ -937,7 +937,7 @@ final class ChatSender {
         // After a relaunch the tap time is the one saved with the Stop, which `load` also keeps here for every check:
         // a receipt read can settle the Stop first, and that clears the saved one.
         let tapped = queue.pendingStopAt ?? stopTappedAt
-        guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)),
+        guard let page = try? await prompts(.init(chatId: key.chatID, limit: 1, includePayload: .omitted)),
               valid else {
             if valid { stop = .unconfirmed(throughEpoch: sent) }
             return false
@@ -990,11 +990,11 @@ final class ChatSender {
         for entry in queue.entries where entry.wasStopped { _ = renewed(entry.id) }
         if queue.pausedAfterStop {
             waking = nil
-            resumed = queue.head?.id
+            let count = await readStopCount()
+            guard valid, queue.pausedAfterStop else { return }
             for var entry in queue.entries where entry.state == .waiting {
-                stopReads.removeValue(forKey: entry.id)?.cancel()
-                entry.expectedStopCount = nil
-                entry.needsStopCount = true
+                entry.expectedStopCount = count == "" ? nil : count
+                entry.needsStopCount = count == nil ? true : nil
                 entry.startedWorkspace = nil
                 queue.restore(entry, at: entry.id)
             }
@@ -1111,7 +1111,7 @@ final class ChatSender {
               let old = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return }
         let plain = old.withoutPreamble(entry.sideChatBreaks)
         try? await change(id, to: SendContent(text: entry.text, prompt: plain.prompt, bubble: plain.bubble,
-                                              names: entry.attachments), options: options)
+                                              names: entry.attachments), options: options, files: entry.upload)
     }
 
     /// Moves a waiting message to another place in the queue.
@@ -1175,7 +1175,6 @@ final class ChatSender {
             return nil
         }
         if editing == id { editing = nil }
-        stopReads.removeValue(forKey: id)?.cancel()
         if let upload = removed.upload { await composer?.releaseFiles(upload.items) }
         await drain()
         // The drain can wait on a send; if access ended meanwhile, nothing goes back into the cleared composer.
@@ -1285,8 +1284,6 @@ final class ChatSender {
 
     func invalidate() {
         valid = false
-        for read in stopReads.values { read.cancel() }
-        stopReads.removeAll()
         editing = nil
         again?.cancel()
         wake?.cancel()
@@ -1355,16 +1352,18 @@ extension ChatSender {
                                   prompt: [], startedAt: Self.milliseconds(entry.createdAt))
     }
 
-    /// Start the read at enqueue, even if an earlier post is still waiting for its receipt.
-    private func captureStopCount(_ id: String) {
-        guard pathOnline else { return }
-        stopReads[id] = Task { await stopCount() }
+    /// Refresh what the next tap can use. A later read never authorizes a send retroactively.
+    func prompts(_ query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
+        let page = try await transport.prompts(key, query: query)
+        lastStopCount = page.stopCount
+        return page
     }
 
-    private func stopCount() async -> String? {
-        guard pathOnline else { return nil }
+    /// Empty means a successful answer from a server without the feature. Nil means no answer.
+    func readStopCount() async -> String? {
+        guard valid, pathOnline else { return nil }
         let query = CloudPromptListQuery(chatId: key.chatID, limit: 1, includePayload: .omitted)
-        guard let page = try? await transport.prompts(key, query: query) else { return nil }
+        guard let page = try? await prompts(query) else { return nil }
         return page.stopCount ?? ""
     }
 
@@ -1374,14 +1373,13 @@ extension ChatSender {
         submitting = true
         defer { submitting = false }
         guard !queue.entries.contains(where: { $0.id == upload.id }) else { return }
-        let entry = QueuedSend(upload: upload, createdAt: now())
+        var entry = QueuedSend(upload: upload, createdAt: now())
+        entry.expectedStopCount = upload.stopCountAtTap
         let pause = queue.pause
         savingID = upload.id
         defer { savingID = nil }
-        captureStopCount(upload.id)
         queue.enqueue(entry)
         do { try await persist() } catch {
-            stopReads.removeValue(forKey: entry.id)?.cancel()
             queue.withdraw(entry.id, wasPaused: pause == .stop, afterError: pause == .error)
             try? await persist()
             throw saveFailure(error)
@@ -1421,12 +1419,14 @@ extension ChatSender {
         defer { closing = false }
         if !loaded { await load() }
         await composer.finishRecording()
-        let waiting = queue.entries.filter(\.needsFiles)
+        let waiting = queue.entries
         guard !waiting.isEmpty else { return }
-        try await composer.keepAsDraft(waiting.compactMap(\.upload))
-        for entry in waiting {
-            stopReads.removeValue(forKey: entry.id)?.cancel()
-            _ = queue.remove(entry.id)
+        if waiting.allSatisfy(\.needsFiles) {
+            try await composer.keepAsDraft(waiting.compactMap(\.upload))
+            for entry in waiting { _ = queue.remove(entry.id) }
+        } else {
+            // A mixed queue must stay together, including in a chat not yet listed by the server.
+            queue.workspaceStopped()
         }
         try await persist()
     }
@@ -1435,8 +1435,7 @@ extension ChatSender {
     /// A failed read means we still owe the message a guard before it can go.
     private func prepareWaiting() async -> Bool {
         for row in queue.entries where row.needsStopCount == true && row.id != savingID {
-            let read = stopReads.removeValue(forKey: row.id) ?? Task { await stopCount() }
-            let count = await read.value
+            let count = await readStopCount()
             guard valid, !closing else { return false }
             guard var entry = queue.entries.first(where: { $0.id == row.id }), entry.needsStopCount == true else { continue }
             guard let count else {
@@ -1444,13 +1443,14 @@ extension ChatSender {
                 tryLater()
                 return false
             }
-            entry.expectedStopCount = count.isEmpty ? nil : count
+            unreachable = false
+            if count.isEmpty { entry.expectedStopCount = nil }
             entry.needsStopCount = nil
             queue.restore(entry, at: entry.id)
-            unreachable = false
-            if !count.isEmpty {
-                do { try await persist() } catch { return false }
+            if !count.isEmpty && entry.expectedStopCount != count {
+                queue.workspaceStopped()
             }
+            do { try await persist() } catch { return false }
         }
         guard queue.entries.contains(where: { $0.needsFiles && $0.id != savingID }) else { return true }
         finishUploads()
@@ -1463,10 +1463,6 @@ extension ChatSender {
         for entry in queue.entries where entry.needsFiles && entry.state == .waiting && entry.id != savingID {
             guard let upload = entry.upload,
                   upload.items.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else { continue }
-            if let agent = chatAgent(), agent != upload.agent.rawValue {
-                queue.settle(entry.id, .refused(ChatSendQueue.missingAgent), at: now())
-                continue
-            }
             let message = ComposerMessage(upload.text, items: upload.items)
             guard message.attachments.count == upload.items.count else {
                 queue.settle(entry.id, .refused("attachment_missing"), at: now())
@@ -1481,6 +1477,9 @@ extension ChatSender {
             }
             queue.change(entry.id, body: pending.body, text: entry.text, attachments: entry.attachments,
                          sideChatBreaks: breaks, upload: upload)
+            if let agent = chatAgent(), agent != upload.agent.rawValue {
+                queue.settle(entry.id, .refused(ChatSendQueue.missingAgent), at: now())
+            }
         }
     }
 
@@ -1507,7 +1506,7 @@ extension ChatSender {
         }
         guard let current = queue.head, current.id == head.id, current.needsFiles else { return false }
         head = current
-        guard head.startedWorkspace != true, head.expectedStopCount != nil || resumed == head.id else {
+        guard head.startedWorkspace != true else {
             queue.workspaceStopped()
             try? await persist()
             return false
@@ -1515,7 +1514,6 @@ extension ChatSender {
         head.startedWorkspace = true
         queue.restore(head, at: head.id)
         waking = head.id
-        resumed = nil
         sleeping = false
         do {
             try await persist()

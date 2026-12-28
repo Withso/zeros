@@ -194,6 +194,8 @@ final class SessionFlowTests: SessionAsksCase {
 
     @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
         let app = sendWithHeldFile()
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.keyboards.firstMatch.exists { app.swipeDown() }
         press(app.buttons["More"].firstMatch)
         press(app.buttons["Close chat"])
         press(app.alerts["Close this chat?"].buttons["Close"])

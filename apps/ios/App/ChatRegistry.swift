@@ -237,9 +237,9 @@ final class ChatStore {
     func loadQueue(next: Bool = false) async {
         let prior = next ? queue.value : nil
         if next && prior?.nextAfter == nil { return }
-        await queue.load { [transport, key] in
+        await queue.load { [sender, key] in
             let query = CloudPromptListQuery(chatId: key.chatID, after: prior?.nextAfter ?? "0", includePayload: .omitted)
-            let page = try await transport.prompts(key, query: query)
+            let page = try await sender.prompts(query)
             guard page.items.allSatisfy({ $0.receipt.workspaceId == key.workspace.workspaceID && $0.receipt.chatId == key.chatID }) else {
                 throw ShellError.mismatchedOwner
             }

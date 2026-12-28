@@ -247,6 +247,8 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
     /// An interrupted queued edit still holds the original, but needs another tap on Save.
     /// Absent on older records, which are all sends in progress.
     public var needsSave: Bool?
+    /// The last count known before Send, even if Photos still owns the only copy.
+    public var stopCountAtTap: String?
     public let agent: CloudAgentID
     public let model: String?
     public let effort: String?

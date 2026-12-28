@@ -37,6 +37,24 @@ struct SendTests {
         #expect(next.queue.delivered?.text == "wait")
     }
 
+    @Test(arguments: [true, false])
+    func anOfflineSendUsesTheCountFromBeforeTheTapAfterRelaunch(stopped: Bool) async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        await server.stopsAt("0.24.0")
+        let first = sender(server, journal: journal)
+        _ = await first.readStopCount()
+        first.pathOnline = false
+        try await first.send("after this", options: SendOptions())
+        await first.posting?.value
+        #expect(try await journal.sendQueue(Self.key).head?.expectedStopCount == "0.24.0")
+        if stopped { await server.stopsAt("0.25.0") }
+        let next = sender(server, journal: journal)
+        await next.load()
+        #expect(next.queue.pausedAfterStop == stopped)
+        #expect(await server.posts.count == (stopped ? 0 : 1))
+    }
+
     @Test func aReplacementModelKeepsTheLocalSourcesUntilAcceptance() async throws {
         let journal = GRDBChatCache.inMemory()
         let server = SendScript(journal: journal, key: Self.key)
@@ -62,6 +80,7 @@ struct SendTests {
         let server = SendScript(journal: journal, key: Self.key)
         await server.stopsAt("0.24.0")
         let first = sender(server, journal: journal)
+        _ = await first.readStopCount()
         first.live = .working
         let id = try await first.send(SendContent(text: "after this"), options: SendOptions())
         await first.posting?.value

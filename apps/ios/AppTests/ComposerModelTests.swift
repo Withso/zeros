@@ -278,12 +278,36 @@ import ZerosCore
         session.send()
         await server.stopsAt("0.2.0")
         await session.store.loadQueue()
+        try await field.files.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
         field.place(item("one", .waiting))
         await field.settled()
         await sender.posting?.value
         #expect(sender.queue.pausedAfterStop)
         #expect(sender.queue.head?.expectedStopCount == "0.1.0")
         #expect(await server.sentAttachments.isEmpty)
+    }
+
+    @Test func retryWritesTheOriginalPastedBytesAlongsideTheCurrentWords() async throws {
+        let session = try await writing(), field = session.composer
+        await field.load()
+        let bytes = Data(String(repeating: "a line\n", count: 700).utf8)
+        var tile = ComposerItem(id: "paste", kind: .pastedText, name: "Paste.txt", detail: "700 lines",
+                                mimeType: "text/plain", size: bytes.count)
+        try #require(field.hold(tile))
+        tile.file = tile.id
+        tile.state = .waiting
+        let desk = session.desk
+        field.keepBytes(tile, bytes)
+        let trouble = try #require(desk.trouble)
+        #expect(trouble.kind == .notSaved)
+        #expect(session.store.sender.queue.entries.isEmpty)
+        field.text = ComposerText("new words")
+        session.desk.act(.tryAgain, on: trouble)
+        await until("the paste was saved") { session.store.sender.queue.entries.count == 1 }
+        let file = try await field.files.open(tile.id, in: session.key)
+        #expect(try file.read(at: 0, count: bytes.count) == bytes)
+        #expect(session.store.sender.queue.entries.first?.text == "new words")
+        #expect(session.store.sender.queue.entries.first?.upload?.items.first?.id == tile.id)
     }
 
     @Test func anOlderServerCanWakeOnceForAFile() async throws {
@@ -319,9 +343,8 @@ import ZerosCore
         next.store.sender.live = nil
         await next.store.sender.connectivityReturned()
         #expect(next.store.sender.queue.delivered == nil)
-        #expect(next.composer.text.copied == "first")
-        #expect(next.composer.items.map(\.id) == ["one"])
-        #expect(next.store.sender.queue.head?.text == "second")
+        #expect(next.store.sender.queue.entries.map(\.text) == ["first", "second"])
+        #expect(next.store.sender.queue.entries.first?.upload?.items.map(\.id) == ["one"])
         #expect(next.store.sender.queue.pausedAfterStop)
     }
 
@@ -345,6 +368,7 @@ import ZerosCore
         let cache = GRDBChatCache.inMemory(), first = try await writing(cache: cache)
         let server = try #require(first.store.transport as? FixtureTransport)
         await server.stopsAt("0.0.0")
+        await first.store.loadQueue()
         try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: first.key)
         var starts = 0
         await first.composer.load()

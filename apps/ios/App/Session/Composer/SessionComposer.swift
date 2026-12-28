@@ -38,6 +38,7 @@ struct SessionComposer: View {
             await SessionSample.fill(model)
             #endif
         }
+        .task(id: model.key) { _ = await model.store.sender.readStopCount() }
         .task(id: model.shared?.title) { if let chat = model.shared { await model.scope.shared?.use(chat) } }
         .onChange(of: model.listsAsleep) { field.picking?.retry(workspaceChanged: true) }
         .onChange(of: composer.text) { changed() }
