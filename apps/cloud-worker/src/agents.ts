@@ -1351,10 +1351,10 @@ export class Agents {
     if (route.compacting) return;
     if (client.contextCompact && (route.interactions?.runtimeBusy || this.store.hasQueued(route.chatId)))
       throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
-    if (route.agentId === "cursor" && !client.contextCompact)
-      throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     if (this.compactBusy(route)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before compacting.");
     if (!this.hasCompactSession(route)) throw new WorkspaceError("VALIDATION_FAILED", "There is nothing to compact yet.");
+    if (route.agentId === "cursor" && !client.contextCompact)
+      throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot compact its context in cloud workspaces.");
     await this.ensureDriver(route);
     this.assertCurrent(route);
     if (route.compacting) return;
