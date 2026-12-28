@@ -210,7 +210,7 @@ import ZerosCore
         let phone = sender()
         await server.refuseNext(503, "prompt_speed_unavailable")
         try await phone.send("first", options: speedChoice(true))
-        await phone.drain()
+        await phone.posting?.value
         let entry = try #require(phone.queue.entries.first)
         #expect(entry.state == .notSent && entry.reason == "prompt_speed_unavailable")
         #expect(await server.posts.count == 1)

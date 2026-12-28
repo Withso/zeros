@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import ZerosCore
 @testable import Zeros
@@ -9,6 +10,18 @@ import ZerosCore
     private func usage(_ chat: String = "one", agent: String = "claude", run: String = "a") -> WorkspaceNews {
         .session(chatID: chat, update: ["sessionUpdate": .string("usage_update"), "used": .integer(124), "size": .integer(200)],
                  agentID: agent, executionID: run)
+    }
+
+    @Test func onlyFreshPlanNumbersAreShown() throws {
+        let options = try FixtureTransport.fieldOptions("workspace", scenario: "plan")
+        let agent = options.agent("claude")
+        let plan = try #require(ComposerPlanUsage.reading(agent))
+        #expect(plan.agent == "Claude" && plan.limits.map(\.percent) == [38, 91])
+        #expect(ComposerPlanUsage.reading(agent, now: Date.now.addingTimeInterval(301)) == nil)
+        for scenario in ["private", "key"] {
+            let hidden = try FixtureTransport.fieldOptions("workspace", scenario: scenario)
+            #expect(ComposerPlanUsage.reading(hidden.agent("claude")) == nil)
+        }
     }
 
     @Test func onlyTheSameChatAgentAndModel() {

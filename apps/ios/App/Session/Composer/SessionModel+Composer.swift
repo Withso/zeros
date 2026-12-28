@@ -237,7 +237,7 @@ private struct SessionContextSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ComposerContextSheet(usage: model.store.context.usage(for: model.store.picked ?? model.store.lastRun),
+        ComposerContextSheet(usage: model.store.context.usage(for: model.agentMenu?.now),
                              plan: plan, compact: canCompact ? { compact() } : nil)
             .task {
                 let workspaces = model.workspaces, key = model.workspace
