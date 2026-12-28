@@ -420,9 +420,13 @@ final class OrganizationStores {
         workspaces.ask = { try await bridges[$0].request($1, $2, timeout: .seconds(20)) }
         chats.machineStopped = { [weak workspaces] in workspaces?.stoppedSince($0) ?? false }
         chats.chatMissing = { [weak workspaces] in workspaces?.chatMissing($0) }
-        workspaces.chatsDeleted = { [weak self] workspace, ids in
-            self?.chats.invalidate(workspace: workspace, chatIDs: ids)
-            self?.changeAccess { try await $0.eraseTranscripts(ids, in: workspace) }
+        workspaces.chatsDeleted = { [weak self] workspace, ids, list in
+            guard let self else { return }
+            let recovery = self.chats.deleted(ids, in: workspace, list: list)
+            self.changeAccess {
+                try? await $0.eraseTranscripts(ids, in: workspace)
+                await recovery.value
+            }
         }
         // A list read sent after a removal that names the workspace again confirms access: its saved data reopens,
         // empty, before the row shows.

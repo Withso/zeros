@@ -50,7 +50,7 @@ final class WorkspaceStore {
     /// that can name one again.
     private var revoked: [String: (order: UInt64, removal: UInt64)] = [:]
     private var removals: UInt64 = 0
-    @ObservationIgnored var chatsDeleted: (ChatCacheKey.Workspace, Set<String>) -> Void = { _, _ in }
+    @ObservationIgnored var chatsDeleted: (ChatCacheKey.Workspace, Set<String>, CloudChatListResult) -> Void = { _, _, _ in }
     /// Saves that access to a removed workspace was confirmed again, before its row shows.
     @ObservationIgnored var accessConfirmed: @MainActor (ChatCacheKey.Workspace) async -> Void = { _ in }
     private var unread = WorkspaceUnread()
@@ -708,7 +708,7 @@ final class WorkspaceStore {
         }
         if !removed.isEmpty {
             started = started.filter { $0.workspace != workspace || !removed.contains($0.chatID) }
-            chatsDeleted(workspace, removed)
+            chatsDeleted(workspace, removed, list)
         }
     }
 

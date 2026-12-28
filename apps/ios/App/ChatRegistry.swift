@@ -221,6 +221,7 @@ final class ChatRegistry {
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
     var chatMissing: (ChatCacheKey) -> Void = { _ in }
+    private var recovery: Task<Void, Never>?
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     private var live: [ChatCacheKey: AccountStreamLiveState] = [:]
@@ -270,7 +271,7 @@ final class ChatRegistry {
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
-        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
+        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, !drafts.isDeleted(key) else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
         let store = entries[key]?.store ?? made(key)
@@ -363,9 +364,11 @@ final class ChatRegistry {
             store.composer.adopt(drafts.text(key))
         }
         // Files wait beside the words. What no message needs any more, an earlier launch left behind.
-        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
-            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
-            drafts.keep(drafts.text(key), files: true, for: key)
+        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] {
+            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil,
+                  !drafts.isDeleted(key) else { continue }
+            let plain = drafts.text(key)
+            drafts.keep(plain.isEmpty ? draft.text.copied : plain, files: !draft.items.isEmpty, for: key)
         }
         try? await cache.attachments.sweep(owner.account, before: began)
     }
@@ -373,10 +376,71 @@ final class ChatRegistry {
     /// Chats with messages saved from an earlier launch keep going without being opened.
     func resumeSaved() async {
         guard valid, let keys = try? await cache.chatsWithSends(owner.account) else { return }
-        for key in keys where owner.workspace(key.workspace.workspaceID) == key.workspace {
-            guard let store = store(for: key) else { continue }
-            await store.sender.load()
+        let copy = SavedCopy(journal: cache, owner: owner)
+        let grouped = Dictionary(grouping: keys, by: \.workspace)
+        for workspace in Set(grouped.keys).union(drafts.workspaces.map { owner.workspace($0) }) {
+            let chats = grouped[workspace] ?? []
+            guard valid, owner.workspace(workspace.workspaceID) == workspace else { continue }
+            // Home resumes sends before the workspace opens. Even its last saved list may have no survivors.
+            let saved: CloudChatListResult?
+            do { saved = try await copy.savedList(workspace.workspaceID) } catch { continue }
+            guard valid else { return }
+            if let saved, !saved.chatDeletions.isEmpty {
+                let local = drafts.chatIDs(in: workspace.workspaceID).union(chats.map(\.chatID))
+                let gone = local.intersection(saved.chatDeletions).filter {
+                    !drafts.isDeleted(ChatCacheKey(workspace: workspace, chatID: $0))
+                }
+                if !gone.isEmpty { await deleted(gone, in: workspace, list: saved).value }
+            }
+            for key in chats { await store(for: key)?.sender.load() }
         }
+    }
+
+    /// Stop delivery synchronously. Keep the old stores until their last saves reach disk, and serialize moves
+    /// so two deletions in one workspace can share the same new field.
+    func deleted(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace, list: CloudChatListResult) -> Task<Void, Never> {
+        let old = entries.compactMap { key, entry in
+            key.workspace == workspace && ids.contains(key.chatID) ? entry.store : nil
+        }
+        let target = drafts.reserve(in: workspace, list: list)
+        invalidate(workspace: workspace, chatIDs: ids)
+        let previous = recovery
+        let task = Task {
+            await previous?.value
+            defer { drafts.finished(target) }
+            for store in old {
+                await store.sender.savesSettled()
+                await store.composer.settled()
+            }
+            guard valid, await drafts.restore(), let queues = try? await cache.chatsWithSends(owner.account) else { return }
+            let queued = queues.filter { $0.workspace == workspace }.map(\.chatID)
+            let pending = drafts.chatIDs(in: workspace.workspaceID).union(queued).union(old.map { $0.key.chatID })
+            for id in ids.intersection(pending).sorted() {
+                let key = ChatCacheKey(workspace: workspace, chatID: id)
+                guard valid, drafts.isDeleted(key) else { return }
+                let composer = old.first { $0.key == key }?.composer
+                try? await recover(key, composer: composer, into: target)
+            }
+            await drafts.settled()
+        }
+        recovery = task
+        return task
+    }
+
+    private func recover(_ key: ChatCacheKey, composer: ComposerModel?, into target: ChatCacheKey) async throws {
+        let queue = try await cache.sendQueue(key)
+        let saved = try await cache.attachments.draft(key)
+        let field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
+        let waiting = queue.entries.filter { !$0.wasStopped }
+        if !waiting.isEmpty || !field.isEmpty {
+            guard let store = store(for: target) else { return }
+            try await store.composer.recover(waiting, field: field, from: key)
+        }
+        // The new field is durable before either original is removed.
+        guard valid, drafts.isDeleted(key) else { return }
+        if !queue.holdsNothing { try await cache.save(ChatSendQueue(), for: key) }
+        if saved != nil { try await cache.attachments.save(ComposerDraft(changedAt: now()), for: key) }
+        drafts.keep("", files: false, for: key)
     }
 
     /// Back in the foreground: try what waits once more.

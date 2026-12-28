@@ -11,6 +11,9 @@ final class UnsentDrafts {
     /// By lowercase workspace id, then chat. An empty text was cleared before the saved copy was read.
     @ObservationIgnored private var texts: [String: [String: String]] = [:]
     @ObservationIgnored private var files: [String: Set<String>] = [:]
+    /// New chat can open while the old field and queue are still being read.
+    @ObservationIgnored private var recovering: [String: String] = [:]
+    @ObservationIgnored private var deleted: [String: Set<String>] = [:]
     @ObservationIgnored private var unsaved: Set<String> = []
     @ObservationIgnored private var reading: Task<Bool, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
@@ -37,10 +40,35 @@ final class UnsentDrafts {
         count(id)
     }
 
-    /// A chat with words here that `listed` doesn't name: a session started on this phone whose first message was never
-    /// sent, so nothing else leads back to it, or one deleted elsewhere.
+    func chatIDs(in workspace: String) -> Set<String> {
+        let id = workspace.lowercased()
+        let written = (texts[id] ?? [:]).filter { Self.says($0.value) }.keys
+        return Set(written).union(files[id] ?? [])
+    }
+
+    /// A first message, including one with only a photo, has no place in the server's list yet.
     func unlisted(in workspace: String, listed: Set<String>) -> String? {
-        texts[workspace.lowercased()]?.filter { Self.says($0.value) && !listed.contains($0.key) }.keys.min()
+        let id = workspace.lowercased()
+        let excluded = listed.union(deleted[id] ?? [])
+        if let pending = recovering[id], !excluded.contains(pending) { return pending }
+        return chatIDs(in: id).subtracting(excluded).min()
+    }
+
+    func isDeleted(_ key: ChatCacheKey) -> Bool {
+        deleted[key.workspace.workspaceID.lowercased()]?.contains(key.chatID) == true
+    }
+
+    func reserve(in workspace: ChatCacheKey.Workspace, list: CloudChatListResult) -> ChatCacheKey {
+        let id = workspace.workspaceID.lowercased()
+        deleted[id, default: []].formUnion(list.chatDeletions)
+        let target = unlisted(in: id, listed: Set(list.chats.map(\.id))) ?? UUID().uuidString.lowercased()
+        recovering[id] = target
+        return ChatCacheKey(workspace: workspace, chatID: target)
+    }
+
+    func finished(_ target: ChatCacheKey) {
+        let id = target.workspace.workspaceID.lowercased()
+        if recovering[id] == target.chatID { recovering[id] = nil }
     }
 
     func move(from old: ChatCacheKey, to new: ChatCacheKey) {
@@ -77,6 +105,8 @@ final class UnsentDrafts {
         let id = workspace.lowercased()
         texts[id] = nil
         files[id] = nil
+        recovering[id] = nil
+        deleted[id] = nil
         unsaved.remove(id)
         count(id)
     }

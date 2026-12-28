@@ -150,8 +150,7 @@ final class ComposerModel {
 
     private func save() async {
         // Changing a waiting message is no draft: it is still in the queue, and what you wrote before comes back.
-        let draft = ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
-        try? await files.save(draft, for: key)
+        if let lastDraft { try? await files.save(lastDraft, for: key) }
     }
 
     /// Finishes once everything written so far is saved.
@@ -403,6 +402,57 @@ final class ComposerModel {
         for item in items { remove(item.id) }
     }
 
+    /// The field at removal, including changes that did not make it to disk.
+    var lastDraft: ComposerDraft? {
+        guard isLoaded else { return nil }
+        return ComposerDraft(text: words, items: aside?.items ?? items, changedAt: now())
+    }
+
+    /// A deleted chat's waiting messages, followed by what was in its field. This is a draft, never a send.
+    func recover(_ waiting: [QueuedSend], field: ComposerDraft, from old: ChatCacheKey) async throws {
+        await load()
+        var messages: [ComposerText] = []
+        var brought: [ComposerItem] = []
+        for entry in waiting {
+            let request = try JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody)
+            let message = ComposerMessage.recover(request.withoutPreamble)
+            messages.append(message.text)
+            brought += message.items
+            for attachment in message.inline {
+                guard var held = inlineFile(attachment) else { continue }
+                try await files.write(held.bytes, as: held.item.id, in: key)
+                held.item.file = held.item.id
+                held.item.state = .waiting
+                brought.append(held.item)
+            }
+        }
+        for item in field.items {
+            if let name = item.file, let url = files.url(name, in: old), FileManager.default.fileExists(atPath: url.path) {
+                try await files.copy(url, as: name, in: key)
+            }
+            brought.append(item)
+        }
+
+        guard !ended else { throw SendError.gone }
+        // Read the destination last. You may already have opened New chat and written there while the files copied.
+        if !isDelivering {
+            isLeaving = false
+            deliver = nil
+        }
+        let parts = ([words] + messages + [field.text]).filter { !$0.isBlank }.map(\.parts)
+        let joined = ComposerText(Array(parts.joined(separator: [.words("\n\n")])))
+        if let aside {
+            self.aside = (joined, aside.items + brought)
+            mirrored(joined.copied, !aside.items.isEmpty || !brought.isEmpty)
+        } else {
+            set(joined)
+            items += brought
+        }
+        guard let lastDraft else { throw SendError.gone }
+        try await files.save(lastDraft, for: key)
+        await uploads.add(brought, fromDraft: true)
+    }
+
     /// Another chat's words and files, for one that goes on with another agent.
     func takeOver(_ other: ComposerModel) async {
         await load()
@@ -495,6 +545,11 @@ final class ComposerModel {
 
     /// Its place in the field is there at once, so the message can't go without it.
     private func hold(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
+        guard let held = inlineFile(attachment) else { return nil }
+        return items.contains(where: { $0.id == held.item.id }) || hold(held.item) ? held : nil
+    }
+
+    private func inlineFile(_ attachment: PromptAttachment) -> (item: ComposerItem, bytes: Data)? {
         let bytes: Data
         switch attachment.content {
         case .image(let data, _): bytes = data
@@ -504,7 +559,7 @@ final class ComposerModel {
         let isPicture = attachment.mimeType.hasPrefix("image/")
         let item = ComposerItem(id: attachment.id, kind: isPicture ? .photo : .file, name: attachment.name,
                                 detail: ComposerIntake.size(bytes.count), mimeType: attachment.mimeType, size: bytes.count)
-        return items.contains(where: { $0.id == item.id }) || hold(item) ? (item, bytes) : nil
+        return (item, bytes)
     }
 
     private func fill(_ held: (item: ComposerItem, bytes: Data)) async {
