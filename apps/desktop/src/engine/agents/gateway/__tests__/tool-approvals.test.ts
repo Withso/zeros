@@ -67,6 +67,19 @@ describe("McpToolApprovals", () => {
     expect(approvals.pendingCount()).toBe(0);
   });
 
+  it("treats Cursor ending a connected tool at one hour as no answer", async () => {
+    vi.useFakeTimers();
+    const { approvals, requested, settled } = harness();
+    const abort = new AbortController();
+    const pending = approvals.request({ ...ask(abort.signal), caller: { agentId: "cursor", executionId: "exec-1" } });
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(approvals.pendingCount()).toBe(1);
+    abort.abort();
+    await expect(pending).resolves.toBe("expired");
+    expect(settled).toEqual([requested[0]!.permissionId]);
+    expect(approvals.respond(requested[0]!.permissionId, { outcome: { outcome: "selected", optionId: "allow_once" } })).toBe(false);
+  });
+
   it("does not ask for a call already cancelled", async () => {
     const { approvals, requested } = harness();
     const abort = new AbortController(); abort.abort();

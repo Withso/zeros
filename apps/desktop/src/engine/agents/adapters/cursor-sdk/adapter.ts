@@ -3544,6 +3544,8 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (session) {
       session.cancellations = (session.cancellations ?? 0) + 1;
       session.cancelRequested = true;
+      // The SDK can wait for an answer before returning a cancellable run.
+      this.cancelToolApprovals(session);
       // Release the prompts waiting now. A fresh signal keeps this Stop from
       // cancelling prompts sent while the stopped summary unwinds.
       if (session.compacting) {

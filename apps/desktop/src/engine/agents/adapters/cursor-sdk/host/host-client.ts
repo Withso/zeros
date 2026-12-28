@@ -429,7 +429,7 @@ export class CursorHostClient {
   private toolApproval(runId: string, m: Record<string, unknown>, callbacks: CursorLocalSendCallbacks | undefined): void {
     const approvalId = typeof m.approvalId === "string" ? m.approvalId : null;
     if (!approvalId) return;
-    // The SDK can ask before agent.send returns its run handle.
+    // The SDK can ask before send or resumeTurn returns its run handle.
     const sending = !callbacks?.hostTools && [...this.pending.values()].find(p => p.sendingRun === runId);
     const release = () => {
       if (!this.toolApprovals.delete(approvalId) || !sending) return;
@@ -618,7 +618,7 @@ export class CursorHostClient {
       };
       this.pending.set(id, pending);
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
-        if (op === "agent.send") pending.sendingRun = (args as { runId: string }).runId;
+        if (op === "agent.send" || op === "agent.resumeTurn") pending.sendingRun = (args as { runId: string }).runId;
         pending.arm = () => {
           if (this.pending.get(id) !== pending || pending.timer) return;
           pending.timer = setTimeout(() => {

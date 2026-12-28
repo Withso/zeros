@@ -695,9 +695,12 @@ export function AgentSessionsProvider({
           // resolved. Never render a card or send a duplicate response.
           continue;
         }
+        // An approval can precede the first streamed chunk. Replaying the
+        // prompt after a crash could run the approved action twice.
+        if (chatId) turnProducedOutputRef.current.set(chatId, true);
         const policyOption = chatId ? permissionPolicyOption(policies, p.request) : null;
         if (policyOption) {
-          bridge.send({
+          const sent = bridge.send({
             type: "AGENT_PERMISSION_RESPONSE",
             ...cloudReplyOwnership(chatId ? store.sessions[chatId]?.cwd : undefined, chatId ?? "", p.request),
             permissionId: p.permissionId,
@@ -705,6 +708,10 @@ export function AgentSessionsProvider({
               outcome: { outcome: "selected", optionId: policyOption.optionId },
             },
           });
+          if (!sent) {
+            store.applyBridgePermissionRequest(p.agentId, p.permissionId, p.request);
+            continue;
+          }
           trackAgentPermissionDecided({
             chatId: chatId ?? "",
             agentId: p.agentId,
@@ -3444,7 +3451,7 @@ export function AgentSessionsProvider({
               timer = setTimeout(timeout, PROMPT_INACTIVITY_TIMEOUT_MS);
             };
             const armDeadline = () => {
-              deadline = Date.now() + remaining;
+              deadline = performance.now() + remaining;
               absoluteTimer = setTimeout(async () => {
                 if (!checkTurn) return timeout();
                 const checking = absoluteTimer;
@@ -3474,7 +3481,7 @@ export function AgentSessionsProvider({
               if (settled || paused === waiting) return;
               paused = waiting;
               if (paused) {
-                remaining = Math.max(0, deadline - Date.now());
+                remaining = Math.max(0, deadline - performance.now());
                 if (absoluteTimer) clearTimeout(absoluteTimer);
                 if (timer) clearTimeout(timer);
               } else {
@@ -4918,9 +4925,7 @@ export function AgentSessionsProvider({
             slot.pendingPermissions.some(item => item.permissionId === pending.permissionId), accepted);
         return;
       }
-      if (!bridge) return;
-      bridge.send(reply);
-      accepted();
+      if (bridge?.send(reply)) accepted();
     },
     [answerCloudInteraction, bridge, getStore],
   );

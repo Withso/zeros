@@ -52,7 +52,7 @@ describe("Cursor host send observers", () => {
     await expect(f.agent.send({ text: "Synthetic" }, { onNativePromptStage: observer } satisfies CursorSdkSendOptions)).rejects.toThrow("Synthetic transport failure");
     expect(observer).not.toHaveBeenCalled();
   });
-  it("routes a tool approval to the run's handler, answers the host and withdraws it when the host does", async () => {
+  it.each(["send", "resumeTurn"])("pauses %s for an approval, answers and handles withdrawal", async op => {
     const f = await setup();
     const signals: AbortSignal[] = [];
     let approve!: () => void;
@@ -63,7 +63,10 @@ describe("Cursor host send observers", () => {
         : new Promise<never>(() => {});
     });
     vi.useFakeTimers();
-    const pending = f.agent.send({ text: "Synthetic" }, { local: { force: true, onToolApproval } } satisfies CursorSdkSendOptions);
+    const options = { local: { force: true, onToolApproval } } satisfies CursorSdkSendOptions;
+    const pending = op === "send" ? f.agent.send({ text: "Synthetic" }, options) : f.agent.resumeTurn!(options);
+    const failed = vi.fn();
+    void pending.catch(failed);
     const sent = f.transport.requests.at(-1)!;
     expect(sent.args.options).toEqual({ local: { force: true } });
     expect(sent.args.observers).toMatchObject({ toolApproval: true });
@@ -72,6 +75,7 @@ describe("Cursor host send observers", () => {
     f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a1", request }) + "\n");
     await vi.waitFor(() => expect(onToolApproval).toHaveBeenCalledWith(request, expect.anything()));
     try { await vi.advanceTimersByTimeAsync(2 * 60 * 60_000); } finally { vi.useRealTimers(); }
+    expect(failed).not.toHaveBeenCalled();
     approve();
     await vi.waitFor(() => expect(f.transport.requests.at(-1)).toMatchObject({
       op: "approval.respond", args: { approvalId: "a1", decision: { kind: "approved" } },

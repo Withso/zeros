@@ -50,7 +50,7 @@ it.each([
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException,
     ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
     requestLocalPrompt: async (_bridge: unknown, message: unknown) => request(message),
-    setTimeout, clearTimeout, PROMPT_INACTIVITY_TIMEOUT_MS: 1000, PROMPT_ABSOLUTE_TIMEOUT_MS: 2000,
+    performance, setTimeout, clearTimeout, PROMPT_INACTIVITY_TIMEOUT_MS: 1000, PROMPT_ABSOLUTE_TIMEOUT_MS: 2000,
   };
   vm.runInNewContext(code, context);
   const runPrompt = context.runPrompt as (execution: string, prompt: unknown[]) => Promise<unknown>;
@@ -84,7 +84,7 @@ function longRun(route: "local" | "cloud" | "remote" = "local", status = "connec
     bubble: undefined, withoutQueueSkillMetadata, getStore: () => store, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY, sessionOptionsBlockSend,
     useSessionsStore: { subscribe(listener: () => void) { update = listener; return () => { update = () => {}; }; } },
     localBackgroundOverride: false, promptAbortRef: { current: new Map() }, promptActivityRef: { current: activity },
-    promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException, Date, requestLocalPrompt, checkPromptTurn,
+    promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException, Date, performance, requestLocalPrompt, checkPromptTurn,
     ownsPromptTurn: () => true, stoppedByUser: () => false, awaitComposerMode: () => null,
     promptInactivityError: () => new Error("timeout"), setTimeout, clearTimeout,
     PROMPT_INACTIVITY_TIMEOUT_MS: 30 * minute, PROMPT_ABSOLUTE_TIMEOUT_MS: 360 * minute,
@@ -122,6 +122,7 @@ it("excludes two hours awaiting approval from six hours, then checks the exact t
   const t = longRun();
   t.read.mockResolvedValueOnce({ chatId: "chat", turnId: "msg", status: "running", stopReason: "" });
   await t.work(359);
+  vi.setSystemTime(Date.now() - 8 * 60 * minute);
   t.cards(1);
   await t.work(120);
   expect(t.done).not.toHaveBeenCalled();
