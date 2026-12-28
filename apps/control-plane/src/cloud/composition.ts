@@ -1198,6 +1198,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
+    fastWake: v2.fastWake === true,
     starts,
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),
