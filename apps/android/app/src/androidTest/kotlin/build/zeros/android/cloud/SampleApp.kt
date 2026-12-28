@@ -96,8 +96,8 @@ internal class SampleApp(
     }
 
     /** Only the server and the saved records survive an ended process. */
-    fun resetPhone(whileClosed: () -> Unit = {}) {
-        restart(null, whileClosed)
+    fun resetPhone(restore: StateRestorationTester? = null, whileClosed: () -> Unit = {}) {
+        restart(restore, whileClosed)
     }
 
     private fun restart(

@@ -6,6 +6,7 @@
     <string name="composer_list_files_failed">Couldn’t load files</string>
     <string name="composer_list_skills_failed">Couldn’t load commands</string>
     <string name="composer_list_pull_requests_failed">Couldn’t load pull requests</string>
+    <string name="composer_list_connect_github">Connect GitHub again in Zeros on your Mac</string>
     <string name="composer_list_loading">Loading</string>
     <string name="composer_list_asleep">The workspace is asleep</string>
     <string name="composer_list_start">Start</string>

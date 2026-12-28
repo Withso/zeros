@@ -117,6 +117,7 @@ public data class SendState(
     val pendingChoice: AgentChoice? = null,
     val rows: List<QueueRow> = emptyList(),
     val outgoing: List<OutgoingMessage> = emptyList(),
+    val sentNames: Map<String, SentNames> = emptyMap(),
     /** A Stop holds what waits. */
     val isPaused: Boolean = false,
     /** Nothing more can wait. */

@@ -74,7 +74,10 @@ internal class Desk(
             AgentOfChat(ChatTools(link.link, chat, agent, scope), context)
         }
 
-    fun suggestions(scope: CoroutineScope): Suggestions = Suggestions(place.value, link, scope, clock)
+    fun suggestions(scope: CoroutineScope): Suggestions =
+        Suggestions(place.value, link, scope, clock).apply {
+            watchFiles(link.fileChanges)
+        }
 
     fun waitFor(
         message: WaitingMessage,

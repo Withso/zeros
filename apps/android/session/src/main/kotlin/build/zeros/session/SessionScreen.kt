@@ -1,5 +1,6 @@
 package build.zeros.session
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,11 +10,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -45,6 +48,7 @@ import build.zeros.core.composer.Draft
 import build.zeros.core.composer.EditedWords
 import build.zeros.core.composer.Pill
 import build.zeros.core.composer.TileContent
+import build.zeros.core.composer.TileState
 import build.zeros.core.home.Connection
 import build.zeros.core.home.OrganizationHome
 import build.zeros.core.known
@@ -55,8 +59,9 @@ import build.zeros.core.rooms.RoomsMark
 import build.zeros.core.rooms.RoomsState
 import build.zeros.core.rooms.SessionRights
 import build.zeros.core.rooms.WorkspaceRooms
+import build.zeros.core.rooms.bookmark
 import build.zeros.core.send.StopState
-import build.zeros.core.send.asked
+import build.zeros.core.send.named
 import build.zeros.core.transcripts.sideChat
 import build.zeros.core.trouble.Stopped
 import build.zeros.core.turns.Asked
@@ -74,6 +79,7 @@ import build.zeros.session.chat.ChatFacts
 import build.zeros.session.chat.ChatMessages
 import build.zeros.session.chat.ChatRequests
 import build.zeros.session.chat.ChatScreens
+import build.zeros.session.chat.Opened
 import build.zeros.session.chat.OpenedChat
 import build.zeros.session.chat.noticeOf
 import build.zeros.session.chat.rememberLiveChat
@@ -83,6 +89,7 @@ import build.zeros.session.workspace.WorkspaceDeskRequests
 import build.zeros.session.workspace.rememberWorkspaceDesk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
@@ -101,6 +108,81 @@ public fun SessionScreen(
     /** Where the web pages of this build are. */
     host: String,
     onBack: () -> Unit,
+) {
+    var visits by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(listOf<Pair<String, String>>()) }
+    var current by rememberSaveable(home.organizationId, workspaceId) { mutableStateOf(workspaceId) }
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf<Job?>(null) }
+    val back: () -> Unit = {
+        pending?.cancel()
+        pending = null
+        val previous = visits.lastOrNull()
+        if (previous == null) {
+            onBack()
+        } else {
+            if (previous.first !in home.ended.value) home.rooms.open(previous.first).returnTo(previous.second)
+            current = previous.first
+            visits = visits.dropLast(1)
+        }
+    }
+    BackHandler(visits.isNotEmpty() || pending?.isActive == true, back)
+    val kept = rememberSaveableStateHolder()
+    key(current) {
+        kept.SaveableStateProvider(current) {
+            WorkspaceSession(home, current, connection, fields, host, back) { from, tile, chat ->
+                pending?.cancel()
+                val source = current
+                val original = home.rooms.open(source)
+                val room = original.state.value.current ?: return@WorkspaceSession
+                if (room.id != from) return@WorkspaceSession
+                pending =
+                    scope.launch {
+                        val target = home.rooms.open(tile.workspaceId)
+                        val available = tile.workspaceId !in home.ended.value && target.visit(tile.chatId)
+                        pending = null
+                        if (source != current) return@launch
+                        if (original !== target && original.state.value.current
+                                ?.id != from
+                        ) {
+                            return@launch
+                        }
+                        when {
+                            tile.workspaceId in home.ended.value || target.state.value.isGone -> {
+                                chat.say(R.string.chat_gone)
+                            }
+
+                            available -> {
+                                visits = visits + (source to room.bookmark())
+                                current = tile.workspaceId
+                            }
+
+                            !target.state.value.isMissed -> {
+                                chat.say(R.string.chat_gone)
+                            }
+
+                            connection == Connection.Offline -> {
+                                chat.say(R.string.chat_offline)
+                            }
+
+                            else -> {
+                                chat.say(R.string.chat_missed)
+                            }
+                        }
+                    }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceSession(
+    home: OrganizationHome,
+    workspaceId: String,
+    connection: Connection,
+    fields: SessionFields,
+    host: String,
+    onBack: () -> Unit,
+    onChat: (String, TileContent.Chat, OpenedChat) -> Unit,
 ) {
     val rooms = remember(home, workspaceId) { home.rooms.open(workspaceId) }
     val sessions by rooms.state.collectAsState()
@@ -196,7 +278,8 @@ public fun SessionScreen(
                         isWorking = room.state == RoomState.Working,
                         isAskingPerson = room.state == RoomState.NeedsYou,
                         showsInBetween = around.showsInBetween,
-                        outgoing = remember(sending.outgoing) { sending.outgoing.map { it.asked } },
+                        outgoing = remember(sending.outgoing) { sending.outgoing.map { it.named } },
+                        sentNames = sending.sentNames,
                         replaced = sending.outgoing.firstNotNullOfOrNull { it.replaces },
                         authors = authors(writers),
                         unknownWriter = unknown,
@@ -238,15 +321,18 @@ public fun SessionScreen(
             requests.field = field
             requests.opened = live
             requests.review = around::openReview
+            requests.visit = { onChat(room.id, it, live) }
         }
-        if (field != null) ShowOpened(field, live, around)
+        if (field != null) ShowOpened(field, live, around) { onChat(room.id, it, live) }
         front.Follow(live, field?.composer)
         val missing = live.state as? ChatContentState.Nothing
         val isMaking = workspace?.state?.known == WorkspaceState.Creating
         val deskNotice = around.notice()
         val lastChanges = live.page?.items?.lastOrNull { it is TurnEnd && it.hasChanges }
         val name = room.title.orEmpty()
-        ChatScreens(live, name, ask = {
+        ChatScreens(live, name, draftFile = { id, close ->
+            DraftFile(field?.composer, id, live, close)
+        }, ask = {
             id,
             onClose,
             ->
@@ -473,7 +559,9 @@ private fun ShowOpened(
     field: SessionField,
     chat: OpenedChat,
     around: WorkspaceDesk,
+    onChat: (TileContent.Chat) -> Unit,
 ) {
+    val visit by rememberUpdatedState(onChat)
     var returnsToField by rememberSaveable { mutableStateOf(false) }
     if (returnsToField && chat.stack.all.isEmpty() && !around.isCovered) {
         LaunchedEffect(field.composer) {
@@ -490,10 +578,33 @@ private fun ShowOpened(
 
                 is Shown.Tile -> {
                     when (val content = shown.content) {
-                        is TileContent.Chat -> around.rooms.show(content.chatId)
-                        is TileContent.Comment -> around.openComment(content)
-                        is TileContent.Quote -> chat.goTo(content.messageId)
-                        is TileContent.File, is TileContent.PastedText -> Unit
+                        is TileContent.Chat -> {
+                            visit(content)
+                        }
+
+                        is TileContent.Comment -> {
+                            around.openComment(content)
+                        }
+
+                        is TileContent.Quote -> {
+                            chat.goTo(content.messageId)
+                        }
+
+                        is TileContent.File -> {
+                            val tile =
+                                field.composer.look.value.tiles
+                                    .firstOrNull { it.content == content } ?: return@collect
+                            val path = (tile.state as? TileState.Ready)?.path
+                            if (content.place.isEmpty() && path != null) {
+                                chat.openFile(path)
+                            } else {
+                                chat.open(Opened.Kind.DraftFile, tile.id)
+                            }
+                        }
+
+                        is TileContent.PastedText -> {
+                            return@collect
+                        }
                     }
                 }
             }
@@ -533,6 +644,9 @@ private class Requests(
     var field: SessionField? = null
     lateinit var opened: OpenedChat
     var review: (String) -> Boolean = { false }
+    var visit: (TileContent.Chat) -> Unit = {}
+
+    override fun openChat(tile: TileContent.Chat): Unit = visit(tile)
 
     override fun openReview(url: String): Boolean = review(url)
 

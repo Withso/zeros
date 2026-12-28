@@ -61,6 +61,8 @@ public interface ComposerActions {
 
     public fun loadListAgain()
 
+    public suspend fun sizes(visible: List<String>): Map<String, Long> = emptyMap()
+
     /** Without the workspace there are no files and skills to list. */
     public fun startWorkspace()
 

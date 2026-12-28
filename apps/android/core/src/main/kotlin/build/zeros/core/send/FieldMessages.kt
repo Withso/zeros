@@ -137,6 +137,7 @@ public val Asked.asDraft: Draft
             handoff = handoff,
             tiles =
                 attachments.mapIndexedNotNull { index, file ->
+                    file.chat?.let { return@mapIndexedNotNull Tile("$id-$index", it, TileState.Ready()) }
                     val path = file.path ?: return@mapIndexedNotNull null
                     val place = path.substring(maxOf(0, path.indexOf(ATTACHED)))
                     val content = TileContent.File(file.name, file.mimeType, file.size ?: 0, place = "")

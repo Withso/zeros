@@ -7,6 +7,7 @@ import build.zeros.core.home.PullRequestState
 import build.zeros.core.link.LinkState
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.link.request
+import build.zeros.core.pulls.needsConnection
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
@@ -30,6 +31,11 @@ public interface SuggestionSource {
 
     /** `POST /v1/cloud-v2/workspaces/{id}/github` with this body. It is answered while the workspace sleeps, too. */
     public suspend fun askGithub(body: JsonObject): JsonElement
+
+    public suspend fun openPulls(
+        organizationId: String,
+        repository: String,
+    ): JsonObject
 }
 
 /** The way an open session has. */
@@ -45,6 +51,14 @@ public class LinkedSuggestions(
         parameters: JsonObject,
     ): JsonElement = link.request(operation, parameters)
 
+    override suspend fun openPulls(
+        organizationId: String,
+        repository: String,
+    ): JsonObject {
+        val name = repository.split('/').joinToString("/") { client.encoded(it) }
+        return client.get(organizationId, "github/repositories/$name/pulls", JsonObject.serializer())
+    }
+
     override suspend fun askGithub(body: JsonObject): JsonElement = client.github(workspaceId, body)
 }
 
@@ -56,9 +70,10 @@ public data class SuggestionPlace(
     val checkoutPath: String? = null,
     /** The names of its repositories by their folders, where it has several. */
     val repositories: Map<String, String> = emptyMap(),
+    val repository: String? = null,
 ) {
     /** The name that the Mac gives a workspace of Cloud. */
-    private val key: String
+    internal val key: String
         get() = "cloud://$organizationId/$workspaceId".lowercase()
 
     /** Up to [MOST_PATHS] files, the best ones for [query] first. */
@@ -140,15 +155,23 @@ public data class SuggestionPlace(
         return PillContents.Folder(folder.path, names, files.size == FOLDER_LIMIT)
     }
 
-    /** The one that changed last comes first. */
-    internal suspend fun pullRequests(source: SuggestionSource): List<PullRequestAnswer> {
-        val body =
-            buildJsonObject {
-                put("op", "gh.prList")
-                putJsonObject("params") { put("state", "all") }
-            }
-        return WireJson.decodeFromJsonElement<PullRequestsAnswer>(source.askGithub(body)).result
+    internal suspend fun repositoryPulls(source: SuggestionSource): Pulls {
+        val name = repository ?: return Pulls(emptyList())
+        return readPulls {
+            val reply = source.openPulls(organizationId, name)
+            WireJson.decodeFromJsonElement<OpenPulls>(reply).pullRequests
+        }
     }
+
+    internal suspend fun branchPulls(source: SuggestionSource): Pulls =
+        readPulls {
+            val body =
+                buildJsonObject {
+                    put("op", "gh.prList")
+                    putJsonObject("params") { put("state", "all") }
+                }
+            WireJson.decodeFromJsonElement<PullRequestsAnswer>(source.askGithub(body)).result
+        }
 
     internal companion object {
         /** An answer with fewer files names all that fit. */
@@ -185,6 +208,27 @@ private class SkillsResult(
     )
 }
 
+internal class Pulls(
+    val items: List<PullRequestAnswer>,
+    val disconnected: Boolean = false,
+) {
+    fun withRepository(other: Pulls?): List<PullRequestAnswer> =
+        (items + other?.items.orEmpty()).distinctBy { it.number }
+}
+
+private suspend fun readPulls(read: suspend () -> List<PullRequestAnswer>): Pulls =
+    try {
+        Pulls(read())
+    } catch (failure: CloudFailure) {
+        if (!failure.needsConnection) throw failure
+        Pulls(emptyList(), disconnected = true)
+    }
+
+@Serializable
+private class OpenPulls(
+    val pullRequests: List<PullRequestAnswer>,
+)
+
 @Serializable
 private class PullRequestsAnswer(
     val result: List<PullRequestAnswer>,
@@ -195,7 +239,8 @@ internal data class PullRequestAnswer(
     val number: Int,
     val title: String,
     val url: String,
-    private val state: String?,
+    private val state: String? = null,
+    private val isDraft: Boolean = false,
 ) {
     /** As on Home, any state this version doesn't know is open. */
     val shown: PullRequestState
@@ -204,7 +249,7 @@ internal data class PullRequestAnswer(
                 "draft" -> PullRequestState.Draft
                 "merged" -> PullRequestState.Merged
                 "closed" -> PullRequestState.Closed
-                else -> PullRequestState.Open
+                else -> if (isDraft) PullRequestState.Draft else PullRequestState.Open
             }
 }
 

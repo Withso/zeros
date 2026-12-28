@@ -84,6 +84,21 @@ class ChatPickerTest {
     }
 
     @Test
+    fun `a transcript can come from a read only workspace but never from an unavailable or current workspace`() {
+        chats("a", "Here")
+        chats("b", "Shared notes")
+        chats("c", "Unavailable")
+        home(mine("a"), mine("b").copy(readOnly = true, canExecute = false), mine("c").copy(creatorUserId = null)) {
+            val picker = ChatPicker(it.home, readingFrom = id("a"))
+            picker.search("notes")
+            backgroundScope.launch { picker.chats.collect { seen = it } }
+            runCurrent()
+            assertEquals(mapOf("b" to listOf("Shared notes")), shown)
+            assertTrue(servers.getValue("c").asked.isEmpty())
+        }
+    }
+
+    @Test
     fun `what comes later doesn't push away what is there`() {
         chats("a", "Which port?")
         chats("b", "Working rows")

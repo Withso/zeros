@@ -24,6 +24,8 @@ public data class MessageContent(
     public val isEmpty: Boolean
         get() = text.isBlank() && !waitsForFiles && parts.all { it is PromptPart.Text && it.text.isBlank() }
 
+    internal val sentNames: SentNames? by lazy { names(inHistory = true) }
+
     /** Without the content, which is the person's. */
     override fun toString(): String = "message with ${parts.size} parts"
 }

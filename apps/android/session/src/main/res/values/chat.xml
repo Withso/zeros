@@ -30,9 +30,6 @@
     <!-- A message of a person. -->
     <string name="chat_on_its_way">On its way</string>
     <string name="chat_show_more">Show more</string>
-    <string name="chat_size_bytes">%1$d B</string>
-    <string name="chat_size_kilobytes">%1$d KB</string>
-    <string name="chat_size_megabytes">%1$.1f MB</string>
 
     <!-- What a person can do with a message. -->
     <string name="chat_open_menu">Open the menu</string>

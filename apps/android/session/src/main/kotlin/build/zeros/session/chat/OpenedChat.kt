@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import build.zeros.core.composer.TileContent
 import build.zeros.core.markdown.Block
 import build.zeros.core.markdown.Target
 import build.zeros.core.markdown.isPicture
@@ -75,6 +76,8 @@ public interface ChatRequests {
     public fun updateApp()
 
     public fun goHome()
+
+    public fun openChat(tile: TileContent.Chat): Unit = Unit
 
     public fun openReview(url: String): Boolean = false
 }
@@ -186,7 +189,10 @@ public class OpenedChat internal constructor(
         asked: Asked,
         attachment: Attachment,
     ) {
-        if (attachment.kind == Attachment.Kind.Image) {
+        val chat = attachment.chat
+        if (chat != null) {
+            requests.openChat(chat)
+        } else if (attachment.kind == Attachment.Kind.Image) {
             open(Opened.Kind.Photos, asked.id, asked.pictures().indexOf(attachment.asPicture()))
         } else {
             attachment.path?.let(::openFile)

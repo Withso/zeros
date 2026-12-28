@@ -299,8 +299,7 @@ public class OpenWorkspaces internal constructor(
     }
 
     private val LinkFrame.connects: Boolean get() = type == "ENGINE_READY"
-
-    /** Files of the workspace, or what Git knows of them. */
-    private val LinkFrame.changesFiles: Boolean
-        get() = type == "DB_CHANGED" && (fields["kinds"] as? JsonArray).orEmpty().contains(JsonPrimitive("workspaces"))
 }
+
+internal val LinkFrame.changesFiles: Boolean
+    get() = type == "DB_CHANGED" && (fields["kinds"] as? JsonArray).orEmpty().contains(JsonPrimitive("workspaces"))

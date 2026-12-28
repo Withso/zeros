@@ -40,6 +40,7 @@ internal data class Opened(
         /** The picture in a file of the workspace. */
         Photo(isFile = true),
         File(isFile = true),
+        DraftFile(isFile = true),
 
         /** The plan or the changes of what the agent asks. */
         Ask(isFile = true),

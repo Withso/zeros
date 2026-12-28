@@ -2,6 +2,7 @@ package build.zeros.core.turns
 
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.composer.written
 import build.zeros.core.turns.SavedRows.START
 import build.zeros.core.turns.SavedRows.message
 import kotlin.test.Test
@@ -39,6 +40,12 @@ class EntryReaderTest {
             )
 
         assertEquals("use Row.swift here", asked.text)
+        assertEquals("App/Row.swift", (asked.names.single().pill as build.zeros.core.composer.Pill.File).path)
+        assertEquals(4, asked.names.single().start)
+        val bubble = Asked("row-1", asked.text, START, names = asked.names)
+        assertEquals("use App/Row.swift here", bubble.plain)
+        assertEquals("use `App/Row.swift` here", bubble.editable.written)
+        assertTrue(person(""""text":"use Row.swift #412 /review here"""").names.isEmpty())
         assertEquals(
             listOf(
                 Attachment(
