@@ -363,10 +363,20 @@ class ChatTextTest {
     }
 
     @Test
+    fun aShortFileShowsItsWordsOnTheFirstFrame() {
+        compose.mainClock.autoAdvance = false
+        file(FileState.Words("one\ntwo", 7))
+        button("Loading the file").assertDoesNotExist()
+        words("  1   one").assertIsDisplayed()
+    }
+
+    @Test
     fun aLongFileLaysOutOnlyTheLinesOnTheScreen() {
         val text = (1..20_000).joinToString("\n") { if (it == 3) "row 3 " + "wide ".repeat(100) else "row $it" }
         file(FileState.Words(text, size = 4_096))
         val rows = compose.onAllNodesWithText("row ", substring = true)
+        val first = compose.onAllNodesWithText("    1   row 1")
+        compose.waitUntil(60_000) { first.fetchSemanticsNodes().any { it.layoutInfo.isPlaced } }
         words("    1   row 1").assertIsDisplayed()
         words("docs · 4 KB").assertIsDisplayed()
         assertTrue(rows.fetchSemanticsNodes().size < 100)

@@ -116,12 +116,17 @@ private fun FileLines(
     text: String,
     first: Int,
 ) {
-    val prepared by key(text) {
-        produceState<FileRows?>(null) {
-            value = withContext(Dispatchers.Default) { FileRows(text) }
+    val rows =
+        if (text.length <= SHORT_FILE) {
+            remember(text) { FileRows(text) }
+        } else {
+            val prepared by key(text) {
+                produceState<FileRows?>(null) {
+                    value = withContext(Dispatchers.Default) { FileRows(text) }
+                }
+            }
+            prepared ?: return PageLoader(stringResource(R.string.chat_text_file_loading))
         }
-    }
-    val rows = prepared ?: return PageLoader(stringResource(R.string.chat_text_file_loading))
     val lines = rows.lines
     val digits = maxOf(3, lines.size.toString().length)
     val width = codeWidth(rows.columns + digits + NUMBER_GAP.length) + 24.dp
@@ -157,4 +162,6 @@ private fun numbered(
         append(line.upTo(LONGEST_DRAWN))
     }
 
+/** Bound the work on the first frame, even for a file made entirely of tabs or line breaks. */
+private const val SHORT_FILE = 8_192
 private const val NUMBER_GAP = "   "
