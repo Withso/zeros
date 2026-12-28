@@ -42,7 +42,8 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 case (_, "connect"): ", workspace-repositories-v1"
                 case ("POST", "github"): ", partial-checks-v1"
                 case ("POST", "history"): ", interaction-result-v1"
-                case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1"
+                case ("GET", "prompts"): ", prompt-start-failed-v1, prompt-cancel-cause-v1, prompt-begun-v1, prompt-wake-v1"
+                case ("POST", "prompts"): ", prompt-wake-v1"
                 default: ""
                 }
                 let features = "workspace-title-code-points" + extra
@@ -303,6 +304,28 @@ struct LiveTransportTests {
         CloudProtocol.expect(path, Data(body.replacingOccurrences(of: ws, with: "55555555-5555-4555-8555-555555555555").utf8))
         await #expect(throws: ShellError.mismatchedOwner) { _ = try await transport.agentOptions(key) }
         #expect(native.auth?.diagnostics.screenCounts["Send"] == 3)
+    }
+
+    @Test func aDelayedSendAsksForTheStopCountWithoutWakingTheWorkspace() async throws {
+        defer { CloudProtocol.finish() }
+        let (_, _, transport, stores) = try await login()
+        let key = ChatCacheKey(workspace: stores.key.workspace(ws), chatID: "chat-1")
+        let path = list + "/" + ws + "/prompts"
+        let page = #"{"items":[],"nextAfter":null,"queueRevision":0,"epoch":"3","stopCount":"3.4.0"}"#
+        CloudProtocol.expect(path, Data(page.utf8)) { request in
+            #expect(request.httpMethod == "GET")
+            #expect(request.url?.query?.contains("chatId=chat-1") == true)
+        }
+        let read = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted))
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any]
+        #expect(encoded?["stopCount"] as? String == "3.4.0")
+        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: UUID().uuidString.lowercased(), agentId: .claude,
+                                         prompt: [.text(text: "Look again", annotations: nil)], startedAt: 1000)
+        var body = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        body["expectedStopCount"] = "3.4.0"
+        CloudProtocol.expect(path, Data(#"{"error":{"code":"workspace_stopped"}}"#.utf8), status: 409)
+        let sent = await transport.send(key, body: try JSONSerialization.data(withJSONObject: body))
+        #expect(sent == .refused("workspace_stopped"))
     }
 
     @Test func theChecksReadAsksForPartialResults() async throws {

@@ -187,7 +187,7 @@ final class ComposerModel {
 
     private func changed() {
         #if DEBUG
-        if FixtureTransport.uploadAfterNext, isLeaving, text.string.hasSuffix(" next") {
+        if FixtureTransport.uploadAfterNext, text.string.hasSuffix("next") {
             FixtureTransport.uploadGate.continuation.finish()
         }
         #endif
@@ -430,6 +430,9 @@ final class ComposerModel {
         let selected = upload?.items ?? items.filter { !$0.staysBehind }
         let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
         pending = message
+        #if DEBUG
+        if FixtureTransport.missingPhoto { FixtureTransport.photoGate.continuation.finish() }
+        #endif
         if let upload {
             unfinishedEdit = nil
             keep(upload)

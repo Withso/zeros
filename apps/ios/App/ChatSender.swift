@@ -1209,6 +1209,12 @@ final class ChatSender {
         let snapshot = snapshot ?? queue, previous = lastSave, journal = journal, key = key
         let save = Task {
             _ = await previous?.result
+            #if DEBUG
+            if key.workspace.account == FixtureTransport.account, !snapshot.entries.isEmpty || snapshot.upload != nil,
+               FixtureTransport.fullDisk.withLock({ full in defer { full = false }; return full }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
             try await journal.save(snapshot, for: key)
         }
         lastSave = save

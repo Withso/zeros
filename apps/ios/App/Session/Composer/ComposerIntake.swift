@@ -226,6 +226,18 @@ extension ComposerModel {
         }
     }
 
+    #if DEBUG
+    /// The picker completes without a local copy only after Send is tapped.
+    func pickMissingPhoto() {
+        let id = ComposerIntake.newID()
+        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
+        Task {
+            for await _ in FixtureTransport.photoGate.stream {}
+            await read(nil, id: id, name: "Photo")
+        }
+    }
+    #endif
+
     /// What is ticked in the photos panel: these tiles, while they are there.
     var photos: [PhotosPickerItem] {
         get { items.compactMap { picked[$0.id] } }

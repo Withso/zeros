@@ -19,6 +19,52 @@ struct SendTests {
                           }, settleDelay: settleDelay)
     }
 
+    @Test func aDelayedTextKeepsTheOriginalStopCountUntilResume() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        await server.stopsAt("0.24.0")
+        let first = sender(server, journal: journal)
+        first.live = .working
+        let id = try await first.send(SendContent(text: "after this"), options: SendOptions())
+        await first.posting?.value
+        await first.savesSettled()
+        #expect(await server.posts.isEmpty)
+        await server.stopsAt("0.25.1761111111111")
+
+        let restored = sender(server, journal: journal)
+        await restored.load()
+        await restored.connectivityReturned()
+        #expect(restored.queue.pausedAfterStop && restored.queue.head?.id == id)
+        #expect(restored.queue.delivered == nil)
+        let saved = try await journal.sendQueue(Self.key)
+        #expect(saved.pausedAfterStop)
+        let last = sender(server, journal: journal)
+        await last.load()
+        #expect(last.queue.delivered == nil)
+        await last.resume()
+        await last.drain()
+        #expect(last.queue.delivered?.id == id && last.queue.entries.isEmpty)
+        let posts = await server.posts
+        #expect(posts.map(\.savedID) == [id, id])
+        let counts = try posts.map { (try JSONSerialization.jsonObject(with: $0.body) as? [String: Any])?["expectedStopCount"] as? String }
+        #expect(counts == ["0.24.0", "0.25.1761111111111"])
+    }
+
+    @Test func aWaitingTextStillWorksWhenAnOlderServerOmitsTheCount() async throws {
+        let journal = GRDBChatCache.inMemory()
+        let server = SendScript(journal: journal, key: Self.key)
+        let first = sender(server, journal: journal)
+        first.live = .working
+        try await first.send("legacy", options: SendOptions())
+        await first.posting?.value
+        let next = sender(server, journal: journal)
+        await next.load()
+        let body = try #require(await server.posts.first?.body)
+        let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+        #expect(fields?["expectedStopCount"] == nil)
+        #expect(next.queue.delivered?.text == "legacy")
+    }
+
     @Test func aMessageIsSavedWithItsIDBeforeItIsPosted() async throws {
         let journal = GRDBChatCache.inMemory()
         let transport = SendScript(journal: journal, key: Self.key)
@@ -825,6 +871,8 @@ private actor SendScript: ShellTransport {
     private(set) var stopSaved: [String?] = []
     private(set) var stopAttempts = 0
     private(set) var listReads = 0
+    private var stopCount: String?
+    func stopsAt(_ count: String) { stopCount = count }
     private var otherStops = 0
     private var readsFail = false
     private var stopsLost = false
@@ -873,6 +921,10 @@ private actor SendScript: ShellTransport {
         let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body)
         let id = prompt?.userMessageId ?? ""
         posts.append(Post(body: body, savedID: id, savedState: saved?.entries.first { $0.id == id }?.state))
+        if let stopCount, let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let expected = fields["expectedStopCount"] as? String, expected != stopCount {
+            return .refused("workspace_stopped")
+        }
         if holding { await withCheckedContinuation { held = $0 } }
         let receipt = try! JSONDecoder().decode(CloudPromptReceipt.self, from: JSONSerialization.data(withJSONObject: [
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": id,
@@ -902,7 +954,8 @@ private actor SendScript: ShellTransport {
             return ["receipt": try JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)),
                     "state": stopped ? "cancelled" : "queued", "payload": NSNull(), "cancelRequested": stopped] as [String: Any]
         }
-        let page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
+        var page: [String: Any] = ["epoch": epoch, "items": items, "nextAfter": NSNull(), "queueRevision": 1]
+        page["stopCount"] = stopCount
         return try JSONDecoder().decode(CloudPromptListResponse.self, from: JSONSerialization.data(withJSONObject: page))
     }
 

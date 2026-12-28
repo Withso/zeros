@@ -126,10 +126,10 @@ final class SessionFlowTests: SessionAsksCase {
         shoot(app, missingModel ? "retry-model" : "retry-again", settled: message(app, "Continue"))
     }
 
-    @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
+    @MainActor private func sendWithHeldFile(_ arguments: String...) -> XCUIApplication {
         // Another chat looks up the selected workspace in Home's list.
         let app = XCUIApplication()
-        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"]
+        app.launchArguments = ["-fixture-account", "-fixture-upload-after-next"] + arguments
         app.launch()
         let workspace = app.buttons["workspace-" + Self.own]
         XCTAssertTrue(workspace.waitForExistence(timeout: 20))
@@ -145,16 +145,104 @@ final class SessionFlowTests: SessionAsksCase {
         press(app.buttons["chats-done"])
         XCTAssertTrue(app.buttons["composer-tile-remove"].firstMatch.waitForExistence(timeout: 5))
         press(send)
-        XCTAssertTrue(send.label.hasPrefix("Waiting for your files"))
-        type(" next", into: field)
+        return app
+    }
+
+    @MainActor func testWordsTypedDuringAnUploadStayForTheNextMessage() throws {
+        let app = sendWithHeldFile(), field = app.textViews["composer-text"]
+        let card = app.buttons["queue-card"]
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.label.contains("1 queued message"), card.label)
+        XCTAssertTrue(card.label.contains("Waiting for your files"), card.label)
+        goes(app, "composer-tile")
+        XCTAssertTrue(eventually { (field.value as? String ?? "").isEmpty })
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("next", into: field)
         let first = message(app, "Check this")
         XCTAssertTrue(first.waitForExistence(timeout: 20))
         XCTAssertFalse(first.label.contains("next"))
         XCTAssertTrue(eventually { (field.value as? String)?.contains("next") == true })
-        press(send)
+        press(app.buttons["composer-send"])
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 5))
         press(app.buttons["queue-card"])
         XCTAssertTrue(row(app, "next").waitForExistence(timeout: 5))
+    }
+
+    @MainActor func testAStopElsewhereDuringUploadNeedsResume() {
+        let app = sendWithHeldFile("-fixture-stop-during-upload")
+        XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        type("next", into: app.textViews["composer-text"])
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10))
+        XCTAssertFalse(message(app, "Check this").exists)
+        press(resume)
+        goes(app, "queue-card")
+        XCTAssertTrue(message(app, "Check this").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textViews["composer-text"].value as? String, "next")
+    }
+
+    @MainActor func testEditingAWaitingUploadBringsBackTheFileAndWords() {
+        let app = sendWithHeldFile()
+        press(app.buttons["queue-card"])
+        hold(row(app, "Check this"))
+        press(app.buttons["Edit"])
+        XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 5))
+        XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
+        XCTAssertFalse(message(app, "Check this").exists)
+    }
+
+    @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
+        let app = sendWithHeldFile()
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Close chat"])
+        press(app.alerts["Close this chat?"].buttons["Close"])
+        XCTAssertTrue(eventually { !(self.title(app).value as? String ?? "").contains("Planning session") })
+        press(title(app))
+        press(app.buttons["All chats"])
+        press(words(app, "Closed chats"))
+        press(words(app, "Planning session"))
+        XCTAssertTrue(app.staticTexts["Closed"].firstMatch.waitForExistence(timeout: 5))
+        press(app.buttons["More"].firstMatch)
+        press(app.buttons["Open again"])
+        XCTAssertTrue(element(app, "composer-tile").waitForExistence(timeout: 10))
+        XCTAssertTrue(eventually { app.textViews["composer-text"].value as? String == "Check this" })
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+        XCTAssertFalse(message(app, "Check this").exists)
+    }
+
+    @MainActor func testRetryAfterAFullDiskSendsTheEditedWordsOnce() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-full-disk")
+        say("Check payment", app)
+        let retry = app.buttons["trouble-act"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(words(app, "iPhone is full, not saved").exists)
+        XCTAssertEqual(retry.label, "Try again")
+        XCTAssertFalse(message(app, "Check payment").exists)
+        let field = app.textViews["composer-text"]
+        XCTAssertEqual(field.value as? String, "Check payment")
+        type(" totals", into: field)
+        press(retry)
+        goes(app, "trouble-card")
+        XCTAssertTrue(message(app, "Check payment totals").waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["queue-card"].exists)
+    }
+
+    @MainActor func testAPhotoStillInCloudCannotBeLeftOutBySend() throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-missing-photo")
+        if app.buttons["composer-field"].exists { press(app.buttons["composer-field"]) }
+        let field = app.textViews["composer-text"]
+        type("Look at the photo", into: field)
+        press(app.buttons["composer-add"])
+        press(app.buttons["Photos"])
+        let tile = element(app, "composer-tile")
+        XCTAssertTrue(tile.waitForExistence(timeout: 5))
+        XCTAssertTrue((tile.value as? String ?? "").contains("Being made ready"))
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually { (tile.value as? String ?? "").contains("Not found") })
+        XCTAssertEqual(field.value as? String, "Look at the photo")
+        XCTAssertFalse(message(app, "Look at the photo").exists)
+        XCTAssertFalse(app.buttons["queue-card"].exists)
     }
 
     @MainActor func testMissingModelKeepsTheMessageUntilAPick() throws {

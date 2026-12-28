@@ -267,6 +267,143 @@ import ZerosCore
         #expect(try JSONDecoder().decode(CloudPromptRequest.self, from: firstRequest.body).agentId == .claude)
     }
 
+    @Test func anUploadDoesNotWakeTheWorkspaceTwiceAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory(), first = try await writing(cache: cache)
+        let server = try #require(first.store.transport as? FixtureTransport)
+        await server.stopsAt("0.0.0")
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: first.key)
+        var starts = 0
+        await first.composer.load()
+        first.composer.isAsleep = { true }
+        first.composer.wake = { starts += 1 }
+        first.composer.show(ComposerText("look"), [item("one", .waiting)], waits: ["one": .workspace])
+        first.send()
+        await until("one start") { starts == 1 }
+        await first.composer.settled()
+        await first.store.sender.savesSettled()
+        await server.stopsAt("0.1.0")
+
+        let next = ChatStore(key: first.key, cache: cache, transport: server, metadata: { _ in nil })
+        next.composer.isAsleep = { true }
+        next.composer.wake = { starts += 1 }
+        await next.sender.load()
+        await next.sender.connectivityReturned()
+        await until("the second sleep needs a tap") { next.sender.queue.pausedAfterStop }
+        #expect(starts == 1)
+        #expect(await server.sentAttachments.isEmpty)
+        await next.sender.resume()
+        await until("a tap allows one more start") { starts == 2 }
+    }
+
+    @Test func twoUploadsAndALaterDraftKeepTheirOrderAcrossRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let first = try await writing(cache: cache)
+        await first.composer.load()
+        for name in ["one", "two", "three"] {
+            try await cache.attachments.write(Data([1, 2, 3, 4]), as: name, in: first.key)
+        }
+        first.store.sender.pathOnline = false
+        first.composer.show(ComposerText("first"), [item("two", .waiting), item("one", .waiting)])
+        first.send()
+        await first.composer.settled()
+        try #require(first.composer.isEmpty && !first.composer.isLeaving)
+        let firstID = try #require(first.desk.messages.first?.id)
+        let saved = try await cache.sendQueue(first.key)
+        #expect(saved.stopIDs == [firstID])
+        #expect(first.desk.queue?.wait == .connection)
+        first.composer.show(ComposerText("second"), [item("three", .waiting)])
+        first.send()
+        await first.composer.settled()
+        try #require(first.composer.isEmpty && first.desk.messages.count == 2)
+        let ids = first.desk.messages.map(\.id)
+        first.composer.text = ComposerText("later")
+        await first.composer.settled()
+        await first.store.sender.savesSettled()
+        let other = ChatCacheKey.Account(environment: "fixture", accountID: UUID().uuidString.lowercased())
+        #expect(try await cache.chatsWithSends(other).isEmpty)
+
+        let next = try await writing(cache: cache), sender = next.store.sender
+        await next.scope.chats.restoreDrafts()
+        await next.composer.load()
+        #expect(next.composer.text.copied == "later" && next.composer.items.isEmpty)
+        #expect(next.desk.messages.map(\.id) == ids)
+        #expect(next.desk.messages.map(\.attachments) == [["two.png", "one.png"], ["three.png"]])
+        for name in ["one", "two", "three"] { _ = try await cache.attachments.open(name, in: next.key) }
+
+        // A later file finishes first. The earlier message must still own the first post.
+        next.composer.place(item("three"))
+        next.composer.place(item("one"))
+        sender.live = nil
+        await sender.drain()
+        #expect(sender.queue.delivered == nil)
+        next.composer.place(item("two"))
+        await until("first receipt") { sender.queue.delivered?.id == firstID }
+        await sender.connectivityReturned()
+        let server = try #require(next.store.transport as? FixtureTransport)
+        #expect(await server.sentAttachments == [["two.png", "one.png"]])
+        #expect(next.desk.messages.map(\.id) == [ids[1]])
+        #expect(next.composer.text.copied == "later")
+    }
+
+    @Test func aFailedUploadKeepsItsFilesAndLetsTheNextMessageGo() async throws {
+        let session = try await writing(), composer = session.composer, sender = session.store.sender
+        await composer.load()
+        try await composer.files.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.show(ComposerText("first"), [item("one", .uploading(sent: 2))])
+        session.send()
+        await composer.settled()
+        try #require(composer.isEmpty)
+        let id = try #require(session.desk.messages.first?.id)
+        composer.text = ComposerText("second")
+        session.send()
+        await until("both wait") { session.desk.messages.count == 2 }
+        composer.place(item("one", .failed))
+        sender.live = nil
+        await until("only the second message went") { sender.queue.delivered?.text == "second" }
+        #expect(session.desk.messages.map(\.id) == [id])
+        #expect(session.desk.queue?.isBad == true)
+        session.desk.act(.edit(id))
+        await until("the failed message can be fixed") { composer.items.first?.id == "one" }
+        #expect(composer.text.copied == "first")
+        _ = try await composer.files.open("one", in: session.key)
+    }
+
+    @Test func closingAChatKeepsAnUploadAsADraftAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory(), session = try await writing(cache: cache)
+        await session.workspaces.loadSessions(in: session.workspace)
+        let composer = session.composer
+        await composer.load()
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        session.store.sender.live = nil
+        composer.show(ComposerText("unfinished"), [item("one", .uploading(sent: 2))])
+        session.send()
+        await composer.settled()
+        await session.closeNow(session.listedChat)
+        await composer.settled()
+        await session.store.sender.savesSettled()
+        #expect(try await cache.sendQueue(session.key).stopIDs.isEmpty)
+        let next = try await writing(cache: cache)
+        await next.composer.load()
+        #expect(!next.composer.isLeaving && next.desk.messages.isEmpty)
+        #expect(next.composer.text.copied == "unfinished")
+        #expect(next.composer.items.map(\.id) == ["one"])
+    }
+
+    @Test func aPhotoStillBeingFetchedWaitsForItsLocalCopy() async throws {
+        let session = try await writing(), composer = session.composer
+        await composer.load()
+        composer.text = ComposerText("look")
+        let tile = ComposerIntake.waiting("one", name: "Photo.jpg", type: .jpeg)
+        try #require(composer.hold(tile))
+        session.send()
+        await composer.settled()
+        #expect(session.store.sender.queue.entries.isEmpty && composer.text.copied == "look")
+        try await composer.files.write(Data([1, 2, 3, 4]), as: "one", in: session.key)
+        composer.place(item("one", .waiting))
+        await until("the local copy can now wait in the queue") { composer.isEmpty && session.desk.messages.count == 1 }
+        #expect(session.desk.messages.first?.attachments == ["one.png"])
+    }
+
     @Test func anUploadResumesInTheSameQueueAfterRelaunch() async throws {
         let cache = GRDBChatCache.inMemory()
         let session = try await writing(cache: cache), composer = session.composer
@@ -279,9 +416,12 @@ import ZerosCore
         await composer.settled()
         let next = try await writing(cache: cache)
         await next.composer.load()
-        try #require(next.composer.isLeaving)
+        #expect(next.composer.isEmpty && !next.composer.isLeaving)
+        let id = try #require(next.desk.messages.first?.id)
         next.composer.place(item("one"))
-        await until("sent once") { !next.composer.isLeaving }
+        await until("ready to post") { next.store.sender.queue.entries.first?.attachments == ["one.png"] &&
+            next.store.sender.queue.entries.first?.body.isEmpty == false }
+        #expect(next.store.sender.queue.entries.first?.id == id)
         #expect(next.store.sender.queue.entries.map(\.text) == ["send me"])
         let sent = try #require(next.store.sender.queue.entries.first)
         let request = try JSONDecoder().decode(CloudPromptRequest.self, from: sent.body)
