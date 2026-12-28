@@ -293,6 +293,8 @@ export class LocalOrchestrationService {
       case "drive.search":
       case "drive.get":
       case "drive.save":
+      case "drive.add":
+      case "drive.undo":
       case "drive.delete":
       case "drive.restore": {
         const { owner } = ctx;
@@ -304,7 +306,7 @@ export class LocalOrchestrationService {
           else this.assertActiveTurn(current);
         };
         return driveFolders()!.command(owner.path, owner.kind === "worktree" ? owner.id : undefined,
-          scope.chatId, scope.agentId, command, args, active, signal);
+          scope.chatId, scope.agentId, command, args, active, signal, requestId);
       }
       case "tools":
         return this.workspaceTool(ctx, { ...args, requestId }, signal);

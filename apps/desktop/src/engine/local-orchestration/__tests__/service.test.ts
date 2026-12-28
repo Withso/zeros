@@ -2829,4 +2829,47 @@ describe("project Drive through Local chat admission", () => {
     expect((await save()).ok).toBe(false);
     expect(store.byPath(drive, head.path)).toMatchObject({ bytes: 500, number: 3 });
   });
+  it("adds text and file contents without overwriting a dirty copy and honors Plan", async () => {
+    const target = path.join(folder, "log");
+    ok(await run("add", "log", "hello world"));
+    expect(fs.readFileSync(target, "utf8")).toBe("hello world\n");
+    fs.writeFileSync(path.join(workspace, "more"), "next");
+    ok(await run("add", "log", "--file", "more"));
+    expect(fs.readFileSync(target, "utf8")).toBe("hello world\nnext\n");
+    fs.writeFileSync(target, "changed\nnext\n");
+    ok(await run("add", "log", "third"));
+    expect(fs.readFileSync(target, "utf8")).toBe("changed\nnext\n");
+    ok(await run("get", "log"));
+    expect(fs.readFileSync(target, "utf8")).toBe("changed\nnext\nthird\n");
+    ports.setLive("p", "turn-p", "plan");
+    for (const args of [["add", "log", "x"], ["undo"], ["undo", "--yes"]])
+      expect(code(await run(...args))).toBe("MODE_FORBIDS");
+  });
+  it("retries an add through the chat with one request ID and reports the text limit", async () => {
+    const requestId = crypto.randomUUID();
+    const add = (text: string) => call(parent, "drive.add", { file: "log", text }, requestId);
+    ok(await add("once"));
+    ok(await add("once"));
+    expect((await add("other")).ok).toBe(false);
+    expect(fs.readFileSync(path.join(folder, "log"), "utf8")).toBe("once\n");
+    const { store, drive } = await sharedFile("full", "a".repeat(1000000));
+    expect(JSON.stringify(await run("add", "full", "x"))).toContain("Begin a new file");
+    expect(store.byPath(drive, "full")?.number).toBe(1);
+    fs.writeFileSync(path.join(workspace, "secret"), "-----BEGIN PRIVATE" + " KEY-----");
+    expect((await run("add", "log", "--file", "secret")).ok).toBe(false);
+    expect((await run("add", "log", "--file", "../outside")).ok).toBe(false);
+  });
+  it("previews and confirms a deletion batch", async () => {
+    const { store, drive } = await sharedFile();
+    for (let i = 0; i < 20; i++) await sharedFile("file" + i);
+    await store.deleteMany(
+      drive,
+      store.list(drive).map((v) => ({ file: v.file_id, base: v.id })),
+      { who: "person" },
+    );
+    expect(ok(await run("undo"))).toMatchObject({ count: 21, who: "person" });
+    expect(store.list(drive)).toHaveLength(0);
+    expect(ok(await run("undo", "--yes"))).toMatchObject({ restored: 21 });
+    expect(store.list(drive)).toHaveLength(21);
+  });
 });

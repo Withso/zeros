@@ -65,6 +65,8 @@ function absorb(db: Db, keep: string, other: string) {
   db.prepare(
     "UPDATE drive_versions SET change=change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)",
   ).run(counter, other);
+  db.prepare(`UPDATE drive_additions SET snapshot=json_set(snapshot,'$.change',json_extract(snapshot,'$.change')+?)
+    WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)`).run(counter, other);
   db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
   db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
   db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);

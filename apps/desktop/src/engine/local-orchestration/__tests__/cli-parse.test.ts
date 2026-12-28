@@ -143,6 +143,11 @@ it("only offers Drive commands when enabled and parses bounded pages", () => {
   expect(() => parseLocalCliArgs(["drive", "--help"], false)).toThrow(/Unknown command/);
   expect(() => parseLocalCliArgs(["drive.list"], false)).toThrow(/Unknown command/);
   expect(parseLocalCliArgs(["drive", "--help"], true).help).toContain("drive restore");
+  expect(parseLocalCliArgs(["drive", "add", "log", "--file", "input.txt"], true).args).toEqual({ file: "log", source: "input.txt" });
+  expect(() => parseLocalCliArgs(["drive", "add", "log", "text", "--file", "input.txt"], true)).toThrow();
+  expect(() => parseLocalCliArgs(["drive", "add", "log"], true)).toThrow();
+  expect(parseLocalCliArgs(["drive", "undo", "--yes"], true).args).toEqual({ yes: true });
+  expect(() => parseLocalCliArgs(["drive", "undo"], false)).toThrow(/Unknown command/);
   expect(parseLocalCliArgs(["drive", "list", "reports", "--page", "2"], true).args).toEqual({ folder: "reports", page: 2 });
   expect(() => parseLocalCliArgs(["drive", "list", "--page", "0"], true)).toThrow();
   expect(parseLocalCliArgs(["drive", "search", "release", "name"], true).args).toEqual({ query: "release name" });

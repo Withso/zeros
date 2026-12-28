@@ -35,6 +35,8 @@ const cases = [
   ["drive.search", "Drive searched"],
   ["drive.get", "Drive file fetched"],
   ["drive.save", "Drive file saved"],
+  ["drive.add", "Drive text added"],
+  ["drive.undo", "Drive recovery"],
   ["drive.delete", "File moved to bin"],
   ["drive.history", "File history checked"],
   ["drive.restore", "Drive file restored"],

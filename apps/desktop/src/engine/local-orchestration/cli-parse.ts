@@ -20,6 +20,8 @@ export interface ParsedLocalCliArgs {
 }
 
 const options = {
+  "--file": ["PATH", "Append text from a file in this workspace."],
+  "--yes": ["", "Restore the last group of deleted files."],
   "--as": ["NAME", "Destination path in the project Drive."],
   "--page": ["N", "Page number, starting at 1. Each page holds 200 files."],
   "--input": ["JSON", "Workspace operation input or - for stdin. For schemas use tools catalog --input '{\"name\":\"session.create\"}'."],
@@ -81,6 +83,8 @@ const commands: Record<LocalCallCommand, CommandHelp> = {
   "drive.search": { usage: "drive search <words>", description: "Find up to 50 matching names or lines.", flags: [], operand: "query", max: Infinity },
   "drive.get": { usage: "drive get <file>", description: "Fetch the newest copy into .context/drive, preserving local edits first.", flags: [], operand: "file" },
   "drive.save": { usage: "drive save <file> [--as NAME]", description: "Save a workspace-relative file in the project Drive.", flags: ["--as"], operand: "file" },
+  "drive.add": { usage: "drive add <file> <text> | --file PATH", description: "Append a line to the newest shared text. Use a UUID v4 as --request-id to retry.", flags: ["--file"], operand: "file", max: 2 },
+  "drive.undo": { usage: "drive undo [--yes]", description: "Show the last bulk deletion or restore it with --yes.", flags: ["--yes"] },
   "drive.delete": { usage: "drive delete <file>", description: "Move a shared file to the bin.", flags: [], operand: "file" },
   "drive.history": { usage: "drive history <file>", description: "List saved versions of a file.", flags: [], operand: "file" },
   "drive.restore": { usage: "drive restore <file> <version>", description: "Restore a saved version by number.", flags: [], operand: "file", min: 2, max: 2 },
@@ -222,6 +226,12 @@ export function parseLocalCliArgs(argv: readonly string[], drive = localDriveEna
     if (flags.has(flag)) target[key] = flags.get(flag);
   };
   for (const key of ["repo", "base", "name", "status", "workspace", "tree", "after", "limit", "events", "option", "text", "deny"] as const) copy(args, ("--" + key) as Option, key);
+  if (command === "drive.add") {
+    if (flags.has("--file") === (words.length === 2)) usage("Supply either text or --file PATH.");
+    if (flags.has("--file")) args.source = flags.get("--file");
+    else args.text = words[1];
+  }
+  if (command === "drive.undo") copy(args, "--yes", "yes");
   if (command === "drive.restore") args.version = words[1];
   if (flags.has("--page")) args.page = Number(flags.get("--page"));
   copy(args, "--as", "as");

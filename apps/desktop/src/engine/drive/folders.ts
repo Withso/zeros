@@ -238,6 +238,7 @@ export class DriveFolders {
     args: Record<string, unknown>,
     active: () => void,
     signal?: AbortSignal,
+    requestId?: string,
   ) {
     const ws = local(id, root);
     const place = ws && this.places.get(ws.id);
@@ -265,6 +266,7 @@ export class DriveFolders {
             refused: this.refused(place.key),
             writer: { who: "agent", author, chatId, workspaceId: place.key },
             active: verify,
+            requestId,
             signal,
           },
           command,

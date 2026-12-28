@@ -462,3 +462,27 @@ it("checks Git only on first use, changes to exclusions, a lost mark or reopenin
   await open(a);
   expect(existsSync(note(finder))).toBe(false);
 });
+
+it("retains both independent shell appends from the same initial copy", async () => {
+  write(note(folder(a)), "start\n");
+  await open(a);
+  await open(b);
+  const endA = await driveFolders()!.begin(null, a, { chatId: "left" });
+  const endB = await driveFolders()!.begin(null, b, { chatId: "right" });
+  writeFileSync(note(folder(a)), "one\n", { flag: "a" });
+  writeFileSync(note(folder(b)), "two\n", { flag: "a" });
+  await endA!();
+  await endB!();
+  await open(a);
+  expect(text(note(folder(a)))).toBe("start\none\ntwo\n");
+});
+it("records a single undo range for a scan with 21 missing files and a surviving file", async () => {
+  for (let i = 0; i < 22; i++) write(join(folder(a), "file" + i), "x");
+  await open(a);
+  for (let i = 0; i < 21; i++) rmSync(join(folder(a), "file" + i));
+  await driveFolders()!.open(null, a, { end: true });
+  const drive = text(join(folder(a), ".zeros-drive"));
+  const store = openDriveStore()!;
+  expect(store.lastDeletion(drive)).toMatchObject({ count: 21 });
+  expect(store.list(drive)).toHaveLength(1);
+});
