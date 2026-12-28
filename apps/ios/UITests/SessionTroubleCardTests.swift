@@ -147,10 +147,12 @@ final class SessionTroubleCardTests: SessionAsksCase {
 
     @MainActor func testMyOtherDeviceCanContinueAfterTheWorkerWentSilent() {
         let app = open("silent", "-fixture-my-turn")
-        XCTAssertFalse(element(app, "trouble-card").waitForExistence(timeout: 2))
+        // Either the Stop line or the card can encounter the fixture's one lost receipt page.
+        XCTAssertFalse(bubble("Continue", app).exists)
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(words(app, "The workspace stopped answering").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["trouble-act"].label, "Continue")
         press(app.buttons["trouble-act"])
         continued(app)
     }
