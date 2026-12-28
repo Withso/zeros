@@ -380,7 +380,7 @@ final class SessionDesk {
 
     /// Send asks this first. True means the words were the answer to the card above, and the field can be cleared; false
     /// means they are an ordinary message. `files`: what goes with them, which no answer can carry; it follows right behind.
-    func take(_ text: String, files: SendContent? = nil) -> Bool {
+    func take(_ text: String, files: SendContent? = nil, fileOptions: SendOptions? = nil) -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, answering != nil else { return false }
         switch front {
@@ -404,16 +404,15 @@ final class SessionDesk {
             answer(plan, .reject, note: text)
         case .page, .approval, nil: return false
         }
-        if let files { follow(files) }
+        if let files { follow(files, with: fileOptions ?? options ?? SendOptions(continuing: store.metadata)) }
         return true
     }
 
-    private func follow(_ files: SendContent) {
-        let options = options ?? SendOptions(continuing: store.metadata)
+    private func follow(_ files: SendContent, with options: SendOptions) {
         Task {
             // The card keeps them until they are sent.
             do { try await sender.send(files, options: options, joins: true, waits: true) } catch {
-                couldNotSave(inField: false) { [weak self] in self?.follow(files) }
+                couldNotSave(inField: false) { [weak self] in self?.follow(files, with: options) }
             }
         }
     }

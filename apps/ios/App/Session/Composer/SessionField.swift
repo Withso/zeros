@@ -160,7 +160,7 @@ extension SessionModel {
     func newChat(with choice: AgentChoice?, bringing: Bool = false) {
         guard let key = workspaces.startSession(in: workspace, from: store.key.chatID), let new = scope.chats.store(for: key) else { return }
         new.picked = choice ?? store.picked ?? store.lastRun
-        guard bringing else { return open(chat: key) }
+        guard bringing, !composer.isLeaving else { return open(chat: key) }
         let old = composer
         Task {
             await new.composer.takeOver(old)
@@ -177,8 +177,8 @@ extension SessionModel {
 
     func send() {
         let composer = composer
-        guard !composer.isLeaving else { return composer.send { _ in } }
-        guard canSendMessage else { return }
+        // Only the Stop button cancels a pending send. Return cannot pass it.
+        guard !composer.isLeaving, canSendMessage, var options = sendOptions else { return }
         field.showsPhotos = false
         if said?.id.hasPrefix("removed-") == true { dismissSaid() }
         if composer.items.isEmpty, SessionAnswering.take(composer.text.sent, in: self) { return composer.clear() }
@@ -188,24 +188,30 @@ extension SessionModel {
         }
         field.isFull = false
         let asked = editing == nil && !composer.items.isEmpty ? desk.answering : nil
-        composer.send { [weak self] content in
-            guard let self, let options = self.sendOptions else { throw SendError.notSaved }
-            // The words answer what the agent asked as you sent them, and what you brought follows right behind them.
-            if let asked, asked == self.desk.answering,
-               SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }
-            if case .queued(let id) = self.editing?.message {
-                try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)
+        let target = editing?.message, picked = store.picked != nil
+        options.preamble = .fixed(store.sender.preamble)
+        composer.send { [weak self, weak store, options] content in
+            // Uploads outlive the screen. Never redirect one if another device picked the chat's agent.
+            guard let store, store.savedAgent == nil || store.savedAgent == options.agent.rawValue else { throw SendError.notSaved }
+            let sender = store.sender
+            if let asked, let self, asked == self.desk.answering,
+               self.desk.take(content.text, files: store.composer.filesOnly, fileOptions: options) { return }
+            if case .queued(let id) = target {
+                try await sender.change(id, to: content, options: picked ? options : nil)
             } else {
-                let sender = self.store.sender
-                if case .sent(let id) = self.editing?.message {
+                if case .sent(let id) = target {
+                    guard let self else { throw SendError.notSaved }
                     try await sender.check(content, options: options)
                     try await self.replace(id) { try await sender.send(content, options: options, first: true, replaced: $0) }
                 } else {
                     try await sender.send(content, options: options)
                 }
-                if let shared = self.shared { self.scope.shared?.sent(to: shared) }
+                if let self, let shared = self.shared { self.scope.shared?.sent(to: shared) }
             }
-            self.endEditing()
+            if let target {
+                if let self, self.editing?.message == target { self.endEditing() }
+                else if self == nil { store.composer.endEditing() }
+            }
         }
     }
 

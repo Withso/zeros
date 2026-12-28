@@ -35,7 +35,7 @@ final class ComposerModel {
     /// Dropped and still in the air.
     private(set) var flying: Set<String> = []
     /// You tapped Send, and the message goes once its files are in the workspace.
-    private(set) var isLeaving = false { didSet { if oldValue, !isLeaving { stayed() } } }
+    var isLeaving: Bool { pending != nil }
     var note: Note?
     /// The ones of Apple's picker, by their tile.
     var picked: [String: PhotosPickerItem] = [:]
@@ -62,7 +62,15 @@ final class ComposerModel {
         updated: { [weak self] in await self?.take($0) })
     /// The message you were writing before you began to change a waiting one.
     @ObservationIgnored private var aside: (text: ComposerText, items: [ComposerItem])?
-    @ObservationIgnored private var deliver: (@MainActor (SendContent) async throws -> Void)?
+    /// Keep the words and the order of the tiles. Only their upload results are still to come.
+    private struct Pending {
+        let id = UUID()
+        let text: ComposerText
+        let tiles: [String]
+        let deliver: @MainActor (SendContent) async throws -> Void
+    }
+
+    private var pending: Pending? { didSet { if oldValue != nil, pending == nil { stayed() } } }
     @ObservationIgnored private var isDelivering = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     /// The saved message was read, so this one may be written over it.
@@ -95,9 +103,6 @@ final class ComposerModel {
     /// One didn't go up, and the message waits for you to try again or to take it away.
     var hasFailed: Bool { items.contains { $0.state == .failed } }
     var canSend: Bool { !hasFailed && (!text.isBlank || items.contains { !$0.staysBehind }) }
-    private var isReady: Bool {
-        items.allSatisfy { item in if case .uploaded = item.state { true } else { item.staysBehind } }
-    }
     /// The message as it stands, saved or sent.
     private var words: ComposerText { aside?.text ?? text }
 
@@ -161,8 +166,7 @@ final class ComposerModel {
     func invalidate() {
         ended = true
         listening?.cancel()
-        deliver = nil
-        isLeaving = false
+        pending = nil
         text = ComposerText()
         items = []
         waits = [:]
@@ -266,6 +270,7 @@ final class ComposerModel {
     func replace(_ id: String, with new: [ComposerItem]) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
         items.replaceSubrange(index...index, with: new)
+        proceed()
         // What you ticked stays ticked, for its drawing.
         if let photo = picked.removeValue(forKey: id), let first = new.first { picked[first.id] = photo }
         waits[id] = nil
@@ -310,44 +315,48 @@ final class ComposerModel {
     /// Sends the message, or, while its files are still on their way, does so once they are there. A second tap takes
     /// that back.
     func send(_ deliver: @escaping @MainActor (SendContent) async throws -> Void) {
-        guard !isLeaving else {
-            isLeaving = isDelivering
-            return
-        }
+        guard !isLeaving else { return stopWaiting() }
         guard canSend, !ended else { return }
         note = nil
-        isLeaving = true
-        self.deliver = deliver
-        if !isReady, isAsleep() {
+        let message = Pending(text: text, tiles: items.filter { !$0.staysBehind }.map(\.id), deliver: deliver)
+        pending = message
+        proceed()
+        if !isDelivering, isAsleep() {
             Task {
                 do {
                     try await wake()
                     await uploads.workspaceAwake()
                 } catch {
-                    guard isLeaving, !isReady else { return }
-                    isLeaving = false
+                    guard pending?.id == message.id, !isDelivering else { return }
+                    pending = nil
                     note = .words(String(localized: "The workspace didn’t start. Try again."))
                 }
             }
         }
-        proceed()
+    }
+
+    func stopWaiting() {
+        if !isDelivering { pending = nil }
+    }
+
+    private func tiles(_ message: Pending) -> [ComposerItem] {
+        message.tiles.compactMap { id in items.first { $0.id == id } }
     }
 
     private func proceed() {
-        guard isLeaving, !isDelivering else { return }
-        // One failed for good, or nothing is left to send: the tile says what is wrong.
-        guard canSend else {
-            isLeaving = false
+        guard let message = pending, !isDelivering else { return }
+        let selected = tiles(message)
+        // Removing, replacing or losing a tile stops the send. Never send just the rest.
+        guard selected.count == message.tiles.count, !selected.contains(where: { $0.staysBehind || $0.state == .failed }) else {
+            pending = nil
             return
         }
-        guard isReady, let deliver else { return }
+        guard selected.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else { return }
         isDelivering = true
-        let sent = (text: text, items: items)
         Task {
-            await finish(sent, with: deliver)
+            await finish((message.text, selected), with: message.deliver)
             isDelivering = false
-            isLeaving = false
-            self.deliver = nil
+            pending = nil
         }
     }
 
@@ -388,7 +397,8 @@ final class ComposerModel {
 
     /// The message without its words; nil without anything you brought.
     var filesOnly: SendContent? {
-        let message = ComposerMessage(ComposerText(), items: items)
+        guard let pending else { return nil }
+        let message = ComposerMessage(ComposerText(), items: tiles(pending))
         guard !message.attachments.isEmpty else { return nil }
         return SendContent(text: "", prompt: message.prompt, bubble: message.bubble, names: message.attachments.map(\.name))
     }
@@ -433,6 +443,7 @@ final class ComposerModel {
     /// Puts a waiting message into the field. What stood there comes back afterwards.
     func beginEditing(_ request: CloudPromptRequest, skills: Set<String> = []) async {
         let message = ComposerMessage.recover(request, skills: skills)
+        stopWaiting()
         if aside == nil { aside = (text, items) }
         note = nil
         set(message.text)
@@ -441,6 +452,7 @@ final class ComposerModel {
     }
 
     func beginEditing(_ words: String) {
+        stopWaiting()
         if aside == nil { aside = (text, items) }
         note = nil
         set(ComposerText(words))
@@ -448,9 +460,15 @@ final class ComposerModel {
     }
 
     func endEditing() {
-        guard let aside else { return }
+        guard var aside else { return }
+        if isDelivering, let pending {
+            // A saved change returns to the previous draft, including anything entered after tapping Save.
+            let later = text.behind(pending.text) ?? text
+            aside.text = ComposerText(aside.text.parts + later.parts)
+            aside.items += items.filter { !pending.tiles.contains($0.id) }
+        }
         self.aside = nil
-        isLeaving = isDelivering
+        stopWaiting()
         note = nil
         set(aside.text)
         items = aside.items

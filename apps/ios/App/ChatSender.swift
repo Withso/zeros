@@ -11,6 +11,14 @@ nonisolated struct SendOptions: Equatable, Sendable {
     var permissionMode: CloudPromptPermissionMode?
     /// An answer to a plan the workspace set aside; such a message names no model, effort or mode.
     var planReview: CloudPromptPlanReview?
+    /// A tap can fix the absence of context too. Other callers take the next preamble as before.
+    enum Preamble: Equatable, Sendable { case current, fixed(String?) }
+    var preamble: Preamble = .current
+
+    func carried(_ current: String?) -> String? {
+        if case .fixed(let words) = preamble { return words }
+        return current
+    }
 
     init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
          permissionMode: CloudPromptPermissionMode? = nil, planReview: CloudPromptPlanReview? = nil) {
@@ -319,7 +327,7 @@ final class ChatSender {
         guard loaded, valid else { throw SendError.notSaved }
         let id = known ?? uuid().uuidString.lowercased()
         guard !queue.entries.contains(where: { $0.id == id }) else { return id }
-        let created = now(), carried = preamble
+        let created = now(), carried = options.carried(preamble)
         let pending = try self.pending(content, id: id, options: options, at: created)
         let wasPaused = queue.pausedAfterStop, afterError = queue.pause == .error
         stopNote = nil
@@ -362,7 +370,7 @@ final class ChatSender {
 
     /// The message as it is posted, behind what the chat before it hands on.
     private func pending(_ content: SendContent, id: String, options: SendOptions, at created: Date) throws -> CloudPendingSend {
-        let content = preamble.map { content.continued($0, shown: content.text) } ?? content
+        let content = options.carried(preamble).map { content.continued($0, shown: content.text) } ?? content
         // A plan answer is a prompt the worker only admits in prompt mode; ordinary sends leave the mode to the server.
         let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
                                          effort: options.effort, mode: options.planReview == nil ? nil : .prompt,
