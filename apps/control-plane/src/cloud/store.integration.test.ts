@@ -726,6 +726,9 @@ d("cloud v2 store", () => {
     expect((await store.claimPending(4, 0)).find(row => row.id === w.id)).toMatchObject({ state: "deleting", boatSandboxId: "bx_new1", restorePending: true });
     // A replacement that never received the checkpoint can never replace it.
     expect(await save(w.id, "bx_new1", checkpoint(w.id))).toBe(false);
+    expect(await store.transition(w.id, ["deleting"], "deleted")).toBeNull();
+    expect(await store.keptMachinesForDeletion(w.id)).toEqual(["bx_lost"]);
+    await store.keptMachineRemoved(w.id, "bx_lost");
     await store.transition(w.id, ["deleting"], "deleted");
     const row = (await pool.query("SELECT checkpoint_object, checkpoint_key, restore_pending FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0];
     expect(row).toEqual({ checkpoint_object: null, checkpoint_key: null, restore_pending: false });
