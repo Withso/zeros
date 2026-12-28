@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -27,9 +30,11 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -65,11 +70,26 @@ class SessionFrameTest {
     private var hasCard by mutableStateOf(false)
     private var cardHeight by mutableStateOf(Dp.Unspecified)
     private var keyboard by mutableStateOf(0.dp)
+    private var fontScale by mutableStateOf<Float?>(null)
+
+    /** What the messages leave free above them. */
+    private var free = 0.dp
 
     @Before
     fun show() {
         compose.useAppWindow()
-        compose.setContent { ZerosTheme { OnPhone(keyboard) { Frame() } } }
+        compose.setContent {
+            ZerosTheme {
+                OnPhone(keyboard) {
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density, fontScale ?: density.fontScale),
+                    ) {
+                        Frame()
+                    }
+                }
+            }
+        }
     }
 
     @Composable
@@ -88,6 +108,7 @@ class SessionFrameTest {
             },
             field = if (canWrite) ({ Field() }) else null,
         ) {
+            free = it.calculateTopPadding()
             Text(
                 MESSAGE,
                 Modifier.fillMaxSize().padding(it).wrapContentHeight(Alignment.Bottom),
@@ -152,6 +173,31 @@ class SessionFrameTest {
         notice = { ZerosPill("“Snapshots on both phones and in the gallery of the web app", end = "” closed") }
         compose.onNodeWithText("” closed", useUnmergedTree = true).assertIsDisplayed()
         save("notice-long")
+    }
+
+    @Test
+    fun theMessagesLeaveANoticeAsMuchRoomAsItNeeds() {
+        var name by mutableStateOf("Chat")
+        notice = { ZerosPill(name, Modifier.testTag("notice"), end = " closed", action = "Undo") {} }
+
+        fun gap(): Dp {
+            compose.waitForIdle()
+            val bounds = compose.onNodeWithTag("notice").getUnclippedBoundsInRoot()
+            return free - (bounds.bottom - bounds.top)
+        }
+        gap().assertIsEqualTo(4.dp, "the gap")
+        fontScale = 2f
+        gap().assertIsEqualTo(4.dp, "the gap in large text")
+        name = "Snapshots on both phones and in the gallery of the web app"
+        gap().assertIsEqualTo(4.dp, "the gap below several lines")
+        save("notice-large")
+        name = "Chat"
+        fontScale = 1f
+        gap().assertIsEqualTo(4.dp, "the gap")
+        assertEquals(48.dp, free)
+        notice = null
+        compose.waitForIdle()
+        assertEquals(4.dp, free)
     }
 
     @Test

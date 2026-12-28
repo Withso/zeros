@@ -48,8 +48,8 @@ import {
   openMediaDefault,
   shellOpenUrl,
 } from "./shell";
+import { chooseOpenApp, detectOpenApps, openInApp, removeOpenApp, undoRemoveOpenApp } from "./open-apps";
 import { listCodeFonts } from "./code-fonts";
-import { detectOpenApps, openInApp } from "./open-apps";
 import {
   keychainDelete,
   keychainGet,
@@ -207,6 +207,9 @@ export function registerAllCommands(): void {
   // Topbar "Open in…" — installed-IDE probe (+ real app icons) and the
   // open-a-worktree-in-a-detected-IDE launcher. See commands/open-apps.ts.
   setCommand("detect_open_apps", detectOpenApps);
+  setCommand("choose_open_app", chooseOpenApp);
+  setCommand("remove_open_app", removeOpenApp);
+  setCommand("undo_remove_open_app", undoRemoveOpenApp);
   setCommand("native_app_icons", nativeAppIcons);
   setCommand("native_app_names", nativeAppNames);
   setCommand("tool_artwork_images", toolArtworkImages);

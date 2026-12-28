@@ -55,23 +55,22 @@ private struct SessionPullRequestWords: View {
     let face: SessionPullRequestFace
 
     var body: some View {
-        if let number = face.number {
+        if let number = face.number, face.shortWords == nil {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    words.lineLimit(1)
+                    words
                     Text(verbatim: "#\(number)").font(.subheadline).foregroundStyle(ZerosColor.secondary).lineLimit(1)
                 }
-                whole
+                words
             }
         } else {
-            whole
+            words
         }
     }
 
-    /// In as many lines as it takes.
-    private var whole: some View { words.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true) }
-
-    private var words: some View { Text(verbatim: face.words).font(.callout).foregroundStyle(ZerosColor.ink) }
+    private var words: some View {
+        Text(verbatim: face.shortWords ?? face.words).font(.callout).foregroundStyle(ZerosColor.ink).lineLimit(1)
+    }
 }
 
 /// A capsule at least 44 high: glass, or white for the one step that finishes the work. The glass stands behind the

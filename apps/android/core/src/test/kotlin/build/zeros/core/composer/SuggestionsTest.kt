@@ -116,6 +116,50 @@ class SuggestionsTest {
     private val Lettered.bold: String get() = typed.joinToString("|") { text.substring(it) }
 
     @Test
+    fun `opening a folder asks only its repository and excludes fuzzy matches from outside it`() =
+        runTest {
+            val phone = Phone(this, mapOf("ios" to "team/ios", "android" to "team/android"))
+            phone.files =
+                {
+                    filesAnswer(
+                        "screens/Home.kt",
+                        "screens/chat/Chat.kt",
+                        "other/screens/Home.kt",
+                        "screenshots/test.png",
+                    )
+                }
+            val folder = Pill.Folder("android/screens")
+            assertEquals(
+                PillContents.Folder(folder.path, listOf("Home.kt", "chat/Chat.kt"), false),
+                phone.lists.read(folder),
+            )
+            assertEquals(
+                """file.tree {"workspaceId":"$KEY","limit":1000,"includeIgnored":true,"query":"screens/","repository":"team/android"}""",
+                phone.asked.single(),
+            )
+            assertEquals(PillContents.Missing, phone.lists.read(Pill.Folder("elsewhere/screens")))
+            phone.state.value = LinkState.Asleep
+            assertEquals(PillContents.Asleep, phone.lists.read(folder))
+            assertEquals(1, phone.asked.size)
+        }
+
+    @Test
+    fun `skills with the same id in two repositories are read by their full name`() =
+        runTest {
+            val phone = Phone(this)
+            phone.lists.agent = "claude"
+            phone.skills = """
+                {"skills":[
+                    {"id":"review","name":"ios:Review","path":null,"description":"","body":"iOS steps"},
+                    {"id":"review","name":"android:Review","path":null,"description":"","body":"Android steps"}
+                ]}
+            """
+            val skill = Pill.Skill("review", "android:Review", null)
+            assertEquals(PillContents.Skill("Android steps"), phone.lists.read(skill))
+            assertEquals(PillContents.Missing, phone.lists.read(skill.copy(label = "Review")))
+        }
+
+    @Test
     fun `nothing is asked before a list is open`() =
         runTest {
             val phone = Phone(this)

@@ -55,6 +55,7 @@
     <string name="workspace_chat_rename">Rename</string>
     <string name="workspace_chat_mark_unread">Mark as unread</string>
     <string name="workspace_chat_details">Workspace details</string>
+    <string name="workspace_chat_in_between">In-between messages</string>
     <string name="workspace_chat_close">Close chat</string>
 
     <!-- Its two questions. -->
