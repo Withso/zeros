@@ -32,6 +32,7 @@ extension FixtureTransport {
         guard let example = listScenario else { return }
         let count = ["mine", "held"].contains(example) ? 205 : 2
         chats = [["id": "chat-1", "title": "Planning session", "updatedAt": 1700000000000,
+                  "agentId": "claude", "model": "claude-opus-5-5",
                   "historyCache": ["messageCount": count, "revision": 1]],
                  ["id": "chat-3", "title": "Empty session"]]
     }
