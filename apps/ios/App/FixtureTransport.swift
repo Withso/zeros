@@ -11,7 +11,8 @@ actor FixtureTransport: ShellTransport {
     static let uploadGate = AsyncStream<Void>.makeStream()
     static let missingPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-missing-photo")
     static let photoGate = AsyncStream<Void>.makeStream()
-    static let fullPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
+    static let pickedPhoto = ProcessInfo.processInfo.arguments.contains("-fixture-full-picked")
+    static let fullPhoto = pickedPhoto || ProcessInfo.processInfo.arguments.contains("-fixture-full-photo")
     static let photoWriteFails = Mutex(fullPhoto)
     static let fullDisk = Mutex(ProcessInfo.processInfo.arguments.contains("-fixture-full-disk"))
 
@@ -763,6 +764,7 @@ actor FixtureTransport: ShellTransport {
         if let trouble = FixtureTrouble.chosen, !trouble.accepts(prompt, compacted: answeredAsks.contains("compact")) {
             return .refused("invalid_request")
         }
+        if Self.slow.contains("-fixture-move-edit"), prompt.agentId == .codex { return .neverLeft }
         if Self.fullPhoto, prompt.bubble?.attachments?.map(\.name) != ["Photo.jpg"] { return .refused("attachment_missing") }
         if Self.stopDuringUpload, Self.uploadStopped.withLock({ $0 }),
            let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any],

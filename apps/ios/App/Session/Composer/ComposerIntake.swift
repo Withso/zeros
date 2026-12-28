@@ -38,15 +38,38 @@ nonisolated enum ComposerIntake {
         let folder = URL.temporaryDirectory.appending(path: "Picked-" + UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let copy = folder.appending(path: url.lastPathComponent)
-        try FileManager.default.copyItem(at: url, to: copy)
-        return copy
+        do {
+            try FileManager.default.copyItem(at: url, to: copy)
+            return copy
+        } catch {
+            letGo(copy)
+            throw error
+        }
     }
 
     static func letGo(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 
+    enum Source: Sendable {
+        case data(Data)
+        case file(AttachmentFile)
+
+        func save(_ id: String, into files: AttachmentFiles, of chat: ChatCacheKey) async throws {
+            #if DEBUG
+            if FixtureTransport.photoWriteFails.withLock({ full in defer { full = false }; return full }) {
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            #endif
+            switch self {
+            case .data(let data): try await files.write(data, as: id, in: chat)
+            case .file(let file): try await files.copy(file, as: id, in: chat)
+            }
+        }
+    }
+
     /// Copies the file into the chat's own folder. The tile it answers with goes up, or says why it can't.
     @concurrent static func read(_ url: URL, id: String, name: String, into files: AttachmentFiles,
-                                 of chat: ChatCacheKey) async -> ComposerItem {
+                                 of chat: ChatCacheKey,
+                                 onFull: (@MainActor @Sendable (ComposerItem, Source) -> Void)? = nil) async -> ComposerItem {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
@@ -65,17 +88,20 @@ nonisolated enum ComposerIntake {
         case .tooLarge: return item(.file, .tooLarge, size: bytes)
         }
         do {
-            if type?.conforms(to: .image) == true, let picture = picture(at: url, name: name) {
-                if let data = picture.data {
-                    try await files.write(data, as: id, in: chat)
-                } else {
-                    try await files.copy(url, as: id, in: chat)
-                }
-                return item(.photo, .waiting, name: picture.name, mimeType: picture.mimeType,
-                            size: picture.data?.count ?? bytes)
+            let picture = type?.conforms(to: .image) == true ? Self.picture(at: url, name: name) : nil
+            let kind: ComposerItem.Kind = picture != nil ? .photo : type?.conforms(to: .movie) == true ? .video : .file
+            let ready = item(kind, .waiting, name: picture?.name ?? name, mimeType: picture?.mimeType ?? mimeType,
+                             size: picture?.data?.count ?? bytes)
+            let source: Source
+            if let data = picture?.data { source = .data(data) }
+            else { source = .file(try AttachmentFile(url)) }
+            do {
+                try await source.save(id, into: files, of: chat)
+                return ready
+            } catch where GRDBChatCache.storageFailure(error) && onFull != nil {
+                await onFull?(ready, source)
+                return item(kind, .preparing, size: bytes)
             }
-            try await files.copy(url, as: id, in: chat)
-            return item(type?.conforms(to: .movie) == true ? .video : .file, .waiting, size: bytes)
         } catch AttachmentFilesError.tooLarge {
             return item(.file, .tooLarge, size: bytes)
         } catch AttachmentFilesError.notAFile {
@@ -93,12 +119,7 @@ nonisolated enum ComposerIntake {
         var item = ComposerItem(id: id, kind: kind, name: name, label: label, detail: detail ?? size(data.count),
                                 mimeType: mimeType, size: data.count, file: id, group: group, state: .waiting)
         do {
-            #if DEBUG
-            if FixtureTransport.photoWriteFails.withLock({ full in defer { full = false }; return full }) {
-                throw CocoaError(.fileWriteOutOfSpace)
-            }
-            #endif
-            try await files.write(data, as: id, in: chat)
+            try await Source.data(data).save(id, into: files, of: chat)
         } catch {
             if GRDBChatCache.storageFailure(error), let onFull {
                 await onFull(item, data)
@@ -181,11 +202,16 @@ nonisolated enum ComposerIntake {
 
 /// One from Apple's picker, as the file it is.
 nonisolated struct ComposerPicked: Transferable {
-    let url: URL
+    let url: URL?
+
+    private init(_ url: URL) throws {
+        do { self.url = try ComposerIntake.keep(url) }
+        catch where GRDBChatCache.storageFailure(error) { self.url = nil }
+    }
 
     static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(importedContentType: .image) { try ComposerPicked(url: ComposerIntake.keep($0.file)) }
-        FileRepresentation(importedContentType: .movie) { try ComposerPicked(url: ComposerIntake.keep($0.file)) }
+        FileRepresentation(importedContentType: .image) { try ComposerPicked($0.file) }
+        FileRepresentation(importedContentType: .movie) { try ComposerPicked($0.file) }
     }
 }
 
@@ -223,7 +249,7 @@ extension ComposerModel {
         for url in urls.prefix(room) {
             let id = ComposerIntake.newID(), name = url.lastPathComponent
             guard hold(ComposerIntake.waiting(id, name: name, type: UTType(filenameExtension: url.pathExtension))) else { break }
-            Task { place(await ComposerIntake.read(url, id: id, name: name, into: files, of: key)) }
+            Task { place(await ComposerIntake.read(url, id: id, name: name, into: files, of: key, onFull: keepSource)) }
         }
         if left > 0 { note = .leftOut(left) }
     }
@@ -241,6 +267,18 @@ extension ComposerModel {
     }
 
     #if DEBUG
+    func pickLocalPhoto() {
+        let id = ComposerIntake.newID()
+        guard hold(ComposerIntake.waiting(id, name: "Photo.jpg", type: .jpeg)) else { return }
+        Task {
+            let url = URL.temporaryDirectory.appending(path: "Picked-" + id).appending(path: "Photo.jpg")
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let photo = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).jpegData(withCompressionQuality: 1) { _ in }
+            try? photo.write(to: url)
+            await read(url, id: id, name: "Photo.jpg")
+        }
+    }
+
     /// The picker completes without a local copy only after Send is tapped.
     func pickMissingPhoto() {
         let id = ComposerIntake.newID()
@@ -269,12 +307,23 @@ extension ComposerModel {
                     break
                 }
                 picked[id] = photo
-                Task {
-                    let url = try? await photo.loadTransferable(type: ComposerPicked.self)?.url
-                    await read(url, id: id, name: url?.lastPathComponent ?? "Photo")
-                }
+                Task { await loadPhoto(id) }
             }
         }
+    }
+
+    private func loadPhoto(_ id: String) async {
+        guard let photo = picked[id] else { return }
+        do {
+            if let picked = try await photo.loadTransferable(type: ComposerPicked.self) {
+                guard let url = picked.url else { throw CocoaError(.fileWriteOutOfSpace) }
+                return await read(url, id: id, name: url.lastPathComponent)
+            }
+        } catch where GRDBChatCache.storageFailure(error) {
+            // Photos could not even make its first temporary copy. Ask for the same selection on retry.
+            return keepForRetry(id) { await $0.loadPhoto(id) }
+        } catch {}
+        await read(nil, id: id, name: "Photo")
     }
 
     private func read(_ copy: URL?, id: String, name: String) async {
@@ -283,7 +332,7 @@ extension ComposerModel {
                                state: .notFound))
             return
         }
-        place(await ComposerIntake.read(copy, id: id, name: name, into: files, of: key))
+        place(await ComposerIntake.read(copy, id: id, name: name, into: files, of: key, onFull: keepSource))
         ComposerIntake.letGo(copy)
     }
 

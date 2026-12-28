@@ -192,6 +192,28 @@ final class SessionFlowTests: SessionAsksCase {
         XCTAssertFalse(message(app, "Check this").exists)
     }
 
+    @MainActor func testAnotherAgentReopensTheEditedMessageWithoutTheRemovedFile() {
+        let app = sendWithHeldFile("-fixture-move-edit")
+        press(app.buttons["queue-card"])
+        hold(row(app, "Check this"))
+        press(app.buttons["Edit"])
+        press(app.buttons["composer-tile-remove"].firstMatch)
+        let field = app.textViews["composer-text"]
+        type("again", into: field)
+        let edited = field.value as? String ?? ""
+        XCTAssertTrue(edited.contains("again"))
+        press(app.buttons["model-menu"])
+        press(app.buttons["Other agents"])
+        press(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Codex'")).firstMatch)
+        press(app.buttons["composer-send"])
+        XCTAssertTrue(eventually(10) { (self.title(app).value as? String)?.contains("Planning session") == false })
+        press(app.buttons["queue-card"])
+        hold(row(app, edited))
+        press(app.buttons["Edit"])
+        XCTAssertTrue(eventually { field.value as? String == edited })
+        XCTAssertFalse(element(app, "composer-tile").exists)
+    }
+
     @MainActor func testClosingDuringAnUploadKeepsADraftInThatChat() {
         let app = sendWithHeldFile()
         XCTAssertTrue(app.buttons["queue-card"].waitForExistence(timeout: 10))
@@ -230,7 +252,15 @@ final class SessionFlowTests: SessionAsksCase {
     }
 
     @MainActor func testAFullDiskKeepsThePhotoForTryAgain() throws {
-        let app = try open("Planning session", in: Self.own, "-fixture-full-photo")
+        try retryPhoto("-fixture-full-photo")
+    }
+
+    @MainActor func testAFullDiskKeepsAPickedPhotoAfterPhotosLetsGo() throws {
+        try retryPhoto("-fixture-full-picked")
+    }
+
+    @MainActor private func retryPhoto(_ argument: String) throws {
+        let app = try open("Planning session", in: Self.own, argument)
         // Open the menu from the closed field so dismissing the keyboard cannot replace its button.
         press(app.buttons["composer-add"])
         press(app.buttons["Photos"])
