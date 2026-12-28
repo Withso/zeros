@@ -71,8 +71,9 @@ export interface AcpBackgroundCommands {
   readonly hasWork: boolean;
   observe(id: string, update: Record<string, unknown>): void;
   stop(taskId: string): Promise<void>;
+  stopAll(): Promise<void>;
   output(taskId: string): Promise<import("@zeros/protocol/messages").BackgroundTaskOutput>;
-  close(): void;
+  close(): Promise<void>;
 }
 
 export interface AcpProviderDescriptor {

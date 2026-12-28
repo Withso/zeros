@@ -28,7 +28,9 @@ beforeEach(async () => {
     changed: update => changes.push(update), processes: scan });
 });
 afterEach(async () => {
-  shells.close();
+  processes.clear();
+  await shells.close();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await rm(root, { recursive: true, force: true });
 });
@@ -60,13 +62,12 @@ it("recognizes timeout detachment, reads a bounded tail and follows a natural ex
   expect((await shells.output(taskId)).output.endsWith("ready")).toBe(true);
 });
 
-it.each(["pid reuse", "different parent", "unrelated process"])("never signals a process after %s", async reason => {
+it.each(["pid reuse", "different parent"])("never signals a process after %s", async reason => {
   const signal = vi.spyOn(process, "kill").mockReturnValue(true);
-  if (reason === "unrelated process") processes.set(12, row(1));
   announce();
   await vi.waitFor(() => expect(changes.at(-1)?.tasks).toHaveLength(1));
   const task = changes.at(-1)!.tasks[0]!;
-  expect(task.canStop).toBe(reason !== "unrelated process");
+  expect(task.canStop).toBe(true);
   if (reason === "pid reuse") processes.set(12, row(11, "new"));
   if (reason === "different parent") processes.set(12, row(1));
   await shells.stop(task.taskId).catch(() => {});
@@ -110,6 +111,8 @@ it("ignores text-only results, other tools and invalid identifiers", () => {
   shells.observe("tool", { name: "shell", status: "in_progress", rawInput: { command: "npm run dev" } });
   shells.observe("tool", { name: "shell", status: "completed", content: [{ text: "PID: 12" }] });
   shells.observe("read", { ...result, name: "read", rawInput: { command: "npm run dev" } });
+  shells.observe("tool", { name: "shell", status: "completed", rawInput: { command: "test" },
+    rawOutput: { metadata: { status: "running", shellID: "sh_test" } } });
   announce(file, -12);
   expect(shells.hasWork).toBe(false);
 });
@@ -117,9 +120,87 @@ it("ignores text-only results, other tools and invalid identifiers", () => {
 it("does not publish a pending process read after close", async () => {
   let release!: () => void;
   scan.mockImplementationOnce(async () => { await new Promise<void>(resolve => { release = resolve; }); return processes; });
+  const signal = vi.spyOn(process, "kill").mockImplementation(pid => { processes.delete(pid); return true; });
   announce();
-  shells.close();
+  const closing = shells.close();
   release();
-  await shells.look();
+  await closing;
+  expect(signal).toHaveBeenCalledWith(12, "SIGTERM");
   expect(changes.some(update => update.tasks.length)).toBe(false);
+});
+
+it.each(["unrelated", "gone", "unreadable"])("never publishes a shell on an %s first observation", async reason => {
+  if (reason === "unrelated") processes.set(12, row(1));
+  if (reason === "gone") processes.delete(12);
+  if (reason === "unreadable") scan.mockRejectedValueOnce(new Error("unavailable"));
+  announce();
+  await shells.look();
+  expect(changes.flatMap(change => change.tasks)).toEqual([]);
+});
+
+it("keeps a new process under a reused shell id separate from the old Stop and output", async () => {
+  announce();
+  await vi.waitFor(() => expect(changes.at(-1)?.tasks[0]?.canOpen).toBe(true));
+  const first = changes.at(-1)!.tasks[0]!;
+  processes.delete(12);
+  await shells.look();
+  processes.set(17, row(10, "later"));
+  await writeFile(file, "new run");
+  announce(file, 17);
+  await shells.look();
+  const next = changes.at(-1)!.tasks[0];
+  expect(next?.canStop).toBe(true);
+  expect(next?.taskId).not.toBe(first.taskId);
+  await shells.stop(first.taskId);
+  expect(changes.at(-1)?.tasks).toEqual([next]);
+  await expect(shells.output(first.taskId)).rejects.toThrow("output");
+  await vi.waitFor(() => expect(changes.at(-1)?.tasks[0]?.canOpen).toBe(true));
+  expect((await shells.output(next!.taskId)).output).toBe("new run");
+});
+
+it("does not duplicate a repeated result and accepts a new start with the same pid", async () => {
+  announce();
+  await shells.look();
+  const first = changes.at(-1)?.tasks[0]?.taskId;
+  announce();
+  await shells.look();
+  expect(changes.at(-1)?.tasks.map(t => t.taskId)).toEqual([first]);
+  processes.set(12, row(11, "second"));
+  announce();
+  await shells.look();
+  expect(changes.at(-1)?.tasks).toHaveLength(1);
+  expect(changes.at(-1)?.tasks[0]?.taskId).not.toBe(first);
+});
+
+it("shares initial and periodic process tables across chats", async () => {
+  vi.useFakeTimers();
+  const other = new OpenCodeBackgroundCommands({ pid: 10, env: {}, changed: () => {}, processes: scan });
+  try {
+    scan.mockClear();
+    announce();
+    other.observe("second", { name: "shell", status: "completed", rawInput: { command: "test" },
+      rawOutput: { metadata: { status: "running", shellID: "sh_second", pid: 11 } } });
+    expect(scan).toHaveBeenCalledOnce();
+    await Promise.all([shells.look(), other.look()]);
+    scan.mockClear();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(scan).toHaveBeenCalledOnce();
+  } finally {
+    processes.clear();
+    await other.close();
+  }
+});
+
+it("ends the verified tree after the provider exits but never touches a reused pid", async () => {
+  processes.set(14, row(12));
+  const signal = vi.spyOn(process, "kill").mockImplementation(pid => { processes.delete(pid); return true; });
+  announce();
+  announce(file, 11);
+  await shells.look();
+  processes.delete(10);
+  processes.set(12, row(1));
+  processes.set(11, row(1, "replacement"));
+  await shells.close();
+  expect(signal.mock.calls.map(([pid]) => pid).sort()).toEqual([12, 14]);
+  expect(changes.at(-1)?.tasks).toEqual([]);
 });

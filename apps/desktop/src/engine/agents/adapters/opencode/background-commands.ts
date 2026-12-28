@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
 import type { BackgroundTask, BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
@@ -15,8 +16,10 @@ const part = z.object({ type: z.literal("content"), content: z.object({ type: z.
 interface Shell {
   task: BackgroundTask;
   pid: number;
+  shellId: string;
   start?: string;
   stopRequested?: boolean;
+  outputPath?: string;
   file?: { path: string; dev: number; ino: number };
 }
 
@@ -25,6 +28,17 @@ interface Options {
   env: Record<string, string>;
   changed(update: BackgroundTasksUpdate): void;
   processes?(): Promise<Processes>;
+}
+
+// Share observations started together, never a cached snapshot for signalling.
+const observations = new Map<() => Promise<Processes>, Promise<Processes>>();
+function observeProcesses(read: () => Promise<Processes>) {
+  const pending = observations.get(read);
+  if (pending) return pending;
+  const rows = read();
+  observations.set(read, rows);
+  queueMicrotask(() => observations.delete(read));
+  return rows;
 }
 
 function owned(rows: Processes, pid: number, root: number): boolean {
@@ -46,10 +60,27 @@ export class OpenCodeBackgroundCommands {
   private readonly root: string | undefined;
   private readonly directory: string | undefined;
   private readonly processes: () => Promise<Processes>;
-  private timer?: NodeJS.Timeout;
+  private static readonly watching = new Set<OpenCodeBackgroundCommands>();
+  private static timer?: NodeJS.Timeout;
   private flight?: Promise<void>;
   private again = false;
   private closed = false;
+  private closing?: Promise<void>;
+
+  /** One clock for all chats that have live shells. */
+  private watch(enabled: boolean) {
+    const group = OpenCodeBackgroundCommands;
+    if (enabled) group.watching.add(this);
+    else group.watching.delete(this);
+    if (!group.watching.size) {
+      clearInterval(group.timer);
+      group.timer = undefined;
+    } else if (!group.timer) {
+      group.timer = setInterval(() => {
+        for (const chat of group.watching) if (!chat.flight) void chat.look();
+      }, POLL_MS).unref();
+    }
+  }
 
   constructor(private readonly options: Options) {
     const { HOME, XDG_DATA_HOME } = options.env;
@@ -72,37 +103,38 @@ export class OpenCodeBackgroundCommands {
     if (!command || update.status !== "completed") return;
     const metadata = result.safeParse(update.rawOutput).data?.metadata;
     if (!metadata) return;
-    const { shellID: taskId, pid } = metadata;
-    if (this.live.has(taskId) || this.ended.has(taskId)) return;
-    const now = Date.now();
-    const shell: Shell = { pid, task: { taskId, name: command, command, taskType: "opencode_shell",
+    const { shellID: shellId, pid } = metadata;
+    // A provider shell id names the output path. A row addresses one run
+    // only, so a delayed Stop from an old row cannot reach its replacement.
+    const taskId = randomUUID(), now = Date.now();
+    const shell: Shell = { pid, shellId, task: { taskId, name: command, command, taskType: "opencode_shell",
       startedAt: now, updatedAt: now, canOpen: false, canStop: false } };
+    const text = Array.isArray(update.content) && part.safeParse(update.content[0]).data?.content.text;
+    shell.outputPath = text ? text.match(/^Output is streaming to: (.+)$/m)?.[1] : undefined;
     this.live.set(taskId, shell);
     void this.look();
-    void this.verifyOutput(shell, update.content);
   }
 
   private publish(stoppedTaskIds?: string[]) {
     this.options.changed({ sessionUpdate: "background_tasks_update", waiting: false,
-      tasks: [...this.live.values()].map(shell => shell.task), ...(stoppedTaskIds?.length ? { stoppedTaskIds } : {}) });
+      tasks: [...this.live.values()].filter(shell => shell.start).map(shell => shell.task), ...(stoppedTaskIds?.length ? { stoppedTaskIds } : {}) });
   }
 
   /** The path appears only in prose. Require the provider's directory,
    * opaque project key and exact structured shell ID before opening it. */
-  private async verifyOutput(shell: Shell, content: unknown) {
-    if (!this.root || !this.directory || !Array.isArray(content)) return;
-    const text = part.safeParse(content[0]).data?.content.text;
-    const path = text?.match(/^Output is streaming to: (.+)$/m)?.[1];
+  private async verifyOutput(shell: Shell) {
+    if (!this.root || !this.directory) return;
+    const path = shell.outputPath;
     const folder = path?.split("/").at(-2);
     if (!path || !folder || !/^[a-f0-9]{40}$/.test(folder) ||
-        path !== join(this.directory, folder, shell.task.taskId + ".out")) return;
+        path !== join(this.directory, folder, shell.shellId + ".out")) return;
     try {
       const { handle, stat } = await openOwnedTranscript(this.root, path);
       await handle.close();
-      if (this.closed || !this.live.has(shell.task.taskId)) return;
+      if (this.closed || shell.outputPath !== path || !this.live.has(shell.task.taskId)) return;
       shell.file = { path, dev: stat.dev, ino: stat.ino };
       shell.task = { ...shell.task, canOpen: true };
-      if (shell.start) this.publish();
+      this.publish();
     } catch { /* An unavailable output file does not affect process ownership. */ }
   }
 
@@ -110,13 +142,14 @@ export class OpenCodeBackgroundCommands {
     const shell = this.live.get(taskId) ?? this.ended.get(taskId);
     const file = shell?.file;
     const unavailable = new Error("This task's output is no longer available.");
-    if (!file || !this.root) throw unavailable;
+    if (!shell?.start || !file || !this.root) throw unavailable;
     try {
       const { handle, stat } = await openOwnedTranscript(this.root, file.path);
       try {
         if (stat.dev !== file.dev || stat.ino !== file.ino) throw unavailable;
         const from = Math.max(0, stat.size - OUTPUT_BYTES);
         const { buffer, bytesRead } = await handle.read(Buffer.alloc(stat.size - from), 0, stat.size - from, from);
+        if (shell.file !== file) throw unavailable;
         return { taskId, output: buffer.toString("utf8", 0, bytesRead), totalBytes: stat.size, truncated: from > 0 };
       } finally { await handle.close(); }
     } catch {
@@ -134,15 +167,31 @@ export class OpenCodeBackgroundCommands {
     this.again = true;
     return this.flight ??= (async () => {
       try {
-        while (this.again && !this.closed) {
+        while (this.again) {
           this.again = false;
           const shells = [...this.live.entries()];
-          const rows = await this.processes();
-          if (this.closed) return;
+          const rows = await observeProcesses(this.processes);
           const stopped: string[] = [];
           let changed = false;
           for (const [id, shell] of shells) {
+            if (this.stopping.has(id)) continue;
             const start = rows.get(shell.pid)?.start;
+            const canStop = !!start && owned(rows, shell.pid, this.options.pid);
+            if (!shell.start) {
+              const previous = [...this.live.values(), ...this.ended.values()].filter(other =>
+                other.start && other.shellId === shell.shellId);
+              if (!canStop || previous.some(other => other.pid === shell.pid && other.start === start)) {
+                this.live.delete(id);
+                changed = true; // Re-arm idle cleanup if no confirmed command remains.
+                continue;
+              }
+              // OpenCode can reuse the same file in place for another run.
+              for (const old of previous) {
+                old.outputPath = old.file = undefined;
+                old.task = { ...old.task, canOpen: false };
+              }
+              if (!this.closed) void this.verifyOutput(shell);
+            }
             if (!start || (shell.start && shell.start !== start)) {
               this.live.delete(id);
               this.ended.set(id, shell);
@@ -151,14 +200,13 @@ export class OpenCodeBackgroundCommands {
               changed = true;
               continue;
             }
-            const canStop = owned(rows, shell.pid, this.options.pid);
             if (!shell.start || shell.task.canStop !== canStop) {
               shell.start = start;
               shell.task = { ...shell.task, canStop };
               changed = true;
             }
           }
-          if (changed) this.publish(stopped);
+          if (changed && !this.closed) this.publish(stopped);
         }
       } catch {
         // A failed process read cannot prove an exit. Keep the row and retry.
@@ -168,8 +216,7 @@ export class OpenCodeBackgroundCommands {
         if (!this.closed) this.publish();
       } finally {
         this.flight = undefined;
-        clearTimeout(this.timer);
-        if (this.hasWork && !this.closed) this.timer = setTimeout(() => void this.look(), POLL_MS).unref();
+        this.watch(this.hasWork && !this.closed);
       }
     })();
   }
@@ -178,35 +225,48 @@ export class OpenCodeBackgroundCommands {
     if (this.ended.has(id)) return;
     const shell = this.live.get(id);
     const failed = new Error("The command could not be stopped.");
-    if (!shell?.start || !shell.task.canStop) throw failed;
+    if (!shell?.start || (!this.closed && !shell.task.canStop)) throw failed;
     const start = shell.start;
     if (!this.stopping.has(id)) {
       const stop = endProcesses(async () => {
         const processes = await this.processes();
-        if (this.closed) throw failed;
-        if (processes.get(shell.pid)?.start === start) {
-          if (!owned(processes, shell.pid, this.options.pid)) throw failed;
-          shell.stopRequested = true;
-        }
-        return { processes, found: [] };
-      }, new Map([[shell.pid, start]])).catch(() => {
+        if (processes.get(shell.pid)?.start !== start) return { processes, found: [] };
+        // After a provider crash the verified shell can already be reparented.
+        // Its original start time is still required, including during teardown.
+        if ((!this.closed || processes.has(this.options.pid)) && !owned(processes, shell.pid, this.options.pid)) throw failed;
+        shell.stopRequested = true;
+        return { processes, found: [shell.pid] };
+      }).catch(() => {
         shell.stopRequested = false;
         throw failed;
-      })
-        .finally(async () => { await this.look(); this.stopping.delete(id); });
+      }).finally(async () => {
+        this.stopping.delete(id);
+        await this.look();
+      });
       this.stopping.set(id, stop);
     }
     await this.stopping.get(id);
   }
 
-  close() {
-    if (this.closed) return;
+  async stopAll(): Promise<void> {
+    await this.flight;
+    const results = await Promise.allSettled([...this.live].filter(([, shell]) => shell.start).map(([id]) => this.stop(id)));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+
+  close(): Promise<void> {
     this.closed = true;
-    clearTimeout(this.timer);
-    const stopped = [...this.live.keys()];
-    this.live.clear();
-    this.ended.clear();
-    this.inputs.clear();
-    if (stopped.length) this.publish(stopped);
+    this.watch(false);
+    return this.closing ??= this.stopAll().then(() => {
+      const hadWork = this.hasWork;
+      const stopped = [...this.live].filter(([, shell]) => shell.stopRequested).map(([id]) => id);
+      this.live.clear();
+      this.ended.clear();
+      this.inputs.clear();
+      if (hadWork) this.publish(stopped);
+    }).catch(error => {
+      this.closing = undefined;
+      throw error;
+    });
   }
 }

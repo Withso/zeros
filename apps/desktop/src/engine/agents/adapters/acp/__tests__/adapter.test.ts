@@ -11,6 +11,7 @@ import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
 import type { AcpProviderDescriptor, AcpSessionGuard } from "../descriptor";
+import { readProcesses } from "../../shared/processes";
 import { openCodeDescriptor } from "../../opencode/descriptor";
 import { acpManifestEntry, createAcpAdapter, discoverAcpSessionOptions } from "../index";
 
@@ -42,6 +43,7 @@ function advanceDeadlineAndRestoreTimers(delayMs: number) {
 
 interface Call {
   pid: number;
+  shellPid?: number;
   method: string;
   configId?: string;
   value?: string | boolean;
@@ -1288,6 +1290,8 @@ it("keeps a Local OpenCode shell through Stop and forty quiet minutes, then reap
     { command: "npm run dev", taskType: "opencode_shell", canStop: true, canOpen: false },
   ]));
   const target = { sessionId: opts.executionId, taskId: tasks()![0]!.taskId };
+  await adapter.cancel({ sessionId: opts.executionId, foregroundPrompt: true });
+  expect(tasks()?.[0]?.taskId).toBe(target.taskId);
   const followup = prompt("hold without output");
   await vi.waitFor(async () => expect((await calls()).some(c => c.command === "hold without output")).toBe(true));
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
@@ -1305,6 +1309,26 @@ it("keeps a Local OpenCode shell through Stop and forty quiet minutes, then reap
   await prompt("third");
   advanceDeadlineAndRestoreTimers(30 * 60_000);
   await vi.waitFor(async () => expect((await calls()).filter(c => c.method === "session/close")).toHaveLength(1));
+});
+
+it.each(["chat Stop", "close", "quit", "crash"])("ends a detached OpenCode shell on %s before clearing the list", async boundary => {
+  const { adapter, opts, prompt, updates, control, emit } = setup({ backgroundCommands: openCodeDescriptor.backgroundCommands });
+  await adapter.newSession(opts);
+  const tasks = () => updates().filter(u => u.sessionUpdate === "background_tasks_update").at(-1)?.tasks;
+  await prompt("start detached shell");
+  await vi.waitFor(() => expect(tasks()?.[0]?.canStop).toBe(true));
+  const pid = (await calls()).find(c => c.method === "detached")!.shellPid!;
+  const start = (await readProcesses()).get(pid)!.start;
+  if (boundary === "chat Stop") await adapter.cancel({ sessionId: opts.executionId });
+  if (boundary === "close") await adapter.disposeSession(opts.executionId);
+  if (boundary === "quit") await adapter.dispose();
+  if (boundary === "crash") {
+    await control("disconnect");
+    await vi.waitFor(() => expect(emit.onAgentExit).toHaveBeenCalled(), { timeout: 4000 });
+  }
+  expect((await readProcesses()).get(pid)?.start).not.toBe(start);
+  expect(tasks()).toEqual([]);
+  expect(updates().filter(u => u.sessionUpdate === "background_tasks_update").at(-1)?.stoppedTaskIds).toHaveLength(1);
 });
 
 it("does not supervise OpenCode commands on another computer", async () => {

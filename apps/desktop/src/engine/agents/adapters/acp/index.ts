@@ -478,8 +478,11 @@ export function createAcpAdapter(
         if (slot.admission === admission) slot.admission = undefined;
       }
     },
-    cancel: async ({ sessionId }: { sessionId: string }) => {
+    cancel: async ({ sessionId, foregroundPrompt }: Parameters<AgentAdapter["cancel"]>[0]) => {
       const slot = slots.get(sessionId);
+      if (slot?.native?.backgroundCommands?.hasWork && !foregroundPrompt && !slot.admission && !slot.native.busy) {
+        return slot.native.backgroundCommands.stopAll();
+      }
       slot?.admission?.abort();
       slot?.native?.cancel();
     },

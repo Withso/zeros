@@ -235,8 +235,8 @@ export class AcpSession {
       this.settleGates();
       void this.close().catch(() => {});
     });
-    void process.exited.then(({ code, signal }) => {
-      this.backgroundCommands?.close();
+    void process.exited.then(async ({ code, signal }) => {
+      await this.backgroundCommands?.close().catch(() => {});
       this.clearTimers();
       this.settleGates();
       if (!this.closing || lostTransport)
@@ -374,8 +374,9 @@ export class AcpSession {
     const pid = this.process.child.pid;
     if (!this.ctx.onHost && pid && !this.closing) {
       this.backgroundCommands = this.descriptor.backgroundCommands?.({ pid, env, changed: update => {
-        this.emit(update);
-        this.onActivity();
+        // A final shell snapshot can arrive while the session is closing.
+        this.ctx.emit.onSessionUpdate(this.descriptor.id, { sessionId: this.executionId, executionId: this.executionId, update });
+        if (!this.closing) this.onActivity();
       } });
     }
     return !!resumeId && method === "session/new";
@@ -985,10 +986,12 @@ export class AcpSession {
   }
 
   close() {
-    this.backgroundCommands?.close();
     this.closing ??= Promise.resolve().then(async () => {
       this.settleGates();
       this.clearTimers();
+      // Keep the provider alive until its detached shells have been reaped.
+      // The exit handler retries if the process table was unavailable.
+      await this.backgroundCommands?.close().catch(() => {});
       if (
         this.nativeId &&
         record(this.capabilities.sessionCapabilities).close

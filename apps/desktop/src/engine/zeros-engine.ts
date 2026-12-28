@@ -6065,7 +6065,7 @@ export class ZerosEngine {
           this.stoppingLocalPlans.add(msg.sessionId);
           try {
             const prompt = this.activePromptContexts.get(msg.sessionId);
-            if (prompt?.agentId === "claude" && !prompt.adapterSettled) {
+            if ((prompt?.agentId === "claude" || prompt?.agentId === "opencode") && !prompt.adapterSettled) {
               await this.agents.cancel(msg.agentId, msg.sessionId, { foregroundPrompt: true });
             } else {
               await this.agents.cancel(msg.agentId, msg.sessionId);

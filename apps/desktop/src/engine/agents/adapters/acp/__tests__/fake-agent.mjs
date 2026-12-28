@@ -153,8 +153,11 @@ function handlePrompt(params, id) {
     ...(process.env.FIXTURE_CAPTURE_PROMPT === "1" ? { wirePrompt: params.prompt, wireKeys: Object.keys(params).sort() } : {}),
   });
   switch (command) {
+    case "start detached shell":
     case "start background shell": {
-      const shell = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore" });
+      const detached = command === "start detached shell";
+      const shell = spawn(process.execPath, ["-e", "setTimeout(() => {}, " + (detached ? 15000 : 120000) + ")"], { stdio: "ignore", detached });
+      if (detached) note("detached", { shellPid: shell.pid });
       const toolCallId = "fixture-shell";
       update({ sessionUpdate: "tool_call", name: "shell", kind: "execute", toolCallId, status: "pending" });
       update({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", rawInput: { command: "npm run dev", background: true } });
