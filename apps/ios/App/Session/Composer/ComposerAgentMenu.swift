@@ -78,7 +78,7 @@ extension ComposerAgentMenu {
         let now = edit ?? resolved ?? wanted ?? AgentChoice(agent: savedAgent ?? "", model: "", permissionMode: "")
         let agent = options?.agent(now.agent), model = options?.model(now), short = agent?.name ?? now.agent
         self.now = now
-        if model?.supportsFast == true { fast = now.speed == .fast }
+        if model?.supportsFast == true || (options == nil && now.speed != nil) { fast = now.speed == .fast }
         agentName = now.agent.isEmpty ? String(localized: "Agent") : AgentNames.product(agentID: now.agent, name: short)
         models = agent?.models.map { Item(id: $0.id, name: AgentNames.model($0.label, agentName: short)) } ?? []
         if options == nil, !now.model.isEmpty {

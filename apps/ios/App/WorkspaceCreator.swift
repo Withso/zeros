@@ -142,6 +142,13 @@ final class WorkspaceDraft: AttachmentComposer {
         repository = choice
     }
 
+    /// What the new workspace is likely to offer, from one you made here; its own list decides once it exists.
+    fileprivate func agentChoice(in store: WorkspaceStore) -> (options: CloudAgentOptions, choice: AgentChoice)? {
+        guard let source = store.agentSource, case .options(let options) = store.agentOptions(source)?.value,
+              let choice = options.requested(picked, keeping: nil) else { return nil }
+        return (options, choice)
+    }
+
     /// Sending opens the new workspace's session at once, as on the board (Decision 8): the message waits in its card
     /// while the workspace is made and the agent starts. False when nothing was sent.
     @discardableResult
@@ -159,7 +166,7 @@ final class WorkspaceDraft: AttachmentComposer {
         opening = nil
         rounds += 1
         pending = PendingWorkspace(round: rounds, request: request, branch: branch ?? repository.defaultBranch,
-                                   agentName: agentName, agent: picked)
+                                   agentName: agentName, agent: agentChoice(in: scope.workspaces)?.choice ?? picked)
         enqueue()
         retry(in: scope)
         return true
@@ -296,7 +303,15 @@ final class WorkspaceDraft: AttachmentComposer {
         store.picked = pending?.agent
         await scope.workspaces.loadAgentOptions(workspace)
         let read = scope.workspaces.agentOptions(workspace)?.value
-        let options = read == nil && store.picked == nil ? nil : store.sendOptions(read)
+        // The first workspace in an organization may have had no list to show before creation.
+        if store.picked == nil {
+            switch read {
+            case .options(let list): store.picked = list.choice(preferring: nil)
+            case .notServed: store.picked = AgentChoice(agent: CloudAgentID.claude.rawValue, model: "", permissionMode: "")
+            case nil: break
+            }
+        }
+        let options = store.sendOptions(read)
         var left: [PendingMessage] = []
         // Photos rarely fit inside a message: then they go up first, from the session's composer, and it goes by itself.
         var goes = options != nil
@@ -504,11 +519,8 @@ struct WorkspaceCreator: View {
     private var draft: WorkspaceDraft { scope.newWorkspace }
     private var store: WorkspaceStore { scope.workspaces }
 
-    /// What the new workspace is likely to offer, from one you made here; its own list decides once it exists.
     private var agentChoice: (options: CloudAgentOptions, choice: AgentChoice)? {
-        guard let source = store.agentSource, case .options(let options) = store.agentOptions(source)?.value,
-              let choice = options.requested(draft.picked, keeping: nil) else { return nil }
-        return (options, choice)
+        draft.agentChoice(in: store)
     }
 
     var body: some View {

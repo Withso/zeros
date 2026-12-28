@@ -798,12 +798,13 @@ final class SessionDesk {
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
         let end = sender.queue.lastEnd, stopped = sender.stopGeneration
         let retry = try await trouble.again(in: store, chat: chat, always: always)
+        let speed = end?.body == nil ? await store.speedOfMessage(retry.id) : nil
         // Loading the opening can change the card's id from the last row to the opening itself.
         guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
               sender.queue.lastEnd == end, sender.stopGeneration == stopped, sender.sendTaps == taps else { return }
         let automaticTurn = afterCompact || time != nil ? retry.id : nil
         try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments, turn: automaticTurn,
-                                  options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
+                                  historySpeed: speed, options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
                                   newChat: newChat == nil ? nil : hooks.retryInNewChat)
         if newChat != nil { close(current) }
     }
@@ -883,6 +884,9 @@ final class SessionDesk {
         guard case .refused(let reason)? = queue?.wait else { return nil }
         let row = workspaces.document(key), entry = sender.queue.entries.first { $0.id == queue?.first }
         let request = entry.flatMap { try? JSONDecoder().decode(CloudPromptRequest.self, from: $0.body) }
+        if reason == "prompt_speed_unavailable", request?.speed == .fast {
+            return String(localized: "Fast isn’t available right now")
+        }
         if reason == ChatSendQueue.missingModel, let model = request?.model {
             return String(localized: "\(AgentNames.model(id: model)) isn’t available")
         }

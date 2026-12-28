@@ -135,6 +135,20 @@ import ZerosCore
         #expect(SessionTitleMenu.listed(first.model).map(\.id) == (0..<8).map { "c\($0)" })
     }
 
+    @Test func aMissedRefreshSendsTheSpeedShownInTheSavedMenu() async throws {
+        let model = try await Place("chats-idle", chat: "brand-new").model
+        await model.workspaces.loadAgentOptions(model.workspace)
+        let list = try #require(model.workspaces.agentOptions(model.workspace))
+        let options = try FixtureTransport.fieldOptions(model.workspace.workspaceID, scenario: "fast")
+        list.retain(.options(options))
+        model.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+        await list.reload { throw URLError(.timedOut) }
+        #expect(list.missed && model.agentMenu?.fast == false)
+        #expect(model.sendOptions?.speed == .off)
+        model.choose(.fast(true))
+        #expect(model.agentMenu?.fast == true && model.sendOptions?.speed == .fast)
+    }
+
     @Test func aNewChatStandsOnTopUntilTheServerListsIt() async throws {
         let place = try await Place("chats-idle", chat: "brand-new"), model = place.model
         #expect(!model.isListed && model.listedChat.name == "New chat" && place.open.first == "brand-new" && place.open.count == 3)

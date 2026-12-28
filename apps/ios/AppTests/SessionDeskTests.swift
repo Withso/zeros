@@ -910,6 +910,37 @@ import ZerosCore
 
     // MARK: What went wrong
 
+    @Test func anotherPhoneRetriesAtTheSpeedOfTheOriginalMessage() async throws {
+        let screen = try await screen([.failed("Fix login")])
+        let original = CloudPromptRequest(chatId: "chat", userMessageId: "yours", agentId: .claude, model: "opus",
+                                          speed: .fast, prompt: [.text(text: "Fix login", annotations: nil)], startedAt: 1)
+        _ = await server.send(SessionTestServer.key, body: try JSONEncoder().encode(original))
+        await server.end("yours", "failed", ["begun": true])
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { !screen.desk.acting }
+        try await sessionWait { await server.accepted.count == 2 }
+        #expect(await server.accepted.last?.speed == .fast)
+    }
+
+    @Test func aRetryWithNoRecordedSpeedNeverTakesFastFromTheField() async throws {
+        await server.offer(try FixtureTransport.fieldOptions(SessionTestServer.key.workspace.workspaceID, scenario: "fast"))
+        let screen = try await screen([.failed("Fix login")])
+        screen.store.picked = AgentChoice(agent: "claude", model: "claude-opus-5-5", speed: .fast, permissionMode: "bypass")
+        let read = screen.workspaces.agentOptions(screen.desk.key)?.value
+        #expect(screen.store.sendOptions(read)?.speed == .fast)
+        screen.desk.act(.tryAgain, on: try trouble(screen))
+        try await sessionWait { await server.accepted.count == 1 }
+        #expect(await server.accepted.first?.speed == .off)
+    }
+
+    @Test func aNormalSpeedRefusalKeepsTheOrdinaryReason() async throws {
+        let screen = try await screen()
+        await server.refuseNext(503, "prompt_speed_unavailable")
+        try await screen.sender.send("Next", options: SendOptions(model: "opus", speed: .off))
+        await screen.sender.posting?.value
+        #expect(screen.desk.why == "Couldn’t be sent")
+    }
+
     @Test(.timeLimit(.minutes(1))) func tryAgainSendsTheMessageOnceHoweverOftenItIsTapped() async throws {
         let screen = try await screen([.failed("Fix the login page")])
         let card = try trouble(screen)
@@ -2154,8 +2185,11 @@ actor SessionTestServer {
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         if readsFail || promptReadsFail { throw URLError(.notConnectedToInternet) }
-        let items = turns.dropFirst(Int(query.after) ?? 0).prefix(query.limit).map { turn -> [String: Any] in
-            let item: [String: Any] = ["receipt": turn.receipt, "state": turn.state, "payload": NSNull(), "cancelRequested": false]
+        let items = try turns.dropFirst(Int(query.after) ?? 0).prefix(query.limit).map { turn -> [String: Any] in
+            var item: [String: Any] = ["receipt": turn.receipt, "state": turn.state, "payload": NSNull(), "cancelRequested": false]
+            if query.includePayload == .included {
+                item["payload"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(turn.request))
+            }
             return item.merging(turn.extra) { $1 }
         }
         return try decode(["epoch": "0", "items": Array(items), "nextAfter": NSNull(), "queueRevision": 1])
@@ -2179,6 +2213,9 @@ actor SessionTestServer {
         return try decode(["result": ["chats": [["id": Self.key.chatID]], "chatDeletions": []]])
     }
 
+    private var offered: CloudAgentOptions?
+    func offer(_ options: CloudAgentOptions) { offered = options }
+
     func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
         if readsFail { throw URLError(.notConnectedToInternet) }
         if disconnected {
@@ -2186,6 +2223,7 @@ actor SessionTestServer {
                 ["id": "claude", "name": "Claude", "available": false, "defaultModel": NSNull(), "models": []] as [String: Any]
             ], "permissionModes": [], "defaultPermissionMode": "bypass"] as [String: Any])
         }
+        if let offered { return offered }
         return try JSONDecoder().decode(CloudAgentOptions.self, from: Data(#"""
         {"workspaceId":"\#(key.workspaceID)","agents":[
           {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[

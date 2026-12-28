@@ -185,15 +185,31 @@ final class ChatStore {
         return value
     }
 
+    /// Normal must cancel a previous Fast run, even on a model which has no speed control.
+    func sending(_ choice: AgentChoice?) -> SendOptions? {
+        guard let choice, var send = SendOptions(choice) else { return nil }
+        if send.speed == nil, sender.deliveredChoice?.speed == .fast || field("speed") == "fast" || metadata?.fields["fast"] == .bool(true) {
+            send.speed = .off
+        }
+        return send
+    }
+
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
         guard picked != nil || savedAgent != nil else { return nil }
         guard case .options(let options) = read else {
-            if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
-            guard let savedAgent, let agent = CloudAgentID(rawValue: savedAgent) else { return nil }
-            return field("agentId") == nil ? SendOptions(agent: agent) : SendOptions(continuing: metadata)
+            if let picked, savedAgent == nil || savedAgent == picked.agent { return sending(picked) }
+            var choice = lastRun
+            choice?.permissionMode = ""
+            return sending(choice)
         }
         guard !options.offeredAgents.isEmpty else { return nil }
-        return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
+        return sending(options.requested(picked ?? lastRun, keeping: savedAgent))
+    }
+
+    var nextChatChoice: AgentChoice? {
+        var choice = picked ?? lastRun
+        choice?.speed = nil
+        return choice
     }
 
     func open(older: Bool = false, fresh: Bool = false) async {
@@ -262,6 +278,27 @@ final class ChatStore {
             await open()
             guard let reached = transcript.value?.read.snapshot?.revision, reached > held else { return }
         }
+    }
+
+    /// A turn summary records the model but not the speed. Find the opening receipt and
+    /// read only its payload, since other messages can contain large files.
+    func speedOfMessage(_ id: String) async -> CloudPromptSpeed? {
+        var receipt = queue.value?.everyoneInChat.first { $0.receipt.userMessageId == id }?.receipt
+        var after = queue.value?.nextAfter ?? "0"
+        for _ in 0..<100 {
+            if receipt != nil { break }
+            let query = CloudPromptListQuery(chatId: key.chatID, after: after, includePayload: .omitted)
+            guard !Task.isCancelled, let page = try? await transport.prompts(key, query: query) else { return nil }
+            receipt = page.items.first { $0.receipt.userMessageId == id }?.receipt
+            guard let next = page.nextAfter, next != after else { break }
+            after = next
+        }
+        guard let receipt, let place = Int64(receipt.sequence), place > 0 else { return nil }
+        let query = CloudPromptListQuery(chatId: key.chatID, after: String(place - 1), limit: 1)
+        guard let page = try? await transport.prompts(key, query: query), let item = page.items.first,
+              item.receipt == receipt, item.payload?.userMessageId == id,
+              case .known(let speed) = item.payload?.speed else { return nil }
+        return speed
     }
 
     func loadQueue(next: Bool = false) async {

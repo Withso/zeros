@@ -135,8 +135,11 @@ extension SessionModel {
 
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
     var sendOptions: SendOptions? {
-        if let choice = editing?.choice { return SendOptions(choice) }
-        return store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value)
+        if var choice = editing?.choice {
+            if choice.speed == nil, agentOptions?.model(choice)?.supportsFast == true { choice.speed = .off }
+            return store.sending(choice)
+        }
+        return store.sendOptions(optionsRead?.value)
     }
 
     var agentMenu: ComposerAgentMenu? {
@@ -168,8 +171,7 @@ extension SessionModel {
               let new = scope.chats.store(for: key) else { return }
         if let choice { new.picked = choice }
         else if new.picked == nil, new.savedAgent == nil {
-            new.picked = store.picked ?? store.lastRun
-            new.picked?.speed = nil
+            new.picked = store.nextChatChoice
         }
         guard bringing, !composer.isLeaving else { return open(chat: key) }
         let old = composer

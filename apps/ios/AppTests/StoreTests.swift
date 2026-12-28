@@ -864,7 +864,33 @@ struct StoreTests {
         #expect(!scope.authorizes(.chat(unsent)) && scope.workspaces.startSession(in: writable) == nil)
     }
 
-    private static let workspaceChoice = AgentChoice(agent: "claude", model: "claude-opus-5-5", permissionMode: "bypass")
+    @Test func theUsualWorkspaceChoiceKeepsTwoMessagesSeparate() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let scope = try #require(app.session.scope)
+        await scope.workspaces.load()
+        let source = try #require(scope.workspaces.agentSource)
+        await scope.workspaces.loadAgentOptions(source)
+        await scope.workspaces.loadRepositories()
+        guard case .listing(let list) = scope.workspaces.repositories.value,
+              let project = list.repositories?.first(where: { $0.repository == "example/project" }) else {
+            Issue.record("No fixture repository")
+            return
+        }
+        let draft = scope.newWorkspace
+        draft.choose(project)
+        draft.text = "One"
+        #expect(draft.send(in: scope))
+        #expect(draft.pending?.agent?.model == "claude-opus-5-5")
+        draft.text = "Two"
+        draft.queue(in: scope)
+        let key = try #require(await draft.attempt?.value)
+        let store = try #require(scope.chats.store(for: key))
+        await store.sender.posting?.value
+        let messages = (store.sender.queue.delivered.map { [$0.text] } ?? []) + store.sender.queue.entries.map(\.text)
+        #expect(messages == ["One", "Two"])
+        #expect(store.draft.isEmpty && store.picked?.model == "claude-opus-5-5")
+    }
 
     @Test func aNewWorkspaceIsCreatedOnceAndItsFirstMessageStartsItsFirstSession() async throws {
         let app = AppDependencies.fixture()
@@ -880,7 +906,6 @@ struct StoreTests {
             return
         }
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.branch = "release/2.0"
         draft.text = "  "
@@ -922,7 +947,6 @@ struct StoreTests {
             return
         }
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         let notes = try #require(AttachmentImport.text(Data("# Plan\n".utf8), name: "notes.md", id: "notes"))
         draft.attachments = [DraftAttachment(id: "reading", name: "Photo", state: .preparing)]
@@ -971,9 +995,6 @@ struct StoreTests {
         let chat = try #require(await second.newWorkspace.create(in: second))
         #expect(chat.workspace.workspaceID == "99999999-aaaa-4999-8999-000000000001")
         #expect(try await cache.createIntent(second.key.account, organizationID: second.key.organizationID).key == nil)
-        // Nobody chose a provider before creating this workspace. Let the person send from its field.
-        let store = try #require(second.chats.store(for: chat))
-        #expect(store.draft == "Tidy the notes" && store.sender.queue.isEmpty)
     }
 
     /// The New workspace board's Creating and Couldn't create frames (Decision 8): the session's screen shows at once,
@@ -989,7 +1010,6 @@ struct StoreTests {
             return
         }
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.pendingShown = true
         draft.choose(notes)
         draft.text = "Tidy the notes"
@@ -1080,7 +1100,6 @@ struct StoreTests {
         let notes = DraftAttachment(id: "notes", name: "notes.txt",
                                     state: .ready(PromptAttachment(id: "notes", name: "notes.txt", content: .text("notes"))))
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.pendingShown = true
         draft.text = "Run the tests"
@@ -1126,7 +1145,6 @@ struct StoreTests {
         let fixture = FixtureTransport()
         let (app, scope, project) = try await creator(sending: fixture)
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.pendingShown = true
         draft.text = "Make it look like this"
@@ -1157,7 +1175,6 @@ struct StoreTests {
         let fixture = FixtureTransport()
         let (app, scope, project) = try await creator(sending: fixture)
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.pendingShown = true
         draft.text = "Make it look like this"
@@ -1208,7 +1225,6 @@ struct StoreTests {
             return
         }
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         func made(_ words: String, watched: Bool) async throws -> (round: Int, store: ChatStore) {
             draft.pendingShown = true
@@ -1364,7 +1380,6 @@ struct StoreTests {
     @Test func aMessageSavedButNeverPostedKeepsAWayBackToItsSession() async throws {
         let (app, scope, project) = try await creator(sending: FixtureExcept(postsNeverLeave: true))
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.pendingShown = true
         draft.text = "Run the tests"
@@ -1414,7 +1429,6 @@ struct StoreTests {
         let first = try #require(await draft.create(in: scope))
         #expect(scope.chats.store(for: first)?.draft == "Run the tests")
         await transport.readAgents()
-        draft.picked = Self.workspaceChoice
         await transport.holdPosts()
         draft.text = "Check the build"
         let second = try #require(await draft.create(in: scope))
@@ -1459,7 +1473,6 @@ struct StoreTests {
     @Test func theWayBackToASessionTheScreenOpenedShowsOnlyOnceTheScreenShowsAgain() async throws {
         let (app, scope, project) = try await creator(sending: FixtureExcept(postsNeverLeave: true))
         let draft = scope.newWorkspace
-        draft.picked = Self.workspaceChoice
         draft.choose(project)
         draft.presenting = UUID()
         draft.text = "Run the tests"

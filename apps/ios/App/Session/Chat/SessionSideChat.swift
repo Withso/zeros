@@ -207,7 +207,7 @@ extension SessionModel {
     /// Opens a second chat of the workspace that takes this one along, up to the answer. Nothing is sent until you write.
     func openSideChat(from answer: String) {
         guard let page = chat.page else { return }
-        let title = store.metadata.map(sessionTitle) ?? String(localized: "New chat"), choice = store.picked ?? store.lastRun
+        let title = store.metadata.map(sessionTitle) ?? String(localized: "New chat"), choice = store.nextChatChoice
         Task {
             guard let side = await SessionSideChat.prepare(page, title: title, from: answer),
                   let next = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: true),

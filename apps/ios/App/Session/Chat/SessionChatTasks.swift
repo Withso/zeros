@@ -80,6 +80,24 @@ extension SessionModel {
 }
 
 extension SessionChat {
+    /// Usage does not name a model. Match the turn to its opening message, never to
+    /// the draft or to the workspace's possibly older chat summary.
+    func takeContext(_ news: WorkspaceNews, store: ChatStore) {
+        guard case .session(_, _, let source, _) = news, let source, source == store.savedAgent else { return }
+        store.context.take(news, for: contextChoice(store))
+    }
+
+    private func contextChoice(_ store: ChatStore) -> AgentChoice? {
+        let sender = store.sender, sent = sender.deliveredChoice
+        let active = store.context.turnID ?? sent?.userMessageId
+        guard let id = active ?? (sender.atWork ? nil : sender.stopOpening()?.id) else { return nil }
+        if let turn = page?.turns[id], let agent = turn.agent, let model = turn.model {
+            return AgentChoice(agent: agent, model: model, permissionMode: "")
+        }
+        guard let sent, sent.userMessageId == id, let model = sent.model else { return nil }
+        return AgentChoice(agent: sent.agentId, model: model, permissionMode: "")
+    }
+
     /// Keeps `tasks` as the workspace says, while there is something to hear and until the caller lets go of it.
     func followTasks(_ model: SessionModel) async {
         switch model.taskWatch {
@@ -106,7 +124,7 @@ extension SessionChat {
                 if let executionID { store?.context.opened(executionID) }
             case .session(let chat, let update, _, _):
                 guard chat == chatID else { continue }
-                store?.context.take(item, for: store?.lastRun)
+                if let store { takeContext(item, store: store) }
                 guard let list = SessionTaskList(update: update) else {
                     // Whatever it says, a run of this chat says it.
                     if background.run == .over { background.run = .live }

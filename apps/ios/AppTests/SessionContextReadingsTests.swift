@@ -49,6 +49,14 @@ import ZerosCore
         #expect(readings.usage(for: choice)?.percent == 62)
     }
 
+    @Test func aHelpersCompactDoesNotClearTheChatsReading() {
+        readings.take(usage(), for: choice)
+        readings.take(.session(chatID: "one", update: ["sessionUpdate": "tool_call", "kind": "compaction",
+            "toolCallId": "child", "parentToolId": "parent", "status": "completed"],
+            agentID: "claude", executionID: "a"), for: choice)
+        #expect(readings.usage(for: choice)?.percent == 62)
+    }
+
     @Test func onlyCompletedCompactionClearsTheReading() {
         readings.take(usage(), for: choice)
         func compact(_ status: String) {
