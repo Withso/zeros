@@ -23,7 +23,7 @@ import { appDocumentPolicy, installAppDocumentPermissions } from "./app-document
 import { onWindowClosed } from "./window-closed";
 import { runWindowCommand } from "./window-command";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
+import { closePastPageQuestions, logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -936,6 +936,7 @@ function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   markTranscriptBenchmarkWindowShown();
 
   logMainWindowLifecycle(win, origin);
+  closePastPageQuestions(win);
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
@@ -2087,6 +2088,8 @@ app.whenReady().then(async () => {
   const ensureMainWindow = () => {
     const existing = getMainWindow();
     if (existing) return reviveMainWindow(existing);
+    // A Dock click or link during the last moment of a quit: that window would have no engine.
+    if (engineStopped) return null;
     const next = createMainWindow("reopen");
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
@@ -2111,6 +2114,7 @@ app.whenReady().then(async () => {
   app.on("activate", () => { ensureMainWindow(); });
   setLocalNavigationWindowOpener(() => {
     const target = ensureMainWindow();
+    if (!target) return;
     if (target.isMinimized()) target.restore();
     target.show();
     target.focus();
@@ -2129,6 +2133,7 @@ app.on("window-all-closed", () => {
 // if multiple windows close, so the shutdown is single-threaded.
 let subscriptionShutdown: Promise<void> | null = null;
 let subscriptionsStopped = false;
+let engineStopped = false;
 app.on("before-quit", (event) => {
   if (holdQuitForConfirm(event)) return;
   if (!subscriptionsStopped) {
@@ -2145,6 +2150,7 @@ app.on("before-quit", (event) => {
     });
     return;
   }
+  engineStopped = true;
   shutdownSidecar();
   const capture = designCaptureService;
   designCaptureService = null;
