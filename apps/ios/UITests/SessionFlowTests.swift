@@ -156,6 +156,36 @@ final class SessionFlowTests: SessionAsksCase {
         }
     }
 
+    @MainActor func testInBetweenMessagesMoveIntoStepsAcrossChats() throws {
+        let app = try open("Planning session")
+        let note = element(app, "agent-words"), question = message(app, "What changed in the notebook?")
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        let top = question.frame.minY
+        let more = app.buttons["More"].firstMatch, toggle = app.buttons["In-between messages"].firstMatch
+        press(more)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        shoot(app, "session-in-between-on", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element(app, "answer").exists)
+        XCTAssertEqual(question.frame.minY, top, accuracy: 1)
+        press(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'work-'")).firstMatch)
+        XCTAssertTrue(app.buttons["step-plan-2"].waitForExistence(timeout: 5))
+        shoot(app, "session-152-in-between-steps")
+        press(app.buttons["Close"].firstMatch)
+
+        choose("Plan review", app)
+        XCTAssertTrue(message(app, "Plan how to add").waitForExistence(timeout: 5))
+        XCTAssertFalse(note.exists)
+        press(more)
+        shoot(app, "session-in-between-off", settled: toggle)
+        press(toggle)
+        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        choose("Planning session", app)
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.exists)
+    }
+
     @MainActor func testWhatYouMayOnlyRead() throws {
         var app = try open("Plan review", in: Self.readOnly)
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))
