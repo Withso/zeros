@@ -46,7 +46,8 @@ public fun AccountScreen(
     val actions = remember(home) { LiveActions(home) { signOut() } }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val context = LocalContext.current
+    // Teardown of this coroutine can finish after Android has released the activity.
+    val context = LocalContext.current.applicationContext
     val senders = (place as? AccountPlace.Inside)?.home?.senders
     LaunchedEffect(senders, lifecycle, context) {
         if (senders == null) return@LaunchedEffect
@@ -59,13 +60,15 @@ public fun AccountScreen(
                     ) = senders.visible(true)
                 }
             val times = IntentFilter(Intent.ACTION_TIME_CHANGED).apply { addAction(Intent.ACTION_TIMEZONE_CHANGED) }
-            context.registerReceiver(changed, times)
+            var registered = false
             try {
+                context.registerReceiver(changed, times)
+                registered = true
                 senders.visible(true)
                 awaitCancellation()
             } finally {
                 senders.visible(false)
-                context.unregisterReceiver(changed)
+                if (registered) context.unregisterReceiver(changed)
             }
         }
     }
