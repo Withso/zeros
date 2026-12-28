@@ -708,8 +708,43 @@ describe("host agent sessions", () => {
     // No piece ends in half a surrogate pair.
     expect(pieces.every(piece => !/[\uD800-\uDBFF]$/.test(piece))).toBe(true);
     h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
-    expect(h.texts(turnId).join("")).not.toContain("z");
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    const notice = "\n\nThe reply grew too large, so this turn was stopped.";
+    expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: notice }, { kind: "done", turnId, stopReason: "failed" }]);
+    expect(h.texts(turnId)).toEqual([...pieces, notice]);
+  });
+
+  it("accepts exactly the reply byte limit, counting only new text in a replacement", async () => {
+    vi.useFakeTimers();
+    const h = harness(), { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const sessionId = h.gateway.sessions[0]!.sessionId;
+    const half = "é".repeat(HOST_REPLY_MAX_BYTES / 4);
+    h.gateway.text(sessionId, half, { messageId: "m" });
+    // Drain the first half so the separate outbox limit doesn't end this turn.
+    vi.advanceTimersByTime(30_000);
+    h.gateway.text(sessionId, half + half, { messageId: "m", textMode: "replace" });
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+    expect(Buffer.byteLength(h.texts(turnId).join(""))).toBe(HOST_REPLY_MAX_BYTES);
+  });
+
+  it("explains an oversized first chunk once even if the provider ignores cancellation", async () => {
+    vi.useFakeTimers();
+    const h = harness(), { turnId } = h.start({ provider: "codex" });
+    h.gateway.stopsOnCancel = false;
+    await vi.advanceTimersByTimeAsync(0);
+    const sessionId = h.gateway.sessions[0]!.sessionId;
+    h.gateway.update(sessionId, { sessionUpdate: "error_notice", noticeId: "n", severity: "warning", code: "review_unavailable", message: "It asks you instead." } as SessionUpdate);
+    h.gateway.text(sessionId, "é".repeat(HOST_REPLY_MAX_BYTES / 2) + "x");
+    h.gateway.text(sessionId, "late");
+    expect(h.sessions.cancel("chat-1", turnId)).toBe(false);
+    await vi.advanceTimersByTimeAsync(HOST_CANCEL_GRACE_MS);
+    expect(h.events).toEqual([
+      { kind: "text", turnId, text: "It asks you instead." },
+      { kind: "text", turnId, text: "\n\nThe reply grew too large, so this turn was stopped." },
+      { kind: "done", turnId, stopReason: "failed" },
+    ]);
   });
 
   it("offers a permission to the turn's owner and answers it with a once-only choice", async () => {

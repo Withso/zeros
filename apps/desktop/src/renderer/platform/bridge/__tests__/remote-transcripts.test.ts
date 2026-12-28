@@ -321,6 +321,19 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
+it("keeps the host's size notice on its own line live and after reopening", async () => {
+  const host = setup();
+  host.record(1, prompt("List the results"));
+  await host.show();
+  host.say(1, { kind: "update", update: { sessionUpdate: "agent_message_chunk", text: "Partial reply" } });
+  host.say(1, text("\n\nThe reply grew too large, so this turn was stopped."));
+  host.say(1, { kind: "done", stopReason: "failed" });
+  for (const rows of [await host.show(), await host.afresh()]) {
+    expect(rows[0]).toMatchObject({ turnSummary: { status: "failed" } });
+    expect(rows.slice(1).map(row => row.text).join("")).toBe("Partial reply\n\nThe reply grew too large, so this turn was stopped.");
+  }
+});
+
 it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {
   const host = setup(), summary = (rows: object[]) => (rows[0] as { turnSummary?: object }).turnSummary;
   host.record(1, prompt("go")); host.say(1, tool("a", "pending")); host.say(1, tool("b", "pending")); host.say(1, tool("b", "completed"));

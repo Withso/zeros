@@ -276,6 +276,8 @@ const TOOL_STATUSES_MAX = 1024;
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
 export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
+// Older apps join all reply text, including the host's notices.
+const HOST_REPLY_TOO_LARGE_TEXT = "\n\nThe reply grew too large, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
 const ENDED_EARLY_TEXT: Partial<Record<StopReason, string>> = {
   max_tokens: "The answer reached the model's length limit and was cut off.",
@@ -1905,6 +1907,7 @@ export class HostAgentSessions {
     if (!text) return;
     turn.bytes += Buffer.byteLength(text, "utf8");
     if (turn.bytes > HOST_REPLY_MAX_BYTES) {
+      turn.notice ??= HOST_REPLY_TOO_LARGE_TEXT;
       turn.abort.abort();
       return;
     }
