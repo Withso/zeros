@@ -18,6 +18,7 @@ import build.zeros.core.live.text
 import build.zeros.core.send.FakePrompts
 import build.zeros.core.send.MessageContent
 import build.zeros.core.send.SendOptions
+import kotlinx.coroutines.CompletableDeferred
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -609,6 +610,34 @@ class AttendTest {
         pass(5.minutes)
         return answer
     }
+
+    @Test
+    fun aSendAfterTheOpenWorkspaceFallsAsleepWakesItOnce() = sendAfterSleep(false)
+
+    @Test
+    fun aSendWhileTheSleepCountIsStillLoadingWakesItOnce() = sendAfterSleep(true)
+
+    private fun sendAfterSleep(delayRead: Boolean) =
+        desk { phone ->
+            phone.start()
+            phone.live(LiveState.Idle)
+            val prompts = phone.chat.prompts
+            prompts.stopCount = "0.0.0"
+            val screen = phone.opens()
+            var starts = 0
+            prompts.onWake = { starts++ }
+            prompts.workspaceState = WorkspaceState.Stopped
+            prompts.stopCount = "0.1.0"
+            val gate = CompletableDeferred<Unit>()
+            if (delayRead) prompts.holdAfter = gate
+            phone.changes(WorkspaceState.Stopped)
+            screen.desk.sender.send(MessageContent("Good morning"), SendOptions(AgentId.Claude))
+            gate.complete(Unit)
+            phone.pass()
+            assertEquals(listOf("0.1.0"), prompts.guarded)
+            assertEquals(listOf("Good morning"), prompts.texts)
+            assertEquals(1, starts)
+        }
 
     @Test
     fun `what waits goes on without a screen`() =

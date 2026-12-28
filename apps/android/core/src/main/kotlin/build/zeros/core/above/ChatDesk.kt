@@ -247,7 +247,12 @@ public class ChatDesk internal constructor(
             try {
                 coroutineScope {
                     val chat = openChat()
-                    launch { sender.readWake() }
+                    launch {
+                        signs.workspace
+                            .map { it?.state?.known == WorkspaceState.Stopped }
+                            .distinctUntilChanged()
+                            .collect { asleep -> sender.readWake(asleep) }
+                    }
                     launch { visit.follow(chat) }
                     launch { visit.listen() }
                     launch { visit.askForEnds(chat) }

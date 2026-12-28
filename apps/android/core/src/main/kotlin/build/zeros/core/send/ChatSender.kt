@@ -853,9 +853,14 @@ public class ChatSender internal constructor(
     }
 
     /** Snapshot while the chat is open, so a later offline Send has a comparison. */
-    internal suspend fun readWake() {
+    internal suspend fun readWake(asleep: Boolean = false) {
         here {
             if (signs.isOnline.value) {
+                // Sleep advances the count. A new tap during this read must ask again before delivery.
+                if (asleep) {
+                    latestCount = null
+                    readCount = false
+                }
                 try {
                     count()
                     publish()
