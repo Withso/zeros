@@ -88,15 +88,15 @@ class PullCommentsTest {
             val restored = WireJson.decodeFromString<Draft>(WireJson.encodeToString(draft))
             val tile = restored.tiles.single().content as TileContent.Comment
             val snapshot = comment.attached(tile)
-            assertEquals(long.substringAfter('\n'), snapshot.first.body)
-            assertEquals("yes\n\nno", snapshot.replies.single().body)
+            assertEquals(long.removePrefix("<!-- hidden -->"), snapshot.first.body)
+            assertEquals("yes\n\nno\n", snapshot.replies.single().body)
             assertSame(tile, snapshot.tile())
             assertEquals("Change this", tile.text)
             assertEquals("pr412-Some-File.swift-L42.md", tile.fileName)
             assertEquals(
                 "# GitHub PR withso/zeros#412 thread comment by check (bot)\n\n" +
                     "File: `ios/Some File.swift:39–42` (removed side)\nStatus: unresolved\nLink: $url\n\n" +
-                    "${long.substringAfter('\n')}\n\n## Replies\n\n**Deleted account**:\n> yes\n>\n> no\n",
+                    "\n${long.substringAfter('\n')}\n\n## Replies\n\n**Deleted account**:\n> yes\n>\n> no\n>\n",
                 tile.document,
             )
         }

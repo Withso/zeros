@@ -547,6 +547,27 @@ class PullCommentsAppTest {
     }
 
     @Test
+    fun indentedExample() {
+        pull.review("Maya", "changes_requested")
+        pull.becomeReady()
+        val example = "    <!-- keep -->\n    <img src=\"example.png\">  "
+        pull.thread("ActivityLead.swift", 42, "Maya" to example, "Jonas" to "    <!-- reply -->  ")
+        open()
+        addFromHold()
+        app.waitUntil { tile.isDisplayed() }
+        tile.performClick()
+        waitFor("Add to chat")
+        compose.onNodeWithText("<!-- keep -->", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("<!-- reply -->", substring = true).assertIsDisplayed()
+        compose.pressBack()
+        waitFor("Comments")
+        compose.pressBack()
+        val document = sendOne()
+        assertTrue("\n$example\n" in document)
+        assertTrue("\n>     <!-- reply -->  \n" in document)
+    }
+
+    @Test
     fun reviewHtmlAndCode() {
         pull.review("Maya", "changes_requested")
         pull.becomeReady()

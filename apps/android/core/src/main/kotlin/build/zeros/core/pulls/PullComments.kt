@@ -60,7 +60,7 @@ public class PullComment internal constructor(
                 val part = document.substring(from, starts.getOrNull(index + 1) ?: document.length)
                 val author = part.removePrefix("\n**").substringBefore("**:\n")
                 val text =
-                    part.substringAfter("**:\n").removeSuffix("\n").lineSequence().joinToString("\n") {
+                    part.substringAfter("**:\n").removeSuffix("\n").splitToSequence('\n').joinToString("\n") {
                         it.removePrefix(">").removePrefix(" ")
                     }
                 CommentMessage(author, text)
@@ -129,12 +129,12 @@ public class PullComment internal constructor(
             if (url != null) append("Link: $url\n")
             append('\n')
             starts += length
-            append(first.visible.trim()).append('\n')
+            append(first.visible).append('\n')
             if (replies.isNotEmpty()) append(REPLIES)
             for (reply in replies) {
                 starts += length
                 append("\n**${reply.author}**:\n")
-                for (line in reply.visible.trim().splitToSequence('\n')) {
+                for (line in reply.visible.splitToSequence('\n')) {
                     append('>')
                     if (line.isNotEmpty()) append(' ').append(line)
                     append('\n')
