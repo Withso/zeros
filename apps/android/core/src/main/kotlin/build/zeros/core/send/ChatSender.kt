@@ -776,6 +776,7 @@ public class ChatSender internal constructor(
                 stoppedTurns = queue.stoppedTurns.toSet(),
                 ends = ends,
                 hasUnreadable = queue.unreadable.any(),
+                sentSpeeds = queue.sentSpeeds,
             )
     }
 
@@ -1537,6 +1538,7 @@ public class ChatSender internal constructor(
             // The answer to a plan names nothing that the plan has settled.
             model = options.model.takeUnless { isAnswer },
             effort = options.effort.takeUnless { isAnswer },
+            speed = options.speed.takeUnless { isAnswer },
             mode =
                 when {
                     isAnswer -> PromptMode.Prompt

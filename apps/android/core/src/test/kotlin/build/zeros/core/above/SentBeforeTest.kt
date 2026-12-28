@@ -9,6 +9,7 @@ import build.zeros.core.send.PromptAttachment
 import build.zeros.core.send.PromptBubble
 import build.zeros.core.send.PromptPart
 import build.zeros.core.send.PromptSegment
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.trouble.TurnRecord
 import kotlin.test.Test
@@ -142,6 +143,9 @@ class SentBeforeTest {
             options("""{"agentId":"codex","run":{"model":"m","effort":"high"}}"""),
         )
         assertEquals(SendOptions(AgentId.Codex), options("""{"agentId":"codex","run":{"model":"","effort":7}}"""))
+        assertEquals(PromptSpeed.Off, options("""{"agentId":"codex","run":{"speed":"off"}}""")?.speed)
+        assertEquals(PromptSpeed.Fast, options("""{"agentId":"codex","run":{"speed":"fast"}}""")?.speed)
+        assertNull(options("""{"agentId":"codex","run":{"speed":"later"}}""")?.speed)
         assertNull(options("""{"agentId":"a new one"}"""))
         assertEquals("claude", ServerValue.Known(AgentId.Claude).wireName)
         assertEquals("a new one", ServerValue.Unknown("a new one").wireName)

@@ -462,7 +462,8 @@ public class ChatDesk internal constructor(
             Action.TryAgain -> {
                 val retry =
                     trouble is Trouble.ModelUnavailable || (trouble is Trouble.UsageLimit && trouble.until != null)
-                messageId != null && sendAgain(messageId, retry = retry)
+                messageId != null &&
+                    sendAgain(messageId, retry = retry, choseModel = trouble is Trouble.ModelUnavailable)
             }
 
             Action.Continue -> {
@@ -497,9 +498,12 @@ public class ChatDesk internal constructor(
         isAsked: Boolean = true,
         continuing: Boolean = false,
         retry: Boolean = false,
+        choseModel: Boolean = false,
         selected: SendOptions? = options(agent = null, joinsTurn = false),
         message: SentBefore? = visit?.message(messageId)?.let(::SentBefore),
     ): Boolean {
+        val speed = message?.options?.speed ?: sender.state.value.sentSpeeds[messageId]
+        val target = if (continuing || choseModel || speed == null) selected else selected?.copy(speed = speed)
         val content = contents[messageId] ?: message?.content
         val text = message?.text
         val turn = visit?.turn?.takeIf { it.id == messageId }
@@ -521,7 +525,7 @@ public class ChatDesk internal constructor(
                     continuing || content.isContinuation || local?.isContinuation == true ||
                         (retry && turn?.worked != false)
                 val label = CONTINUE.takeIf { retry || goOn }
-                send(content.sideChatRetry(history, local?.words, label, goOn), selected)
+                send(content.sideChatRetry(history, local?.words, label, goOn), target)
             }
 
             content != null -> {
@@ -531,7 +535,7 @@ public class ChatDesk internal constructor(
                     } else {
                         content.copy(draft = content.draft.takeIf { Decision.of(content) == null })
                     }
-                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, selected)
+                send(if (retry) request.continued(turn?.worked != false, CONTINUE) else request, target)
             }
 
             text != null -> {

@@ -1,0 +1,161 @@
+package build.zeros.android.session.above
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import build.zeros.android.Screenshots
+import build.zeros.android.cloud.SampleRefusal
+import build.zeros.android.cloud.hasFeature
+import build.zeros.android.cloud.text
+import build.zeros.android.pressBack
+import build.zeros.android.session.workspace.pictureWithDialogs
+import build.zeros.core.live.LiveState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class FastFlowTest : AboveFlow() {
+    private val model get() = compose.onNodeWithText("Opus 5.6 High")
+
+    private fun models() {
+        open()
+        field.performClick()
+        app.keyboard = 281.dp
+        waitFor(hasText("Opus 5.6 High"))
+        model.performClick()
+        waitFor(hasText("Sonnet 5.6"))
+        compose.mainClock.advanceTimeBy(600)
+    }
+
+    private fun toggle() {
+        compose.onNodeWithText("Fast").performClick()
+        compose.mainClock.advanceTimeBy(600)
+    }
+
+    @Test
+    fun historySetsTheSwitchForThisChat() {
+        chat.speed = "fast"
+        models()
+        compose.pressBack()
+        compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        send("Standard")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals("off", prompts.single().body.text("speed"))
+    }
+
+    @Test
+    fun fastIsOnlyOfferedForAModelThatCanRunIt() {
+        models()
+        compose.onNodeWithText("Fast").assertIsDisplayed()
+        Screenshots.save(compose.pictureWithDialogs(), "composer-065")
+        toggle()
+        Screenshots.save(compose.pictureWithDialogs(), "composer-067")
+        compose.pressBack()
+        compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
+        model.performClick()
+        press("Sonnet 5.6")
+        press("Sonnet 5.6 High")
+        compose.onNodeWithText("Fast").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Fast").assertDoesNotExist()
+        compose.pressBack()
+        send("Use the other model")
+        app.waitUntil { prompts.size == 1 }
+        assertTrue("speed" !in prompts.single().body)
+    }
+
+    @Test
+    fun aServerWithoutSpeedKeepsTheOldMenuAndRequest() {
+        app.cloud.composer.offersSpeed = false
+        models()
+        compose.onNodeWithText("Fast").assertDoesNotExist()
+        compose.pressBack()
+        send("As usual")
+        app.waitUntil { prompts.size == 1 }
+        assertTrue("speed" !in prompts.single().body)
+    }
+
+    @Test
+    fun theSwitchCanChangeWhileTheMessageWaits() {
+        models()
+        toggle()
+        compose.pressBack()
+        send("First")
+        app.waitUntil { chat.state == LiveState.Working }
+        send("Second")
+        waitFor(hasContentDescription("More for this message"))
+        model.performClick()
+        toggle()
+        compose.pressBack()
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        compose.onNodeWithContentDescription("Fast").assertIsDisplayed()
+        press("Save")
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        app.waitUntil { prompts.size == 2 }
+        assertEquals(listOf("fast", "fast"), prompts.map { it.body.text("speed") })
+        compose.runOnIdle { app.cloud.status(chat, LiveState.Idle) }
+        send("Third")
+        app.waitUntil { prompts.size == 3 }
+        assertEquals("off", prompts.last().body.text("speed"))
+    }
+
+    @Test
+    fun takingBackFastOnARefusedMessageIsAnExplicitEdit() {
+        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        val take = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = {
+            if ("speed" in it.body) throw SampleRefusal(503, "prompt_speed_unavailable")
+            take(it)
+        }
+        models()
+        toggle()
+        compose.pressBack()
+        send("Keep the draft")
+        waitFor(hasText("Couldn’t be sent"))
+        press("More for this message")
+        press("Edit")
+        waitFor(hasText("Editing queued message"))
+        model.performClick()
+        press("Sonnet 5.6")
+        assertTrue(prompts.isEmpty())
+        press("Save")
+        app.waitUntil { prompts.size == 1 }
+        assertTrue("speed" !in prompts.single().body)
+        assertEquals("Keep the draft", prompts.single().text)
+    }
+
+    @Test
+    fun unavailableSpeedWaitsForTryAgainWithTheSameWordsAndSpeed() {
+        val route = "POST /v1/cloud-v2/workspaces/{id}/prompts"
+        val take = app.cloud.routes.getValue(route)
+        app.cloud.routes[route] = {
+            assertTrue(it.hasFeature("prompt-speed-v1"))
+            throw SampleRefusal(503, "prompt_speed_unavailable")
+        }
+        models()
+        toggle()
+        compose.pressBack()
+        send("Keep these words")
+        waitFor(hasText("Couldn’t be sent"))
+        compose.mainClock.advanceTimeBy(31000)
+        assertTrue(prompts.isEmpty())
+        val first = app.cloud.requests.single { it.route == route }
+        app.cloud.routes[route] = take
+        press("Try again")
+        app.waitUntil { prompts.size == 1 }
+        assertEquals(first.body, prompts.single().body)
+        assertEquals("fast", prompts.single().body.text("speed"))
+        assertEquals("Keep these words", prompts.single().text)
+    }
+}

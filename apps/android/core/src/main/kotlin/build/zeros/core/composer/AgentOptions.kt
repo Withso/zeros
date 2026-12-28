@@ -1,5 +1,6 @@
 package build.zeros.core.composer
 
+import build.zeros.core.send.PromptSpeed
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonElement
@@ -37,6 +38,7 @@ public data class AgentOptions(
         /** From low to high. Empty when the model knows no effort. */
         val effortLevels: List<String>,
         val defaultEffort: String?,
+        val supportsFast: Boolean = false,
     )
 
     @Serializable
@@ -75,6 +77,7 @@ public data class AgentOptions(
         return AgentChoice(
             agent = agent.id,
             model = model.id,
+            speed = asked?.speed?.takeIf { model.supportsFast && same != null },
             effort = effort ?: model.defaultEffort?.takeIf { it in model.effortLevels },
             permissionMode =
                 permissionModes.firstOrNull { it.id == preferred?.permissionMode }?.id ?: defaultPermissionMode,
@@ -116,6 +119,7 @@ public data class AgentChoice(
     val model: String,
     val effort: String? = null,
     val permissionMode: String,
+    val speed: PromptSpeed? = null,
 ) {
     public val isPlan: Boolean
         get() = permissionMode == PLAN

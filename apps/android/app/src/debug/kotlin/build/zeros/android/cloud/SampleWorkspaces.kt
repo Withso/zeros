@@ -210,6 +210,7 @@ internal class SampleChat(
     val agentId: String = "claude",
     private val sideOf: String? = null,
 ) {
+    var speed: String? = null
     val senders = mutableMapOf<String, String?>()
     private val current = mutableListOf<SampleRow>()
     private var rows = listOf<SampleRow>()
@@ -327,7 +328,8 @@ internal class SampleChat(
             put("permissionMode", "bypass")
             put("lastModeId", JsonNull)
             put("prePlanModeId", JsonNull)
-            put("fast", false)
+            put("fast", speed == "fast")
+            speed?.let { put("speed", it) }
             putJsonArray("additionalDirectories") {}
             put("title", title)
             put("createdAt", startedAt.toEpochMilli())
@@ -347,6 +349,7 @@ internal class SampleChat(
             put("agentId", agentId)
             put("title", title)
             if (agentId == "claude") put("model", "claude-opus-5-6")
+            speed?.let { put("speed", it) }
             put("effort", "high")
             put("permissionMode", "bypass")
             put("createdAt", startedAt.toEpochMilli())

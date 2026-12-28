@@ -4,8 +4,11 @@ import build.zeros.core.WireJson
 import build.zeros.core.asks.isCodexPlan
 import build.zeros.core.chat.Message
 import build.zeros.core.chat.TurnOpening
+import build.zeros.core.known
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.handoff
 import build.zeros.core.transcripts.withoutHandoff
+import build.zeros.core.trouble.value
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -246,6 +249,7 @@ private fun JsonObject.toSummary(): Entry.Summary {
         agent = this["agentId"].string,
         model = run?.get("model").string,
         effort = run?.get("effort").string,
+        speed = run?.value<PromptSpeed>("speed")?.known,
         usage = this["usage"].fields?.toUsage(),
         hasChanges = !this["files"].elements.isNullOrEmpty(),
     )

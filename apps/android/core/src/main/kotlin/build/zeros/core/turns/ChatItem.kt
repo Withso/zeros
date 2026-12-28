@@ -2,6 +2,7 @@ package build.zeros.core.turns
 
 import build.zeros.core.asks.Answered
 import build.zeros.core.markdown.Block
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.Handoff
 import build.zeros.core.trouble.Stopped
 
@@ -27,6 +28,7 @@ public data class Asked(
      */
     val canChange: Boolean = true,
     val handoff: Handoff? = null,
+    val speed: PromptSpeed? = null,
 ) : ChatItem
 
 public data class Author(

@@ -29,6 +29,25 @@ class SendingTest {
     private val lost = Fault.Before(IOException())
 
     @Test
+    fun `a speed refusal waits for a tap and the saved choice survives restart`() =
+        phone { phone ->
+            phone.server.faults += Fault.Answer(503, """{"error":{"code":"prompt_speed_unavailable"}}""")
+            phone.tap { send(MessageContent("quick"), OPTIONS.copy(speed = PromptSpeed.Fast)) }
+            phone.wait(10.minutes)
+            assertEquals(listOf("quick: Refused"), phone.card)
+            phone.start()
+            assertEquals(listOf("refused"), phone.server.asked)
+            phone.tap { retry("m1") }
+            assertTrue(""""speed":"fast"""" in phone.server["quick"].body)
+            assertEquals(listOf("quick"), phone.server.texts)
+            phone.begin("quick")
+            phone.end("quick")
+            phone.wait(1.minutes)
+            phone.start()
+            assertEquals(PromptSpeed.Fast, phone.state.sentSpeeds["m1"])
+        }
+
+    @Test
     fun `an echoed id belongs to this phone before the receipt and after restarting`() =
         phone { phone ->
             phone.server.holdAfter = CompletableDeferred()
@@ -92,7 +111,7 @@ class SendingTest {
             phone.begin("hello")
             phone.end("hello")
             val review = PlanReview("plan", PlanDecision.Approve)
-            val options = OPTIONS.copy(permissionMode = PermissionMode.FullAccess)
+            val options = OPTIONS.copy(permissionMode = PermissionMode.FullAccess, speed = PromptSpeed.Fast)
             phone.tap { send(MessageContent("Approved"), options, SendPlace.First, review) }
             val answer =
                 """{"chatId":"chat","userMessageId":"m2","agentId":"claude","mode":"prompt",""" +

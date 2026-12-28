@@ -139,6 +139,8 @@ public data class SendState(
     val ends: List<PromptStatus> = emptyList(),
     /** The phone keeps messages of this session that only another version of the app can read. */
     val hasUnreadable: Boolean = false,
+    /** Local requests only. The history of a run is authoritative when it names a speed. */
+    val sentSpeeds: Map<String, PromptSpeed> = emptyMap(),
 )
 
 /** Something waits here that the server doesn't have. */

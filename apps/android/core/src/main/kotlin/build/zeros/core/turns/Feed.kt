@@ -107,6 +107,7 @@ internal class FeedReader(
                                 author = author,
                                 canChange = entry.canChange && author == null,
                                 handoff = entry.handoff,
+                                speed = entry.summary?.speed,
                             ),
                         )
                     }

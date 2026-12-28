@@ -1,5 +1,6 @@
 package build.zeros.core.turns
 
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.transcripts.Handoff
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -144,6 +145,7 @@ internal sealed interface Entry {
         val effort: String?,
         val usage: Usage?,
         val hasChanges: Boolean = false,
+        val speed: PromptSpeed? = null,
     )
 
     data class Usage(

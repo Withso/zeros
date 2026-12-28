@@ -223,6 +223,30 @@ class HelpTest {
         }
 
     @Test
+    fun aReplacementModelDoesNotInheritTheUnavailableModelsSpeed() =
+        desk { phone ->
+            var choice: SendOptions? = null
+            val screen =
+                phone.shown({ choice }) {
+                    row(
+                        "u1",
+                        "text",
+                        """{"role":"user","text":"Fix the tests",
+                            "turnSummary":{"status":"failed","agentId":"claude","run":{"model":"old","speed":"fast"}}}""",
+                    )
+                    failure("u1", provider("model-unavailable"))
+                }
+            phone.taps(screen, Action.ChooseModel)
+            choice = SendOptions(AgentId.Claude, "claude-sonnet-5")
+            phone.taps(screen, Action.TryAgain)
+            assertNull(
+                phone.chat.prompts.items
+                    .single()
+                    .request["speed"],
+            )
+        }
+
+    @Test
     fun `what only the screen can do is handed to it`() =
         desk { phone ->
             val screen =

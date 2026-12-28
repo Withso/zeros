@@ -22,6 +22,7 @@ import build.zeros.core.live.LiveNotice
 import build.zeros.core.live.LiveState
 import build.zeros.core.send.Cleared
 import build.zeros.core.send.PermissionMode
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.SendOptions
 import build.zeros.core.transcripts.isHandoffPreview
 import build.zeros.core.transcripts.withoutHandoff
@@ -548,6 +549,7 @@ public class WorkspaceRooms internal constructor(
                         agentId = options?.agent?.wireName,
                         model = options?.model,
                         effort = options?.effort,
+                        speed = options?.speed?.name?.lowercase(),
                         permissionMode =
                             if (options?.permissionMode ==
                                 PermissionMode.Plan
@@ -993,6 +995,13 @@ public class WorkspaceRooms internal constructor(
                 agent = agentId ?: return null,
                 model = model?.takeIf { it.isNotEmpty() } ?: return null,
                 effort = effort?.takeIf { it.isNotEmpty() },
+                speed =
+                    when (speed) {
+                        "fast" -> PromptSpeed.Fast
+                        "off" -> PromptSpeed.Off
+                        null -> if (fast == true) PromptSpeed.Fast else null
+                        else -> null
+                    },
                 permissionMode = if (permissionMode == AgentChoice.PLAN) AgentChoice.PLAN else AgentChoice.FULL,
             )
 

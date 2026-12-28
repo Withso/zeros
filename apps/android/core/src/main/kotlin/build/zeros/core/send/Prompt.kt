@@ -204,6 +204,7 @@ internal data class PromptBody(
     /** In milliseconds. */
     val startedAt: Long,
     val bubble: PromptBubble?,
+    val speed: PromptSpeed? = null,
 )
 
 @Serializable

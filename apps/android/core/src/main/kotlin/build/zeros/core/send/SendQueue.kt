@@ -57,6 +57,7 @@ public data class SendQueue internal constructor(
     internal val readFrom: Long = 0,
     /** Once a turn ends, its id still identifies this phone as the writer. */
     internal val finishedIds: Set<String> = emptySet(),
+    internal val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
     /** Whether the person said "go on" since someone stopped the session. Null once something runs again. */
     internal val goesOn: Boolean? = null,
     /** The message that the person is changing. Neither it nor what comes after it goes. */
@@ -67,6 +68,13 @@ public data class SendQueue internal constructor(
     /** The worker can echo the message before the receipt reaches the phone. */
     internal val sentIds: Set<String>
         get() = if (messages.isEmpty()) finishedIds else finishedIds + messages.filterNot { it.isHere }.map { it.id }
+
+    internal val sentSpeeds: Map<String, PromptSpeed>
+        get() {
+            val active = messages.filter { !it.isHere && it.planReview == null && it.options.speed != null }
+            if (active.isEmpty()) return finishedSpeeds
+            return finishedSpeeds + active.associate { it.id to checkNotNull(it.options.speed) }
+        }
 
     internal val delivered: List<QueuedMessage> get() = messages.filter { it.state == State.Delivered }
 
@@ -261,7 +269,13 @@ public data class SendQueue internal constructor(
             if (problem == null) again else again.failed(problem)
         }.copy(isPaused = isPaused || goesOn == false)
 
-    internal fun finished(id: String): SendQueue = without(id).copy(finishedIds = finishedIds + id)
+    internal fun finished(id: String): SendQueue {
+        val speed = get(id)?.takeIf { it.planReview == null }?.options?.speed
+        return without(id).copy(
+            finishedIds = finishedIds + id,
+            finishedSpeeds = if (speed == null) finishedSpeeds else finishedSpeeds + (id to speed),
+        )
+    }
 
     internal fun without(id: String): SendQueue =
         copy(messages = messages.filter { it.id != id }, editing = editing.takeIf { it != id })

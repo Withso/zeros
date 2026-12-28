@@ -41,6 +41,7 @@ internal class SampleComposer {
             "tools.session.repositoryInventory" to { _, _ -> TOOLS },
         )
 
+    var offersSpeed = true
     var reportsUsage = false
     var payer = SampleAccount.ID
     var usage: JsonObject? = null
@@ -49,8 +50,10 @@ internal class SampleComposer {
     fun options(
         workspace: SampleWorkspace,
         requested: Boolean = false,
+        speed: Boolean = false,
     ): JsonObject {
-        val options = OPTIONS + buildJsonObject { put("workspaceId", workspace.id) }
+        val options =
+            (if (offersSpeed && speed) FAST else OPTIONS) + buildJsonObject { put("workspaceId", workspace.id) }
         if (!reportsUsage || !requested) return JsonObject(options)
         val agents =
             options.getValue("agents").jsonArray.map {
@@ -171,21 +174,24 @@ internal class SampleComposer {
                 """,
             )
 
-        val OPTIONS =
+        val OPTIONS = catalog(false)
+        val FAST = catalog(true)
+
+        fun catalog(speed: Boolean) =
             json(
                 """
                 {"agents": [
                   {"id": "claude", "name": "Claude Code", "available": true, "defaultModel": "claude-opus-5-6", "models": [
-                    ${model("claude-fable-5-2", "Fable 5.2")},
-                    ${model("claude-opus-5-6", "Opus 5.6")},
-                    ${model("claude-sonnet-5-6", "Sonnet 5.6")},
-                    ${model("claude-haiku-5-5", "Haiku 5.5")}
+                    ${model(speed, "claude-fable-5-2", "Fable 5.2")},
+                    ${model(speed, "claude-opus-5-6", "Opus 5.6")},
+                    ${model(speed, "claude-sonnet-5-6", "Sonnet 5.6")},
+                    ${model(speed, "claude-haiku-5-5", "Haiku 5.5")}
                   ]},
                   {"id": "codex", "name": "Codex", "available": true, "defaultModel": "gpt", "models": [
-                    ${model("gpt", "GPT")}
+                    ${model(speed, "gpt", "GPT")}
                   ]},
                   {"id": "cursor", "name": "Cursor", "available": true, "defaultModel": "auto", "models": [
-                    ${model("auto", "Auto")}
+                    ${model(speed, "auto", "Auto")}
                   ]}
                 ],
                 "permissionModes": [{"id": "bypass", "label": "Full access"}, {"id": "plan", "label": "Plan"}],
@@ -194,10 +200,12 @@ internal class SampleComposer {
             )
 
         fun model(
+            speed: Boolean,
             id: String,
             label: String,
         ) = """
-            {"id": "$id", "label": "$label", "effortLevels": ["low", "medium", "high", "max"], "defaultEffort": "high"}
+            {"id": "$id", "label": "$label", "effortLevels": ["low", "medium", "high", "max"], "defaultEffort": "high"
+            ${if (speed) ""","supportsFast":${id == "claude-opus-5-6"}""" else ""}}
             """
 
         fun json(text: String): JsonObject = WireJson.parseToJsonElement(text).jsonObject

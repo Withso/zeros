@@ -100,6 +100,7 @@ private class Head(
     val handoff: Handoff? = null,
     val localRetry: LocalRetry? = null,
     val finishedIds: Set<String> = emptySet(),
+    val finishedSpeeds: Map<String, PromptSpeed> = emptyMap(),
 )
 
 /** What [account] still has to send. Null while that isn't known. */
@@ -130,6 +131,7 @@ internal fun SavedSendQueue.queue(): SendQueue {
         handoff = head.handoff,
         localRetry = head.localRetry,
         finishedIds = head.finishedIds,
+        finishedSpeeds = head.finishedSpeeds,
         unreadable = messages.keys - readable.keys,
     )
 }
@@ -163,7 +165,20 @@ internal fun SendQueue.changeFrom(
 ): SendQueueChange {
     val before = last.messages.associateBy { it.id }
     val order = messages.map { it.id }
-    val head = Head(order, isPaused, stop, stoppedTurns, readFrom, goesOn, editing, handoff, localRetry, finishedIds)
+    val head =
+        Head(
+            order,
+            isPaused,
+            stop,
+            stoppedTurns,
+            readFrom,
+            goesOn,
+            editing,
+            handoff,
+            localRetry,
+            finishedIds,
+            finishedSpeeds,
+        )
     return SendQueueChange(
         head = WireJson.encodeToString(head).takeUnless { this == SendQueue() },
         messages =

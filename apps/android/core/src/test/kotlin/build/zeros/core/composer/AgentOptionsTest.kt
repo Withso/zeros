@@ -8,6 +8,9 @@ import build.zeros.core.WireJson
 import build.zeros.core.WorkspaceAddress
 import build.zeros.core.auth.AccountKey
 import build.zeros.core.chat.ChatAddress
+import build.zeros.core.send.PromptSpeed
+import build.zeros.core.send.choice
+import build.zeros.core.send.options
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
@@ -27,6 +30,22 @@ class AgentOptionsTest {
         )
     private val options = Fixtures.read<AgentOptions>("workspace-agent-options-response")
     private val claude = AgentChoice("claude", "claude-opus-5-5[1m]", "medium", "bypass")
+
+    @Test
+    fun `Fast belongs to the supported model and survives editing a saved message`() {
+        val fast = claude.copy(speed = PromptSpeed.Fast)
+        val capable =
+            options.copy(
+                agents =
+                    options.agents.map { agent ->
+                        agent.copy(models = agent.models.map { it.copy(supportsFast = it.id == claude.model) })
+                    },
+            )
+        assertEquals(fast, capable.choice(fast.options?.choice))
+        assertEquals(claude, options.choice(fast))
+        assertNull(capable.choice(fast.copy(model = "claude-sonnet-5-5"))?.speed)
+        assertEquals(PromptSpeed.Fast, capable.withPlan(fast, true).speed)
+    }
 
     @Test
     fun `a chat keeps what it ran with while the workspace still offers it`() {

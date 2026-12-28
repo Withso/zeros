@@ -38,6 +38,7 @@ import build.zeros.core.composer.pick
 import build.zeros.core.composer.send
 import build.zeros.core.composer.sendState
 import build.zeros.core.composer.typedAt
+import build.zeros.core.send.PromptSpeed
 import build.zeros.core.send.followedBy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -594,8 +595,16 @@ public class Composer internal constructor(
         choice()?.let { choose(options.withPlan(it, isOn)) }
     }
 
-    /** The server can't be asked for it yet, so [AgentLook.isFast] is always null. */
-    override fun chooseFast(isOn: Boolean): Unit = Unit
+    override fun chooseFast(isOn: Boolean) {
+        val current = choice() ?: return
+        if (desk.agents.state.value.options
+                ?.model(current)
+                ?.supportsFast != true
+        ) {
+            return
+        }
+        choose(current.copy(speed = if (isOn) PromptSpeed.Fast else PromptSpeed.Off))
+    }
 
     override fun loadAgents(): Unit = desk.agents.load()
 
