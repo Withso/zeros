@@ -95,6 +95,25 @@ import ZerosCore
         #expect(model.store.sender.stopNote == .newerTurn)
     }
 
+    @Test(arguments: [true, false])
+    func aGuardedResetNeverRetriesAfterAHistoryChange(changed: Bool) async throws {
+        let window: CloudJSONValue = ["cutRevision": true, "historyState": ["revision": 7],
+                                      "messages": [["msgId": "tail", "kind": "text", "payload": "{}", "createdAt": 1]]]
+        let model = try await open(["messages.window": window, "turns.reset": Self.reset, "changed": .bool(changed),
+                                    "expectedHistory": ["revision": 7, "lastMsgId": "tail"]])
+        model.change(message)
+        model.composer.text = ComposerText("edited")
+        if changed {
+            model.chat.change.unsure = "yours"
+            await #expect(throws: SendError.inProgress) { try await model.startAgain(from: "yours") }
+            #expect(model.composer.text.sent == "edited" && model.chat.change.cut == nil)
+            #expect(!model.changesSent && model.store.transcript.ended > 0)
+        } else {
+            try await model.startAgain(from: "yours")
+            #expect(model.chat.change.taken == "reset-1")
+        }
+    }
+
     @Test func aRefusalKeepsTheChatAndYourWords() async throws {
         let model = try await open([:])
         model.change(message)

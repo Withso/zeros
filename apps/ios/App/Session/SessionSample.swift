@@ -405,6 +405,16 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
+            if op == "turns.reset", let expected = sample.answers["expectedHistory"] {
+                guard case .object(let params) = frame["params"], params["expectedHistory"] == expected else {
+                    push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "turns.reset", "code": "VALIDATION_FAILED"])
+                    return
+                }
+                if sample.answers["changed"] == true {
+                    push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "turns.reset", "code": "CHAT_HISTORY_CHANGED"])
+                    return
+                }
+            }
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {

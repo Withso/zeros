@@ -779,6 +779,9 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             let result: [String: Any] = params["base64"] as? String == "" ? ["pending": true]
                 : ["relativePath": path, "absolutePath": "/workspace/" + path]
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "attachment.write", "result": result])
+        case "WORKSPACE_REQUEST" where FixtureTransport.stopScenario == .newer && frame["op"] as? String == "messages.window":
+            push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
+                  "result": ["messages": []]])
         case "WORKSPACE_REQUEST" where Self.liveRows && frame["op"] as? String == "messages.window":
             guard (frame["params"] as? [String: Any])?["chatId"] as? String == "chat-7", !answered.contains("checks") else { return }
             answered.insert("checks")

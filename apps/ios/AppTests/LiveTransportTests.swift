@@ -39,7 +39,7 @@ private final class CloudProtocol: URLProtocol, @unchecked Sendable {
                 #expect(request.value(forHTTPHeaderField: "X-Zeros-Team-Sharing") == "1")
                 // Some requests also name the features specific to their route.
                 let extra = switch (request.httpMethod, url.lastPathComponent) {
-                case (_, "connect"): ", workspace-repositories-v1, interaction-result-v1"
+                case (_, "connect"): ", workspace-repositories-v1, interaction-result-v1, cut-revision-v1"
                 case ("POST", "github"): ", partial-checks-v1"
                 case ("POST", "history"): ", interaction-result-v1, chat-closed-at-v1"
                 case ("POST", "edit"): ", chat-closed-at-v1"
