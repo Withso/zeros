@@ -76,6 +76,7 @@ import { registerIframePickerCommands } from "./ipc/iframe-picker";
 import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { installIframeHeaderStripping } from "./iframe-headers";
+import { installLocalClones } from "./ipc/commands/local-clones";
 import { registerAllCommands } from "./ipc/commands";
 import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
@@ -1215,6 +1216,7 @@ app.whenReady().then(async () => {
   // boot (ws-client's `get_engine_port` probe, store rehydrate, etc.)
   // finds a registered handler instead of "No handler for 'zeros:invoke'".
   registerIpcHandlers();
+  installLocalClones(path.join(app.getPath("userData"), "clone-staging"), powerMonitor);
   registerAllCommands();
   const keepAwake = installKeepAwake();
   installQuitConfirm(profileOwnerStop());
