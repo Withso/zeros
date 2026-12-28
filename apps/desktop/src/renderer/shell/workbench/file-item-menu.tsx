@@ -8,7 +8,6 @@ import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
-  ensureDetectedOpenApps,
   findOpenApp,
   openItemWithApp,
   refreshDetectedOpenApps,
@@ -28,7 +27,7 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/renderer/shared/ui/primitives/context-menu";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { openAppFailure } from "../open-app-actions";
 import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
 import { cn } from "@/renderer/shared/ui/cn";
 import { openLinkFiles } from "@/renderer/platform/link-files-signal";
@@ -61,10 +60,10 @@ function cloudFolder(cwd?: string) {
   }
 }
 
-function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
+function OpenItemSubmenu({ target, itemClassName, folder }: { target: OpenItemTarget; itemClassName?: string; folder?: boolean }) {
   const detected = useDetectedOpenApps();
   useEffect(() => {
-    void ensureDetectedOpenApps();
+    void refreshDetectedOpenApps();
   }, []);
   const apps = [
     findOpenApp(detected, FINDER_APP_ID)!,
@@ -100,17 +99,16 @@ function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; it
           <ContextMenuItem
             key={app.id}
             className={itemClassName}
-            data-app-shortcut={index + 1}
+            data-app-shortcut={index < 9 ? index + 1 : undefined}
             onSelect={() => {
-              void openItemWithApp(app.id, target).catch(() => {
-                toast.error(`Couldn't open in ${app.name}.`);
-                void refreshDetectedOpenApps();
+              void openItemWithApp(app.id, target).catch(error => {
+                openAppFailure(app, folder ? "folder" : "file", error);
               });
             }}
           >
             <OpenAppIcon app={app} />
-            <span>{app.name}</span>
-            <Kbd className="ml-auto">{index + 1}</Kbd>
+            <span title={app.name} className="max-w-60 truncate">{app.name}</span>
+            {index < 9 && <Kbd className="ml-auto">{index + 1}</Kbd>}
           </ContextMenuItem>
         ))}
       </ContextMenuSubContent>
@@ -119,7 +117,7 @@ function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; it
 }
 
 // Mounted only inside the open context menu, and keyed by its exact target.
-function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
+function AvailableItemSubmenu({ target, itemClassName, folder }: { target: OpenItemTarget; itemClassName?: string; folder?: boolean }) {
   const [available, setAvailable] = useState<boolean | null>(null);
   useEffect(() => {
     let current = true;
@@ -142,7 +140,7 @@ function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarge
       </ContextMenuItem>
     );
   }
-  return available ? <OpenItemSubmenu target={target} itemClassName={itemClassName} /> : null;
+  return available ? <OpenItemSubmenu folder={folder} target={target} itemClassName={itemClassName} /> : null;
 }
 
 export function FileItemMenuItems({ cwd, path, folder = false, deleted = false, onCopyPath, itemClassName }: FileItemProps) {
@@ -196,7 +194,7 @@ export function FileItemMenuItems({ cwd, path, folder = false, deleted = false, 
   return (
     <>
       {target && localPath && canOpenPathLocally(localPath) && (
-        <AvailableItemSubmenu key={JSON.stringify([target, localRoot])} target={target} itemClassName={itemClassName} />
+        <AvailableItemSubmenu folder={folder || path.endsWith("/")} key={JSON.stringify([target, localRoot])} target={target} itemClassName={itemClassName} />
       )}
       {copyPath && (
         <ContextMenuItem

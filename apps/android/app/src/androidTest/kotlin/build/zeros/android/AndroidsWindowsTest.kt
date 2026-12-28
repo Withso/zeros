@@ -116,11 +116,17 @@ class AndroidsWindowsTest {
         }
     }
 
+    /** Above Android's own bar. The first keyboard of an emulator can be no higher than that, and grows seconds later. */
     private fun keyboardHeight(): Int {
         val screens = activities().map { it.window.decorView }
         var height = 0
         instrumentation.runOnMainSync {
-            height = screens.maxOf { it.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0 }
+            height =
+                screens.maxOf {
+                    val insets = it.rootWindowInsets ?: return@maxOf 0
+                    val bar = insets.getInsets(WindowInsets.Type.navigationBars()).bottom
+                    insets.getInsets(WindowInsets.Type.ime()).bottom - bar
+                }
         }
         return height
     }

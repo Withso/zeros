@@ -81,7 +81,7 @@ export function AddWorkspaceMachine({ workspaceId, chatId, onClose }: { workspac
             </div>
           ) : (
             <div className="bg-bg2 flex min-h-8 items-center justify-between gap-2 rounded-md py-1 pr-1 pl-3" aria-busy={!command}>
-              <code className="text-fg1 min-w-0 font-mono text-xs break-words select-text">{command}</code>
+              <code className="text-fg1 min-w-0 font-code text-xs break-words select-text">{command}</code>
               <IconButton size="compact" label="Copy command" disabled={!command} onClick={() => void copyToClipboardWithFallback(command!)
                 .then(ok => ok ? toast.success("Copied") : toast.error("Could not copy"))}><Copy /></IconButton>
             </div>

@@ -2,9 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
-        <!-- Another app than the one that is tested: it runs by itself, with the rights of the tests' own package. -->
+        <!-- Give the gallery its own task so closing ActivityScenario's cover returns to the app under test. -->
         <activity
             android:name="build.zeros.android.OtherGallery"
-            android:exported="true" />
+            android:exported="true"
+            android:taskAffinity="" />
     </application>
 </manifest>

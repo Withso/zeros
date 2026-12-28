@@ -22,6 +22,16 @@ describe("cloud agent options", () => {
     expect(CloudAgentOptionsSchema.parse(document)).toEqual(document);
   });
 
+  it("uses the catalog's Fast flag on every eligible model only when requested", () => {
+    const creator = { mode: "creator", agentLogins: { claude: true, codex: true, cursor: true } } as const;
+    const legacy = cloudAgentOptions(id, creator);
+    const current = CloudAgentOptionsSchema.parse(cloudAgentOptions(id, creator, ["prompt-speed-v1"]));
+    for (const row of current.agents) {
+      expect(row.models).toEqual(agent(legacy, row.id).models.map(model => ({ ...model,
+        supportsFast: curated(row.id).find(entry => entry.id === model.id)!.supportsFast === true })));
+    }
+  });
+
   it("prefers the desktop's default model and matches account ids by the desktop's slug", () => {
     const document = cloudAgentOptions(id, { mode: "active", agentLogins: { claude: true },
       agentModels: { claude: ["claude-haiku-4-5", "CLAUDE-OPUS-5-5"] } });

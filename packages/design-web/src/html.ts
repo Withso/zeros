@@ -568,7 +568,10 @@ export function remapDesignSelectors(css: string, ids: ReadonlyMap<string, strin
   return sheet.toString();
 }
 
-export function remapDesignStyleElements(source: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean): string {
+export function remapDesignStyleElements(
+  source: string, ids: ReadonlyMap<string, string>, keepOriginal: boolean,
+  transfer?: DesignCopyStyles,
+): string {
   if (!ids.size || !/<style\b/i.test(source)) return source;
   const root = parse(source, { sourceCodeLocationInfo: true });
   const edits: Array<{ start: number; end: number; text: string }> = [];
@@ -589,7 +592,11 @@ export function remapDesignStyleElements(source: string, ids: ReadonlyMap<string
     if (!location?.startTag || !location.endTag) continue;
     const start = location.startTag.endOffset, end = location.endTag.startOffset;
     const css = source.slice(start, end);
-    const text = remapDesignSelectors(css, ids, keepOriginal);
+    // Shadow sheets already have their own boundary.
+    let parent = element.parentNode;
+    while (parent && "tagName" in parent) parent = parent.parentNode;
+    const text = transfer && parent?.nodeName !== "#document-fragment"
+      ? transfer.css(css) : remapDesignSelectors(css, ids, keepOriginal);
     if (text !== css) edits.push({ start, end, text });
   }
   return applySourceEdits(source, edits);
@@ -608,7 +615,15 @@ export function mutateDesignNodeDuplicateSource(
   return remapDesignStyleElements(updated, ids, true);
 }
 
-export function designDuplicateReader(source: string) {
+export interface DesignCopyStyles {
+  css(text: string): string;
+  defaults: string;
+}
+
+export function designDuplicateReader(
+  source: string,
+  transferStyles?: (element: Element, ids: ReadonlyMap<string, string>) => DesignCopyStyles,
+) {
   const document = parse(source, { sourceCodeLocationInfo: true });
   const records = elements(document);
   // Shadow content carries identities too, so the copy's must avoid them.
@@ -657,8 +672,9 @@ export function designDuplicateReader(source: string) {
       });
     });
     const markup = applySourceEdits(cloneSource, edits);
-    return { fragment: remapDesignStyleElements(markup, ids, false),
-      ids, offset: location.endOffset, span: location };
+    const transfer = transferStyles?.(element, ids);
+    return { fragment: remapDesignStyleElements(markup, ids, false, transfer),
+      ids, transfer, offset: location.endOffset, span: location };
   };
 }
 

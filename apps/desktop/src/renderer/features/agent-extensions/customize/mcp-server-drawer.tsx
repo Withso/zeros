@@ -105,7 +105,7 @@ const STEP_ICON: Record<"done" | "failed" | "active" | "pending", ReactNode> = {
 };
 const STEPS_CARD_CLS = "bg-bg1-raised border-border1 flex flex-col gap-2 rounded-lg border px-4 py-3";
 /** The command and its output, or a failed check's request, as a code block. */
-const LOG_CLS = "bg-bg2 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap";
+const LOG_CLS = "bg-bg2 text-fg2 m-0 max-h-40 overflow-auto rounded-md px-3 py-2 font-code text-3xxs leading-4 break-all whitespace-pre-wrap";
 
 /** One warning in place of the drawer's cards (Cust-MCP-Signin-2): its
  * sentence beside the warning mark, and its buttons under it. */
@@ -236,7 +236,7 @@ function CloudLogsSection({ logs, onClose }: { logs: McpCloudLogs; onClose: () =
           <Button variant="secondary" size="compact" className="ml-auto" onClick={() => setAttempt((count) => count + 1)}>Retry</Button>
         </div>
       ) : shown.output?.lines.length ? (
-        <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 max-h-80 overflow-auto rounded-md px-3 py-2 font-mono text-3xxs leading-4 break-all whitespace-pre-wrap">
+        <pre data-mcp-log="" className="bg-bg2 text-fg2 m-0 max-h-80 overflow-auto rounded-md px-3 py-2 font-code text-3xxs leading-4 break-all whitespace-pre-wrap">
           {shown.output.lines.join("\n")}
         </pre>
       ) : <p className="text-fg3 m-0 text-xs leading-4.5">No output yet</p>}
