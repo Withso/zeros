@@ -13,11 +13,6 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
     /// Even before JSON escaping, any more history than this cannot fit.
     static let longest = PromptAttachment.maxRequestBytes
 
-    nonisolated enum Preamble: Equatable, Sendable {
-        case sideChat(SessionSideChat)
-        case saved(String)
-    }
-
     let title: String
     /// The answer it starts from.
     let quote: String
@@ -44,18 +39,12 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
         isComplete = whole && page.startsHere
     }
 
-    private func transcript(dropping count: Int) -> String {
-        (["# \(title)\n\nhandoff transcript\n\n---"] + sections.dropFirst(count)).joined(separator: "\n\n")
-    }
+    private var heading: String { "# \(title)\n\nhandoff transcript\n\n---" }
+    var transcript: String { ([heading] + sections).joined(separator: "\n\n") }
+    var prefix: String { Preamble.sideChat(self).text }
 
-    var transcript: String { transcript(dropping: 0) }
-    var prefix: String { prefix(dropping: 0) }
-
-    /// Stands before the first message's own words.
-    private func prefix(dropping count: Int) -> String {
+    private var header: String {
         let quoted = quote.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n")
-        let omitted = isComplete && count == 0 ? ""
-            : "\n\nEarlier messages were omitted because the conversation exceeded the transcript read limit."
         return """
             \(Self.opening) from="\(title.replacing("\"", with: "'"))" kind="side_chat">
             This is a side chat branched from another conversation at the message quoted below. The transcript is that conversation up to and including the message, for context only; it is not a new request. Answer the user message that follows it.
@@ -63,41 +52,78 @@ nonisolated struct SessionSideChat: Equatable, Sendable {
             Branched from:
             \(quoted)
 
-            \(transcript(dropping: count))\(omitted)
-            \(Self.closing)
+            \(heading)
             """
     }
 
-    /// Keep the longest suffix of whole messages the actual request can carry, including the copy in retryText.
-    /// Try the complete chat first, since shortening it also adds an omission notice.
-    func fitting(_ encode: (String?) throws -> CloudPendingSend) throws -> CloudPendingSend {
-        do { return try encode(prefix) } catch CloudPromptValidationError.tooLarge {}
-        var low = 1, high = sections.count
-        var best: CloudPendingSend?
-        while low <= high {
-            let count = (low + high) / 2
-            do {
-                best = try encode(prefix(dropping: count))
-                high = count - 1
-            } catch CloudPromptValidationError.tooLarge {
-                low = count + 1
+    /// Keep the original boundaries. The words inside a message can look just like a new heading.
+    nonisolated struct Preamble: Equatable, Sendable {
+        let text: String
+        let breaks: [Int]?
+
+        static func sideChat(_ side: SessionSideChat) -> Self {
+            var text = side.header
+            var ends = [text.utf8.count]
+            for section in side.sections {
+                text += "\n\n" + section
+                ends.append(text.utf8.count)
             }
+            return Self(text: text + (side.isComplete ? "" : omitted) + end, breaks: ends)
         }
-        // Even the quote can be too much. The original message still has to pass the same check.
-        return try best ?? encode(nil)
+
+        static func saved(_ text: String, breaks: [Int]? = nil) -> Self {
+            Self(text: text, breaks: breaks)
+        }
+
+        private static let omitted = "\n\nEarlier messages were omitted because the conversation exceeded the transcript read limit."
+        private static let end = "\n" + SessionSideChat.closing
+
+        /// Try the full history first. Only a new request can drop entries, never a delivery retry.
+        func fitting(_ encode: (String?) throws -> CloudPendingSend) throws -> (CloudPendingSend, [Int]?) {
+            do { return (try encode(text), breaks) } catch CloudPromptValidationError.tooLarge {}
+            guard let breaks, let start = breaks.first, let last = breaks.last,
+                  start >= 0, last <= text.utf8.count, zip(breaks, breaks.dropFirst()).allSatisfy(<) else {
+                // Older queues have no boundaries. Never guess where a message ends.
+                return (try encode(nil), nil)
+            }
+            let bytes = text.utf8
+            let header = String(decoding: bytes.prefix(start), as: UTF8.self)
+            var low = 1, high = breaks.count - 1
+            var best: CloudPendingSend?
+            while low <= high {
+                let drop = (low + high) / 2
+                let kept = bytes.dropFirst(breaks[drop]).prefix(last - breaks[drop])
+                let prefix = header + String(decoding: kept, as: UTF8.self) + Self.omitted + Self.end
+                do {
+                    best = try encode(prefix)
+                    high = drop - 1
+                } catch CloudPromptValidationError.tooLarge {
+                    low = drop + 1
+                }
+            }
+            guard let best else { return (try encode(nil), nil) }
+            let removed = breaks[low] - start
+            return (best, breaks.dropFirst(low).map { $0 - removed })
+        }
     }
 
     /// Worked out away from the screen, because a chat can be long.
-    @concurrent static func prepare(_ page: SessionPage, title: String, from answer: String) async -> SessionSideChat? {
-        SessionSideChat(page, title: title, from: answer)
+    @concurrent static func prepare(_ page: SessionPage, title: String, from answer: String) async -> Preamble? {
+        SessionSideChat(page, title: title, from: answer).map(Preamble.sideChat)
     }
 
     static let opening = "<context_handoff"
     private static let closing = "</context_handoff>\n\nUser message:\n"
 
     /// What a message that waits carries along, so that changing its words keeps it.
-    static func prefix(of text: String) -> String? {
-        guard text.hasPrefix(opening), let end = text.range(of: closing, options: .backwards) else { return nil }
+    static func prefix(of text: String, breaks: [Int]? = nil) -> String? {
+        guard text.hasPrefix(opening) else { return nil }
+        if let offset = breaks?.last, offset >= 0,
+           let start = text.utf8.index(text.startIndex, offsetBy: offset, limitedBy: text.endIndex),
+           let end = text.range(of: closing, range: start..<text.endIndex) {
+            return String(text[..<end.upperBound])
+        }
+        guard let end = text.range(of: closing, options: .backwards) else { return nil }
         return String(text[..<end.upperBound])
     }
 
@@ -185,7 +211,7 @@ extension SessionModel {
             guard let side = await SessionSideChat.prepare(page, title: title, from: answer),
                   let next = workspaces.startSession(in: workspace, from: store.key.chatID, fresh: true),
                   let target = scope.chats.store(for: next) else { return }
-            target.sender.preamble = .sideChat(side)
+            target.sender.preamble = side
             target.picked = choice
             open(chat: next)
         }
