@@ -9,6 +9,7 @@ import { openHostStateDb } from "../host-db";
 import { HostReceiptLedger } from "../receipt-ledger";
 import { HostPromptQueue } from "../prompt-queue";
 import { SqlitePromptStore, SqliteTranscriptSenders } from "../prompt-store";
+import { handoverEnd } from "../handovers";
 import { HostTranscript } from "../transcript";
 import { id, message, snapshot, writeSequence } from "./fixtures/prompt-writes";
 
@@ -58,6 +59,22 @@ it("gives the last answer of a turn that ended by itself, and all that one cut o
   // Of more than the sender may hear, what came last.
   const long = "a".repeat(AGENT_HANDOVER_SERVER_LIMITS.resultBytes / 2);
   expect(turn(64, "cancelled", text(long), text(long), tool("one"), text("Now the end."))).toEqual({ stopReason: "cancelled", answer: `${long}\n\nNow the end.`, whole: false, at: 10 });
+});
+
+it("keeps a failed turn's notice after a shortened handover answer, within the UTF-8 limit", () => {
+  const { db } = fixture(), transcript = new HostTranscript(db);
+  const at = { workspaceId: id(30), chatId: id(31), bindingGeneration: 2, turnId: id(60) };
+  const words = "The reply grew too large, so this turn was stopped.";
+  const part = "😀".repeat(2048);
+  for (let i = 0; i < 512; i++)
+    transcript.append({ ...at, kind: "update", update: { sessionUpdate: "agent_message_chunk", text: part } });
+  transcript.append({ ...at, kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `host-notice:${at.turnId}`, text: words } });
+  transcript.append({ ...at, kind: "done", stopReason: "failed" });
+  const { result, state } = handoverEnd(transcript.ended(at)!);
+  expect([state, result?.cut]).toEqual(["failed", true]);
+  const suffix = "\n\n" + words;
+  const count = Math.floor((AGENT_HANDOVER_SERVER_LIMITS.resultBytes - Buffer.byteLength(suffix)) / 4);
+  expect(result!.text === "😀".repeat(count) + suffix).toBe(true);
 });
 
 it("keeps the effort and speed a waiting message was sent with, and none for one sent without", () => {

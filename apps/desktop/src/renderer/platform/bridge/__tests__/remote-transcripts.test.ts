@@ -321,17 +321,29 @@ it("places a message that starts while the history is being read", async () => {
   expect(content(live)).toEqual(content(await host.afresh()));
 });
 
-it("keeps the host's size notice on its own line live and after reopening", async () => {
-  const host = setup();
+it.each(["plain", "open code block"])("keeps the notice separate after 4 MiB of unkeyed text, live and reopened (%s)", async kind => {
+  const host = setup(), notice = "The reply grew too large, so this turn was stopped.";
   host.record(1, prompt("List the results"));
   await host.show();
-  host.say(1, { kind: "update", update: { sessionUpdate: "agent_message_chunk", text: "Partial reply" } });
-  host.say(1, text("\n\nThe reply grew too large, so this turn was stopped."));
+  const body = (kind === "plain" ? "" : "```txt\n").padEnd(4 * 1024 * 1024, "x");
+  for (let offset = 0; offset < body.length; offset += 8192)
+    host.say(1, { kind: "update", update: { sessionUpdate: "agent_message_chunk", text: body.slice(offset, offset + 8192) } });
+  host.say(1, chunk(`host-notice:${TURN(1)}`, notice));
   host.say(1, { kind: "done", stopReason: "failed" });
   for (const rows of [await host.show(), await host.afresh()]) {
     expect(rows[0]).toMatchObject({ turnSummary: { status: "failed" } });
-    expect(rows.slice(1).map(row => row.text).join("")).toBe("Partial reply\n\nThe reply grew too large, so this turn was stopped.");
+    expect(rows).toHaveLength(3);
+    expect(rows[1]!.text === body).toBe(true);
+    expect(rows[2]).toMatchObject({ role: "system", hostNotice: true, text: notice });
   }
+});
+
+it("does not classify provider text or a different turn's id as a host notice", async () => {
+  const host = setup();
+  host.record(1, prompt("go"));
+  host.say(1, chunk(`host-notice:${TURN(2)}`, "The reply grew too large, so this turn was stopped."));
+  host.say(1, done);
+  expect((await host.show())[1]).toMatchObject({ role: "agent" });
 });
 
 it("says how a turn ended and how long it took, and ends what Stop cut off", async () => {

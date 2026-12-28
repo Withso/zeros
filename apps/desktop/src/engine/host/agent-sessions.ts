@@ -1,3 +1,4 @@
+import { HOST_NOTICE_PREFIX, HOST_REPLY_TOO_LARGE_TEXT, hostTurnNotice } from "../../../shared/remote-turn-notice";
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { AgentFailureError } from "../agents/types";
@@ -276,8 +277,6 @@ const TOOL_STATUSES_MAX = 1024;
 export const HOST_REPLY_MAX_BYTES = 4 * 1024 * 1024;
 export const HOST_FAILED_TURN_TEXT = "The agent could not complete this request.";
 export const HOST_SILENT_TEXT = "Nothing came from the agent for an hour, so this turn was stopped.";
-// Older apps join all reply text, including the host's notices.
-const HOST_REPLY_TOO_LARGE_TEXT = "\n\nThe reply grew too large, so this turn was stopped.";
 /** An end that the agent chose itself, which nobody could tell from a stop or a finished answer. */
 const ENDED_EARLY_TEXT: Partial<Record<StopReason, string>> = {
   max_tokens: "The answer reached the model's length limit and was cut off.",
@@ -987,17 +986,18 @@ export class HostAgentSessions {
       if (turn.grace) clearTimeout(turn.grace);
       turn.abort.abort();
       if (turn.free && !turn.tripped) await this.rest(turn);
+      let notice = turn.notice ?? (failed ? reason : undefined);
       if (turn.tripped) {
         // The provider's context holds what matched: the chat's next turn opens a new session.
         this.endSessionOf(turn);
-        this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_TRIPWIRE_TEXT });
+        notice = HOST_TRIPWIRE_TEXT;
       } else {
         this.releaseHeld(turn);
         this.flushAll(turn);
-        if (turn.overflowed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: HOST_OVERFLOW_TEXT });
-        else if (turn.notice || failed) this.publish(turn, { kind: "text", turnId: turn.turnId, text: turn.notice ?? reason });
+        if (turn.overflowed) notice = HOST_OVERFLOW_TEXT;
       }
-      const stopReason = turn.tripped || failed || turn.overflowed || turn.notice ? "failed" : complete ? "end_turn" : "cancelled";
+      if (notice) this.publish(turn, hostTurnNotice(turn.turnId, bounded(notice, TEXT_PIECE)));
+      const stopReason = notice || failed ? "failed" : complete ? "end_turn" : "cancelled";
       this.publish(turn, { kind: "done", turnId: turn.turnId, stopReason });
       const session = this.sessions.get(turn.chatId);
       if (turn.exit && session && this.gateway) void this.letGo(this.gateway, turn.chatId, session);
@@ -1894,6 +1894,7 @@ export class HostAgentSessions {
 
   private onText(turn: Turn, kind: TextKind, chunk: string, messageId: string | undefined, mode: "replace" | undefined, parentToolId: string | undefined): void {
     let text = chunk;
+    if (messageId?.startsWith(HOST_NOTICE_PREFIX)) messageId = createHash("sha256").update(messageId).digest("hex");
     if (messageId) {
       const key = `${kind}\0${messageId}`;
       const before = turn.messages.get(key) ?? "";

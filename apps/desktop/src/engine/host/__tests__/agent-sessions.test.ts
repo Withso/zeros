@@ -174,6 +174,10 @@ function choiceStore(initial: Record<string, Partial<HostPromptChoice>> = {}) {
   return store;
 }
 
+const closingNotice = (turnId: string, text: string) => ({
+  kind: "update", turnId, update: { sessionUpdate: "agent_message_chunk", messageId: `host-notice:${turnId}`, text },
+});
+
 function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
   tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices;
   windowsStorage?: (base: string, file: string) => Promise<void> } = {}) {
@@ -568,6 +572,7 @@ describe("host agent sessions", () => {
       bindings.set("chat-1", "claude", binding("native-1"));
       const h = await failed(failure("disconnected", { exit }), { bindings }, "partial");
       expect(h.said).toEqual(["partial", "Claude stopped before it finished (code 3)."]);
+      expect(h.events.at(-2)).toEqual(closingNotice(h.events.at(-1)!.turnId, h.said[1]!));
       expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
       h.start();
       await h.session(1);
@@ -709,9 +714,34 @@ describe("host agent sessions", () => {
     expect(pieces.every(piece => !/[\uD800-\uDBFF]$/.test(piece))).toBe(true);
     h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-    const notice = "\n\nThe reply grew too large, so this turn was stopped.";
-    expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: notice }, { kind: "done", turnId, stopReason: "failed" }]);
+    const notice = "The reply grew too large, so this turn was stopped.";
+    expect(h.events.slice(-2)).toEqual([closingNotice(turnId, notice), { kind: "done", turnId, stopReason: "failed" }]);
     expect(h.texts(turnId)).toEqual([...pieces, notice]);
+  });
+
+  it("publishes the full 4 MiB before the size notice, even inside unkeyed code", async () => {
+    vi.useFakeTimers();
+    const h = harness(), { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const sessionId = h.gateway.sessions[0]!.sessionId;
+    const body = "```txt\n".padEnd(HOST_REPLY_MAX_BYTES, "x");
+    h.gateway.text(sessionId, body.slice(0, body.length / 2));
+    vi.advanceTimersByTime(30_000);
+    h.gateway.text(sessionId, body.slice(body.length / 2));
+    h.gateway.text(sessionId, "!");
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
+    expect(h.texts(turnId).slice(0, -1).join("") === body).toBe(true);
+    expect(h.events.at(-2)).toEqual(closingNotice(turnId, "The reply grew too large, so this turn was stopped."));
+  });
+
+  it("keeps a provider message out of the host notice id even when its text and id match", async () => {
+    const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+    const messageId = `host-notice:${turnId}`;
+    h.gateway.text(sessionId, HOST_FAILED_TURN_TEXT, { messageId });
+    h.gateway.fail(sessionId);
+    await h.done(turnId);
+    expect(h.events[0]).toMatchObject({ kind: "update", update: { text: HOST_FAILED_TURN_TEXT, messageId: expect.not.stringMatching(/^host-notice:/) } });
+    expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
   });
 
   it("accepts exactly the reply byte limit, counting only new text in a replacement", async () => {
@@ -742,7 +772,7 @@ describe("host agent sessions", () => {
     await vi.advanceTimersByTimeAsync(HOST_CANCEL_GRACE_MS);
     expect(h.events).toEqual([
       { kind: "text", turnId, text: "It asks you instead." },
-      { kind: "text", turnId, text: "\n\nThe reply grew too large, so this turn was stopped." },
+      closingNotice(turnId, "The reply grew too large, so this turn was stopped."),
       { kind: "done", turnId, stopReason: "failed" },
     ]);
   });
@@ -910,7 +940,7 @@ describe("host agent sessions", () => {
       await pass(59);
       expect(over()).toBe(false);
       await pass(1);
-      expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_SILENT_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+      expect(h.events.slice(-2)).toEqual([closingNotice(turnId, HOST_SILENT_TEXT), { kind: "done", turnId, stopReason: "failed" }]);
     });
 
     it("works as long as it likes with a word now and then", async () => {
@@ -1620,7 +1650,7 @@ describe("host session activity and the credential tripwire", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_OVERFLOW_TEXT]);
     const sent = h.events.filter(event => event.turnId === turnId);
-    expect(sent.at(-2)).toEqual({ kind: "text", turnId, text: HOST_OVERFLOW_TEXT });
+    expect(sent.at(-2)).toEqual(closingNotice(turnId, HOST_OVERFLOW_TEXT));
     const flood = sent.flatMap(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-") ? [event.update.toolCallId] : []);
     const held = Math.floor(HOST_OUTBOX_MAX.bytes / 39_000);
     expect(flood.length).toBeGreaterThan(held * 0.9);
@@ -1636,7 +1666,7 @@ describe("host session activity and the credential tripwire", () => {
     for (let index = 0; index < 1_000; index++)
       small.gateway.update(nextSession, { sessionUpdate: "tool_call", toolCallId: `small-${index}`, title: "x", kind: "other" } as SessionUpdate);
     expect(await small.done(next.turnId)).toMatchObject({ stopReason: "failed" });
-    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 1);
+    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 2);
     expect(logged.mock.calls[1]![0]).toMatch(new RegExp(`in ${HOST_OUTBOX_MAX.updates + 1} updates were waiting`));
   });
 
@@ -1685,7 +1715,7 @@ describe("host session activity and the credential tripwire", () => {
       const sessionId = await h.session();
       send(h.gateway, sessionId);
       expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["text", "done"]);
+      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
       expect(h.texts(turnId)).toEqual([HOST_TRIPWIRE_TEXT]);
     }
   });

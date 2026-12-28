@@ -1,3 +1,4 @@
+import { TextMessage } from "../renderers/text-message";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -56,6 +57,13 @@ const surfaceOf = (html: string) =>
   classList(html.match(/<div[^>]*\sdata-agent-notice\b[^>]*>/)?.[0]);
 
 describe("chat notices", () => {
+  it("shows a remote host's closing line as a neutral notice", () => {
+    const message = { id: "row", kind: "text", role: "system", hostNotice: true, text: "Stopped.", createdAt: 1 } as const;
+    const html = renderToStaticMarkup(createElement(TextMessage, { message, ctx }));
+    expect(html).toContain('data-tone="neutral"');
+    expect(html).toContain("Stopped.");
+  });
+
   it("cleans ANSI, JSON bodies and stack frames in notices and failure cards", () => {
     const message = "\u001b[31mAPI Error: 500 {\"error\":{\"message\":\"Try again shortly.\",\"debug\":\"trace-id\"}}\u001b[0m\n    at request (/tmp/sdk.mjs:1:2)";
     const row = notice({ message, severity: "error", recoverable: false });
