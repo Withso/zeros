@@ -159,10 +159,11 @@ final class ChatStore {
     }
 
     func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
+        guard picked != nil || savedAgent != nil else { return nil }
         guard case .options(let options) = read else {
             if let picked, savedAgent == nil || savedAgent == picked.agent { return SendOptions(picked) }
-            if field("agentId") != nil { return SendOptions(continuing: metadata) }
-            return SendOptions(agent: savedAgent.flatMap(CloudAgentID.init(rawValue:)) ?? .claude)
+            guard let savedAgent, let agent = CloudAgentID(rawValue: savedAgent) else { return nil }
+            return field("agentId") == nil ? SendOptions(agent: agent) : SendOptions(continuing: metadata)
         }
         guard !options.offeredAgents.isEmpty else { return nil }
         return options.requested(picked ?? lastRun, keeping: savedAgent).flatMap { SendOptions($0) }
