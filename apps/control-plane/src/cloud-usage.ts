@@ -110,6 +110,7 @@ export async function cloudUsage(tx: Tx, orgId: string, window: UsageWindow) {
       f.first_message_at AS "firstMessageAt",f.first_person_activity_at AS "firstPersonActivityAt",
       statement_timestamp() AS "asOf"
     FROM periods p JOIN cloud_first_uses f ON f.org_id=$1 AND f.workspace_id=p.workspace_id
+    WHERE public.app_require_system()
   `, [orgId, window.from, window.until]);
   return summarizeCloudUsage(rows, { ...window, asOf: rows[0]?.asOf ?? window.until });
 }
@@ -142,11 +143,11 @@ export async function checkCloudUsage(tx: Tx) {
       UNION ALL SELECT 'overlap',workspace_id FROM periods
         WHERE started_at<previous_end AND (ended_at IS NULL OR started_at<ended_at)
       UNION ALL SELECT 'awake_without_open',w.id FROM cloud_v2_workspaces w
-        WHERE app_is_system() AND w.state='running' AND w.archived_at IS NULL
+        WHERE w.state='running' AND w.archived_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM cloud_awake_periods p WHERE p.workspace_id=w.id AND p.ended_at IS NULL)
     )
     SELECT issue,count(*)::integer AS count,array_agg(DISTINCT workspace_id ORDER BY workspace_id) AS "workspaceIds"
-    FROM issues GROUP BY issue ORDER BY issue
+    FROM issues WHERE public.app_require_system() GROUP BY issue ORDER BY issue
   `);
   return rows;
 }

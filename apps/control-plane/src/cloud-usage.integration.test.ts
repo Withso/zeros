@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkCloudUsage, cloudUsage } from "./cloud-usage.js";
-import { withSystemTx } from "./db.js";
+import { withSystemTx, withUserTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -39,6 +39,14 @@ database("Cloud usage", () => {
 
   const read = () => withSystemTx(pool, tx => cloudUsage(tx, org, window), { consistentRead: true });
   const check = () => withSystemTx(pool, checkCloudUsage, { consistentRead: true });
+
+  it("refuses usage outside system context even when no workspace exists", async () => {
+    await expect(withUserTx(pool, owner, tx => cloudUsage(tx, org, window))).rejects.toMatchObject({ code: "42501" });
+  });
+
+  it("refuses the consistency check outside system context even when no period exists", async () => {
+    await expect(withUserTx(pool, owner, checkCloudUsage)).rejects.toMatchObject({ code: "42501" });
+  });
 
   it("uses one system statement, with the organization, first use and margin applied to closed runs too", async () => {
     const id = await workspace();
