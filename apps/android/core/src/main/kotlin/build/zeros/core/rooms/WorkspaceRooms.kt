@@ -885,6 +885,7 @@ public class WorkspaceRooms internal constructor(
             at = listOfNotNull(chat.updatedAt ?: chat.createdAt, line?.at).maxOrNull()?.let(Instant::ofEpochMilli),
             state = state,
             isClosed = isClosed,
+            closedAt = if (isClosed) edits.closedAt(chat.id, chat.closedAt)?.let(Instant::ofEpochMilli) else null,
             agent = chat.agentId?.let { WireJson.decodeFromJsonElement(AGENT, JsonPrimitive(it)) },
             last = chat.last,
         )
@@ -974,7 +975,13 @@ public class WorkspaceRooms internal constructor(
         if (chats == null && (written.isEmpty() || hasEnded)) return
         val newest = rooms().orEmpty().mapNotNull { chats?.get(it.id) ?: sent[it.id] }.take(MAX_SAVED)
         val shown =
-            newest.map { it.copy(title = titleOf(it).orEmpty(), archived = edits.isClosed(it.id) ?: it.archived) }
+            newest.map {
+                it.copy(
+                    title = titleOf(it).orEmpty(),
+                    archived = edits.isClosed(it.id) ?: it.archived,
+                    closedAt = edits.closedAt(it.id, it.closedAt),
+                )
+            }
         val copy =
             RoomCopy(
                 chats = shown.takeIf { chats != null },

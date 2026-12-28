@@ -127,7 +127,7 @@ public class CloudClient(
             .associate { it.repository.lowercase() to it.icon }
 
     public suspend fun chats(workspace: WorkspaceAddress): ChatList =
-        history(workspace, HistoryRequest.chats, ChatList.serializer())
+        history(workspace, HistoryRequest.chats, ChatList.serializer(), feature = "chat-closed-at-v1")
 
     internal suspend fun messages(
         chat: ChatAddress,
@@ -242,8 +242,16 @@ public class CloudClient(
         workspace: WorkspaceAddress,
         request: HistoryRequest,
         result: KSerializer<T>,
+        feature: String? = null,
     ): T {
-        val reply = post(workspace, "history", WireJson.encodeToString(request), HistoryReply.serializer(result))
+        val reply =
+            post(
+                workspace,
+                "history",
+                WireJson.encodeToString(request),
+                HistoryReply.serializer(result),
+                feature = feature,
+            )
         val owner = reply.workspace ?: return reply.result
         if (owner.organizationId != workspace.organizationId ||
             !owner.id.equals(workspace.workspaceId, ignoreCase = true)

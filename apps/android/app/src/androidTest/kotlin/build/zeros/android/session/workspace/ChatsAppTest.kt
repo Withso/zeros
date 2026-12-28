@@ -26,6 +26,7 @@ import build.zeros.android.cloud.SampleChat
 import build.zeros.android.cloud.SampleRefusal
 import build.zeros.android.cloud.SampleRequest
 import build.zeros.android.cloud.SampleWorkspace
+import build.zeros.android.cloud.hasFeature
 import build.zeros.android.pressBack
 import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
@@ -40,6 +41,7 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.rules.TestRule
 import org.junit.runner.RunWith
+import java.time.ZonedDateTime
 
 /** What a person does with the chats of a workspace, from Home and back, in the whole app on a server in memory. */
 @RunWith(AndroidJUnit4::class)
@@ -281,6 +283,34 @@ class ChatsAppTest {
     }
 
     @Test
+    fun theClosedListDatesTheCloseAndKeepsActivityOnAnOlderServer() {
+        closedList(true)
+    }
+
+    @Test
+    fun anOlderServerStillShowsTheLastActivity() {
+        closedList(false)
+    }
+
+    private fun closedList(supported: Boolean) {
+        app.cloud.chats.supportsClosedAt = supported
+        val now = ZonedDateTime.now()
+        val old = SampleChat("film", "First try with a film", now.minusDays(16).toInstant(), emptyList())
+        old.isArchived = true
+        old.closedAt = now.minusDays(5).toInstant().toEpochMilli()
+        workspace.chats += old
+        open()
+        openAllChats()
+        compose.onNodeWithContentDescription("1 closed chat").performSemanticsAction(SemanticsActions.Expand)
+        waitFor(old.title)
+        compose
+            .onNode(
+                hasText(old.title) and hasText(if (supported) "5 days ago" else "16 days ago"),
+            ).assertIsDisplayed()
+        if (supported) save("session-139-closed")
+    }
+
+    @Test
     fun aClosedChatComesBackWithUndo() {
         open()
         tapMore("Close chat")
@@ -311,6 +341,16 @@ class ChatsAppTest {
         compose.onNodeWithContentDescription("1 closed chat").performSemanticsAction(SemanticsActions.Expand)
         waitFor(rows.title)
         save("all-closed")
+        assertEquals(true, edits.single().hasFeature("chat-closed-at-v1"))
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val rooms = home.rooms.open(workspace.id)
+        assertEquals(
+            rows.closedAt,
+            rooms.state.value
+                .room(rows.id)
+                ?.closedAt
+                ?.toEpochMilli(),
+        )
         tap(rows.title)
         waitForChat(rows.title)
         compose.onNodeWithContentDescription("More").performClick()
@@ -320,11 +360,17 @@ class ChatsAppTest {
         assertEquals(1, edits.size)
 
         // The message field does this with the first words that are sent.
-        val home = (app.home.place.value as AccountPlace.Inside).home
         compose.runOnIdle {
-            CoroutineScope(Dispatchers.Main.immediate).launch { home.rooms.open(workspace.id).reopen(rows.id) }
+            CoroutineScope(Dispatchers.Main.immediate).launch { rooms.reopen(rows.id) }
         }
         app.waitUntil { !rows.isArchived }
+        assertEquals(false, edits.last().hasFeature("chat-closed-at-v1"))
+        assertEquals(
+            null,
+            rooms.state.value
+                .room(rows.id)
+                ?.closedAt,
+        )
         assertEquals(workspace.chats.map { it.title }, menu())
     }
 

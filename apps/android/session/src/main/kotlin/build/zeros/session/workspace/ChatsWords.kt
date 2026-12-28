@@ -104,9 +104,17 @@ private fun ChatDot(
     Box(Modifier.size(size).background(color, CircleShape))
 }
 
-/** How long ago it was last active, which is now for an agent at work. Null when nobody knows. */
-internal fun Room.age(now: ZonedDateTime): RowAge? =
-    if (state == RoomState.Working) RowAge(AgeUnit.Now) else at?.let { RowAge.short(it, now.toInstant(), now.zone) }
+/** When the chat closed, or its last activity if the server has no closing time. */
+internal fun Room.age(now: ZonedDateTime): RowAge? {
+    if (isClosed) closedAt?.let { return RowAge.short(it, now.toInstant(), now.zone) }
+    return if (state ==
+        RoomState.Working
+    ) {
+        RowAge(AgeUnit.Now)
+    } else {
+        at?.let { RowAge.short(it, now.toInstant(), now.zone) }
+    }
+}
 
 /** "4m". */
 @Composable

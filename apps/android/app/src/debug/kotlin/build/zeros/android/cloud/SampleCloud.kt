@@ -100,7 +100,7 @@ internal class SampleCloud :
             "GET /v1/auth/snapshot" to { buildJsonObject { put("cursor", events.size) } },
             "GET /v1/cloud-v2/workspaces" to { list(it) },
             "GET /v1/cloud-v2/workspaces/{id}" to { buildJsonObject { put("workspace", workspace(it).document()) } },
-            "POST /v1/cloud-v2/workspaces/{id}/history" to { history(it) },
+            "POST /v1/cloud-v2/workspaces/{id}/history" to { it.history() },
             "POST /v1/cloud-v2/workspaces/{id}/connect" to { connect(it) },
             "POST /v1/cloud-v2/workspaces/{id}/start" to { start(workspace(it)) },
             "POST /v1/cloud-v2/workspaces/{id}/prompts" to { prompts.take(workspace(it), it.body) },
@@ -523,7 +523,8 @@ internal class SampleCloud :
             }
         }
 
-    private fun history(request: SampleRequest): JsonObject {
+    private fun SampleRequest.history(): JsonObject {
+        val request = this
         val workspace = workspace(request)
         val parameters = request.body.getValue("params").jsonObject
         val number = { name: String -> parameters.getValue(name).jsonPrimitive }
@@ -561,11 +562,22 @@ internal class SampleCloud :
         id: String?,
     ): SampleChat = workspace.chats.find { it.id == id } ?: throw SampleRefusal(NOT_FOUND, "chat_not_found")
 
-    private fun chats(workspace: SampleWorkspace): JsonObject =
-        buildJsonObject {
-            put("chats", JsonArray(workspace.chats.sortedByDescending { it.updatedAt }.map { it.summary() }))
+    private fun SampleRequest.chats(workspace: SampleWorkspace): JsonObject {
+        val dates = chats.supportsClosedAt && hasFeature("chat-closed-at-v1")
+        val summaries =
+            workspace.chats.sortedByDescending { it.updatedAt }.map { chat ->
+                val closed = chat.closedAt?.takeIf { dates && chat.isArchived }
+                if (closed == null) {
+                    chat.summary()
+                } else {
+                    JsonObject(chat.summary() + ("closedAt" to JsonPrimitive(closed)))
+                }
+            }
+        return buildJsonObject {
+            put("chats", JsonArray(summaries))
             put("chatDeletions", buildJsonArray { })
         }
+    }
 
     // The connection to a workspace
 
