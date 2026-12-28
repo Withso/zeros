@@ -77,15 +77,31 @@ final class ComposerModel {
         let text: ComposerText
         let tiles: [String]
         var upload: WaitingUpload?
+        var requestedWake = false
         let deliver: @MainActor (SendContent) async throws -> Void
     }
+
+    @ObservationIgnored private var unfinishedEdit: WaitingUpload?
 
     private var pending: Pending? {
         didSet {
             guard let oldValue, pending == nil else { return }
-            if oldValue.upload != nil, !ended { keep(nil) }
+            if let upload = oldValue.upload, !ended {
+                if case .queued = upload.target, isChanging { keepEditing(upload) }
+                else { keep(nil) }
+            }
             stayed()
         }
+    }
+
+    /// Keep the current field and the queue hold together until Save or Stop editing.
+    func keepEditing(_ upload: WaitingUpload) {
+        var edit = upload
+        edit.needsSave = true
+        edit.text = text
+        edit.items = items
+        unfinishedEdit = edit
+        keep(edit)
     }
 
     private func keep(_ upload: WaitingUpload?) {
@@ -93,8 +109,8 @@ final class ComposerModel {
         recording = Task {
             await previous?.value
             do { try await record(upload) } catch {
-                guard let upload, waiting?.id == upload.id else { return }
-                pending = nil
+                guard let upload, waiting?.id == upload.id || unfinishedEdit?.id == upload.id else { return }
+                if waiting?.id == upload.id { pending = nil }
                 note = .words(String(localized: "Couldn’t save this message. Try again."))
             }
         }
@@ -189,6 +205,7 @@ final class ComposerModel {
 
     private func save() async {
         // The queue saves the edit. Keep what was here before it and what was added after tapping Save.
+        if let unfinishedEdit, pending == nil, !ended { keepEditing(unfinishedEdit) }
         let draft: ComposerDraft
         if let aside, waiting != nil, let pending {
             let next = following(aside, pending)
@@ -201,8 +218,8 @@ final class ComposerModel {
 
     /// Finishes once everything written so far is saved.
     func settled() async {
-        await recording?.value
         while let saving { await saving.value }
+        await recording?.value
     }
 
     /// Access to the chat ended.
@@ -372,6 +389,7 @@ final class ComposerModel {
             aside = (text, items)
             set(upload.text)
             items = recovered
+            if upload.needsSave == true { unfinishedEdit = upload }
         } else {
             if text.isBlank { set(upload.text) }
             let known = Set(items.map(\.id))
@@ -389,18 +407,26 @@ final class ComposerModel {
         let selected = upload?.items ?? items.filter { !$0.staysBehind }
         let message = Pending(text: upload?.text ?? text, tiles: selected.map(\.id), upload: upload, deliver: deliver)
         pending = message
-        if let upload { keep(upload) }
+        if let upload {
+            unfinishedEdit = nil
+            keep(upload)
+        }
         proceed()
-        if !isDelivering, isAsleep() {
-            Task {
-                do {
-                    try await wake()
-                    await uploads.workspaceAwake()
-                } catch {
-                    guard pending?.id == message.id, !isDelivering else { return }
-                    pending = nil
-                    note = .words(String(localized: "The workspace didn’t start. Try again."))
-                }
+    }
+
+    /// A restored send may learn that the workspace sleeps from the upload before a screen opens.
+    private func wakeIfNeeded(_ message: Pending) {
+        guard !message.requestedWake, isAsleep() || message.tiles.contains(where: { waits[$0] == .workspace }) else { return }
+        pending?.requestedWake = true
+        Task {
+            guard pending?.id == message.id, !isDelivering else { return }
+            do {
+                try await wake()
+                await uploads.workspaceAwake()
+            } catch {
+                guard pending?.id == message.id, !isDelivering else { return }
+                pending = nil
+                note = .words(String(localized: "The workspace didn’t start. Try again."))
             }
         }
     }
@@ -421,7 +447,9 @@ final class ComposerModel {
             pending = nil
             return
         }
-        guard selected.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else { return }
+        guard selected.allSatisfy({ if case .uploaded = $0.state { true } else { false } }) else {
+            return wakeIfNeeded(message)
+        }
         isDelivering = true
         Task {
             await recording?.value
@@ -544,6 +572,10 @@ final class ComposerModel {
         guard var aside else { return }
         if isDelivering, let pending { aside = following(aside, pending) }
         self.aside = nil
+        if unfinishedEdit != nil {
+            unfinishedEdit = nil
+            keep(nil)
+        }
         stopWaiting()
         note = nil
         set(aside.text)

@@ -199,8 +199,11 @@ public struct WaitingUpload: Codable, Sendable, Equatable {
 
     public let id: String
     public let target: Target
-    public let text: ComposerText
+    public var text: ComposerText
     public var items: [ComposerItem]
+    /// An interrupted queued edit still holds the original, but needs another tap on Save.
+    /// Absent on older records, which are all sends in progress.
+    public var needsSave: Bool?
     public let agent: CloudAgentID
     public let model: String?
     public let effort: String?

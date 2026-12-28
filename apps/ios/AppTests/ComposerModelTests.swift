@@ -269,6 +269,59 @@ import ZerosCore
         #expect(next.composer.text.copied == "unsent" && next.editing == nil)
     }
 
+    @Test(arguments: [true, false])
+    func anInterruptedEditStaysHeldUntilSavedOrDiscarded(remove: Bool) async throws {
+        let cache = GRDBChatCache.inMemory()
+        let first = try await writing(cache: cache), sender = first.store.sender, composer = first.composer
+        await composer.load()
+        try await sender.send("original", options: SendOptions())
+        let id = try #require(sender.queue.entries.first?.id)
+        composer.text = ComposerText("unsent")
+        first.edit(queued: id, try #require(sender.edit(id)))
+        await until("editing") { composer.text.copied == "original" }
+        try await cache.attachments.write(Data([1, 2, 3, 4]), as: "one", in: first.key)
+        composer.show(ComposerText("changed"), [item("one", .uploading(sent: 2))])
+        first.send()
+        try #require(composer.isLeaving)
+        if remove { composer.remove("one") } else { composer.place(item("one", .failed)) }
+        await until("stopped") { !composer.isLeaving }
+        await composer.settled()
+
+        let next = try await writing(cache: cache)
+        try #require(next.store.sender.editing == id && next.editing?.message == .queued(id: id))
+        #expect(!next.composer.isLeaving && next.composer.text.copied == "changed")
+        #expect(remove ? next.composer.items.isEmpty : next.composer.hasFailed)
+        next.composer.text = ComposerText("changed again")
+        await next.composer.settled()
+
+        let last = try await writing(cache: cache)
+        try #require(last.store.sender.editing == id && last.composer.text.copied == "changed again")
+        if remove { last.send() } else { last.stopEditing() }
+        await until("released") { last.store.sender.editing == nil && !last.composer.isLeaving }
+        await last.composer.settled()
+        #expect(last.composer.text.copied == "unsent")
+        let queue = try await cache.sendQueue(first.key)
+        #expect(queue.upload == nil && queue.entries.first?.id == id)
+        #expect(queue.entries.first?.text == (remove ? "changed again" : "original"))
+    }
+
+    @Test func aRestoredUploadWakesTheWorkspaceBeforeTheScreenOpens() async throws {
+        let bridge = WorkspaceBridge { throw CloudRefusal(status: 409, code: "cloud_workspace_not_running") }
+        let composer = ComposerModel(key: key(), files: files, bridge: bridge)
+        try await files.write(Data([1, 2, 3, 4]), as: "one", in: key())
+        let upload = WaitingUpload(target: .message, text: ComposerText("look"), items: [item("one", .waiting)],
+                                   agent: .claude, model: nil, effort: nil, permissionMode: nil, preamble: nil)
+        var starts = 0
+        composer.wake = { starts += 1 }
+        await composer.recover(upload, editing: false)
+        #expect(starts == 0)
+        composer.send(upload: upload) { try self.post.take($0) }
+        await until("the restored send wakes the workspace") { starts == 1 }
+        #expect(composer.isLeaving && post.sent.isEmpty)
+        composer.invalidate()
+        await bridge.close()
+    }
+
     @Test func returnWhileUploadingNeitherCancelsNorPassesTheFirstMessage() async throws {
         let session = try await writing(), composer = session.composer, sender = session.store.sender
         composer.show(ComposerText("one"), [item("one", .preparing)])

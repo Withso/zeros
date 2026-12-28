@@ -233,8 +233,10 @@ extension ChatStore {
         case .message, .answer: break
         }
         await composer.recover(upload, editing: editing != nil)
+        guard upload.needsSave != true else { return }
         guard composer.canSend else {
-            try? await sender.keepUpload(nil)
+            if case .queued = upload.target { composer.keepEditing(upload) }
+            else { try? await sender.keepUpload(nil) }
             return
         }
         submit(upload, resuming: true)
