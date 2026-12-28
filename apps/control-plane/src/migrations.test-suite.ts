@@ -37,12 +37,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { Hono } from "hono";
-import { ensureUser, type AuthedUser } from "./auth.js";
-import { configureCloudPersonal } from "./db-context.js";
-import { organizationMemberSeats } from "./organization-seats.js";
-import { createRoutes } from "./routes.js";
-import { grantTestPro } from "./test-pro.js";
 import {withSystemTx,withUserTx} from "./db.js";
 import { sealCloudAgentCredential, openCloudAgentCredential } from "./agent-credentials/agent-credential-envelope.js";
 import { syntheticCodexCache } from "./agent-credentials/codex-auth-test-fixture.js";
@@ -2824,55 +2818,48 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     const index = LADDER.findIndex(file => file.endsWith("_organization_plans.sql"));
     expect(index).toBeGreaterThan(0);
     await applyThrough(index);
-    const people: AuthedUser[] = [];
-    for (let n = 0; n < 7; n++) {
-      const id = randomUUID();
-      people.push(await ensureUser(pool, {
-        provider: "workos", providerSubject: id, displayName: "Member", email: `${id}@example.test`,
-        session: { id, clientKind: "web", authTime: 1, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3600 },
-      }));
-    }
+    const people = Array.from({ length: 7 }, () => randomUUID());
     const owner = people[0]!, org = randomUUID();
-    await grantTestPro(pool, owner.id);
-    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org, owner.id]);
+    await pool.query("INSERT INTO users(id,email) SELECT id,id::text||'@example.test' FROM unnest($1::uuid[]) u(id)", [people]);
+    await pool.query(`INSERT INTO organizations(slug,name,created_by,is_personal,cloud_workspaces_allowed)
+      SELECT 'personal-'||id::text,'Personal',id,true,false FROM unnest($1::uuid[]) u(id)`, [people]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role)
+      SELECT id,created_by,'owner' FROM organizations WHERE is_personal`);
+    await pool.query(`INSERT INTO account_entitlements(user_id,plan,status,cloud_workspaces_allowed,source,valid_until)
+      VALUES($1,'pro','active',true,'operator',now()+interval '1 day')`, [owner]);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [org, owner]);
     await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
       SELECT $1,id,CASE WHEN n=1 THEN 'owner' ELSE 'member' END::organization_role,now()-interval '1 day'+n*interval '1 hour'
-      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [org, people.map(user => user.id)]);
-    const app = new Hono();
-    app.use("*", async (c, next) => {
-      c.set("user", people.find(person => person.id === c.req.header("x-test-actor"))!);
-      await next();
-    });
-    app.route("/", createRoutes(pool));
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [org, people]);
+
+    // This schema predates the current server. Exercise only the SQL available at this boundary.
     const snapshot = async () => {
-      const accounts = [];
-      for (const user of people) {
-        const response = await app.request("/v1/me", { headers: { "x-test-actor": user.id } });
-        expect(response.status).toBe(200);
-        accounts.push(await response.json());
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN READ ONLY; SET LOCAL app.system='on'; SET LOCAL app.cloud_personal='1'");
+        return {
+          organizations: (await client.query("SELECT to_jsonb(o) AS data, cloud_organization_enabled(o) AS cloud FROM organizations o ORDER BY id")).rows,
+          members: (await client.query("SELECT to_jsonb(m) AS data, account_pro_active(user_id) AS pro FROM organization_members m ORDER BY org_id,user_id")).rows,
+          entitlements: (await client.query("SELECT to_jsonb(e) AS data FROM account_entitlements e ORDER BY user_id")).rows,
+          periods: (await client.query("SELECT * FROM organization_member_seat_periods ORDER BY org_id,user_id")).rows,
+          seats: (await client.query(`SELECT o.id,s.user_id,s.seat FROM organizations o
+            CROSS JOIN LATERAL organization_member_seats(o.id,10,5) s ORDER BY o.id,s.user_id`)).rows,
+        };
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
       }
-      return withSystemTx(pool, async tx => ({
-        accounts,
-        seats: await organizationMemberSeats(tx, org),
-        cloud: (await tx.query(`SELECT id,is_personal,created_by,cloud_organization_enabled(o) AS enabled
-          FROM organizations o ORDER BY id`)).rows,
-      }));
     };
-    configureCloudPersonal(pool, true);
-    try {
-      const before = await snapshot();
-      expect(people.map(user => before.seats.get(user.id))).toEqual(["pro", "free", "free", "free", "free", "free", "hold"]);
-      expect(before.cloud).toEqual(expect.arrayContaining([
-        expect.objectContaining({ is_personal: true, created_by: owner.id, enabled: true }),
-        expect.objectContaining({ is_personal: true, created_by: people[1]!.id, enabled: false }),
-        expect.objectContaining({ id: org, enabled: true }),
-      ]));
-      await applyAndRecord(LADDER[index]!);
-      expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
-      expect(await snapshot()).toEqual(before);
-    } finally {
-      configureCloudPersonal(pool, false);
-    }
+    const before = await snapshot();
+    const shared = new Map(before.seats.filter(row => row.id === org).map(row => [row.user_id, row.seat]));
+    expect(people.map(id => shared.get(id))).toEqual(["pro", "free", "free", "free", "free", "free", "hold"]);
+    expect(before.periods).toHaveLength(14);
+    expect(before.entitlements).toHaveLength(1);
+    expect(before.members.filter(row => row.pro).map(row => row.data.user_id)).toEqual([owner, owner]);
+    expect(before.organizations.filter(row => row.cloud).map(row => row.data.created_by)).toEqual([owner, owner]);
+    await applyAndRecord(LADDER[index]!);
+    expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    expect(await snapshot()).toEqual(before);
   });
 });
 

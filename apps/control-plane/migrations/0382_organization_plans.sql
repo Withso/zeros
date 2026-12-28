@@ -18,6 +18,8 @@ CREATE TABLE organization_plan_changes (
   org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
   previous_plan organization_plan_id,
   next_plan organization_plan_id,
+  previous_valid_from timestamptz,
+  next_valid_from timestamptz,
   previous_valid_until timestamptz,
   next_valid_until timestamptz,
   actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
@@ -66,8 +68,8 @@ BEGIN
     RAISE EXCEPTION 'organization plan actor required';
   END IF;
   INSERT INTO public.organization_plan_changes
-    (org_id, previous_plan, next_plan, previous_valid_until, next_valid_until, actor_user_id, reason)
-  VALUES (coalesce(NEW.org_id, OLD.org_id), OLD.plan, NEW.plan, OLD.valid_until, NEW.valid_until,
+    (org_id, previous_plan, next_plan, previous_valid_from, next_valid_from, previous_valid_until, next_valid_until, actor_user_id, reason)
+  VALUES (coalesce(NEW.org_id, OLD.org_id), OLD.plan, NEW.plan, OLD.valid_from, NEW.valid_from, OLD.valid_until, NEW.valid_until,
           public.app_current_user(), current_setting('app.organization_plan_reason', true));
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   IF TG_OP = 'UPDATE' THEN

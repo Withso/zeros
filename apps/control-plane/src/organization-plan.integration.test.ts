@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Hono } from "hono";
+import { ensureUser, type AuthedUser } from "./auth.js";
+import { configureCloudPersonal } from "./db-context.js";
+import { createRoutes } from "./routes.js";
+import { grantTestPro } from "./test-pro.js";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
 import { organizationPlan, organizationPlans } from "./organization-plan.js";
 import { PLAN_IDS } from "./plan-ids.js";
@@ -43,6 +48,49 @@ database("organization plans", () => {
   const assign = (plan: string) => change("INSERT INTO organization_plans(org_id,plan) VALUES($1,$2)", [org, plan]);
   const read = () => withSystemTx(pool, tx => organizationPlan(tx, org));
 
+  it("keeps the account and seat answers on /v1/me without organization plans", async () => {
+    const people: AuthedUser[] = [];
+    for (let n = 0; n < 7; n++) {
+      const id = randomUUID();
+      people.push(await ensureUser(pool, {
+        provider: "workos", providerSubject: id, displayName: "Member", email: `${id}@example.test`,
+      }));
+    }
+    const owner = people[0]!, shared = randomUUID();
+    await grantTestPro(pool, owner.id);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by) VALUES($1,'shared','Shared',$2)", [shared, owner.id]);
+    await pool.query(`INSERT INTO organization_members(org_id,user_id,role,created_at)
+      SELECT $1,id,CASE WHEN n=1 THEN 'owner' ELSE 'member' END::organization_role,now()-interval '1 day'+n*interval '1 hour'
+      FROM unnest($2::uuid[]) WITH ORDINALITY AS u(id,n)`, [shared, people.map(user => user.id)]);
+    expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("user", people.find(person => person.id === c.req.header("x-test-actor"))!);
+      await next();
+    });
+    app.route("/", createRoutes(pool));
+    const sharedSeats = ["pro", "free", "free", "free", "free", "free", "hold"];
+    configureCloudPersonal(pool, true);
+    try {
+      for (const [index, user] of people.entries()) {
+        const response = await app.request("/v1/me", { headers: { "x-test-actor": user.id } });
+        expect(response.status).toBe(200);
+        const me = await response.json();
+        const pro = index === 0;
+        expect(me).toMatchObject({
+          user: { id: user.id }, workspaceAccess: "membership", capabilities: { pro, createOrganization: pro },
+          organizations: [
+            { isPersonal: true, isDefault: true, seat: pro ? "pro" : "free", workspaceCapabilities: { local: true, cloud: true } },
+            { id: shared, isPersonal: false, seat: sharedSeats[index], workspaceCapabilities: { local: false, cloud: true } },
+          ],
+        });
+        expect(me.teams).toEqual(me.organizations);
+      }
+    } finally {
+      configureCloudPersonal(pool, false);
+    }
+  });
+
   it("uses account Pro without a row and reads every explicit plan", async () => {
     expect(await read()).toEqual({ basis: "account_pro" });
     await expect(assign("other")).rejects.toMatchObject({ code: "22P02" });
@@ -74,6 +122,20 @@ database("organization plans", () => {
       { previous_plan: null, next_plan: "pro", previous_valid_until: null, next_valid_until: null },
       { previous_plan: "pro", next_plan: "pro", previous_valid_until: null, next_valid_until: expect.any(Date) },
       { previous_plan: "pro", next_plan: null, previous_valid_until: expect.any(Date), next_valid_until: null },
+    ]);
+  });
+
+  it("preserves the start and end of each scheduled plan across changes and removal", async () => {
+    const first = new Date("2090-02-01T00:00:00Z"), second = new Date("2090-03-01T00:00:00Z");
+    const end = new Date("2090-04-01T00:00:00Z");
+    await change("INSERT INTO organization_plans(org_id,plan,valid_from,valid_until) VALUES($1,'lite',$2,$3)", [org, first, end]);
+    await change("UPDATE organization_plans SET valid_from=$2,valid_until=NULL WHERE org_id=$1", [org, second]);
+    await change("DELETE FROM organization_plans WHERE org_id=$1", [org]);
+    expect((await pool.query(`SELECT previous_valid_from,next_valid_from,previous_valid_until,next_valid_until
+      FROM organization_plan_changes ORDER BY id`)).rows).toEqual([
+      { previous_valid_from: null, next_valid_from: first, previous_valid_until: null, next_valid_until: end },
+      { previous_valid_from: first, next_valid_from: second, previous_valid_until: end, next_valid_until: null },
+      { previous_valid_from: second, next_valid_from: null, previous_valid_until: null, next_valid_until: null },
     ]);
   });
 
