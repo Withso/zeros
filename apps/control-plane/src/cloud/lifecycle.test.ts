@@ -1669,12 +1669,44 @@ describe("cloud v2 lifecycle", () => {
     held.resolve({ exitCode: 0, stdout: "", timedOut: false });
     await tick;
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it("asks a stopped machine once more, then leaves it to the next step", async () => {
+    const delays: number[] = [];
+    const sleep = async (ms: number) => { delays.push(ms); };
+    const settling = setup([workspace("creating")], { fastWake: true, sleep });
+    vi.mocked(settling.compute.exec).mockRejectedValueOnce(new BoatNotReadyError());
+    await settling.lifecycle.tick();
+    expect(delays).toEqual([2000]);
+    expect(settling.store.rotateWorkerToken).toHaveBeenCalledOnce();
+    delays.length = 0;
     const stopped = setup([workspace("creating")], { fastWake: true, sleep });
     vi.mocked(stopped.compute.exec).mockRejectedValue(new BoatNotReadyError());
     await stopped.lifecycle.tick();
-    expect(stopped.compute.exec).toHaveBeenCalledOnce();
-    expect(sleep).not.toHaveBeenCalled();
+    expect(stopped.compute.exec).toHaveBeenCalledTimes(2);
+    expect(delays).toEqual([2000]);
     expect(stopped.store.rotateWorkerToken).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a machine whose commands are held for a minute", 60_000, () => new BoatBootPendingError()],
+    ["a machine that is still starting, then fails otherwise", 0, (attempt: number) => attempt <= 4 ? new BoatBootPendingError() : new Error("unavailable")],
+    ["held commands that then fail otherwise", 60_000, (attempt: number) => attempt <= 2 ? new BoatBootPendingError() : new Error("unavailable")],
+  ] as const)("waits no longer than without the switch, and gives up no sooner, for %s", async (_name, heldMs, failure) => {
+    const run = async (fastWake: boolean) => {
+      let clock = NOW, tries = 0;
+      const f = setup([workspace("creating")], { fastWake, now: () => clock, sleep: async ms => { clock += ms; } });
+      vi.mocked(f.compute.exec).mockImplementation(async () => { clock += heldMs; throw failure(++tries); });
+      await f.lifecycle.tick();
+      expect(f.store.rotateWorkerToken).not.toHaveBeenCalled();
+      return { tries, waited: clock - NOW };
+    };
+    const today = await run(false), fast = await run(true);
+    expect(today).toEqual({ tries: 6, waited: 6 * heldMs + 10_000 });
+    expect(fast.waited).toBeLessThanOrEqual(today.waited);
+    expect(fast.tries).toBeGreaterThanOrEqual(today.tries);
+    if (heldMs) expect(fast.tries).toBe(today.tries);
+    else expect(fast.waited).toBe(today.waited);
   });
 
   it("keeps the existing delays when disabled or when the command error is unknown", async () => {
