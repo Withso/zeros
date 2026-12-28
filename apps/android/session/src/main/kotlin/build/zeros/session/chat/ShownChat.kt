@@ -16,12 +16,45 @@ import build.zeros.core.turns.Working
  * thread and once for each page.
  */
 @Immutable
-public class ShownChat(
+public class ShownChat internal constructor(
     public val page: ChatPage,
+    previous: ShownChat?,
 ) {
-    internal val lines: List<ShownLine> = lines(page.items)
-    private val places: Map<String, Int> =
-        lines.withIndex().associateTo(HashMap(lines.size * 2)) { (place, line) -> line.key to place }
+    public constructor(page: ChatPage) : this(page, null)
+
+    internal val lines: List<ShownLine>
+    private val places: Map<String, Int>
+
+    init {
+        val updated = previous?.writing(page.items)
+        if (updated != null) {
+            lines = updated
+            places = previous.places
+        } else {
+            lines = lines(page.items)
+            places = lines.withIndex().associateTo(HashMap(lines.size * 2)) { (place, line) -> line.key to place }
+        }
+    }
+
+    /** The index stays valid until another part of a long answer needs its own line. */
+    private fun writing(next: List<ChatItem>): List<ShownLine>? {
+        if (next === page.items) return lines
+        if (next.size != page.items.size || next.lastOrNull() !is Working) return null
+        val place = next.lastIndex - 1
+        val said = next.getOrNull(place) as? Said ?: return null
+        if (!said.isBeingWritten || said.id != page.items[place].id) return null
+        for (index in next.indices) if (index != place && next[index] !== page.items[index]) return null
+        val first = place(said.id)
+        if (first < 0 || lines[first].item !== page.items[place]) return null
+        val parts = said.lines(said.id, lines[first].gap)
+        if (parts.size != message(first).count()) return null
+        val updated = lines.toMutableList()
+        parts.forEachIndexed { index, line ->
+            if (line.key != updated[first + index].key) return null
+            updated[first + index] = line
+        }
+        return updated
+    }
 
     internal val size: Int get() = lines.size
 

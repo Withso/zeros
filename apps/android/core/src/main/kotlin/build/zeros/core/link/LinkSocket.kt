@@ -67,7 +67,8 @@ internal class LinkSocket(
             return withTimeoutOrNull(timeout) { answer.await() }?.let(::result)
                 ?: throw CloudFailure(CloudFailure.Reason.Unreachable)
         } finally {
-            asked[id] = null
+            // Streaming reads run for hours. Their late answers identify themselves by operation.
+            if (fields.isTranscriptRead) asked.remove(id) else asked[id] = null
         }
     }
 
@@ -93,7 +94,9 @@ internal class LinkSocket(
 
     /** What [text] says to everyone. Null when it only answers what was asked here, or can't be understood. */
     fun read(text: String): LinkFrame? {
-        if (text.length > LinkProtocol.LARGEST_FRAME) {
+        if (text.length > LinkProtocol.LARGEST_FRAME ||
+            (text.length > LinkProtocol.LARGEST_FRAME / 3 && text.encodeToByteArray().size > LinkProtocol.LARGEST_FRAME)
+        ) {
             val id = REQUEST_ID.find(text.take(BEGINNING))?.groupValues?.get(1)
             asked[id]?.completeExceptionally(CloudFailure(CloudFailure.Reason.Unreadable))
             return null
@@ -102,7 +105,7 @@ internal class LinkSocket(
         val type = fields.text("type") ?: return null
         val request = fields.text("requestId")
         val loaded = loads.remove(request)
-        val isAnswer = request in asked
+        val isAnswer = request in asked || (request != null && fields.isTranscriptRead)
         asked[request]?.complete(fields)
         return when {
             loaded == null -> {
@@ -120,6 +123,13 @@ internal class LinkSocket(
     fun fail() {
         asked.values.forEach { it?.completeExceptionally(CloudFailure(CloudFailure.Reason.Unreachable)) }
     }
+
+    private val JsonObject.isTranscriptRead: Boolean
+        get() =
+            when (text("op")) {
+                LinkProtocol.WINDOW, LinkProtocol.CHANGES -> true
+                else -> false
+            }
 
     private fun parsed(text: String): JsonObject? =
         try {

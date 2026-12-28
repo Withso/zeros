@@ -875,7 +875,7 @@ private extension SessionSampleTransport {
         #expect(body.contains("HEAD:'topic'"))
     }
 
-    @Test(arguments: [false, true]) func offlineRelaunchKeepsTheNewerComparison(_ detailLast: Bool) async throws {
+    @Test(arguments: ["home", "detail", "hint"]) func offlineRelaunchKeepsTheNewerComparison(_ last: String) async throws {
         let cache = GRDBChatCache.inMemory()
         let sample = try #require(SessionSample.changes("no-pull-request"))
         let transport = SessionSampleTransport(sample, base: FixtureTransport())
@@ -887,10 +887,18 @@ private extension SessionSampleTransport {
         await changes.load()
         try #require(changes.counts?.total == 3)
         await transport.report(["state": "stopped", "baseBranch": "main"])
-        if detailLast { await store.load() } else { await store.openWorkspace(place) }
+        if last == "detail" { await store.load() } else { await store.openWorkspace(place) }
         await store.savesSettled()
         await transport.report(["state": "stopped", "baseBranch": "release"])
-        if detailLast { await store.openWorkspace(place) } else { await store.load() }
+        switch last {
+        case "hint":
+            store.gathering = .zero
+            store.hinted(WorkspaceHint(organizationID: owner.organizationID, workspaceID: place.workspaceID))
+            await store.hintsRead()
+        case "detail": await store.openWorkspace(place)
+        default: await store.load()
+        }
+        try #require(store.document(place)?.baseBranch == "release" && changes.counts == nil)
         await store.savesSettled()
         store.invalidate()
 

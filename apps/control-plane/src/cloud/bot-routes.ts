@@ -13,6 +13,7 @@ import type { CloudProject } from "./projects.js";
 type Target = { repository: string; repositoryId: string };
 export type BotRouteDeps = {
   conversations?: CloudBotConversations;
+  trialHandoff?: boolean;
   store: Pick<CloudBots, "create" | "list" | "get" | "update">;
   listProjects(organizationId: string, userId: string): Promise<CloudProject[]>;
   readSource(bot: CloudBot, target: SourceRepository, query: SourceQuery, revision: string | undefined,

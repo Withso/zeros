@@ -86,7 +86,7 @@ function RecentSearches({ id, recents, selected, onSelect, onChoose }: RecentSea
           onClick={() => onChoose(recent)}
         >
           <History aria-hidden="true" className="text-fg2 size-4 shrink-0" />
-          <span className="text-fg1 min-w-0 flex-1 truncate font-mono text-xs">{recent.text}</span>
+          <span className="text-fg1 min-w-0 flex-1 truncate font-code text-xs">{recent.text}</span>
           {OPTIONS.filter((option) => recent[option.id]).map(({ id: option, label, Icon }) => (
             <Icon key={option} role="img" aria-label={label} className={cn("size-4 shrink-0", index === selected ? "text-fg2" : "text-fg3")} />
           ))}

@@ -107,7 +107,7 @@ struct AppDependencies {
     #if DEBUG
     static func fixture() -> Self {
         var counter: UInt32 = 0
-        let cache = GRDBChatCache.inMemory(), fixture = FixtureTransport()
+        let cache = FixtureTransport.openingCache == nil ? GRDBChatCache.inMemory() : GRDBChatCache(), fixture = FixtureTransport()
         let sample = SessionSample.chosen
         let transport: any ShellTransport = OfflineLaunchTransport.enabled
             ? OfflineLaunchTransport(saving: fixture, into: cache)
@@ -346,7 +346,11 @@ final class SessionStore {
         let transport: any ShellTransport
         var settings: UserDefaults?
         switch credentials {
-        case .fixture(let value, _): transport = value
+        case .fixture(let value, _):
+            transport = value
+            #if DEBUG
+            if let suite = FixtureTransport.openingCache { settings = UserDefaults(suiteName: suite) }
+            #endif
         case .native(let native):
             guard native.phase == .signedIn || outdated, let live = native.live else { return }
             transport = live

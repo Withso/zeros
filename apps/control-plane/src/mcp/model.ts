@@ -347,20 +347,21 @@ function claimMcpNames<T extends McpSelectable>(entries: readonly T[], userId: s
 }
 
 /** One entry runs per name: the caller's own server hides the organization's. */
-export function selectMcpEntries<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string): T[] {
-  return claimMcpNames(entries, userId, repository).filter(entry => entry.config.enabled !== false);
+export function selectMcpEntries<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string, includeDisabled = false): T[] {
+  return claimMcpNames(entries, userId, repository).filter(entry => includeDisabled || entry.config.enabled !== false);
 }
 
 /** Both run (D2): names are claimed within each owner, so the caller's own
  * server and the organization's of the same name both run. D57: an own copy
  * that is switched off kept the organization's server off before both run, so
  * it still does; `offByCopy` names those organization servers. */
-export function selectMcpEntriesByOwner<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string): { entries: T[]; offByCopy: Set<string> } {
+export function selectMcpEntriesByOwner<T extends McpSelectable>(entries: readonly T[], userId: string, repository: string, includeDisabled = false): { entries: T[]; offByCopy: Set<string> } {
   const own = claimMcpNames(entries.filter(entry => entry.ownerUserId === userId), userId, repository);
   const shared = claimMcpNames(entries.filter(entry => entry.ownerUserId === null), userId, repository);
   const offCopies = new Set(own.filter(entry => entry.config.enabled === false).map(entry => entry.config.name));
-  const running = [...own, ...shared].filter(entry => entry.config.enabled !== false);
-  return { entries: running, offByCopy: new Set(running.filter(entry => entry.ownerUserId === null && offCopies.has(entry.config.name)).map(entry => entry.id)) };
+  const claimed = [...own, ...shared];
+  const running = claimed.filter(entry => entry.config.enabled !== false);
+  return { entries: includeDisabled ? claimed : running, offByCopy: new Set(running.filter(entry => entry.ownerUserId === null && offCopies.has(entry.config.name)).map(entry => entry.id)) };
 }
 
 /** D57 as Customize lists it: the organization servers an own copy of the

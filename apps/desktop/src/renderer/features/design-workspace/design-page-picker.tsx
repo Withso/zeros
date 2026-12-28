@@ -306,7 +306,7 @@ export function DesignPagePicker({
             <DialogDescription>
               Deletes its {deletion?.ids.length}{" "}
               {deletion?.ids.length === 1 ? "frame" : "frames"}. Other files in{" "}
-              <code>{deletion?.page.folder}/</code> stay.
+              <code className="font-mono">{deletion?.page.folder}/</code> stay.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
