@@ -8,6 +8,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-footer";
 import { turnFailureForCard } from "../turn-failure";
 import { settledFirstPromptForTitle } from "../chat-title";
+import type { AgentSessionState } from "../use-agent-session";
 const cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 function journal(): PromptJournalRecord {
   const record = emptyPromptJournal({ backend: "https://api.example.test", accountId: "account", organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat" });
@@ -294,4 +295,14 @@ it("names a new cloud chat once the control plane accepts its first prompt, whil
     record.entries[0]!.state = state;
     expect(cloudPromptAccepted(cloudPromptView(record, "provisioning"), "one")).toBe(false);
   }
+});
+it("leaves a stopped queue marked as stopped while its messages still wait in the app", () => {
+  const waiting = { id: "waiting", kind: "text" as const, role: "user" as const, text: "waiting", createdAt: 1, queued: true };
+  const view = cloudPromptView(journal(), "ready");
+  const after = (messages: AgentSessionState["messages"]) => {
+    const slot: AgentSessionState = { ...BLANK, cwd, agentId: "codex", status: "ready", queuePaused: true, queuePauseReason: "stop", messages };
+    const { queuePaused, queuePauseReason } = { ...slot, ...cloudPromptSessionPatch(slot, view) };
+    return [queuePaused, queuePauseReason];
+  };
+  expect([after([waiting]), after([])]).toEqual([[true, "stop"], [false, undefined]]);
 });
