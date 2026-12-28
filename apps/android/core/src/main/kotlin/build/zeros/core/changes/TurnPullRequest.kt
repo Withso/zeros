@@ -20,7 +20,12 @@ public data class TurnPullRequest(
 public fun Workspace.turnPullRequest(page: PullRequestPageState? = null): TurnPullRequest? {
     val known = mainPullRequest ?: return null
     val number = known.number ?: return null
-    val read = page?.pull?.takeIf { it.number == number && page.isFromGithub }
+    val read =
+        page?.pull?.takeIf {
+            it.number == number && it.repository.equals(repository, ignoreCase = true) && page.isFromGithub &&
+                (it.branch == null || known.branch == null || it.branch == known.branch) &&
+                (it.base == null || known.baseBranch == null || it.base == known.baseBranch)
+        }
     val state = known.state?.let(::pullRequestState)
     // A merge is final, and the page knows of the one that was made on it before the workspace does.
     val isMerged = read?.standing == PullRequestStanding.Merged

@@ -452,6 +452,35 @@ class ChangesAppTest {
     }
 
     @Test
+    fun switchingBranchChangesTheComparisonAndTheJobTogether() {
+        allowPullRequest(running)
+        open()
+        openChanges()
+        waitFor(BRANCH)
+        val diff = app.cloud.operations.getValue("git.diff")
+        var target: JsonPrimitive? = null
+        compose.runOnIdle {
+            app.cloud.operations["git.diff"] = { workspace, parameters ->
+                target = parameters["base"] as? JsonPrimitive
+                diff(workspace, parameters)
+            }
+            running.fields["github"] =
+                buildJsonObject {
+                    put("branch", "next")
+                    put("baseBranch", "release")
+                }
+            app.cloud.change(running)
+        }
+        app.waitUntil { target == JsonPrimitive("release") }
+        waitFor(BRANCH)
+        waitFor("Create PR")
+        save("session-109-switched")
+        tap("Create PR")
+        app.waitUntil { sent.isNotEmpty() }
+        assertTrue("--base 'release' --head 'next'" in sent.single().text)
+    }
+
+    @Test
     fun sleepingDuringGitHubVerificationDoesNotCreateAPullRequest() {
         allowPullRequest(running)
         val answer = CompletableDeferred<Unit>()

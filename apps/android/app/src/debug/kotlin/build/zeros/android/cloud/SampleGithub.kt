@@ -206,8 +206,14 @@ internal class SampleGithub(
         put("connectionGeneration", "$connection")
         put("repositoryId", "42")
         put("repository", repository)
-        put("branch", workspace.branch)
-        put("baseBranch", "main")
+        val report =
+            if (repository.equals(workspace.repository, true)) {
+                workspace.document()["github"] as? JsonObject
+            } else {
+                pulls[workspace.key(repository)]?.known()
+            }
+        put("branch", report?.text("branch") ?: workspace.branch)
+        put("baseBranch", report?.text("baseBranch") ?: "main")
         put("contextRevision", "1")
     }
 

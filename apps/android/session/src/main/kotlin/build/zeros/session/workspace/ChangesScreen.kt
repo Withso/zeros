@@ -56,7 +56,7 @@ public fun ChangesScreen(
         }
     ChangesPages(
         state = if (onCreatePullRequest == null) state.withoutPullRequest() else state,
-        place = ChangesPlace.of(workspace),
+        place = ChangesPlace.of(workspace, state),
         textSize = textSize,
         actions = actions,
         onBack = onBack,

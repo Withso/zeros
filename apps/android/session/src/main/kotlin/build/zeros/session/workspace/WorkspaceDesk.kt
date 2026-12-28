@@ -345,7 +345,8 @@ public class WorkspaceDesk internal constructor(
 
     /** All changes of the branch, or first the ones of one [turn]. */
     public fun openChanges(turn: TurnChanges? = null) {
-        around?.changes?.open(turn)
+        val repository = visit.repository.takeIf { opened.pages.lastOrNull() == DeskPage.PullRequest }
+        around?.changes?.open(turn, repository = repository)
         open(DeskPage.Changes)
     }
 

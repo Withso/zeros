@@ -3,6 +3,7 @@ package build.zeros.core.home
 import build.zeros.core.ServerValue
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspacePullRequest
+import build.zeros.core.WorkspaceRepository
 import build.zeros.core.home.HomePhone.Companion.id
 import build.zeros.core.home.HomePhone.Companion.workspace
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -55,6 +56,36 @@ class OpenWorkspacesTest {
                 413,
                 second.state.value.pull
                     ?.number,
+            )
+        }
+
+    @Test
+    fun aCheckoutReplacesOnlyItsOwnReviewEvenWhenTheNumberStays() =
+        test { phone ->
+            val workspace = phone.workspaces.first()
+            val review = checkNotNull(workspace.github)
+            val first = WorkspaceRepository(workspace.repository, review)
+            val second = WorkspaceRepository("other/repo", review.copy(branch = "previous", baseBranch = "main"))
+            change(phone) { it.copy(repositories = listOf(first, second)) }
+            val pages = checkNotNull(phone.home.workspaces.open(phone.workspaces.first())).pullRequests
+            val before = pages.value
+            val switched = second.copy(github = review.copy(branch = "next", baseBranch = "release"))
+            change(phone) { it.copy(repositories = listOf(first, switched)) }
+            val next = pages.value.getValue(second.repository)
+            assertSame(
+                before.getValue(first.repository.lowercase()),
+                pages.value.getValue(first.repository.lowercase()),
+            )
+            assertNotSame(before.getValue(second.repository), next)
+            assertEquals(
+                "next",
+                next.state.value.pull
+                    ?.branch,
+            )
+            assertEquals(
+                "release",
+                next.state.value.pull
+                    ?.base,
             )
         }
 

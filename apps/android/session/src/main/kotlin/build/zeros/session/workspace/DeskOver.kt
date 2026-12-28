@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import build.zeros.core.changes.FileChange
+import build.zeros.core.changes.checkout
 import build.zeros.core.home.OpenWorkspace
 import build.zeros.core.known
 import build.zeros.core.pulls.CheckLog
@@ -104,8 +105,10 @@ private fun WorkspaceDesk.SessionsPage(around: OpenWorkspace) {
 @Composable
 private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
     val workspace = workspace ?: return
-    val review by around.pullRequest.collectAsState()
-    if (workspace.pullRequestPlace()?.known?.state == "merged") {
+    val pages by around.pullRequests.collectAsState()
+    val place = workspace.pullRequestPlace(visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
+    val review = place?.let { pages[it.repository.lowercase()] }
+    if (place?.known?.state == "merged") {
         // The first read in the chat may have failed before it learned the merged head.
         review?.let { page ->
             WhileStarted(page) {
@@ -146,10 +149,11 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
 private fun WorkspaceDesk.FollowChanges(
     around: OpenWorkspace,
     isPage: Boolean = false,
+    repository: String? = null,
 ) {
-    DisposableEffect(around) {
+    DisposableEffect(around, repository) {
         changesFollowed++
-        if (isPage) around.changes.reopen() else around.changes.open()
+        if (isPage) around.changes.reopen() else around.changes.open(repository = repository)
         onDispose {
             changesFollowed--
             val isPageNext = !isPage && DeskPage.Changes in opened.pages
@@ -187,9 +191,13 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
     if (state == null) return
     val changes by around.changes.state.collectAsState()
     val conflicts =
-        remember(changes.files) {
+        remember(changes.files, changes.checkout, pull) {
             changes.files
-                ?.files
+                ?.takeIf {
+                    val origin = changes.checkout
+                    origin != null && pull != null && origin.repository.equals(pull.repository, true) &&
+                        origin.branch == pull.branch && origin.baseBranch == pull.base
+                }?.files
                 ?.filter { it.change.known == FileChange.Conflicted }
                 ?.map { it.path }
                 ?.ifEmpty { null }
@@ -206,7 +214,7 @@ private fun WorkspaceDesk.PullRequest(around: OpenWorkspace) {
         if (revision != null) {
             WhileStarted(page, revision, changes.wakefulness) { preview = page.conflicts(revision) }
         }
-        FollowChanges(around)
+        FollowChanges(around, repository = repository)
     }
     PullRequestPage(
         state = state,
@@ -290,7 +298,12 @@ private fun WorkspaceDesk.Menus() {
                 }
         },
         state = sessions,
-        changes = changes?.files?.files?.size,
+        changes =
+            changes
+                ?.takeIf { it.checkout == workspace?.checkout }
+                ?.files
+                ?.files
+                ?.size,
         canUnarchive = rights?.mayUnarchive == true,
         actions = menuActions(room),
     ) {

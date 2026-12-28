@@ -53,6 +53,19 @@ class ChangesTurnTest {
     }
 
     @Test
+    fun aPageFromAnotherRepositoryOrCheckoutCannotSupplyTheRow() {
+        val current = with(pull(null, title = null).copy(branch = "next", baseBranch = "release"))
+        val previous = checkNotNull(page(PullRequestStanding.Merged).pull)
+        for (old in listOf(
+            previous.copy(repository = "another/repo"),
+            previous.copy(branch = "old"),
+            previous.copy(base = "main"),
+        )) {
+            assertEquals(TurnPullRequest(412, null, null), current.turnPullRequest(PullRequestPageState(old)))
+        }
+    }
+
+    @Test
     fun `the page fills in what the workspace doesn't know`() {
         val bare = with(pull(null, title = null))
         val states =

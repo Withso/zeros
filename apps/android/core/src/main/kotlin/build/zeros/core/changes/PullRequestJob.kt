@@ -2,12 +2,14 @@ package build.zeros.core.changes
 
 import build.zeros.core.CloudClient
 import build.zeros.core.CloudFailure
+import build.zeros.core.WireJson
 import build.zeros.core.Workspace
 import build.zeros.core.WorkspacePullRequest
 import build.zeros.core.pulls.AgentJob
+import build.zeros.core.pulls.GithubParams
+import build.zeros.core.pulls.GithubRequest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 import java.time.Duration
 
@@ -74,7 +76,7 @@ internal class PullRequestAnswer(
 
 /** Finds out what the agent has to know to create a pull request, and writes it down for it as the Mac does. */
 internal class PullRequestJob(
-    private val workspace: StateFlow<Workspace>,
+    private val workspace: () -> Workspace,
     private val git: WorkspaceGit,
     private val client: CloudClient,
 ) {
@@ -82,7 +84,8 @@ internal class PullRequestJob(
         instructions: suspend () -> String?,
         stillCurrent: () -> Boolean,
     ): PullRequestAnswer {
-        val asked = workspace.value
+        val asked = workspace()
+        val checkout = asked.checkout
         // The agent uses the same connection. Without access it would only fail after all the work.
         val access =
             try {
@@ -108,13 +111,13 @@ internal class PullRequestJob(
             }
         status?.firstPushRefusal?.let { return PullRequestAnswer(refusal = it) }
         val extra = instructions()?.trim().orEmpty().ifEmpty { null }
-        if (!stillCurrent() || !authority.isAbout(workspace.value)) {
+        if (!stillCurrent() || !authority.isAbout(workspace())) {
             return PullRequestAnswer(refusal = PullRequestRefusal.NotVerified)
         }
         val steps =
             pullRequestText(
-                branch = asked.branch,
-                baseBranch = asked.baseBranch,
+                branch = checkout.branch,
+                baseBranch = checkout.baseBranch,
                 repository = authority.repository,
                 status = status,
                 uncommitted = counts?.uncommitted,
@@ -125,7 +128,8 @@ internal class PullRequestJob(
 
     private suspend fun access(workspace: Workspace): Access {
         val address = workspace.address ?: throw CloudFailure(CloudFailure.Reason.Unreadable)
-        return client.post(address, "github", """{"op":"gh.repoAccess","params":{}}""", Access.serializer(), PATIENCE)
+        val request = GithubRequest("gh.repoAccess", GithubParams(), repository = workspace.mainRepository)
+        return client.post(address, "github", WireJson.encodeToString(request), Access.serializer(), PATIENCE)
     }
 
     private suspend fun <T> unlessFailed(read: suspend () -> T): T? =
@@ -190,7 +194,12 @@ internal class PullRequestJob(
             val branch: String,
             val baseBranch: String,
         ) {
-            fun isAbout(workspace: Workspace) = branch == workspace.branch && baseBranch == workspace.baseBranch
+            fun isAbout(workspace: Workspace): Boolean {
+                val checkout = workspace.checkout
+                val requested = workspace.mainRepository
+                return (requested == null || repository.equals(requested, ignoreCase = true)) &&
+                    branch == checkout.branch && baseBranch == checkout.baseBranch
+            }
         }
 
         @Serializable

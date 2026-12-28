@@ -9,7 +9,6 @@ import build.zeros.core.changes.WorkspaceChanges
 import build.zeros.core.changes.WorkspaceComputer
 import build.zeros.core.changes.WorkspaceSleep
 import build.zeros.core.changes.computer
-import build.zeros.core.changes.mainRepository
 import build.zeros.core.link.LinkFrame
 import build.zeros.core.link.WorkspaceLink
 import build.zeros.core.live.LiveState
@@ -108,12 +107,19 @@ internal class PullPages(
             next: PullRequestPlace,
             readOnly: Boolean,
         ): Boolean {
-            val number = next.known?.number
-            val found =
-                page.state.value.pull
-                    ?.number
-            return viewOnly == readOnly && next.isOneOfSeveral == place.isOneOfSeveral &&
-                (number == place.known?.number || number == found)
+            if (viewOnly != readOnly || next.isOneOfSeveral != place.isOneOfSeveral) return false
+            val known = next.known
+            val before = place.known
+            if (known?.number == before?.number && known?.branch == before?.branch &&
+                known?.baseBranch == before?.baseBranch
+            ) {
+                return true
+            }
+            // GitHub can tell this very page about a new target before the workspace repeats it.
+            val found = page.state.value.pull ?: return false
+            return known != null && known.number == found.number &&
+                (known.branch == null || known.branch == found.branch) &&
+                (known.baseBranch == null || known.baseBranch == found.base)
         }
     }
 
@@ -200,7 +206,6 @@ public class OpenWorkspaces internal constructor(
                 .stateIn(scope, SharingStarted.Eagerly, initialValue = false)
         val address = checkNotNull(known.address)
         val link = link(known.id)
-        val computer = link.computer { workspace.value.mainRepository }
         val sleep = WorkspaceSleep(workspace, account.accountId, link.state, client, scope)
         val instructions = RepositoryInstructions(organizationId, known.repository, client)
         val changes =
@@ -208,9 +213,19 @@ public class OpenWorkspaces internal constructor(
                 workspace = workspace,
                 sleep = sleep,
                 client = client,
-                computer = computer,
+                computer = link.computer { null },
                 isWorking = isWorking,
-                instructions = instructions::createPullRequest,
+                instructions = { name ->
+                    val settings =
+                        if (name ==
+                            known.repository
+                        ) {
+                            instructions
+                        } else {
+                            RepositoryInstructions(organizationId, name, client)
+                        }
+                    settings.createPullRequest()
+                },
                 scope = scope,
                 parsing = parsing,
             )

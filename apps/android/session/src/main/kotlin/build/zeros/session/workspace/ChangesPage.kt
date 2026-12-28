@@ -39,6 +39,7 @@ import build.zeros.core.changes.ChangesState
 import build.zeros.core.changes.Comparison
 import build.zeros.core.changes.PullRequestRefusal
 import build.zeros.core.changes.Wakefulness
+import build.zeros.core.changes.checkout
 import build.zeros.design.ZerosBack
 import build.zeros.design.ZerosColors
 import build.zeros.design.ZerosIconButton
@@ -80,12 +81,17 @@ public data class ChangesPlace(
     val link: String,
 ) {
     public companion object {
-        public fun of(workspace: Workspace): ChangesPlace =
-            ChangesPlace(
-                name = workspace.repository.substringAfterLast('/'),
-                branch = workspace.branch,
-                link = workspace.github?.url ?: "https://github.com/${workspace.repository}",
+        public fun of(
+            workspace: Workspace,
+            state: ChangesState,
+        ): ChangesPlace {
+            val checkout = state.checkout ?: workspace.checkout
+            return ChangesPlace(
+                name = checkout.repository.substringAfterLast('/'),
+                branch = checkout.branch,
+                link = state.pullRequestUrl ?: "https://github.com/${checkout.repository}",
             )
+        }
     }
 }
 

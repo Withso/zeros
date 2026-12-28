@@ -185,6 +185,37 @@ class PullsAppTest {
     }
 
     @Test
+    fun changesFromASecondReviewUseThatRepositoryAndTarget() {
+        val other = "example/tools"
+        val second = SamplePull(413, running, "Tools review", changedFiles = 5, repository = other)
+        second.baseBranch = "release"
+        github.open(running, second)
+        val diff = app.cloud.operations.getValue("git.diff")
+        var request: JsonObject? = null
+        app.cloud.operations["git.diff"] = { workspace, parameters ->
+            request = parameters
+            diff(workspace, parameters)
+        }
+        open()
+        openPage("#413 · Open")
+        waitFor("run-stream into release")
+        tap("5 files changed")
+        waitFor("ActivityLead.swift")
+        assertEquals(other, request?.text("repository"))
+        assertEquals("release", request?.text("base"))
+        text("This turn").assertIsDisplayed()
+        save("session-109-second")
+        compose.pressBack()
+        waitFor("run-stream into release")
+        compose.pressBack()
+        waitForSession()
+        button("More").performClick()
+        waitFor("Changes, 5")
+        assertEquals(running.repository, request?.text("repository"))
+        assertEquals("main", request?.text("base"))
+    }
+
+    @Test
     fun chatReviewDoesNotFollowAReplacedNumber() {
         val url = "https://github.com/${running.repository}/pull/412"
         val pages = mutableListOf<String?>()

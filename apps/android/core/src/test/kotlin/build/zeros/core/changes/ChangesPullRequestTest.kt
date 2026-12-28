@@ -25,6 +25,84 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChangesPullRequestTest {
     @Test
+    fun aCheckoutDropsOldCountsAndUsesTheReportedBranchAndTarget() =
+        runTest {
+            val phone = phone()
+            val changes = phone.opened()
+            assertNotNull(changes.state.value.files)
+            val held = CompletableDeferred<String>()
+            phone.answers["git.diff"] = { held.await() }
+            val report = pullRequest(8).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change { copy(github = report) }
+            assertNull(changes.state.value.files)
+            assertFalse(changes.state.value.offersPullRequest)
+            assertTrue(phone.fields.any { it.text("base") == "release" })
+            held.complete(ChangesPhone.diff("b.kt +2 -0"))
+            runCurrent()
+            phone.routes["github"] = { access("next", "release") }
+            assertTrue(assertNotNull(changes.job()).text.contains("--base 'release' --head 'next'"))
+        }
+
+    @Test
+    fun aSecondCheckoutKeepsItsOwnBranchAcrossChangesToTheFirst() =
+        runTest {
+            val phone = phone()
+            val other = "another/tools"
+            val report = pullRequest(9).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change {
+                copy(
+                    repositories =
+                        listOf(
+                            WorkspaceRepository(repository, pullRequest(7)),
+                            WorkspaceRepository(other, report),
+                        ),
+                )
+            }
+            val changes = phone.changes()
+            changes.open(repository = other)
+            runCurrent()
+            val before = phone.asked.size
+            phone.change { copy(branch = "unrelated") }
+            assertEquals(before, phone.asked.size)
+            assertTrue(phone.fields.all { it.text("repository") == other })
+            phone.routes["github"] = { access("next", "release").replace("example/project", other) }
+            val text = assertNotNull(changes.job()).text
+            assertTrue("--repo 'another/tools' --base 'release' --head 'next'" in text)
+            assertTrue(
+                phone.posted
+                    .last()
+                    .second
+                    .contains(other),
+            )
+        }
+
+    @Test
+    fun theRepositoryReportWinsOverTheWorkspaceAndTheOriginalCheckout() =
+        runTest {
+            val phone = phone()
+            val report = pullRequest(8).copy(number = null, branch = "next", baseBranch = "release")
+            phone.change {
+                copy(
+                    github = pullRequest(7),
+                    repositories =
+                        listOf(
+                            WorkspaceRepository(repository, report, branch = "old", baseBranch = "first"),
+                            WorkspaceRepository("example/other", pullRequest(9)),
+                        ),
+                )
+            }
+            phone.routes["github"] = { access("next", "release") }
+            val job = assertNotNull(phone.opened().job())
+            assertTrue(job.text.contains("--base 'release' --head 'next'"))
+            assertTrue(
+                phone.posted
+                    .last()
+                    .second
+                    .contains(phone.workspace.value.repository),
+            )
+        }
+
+    @Test
     fun aFastForwardToTheTargetDoesNotOfferAPullRequest() =
         runTest {
             val phone = phone()
