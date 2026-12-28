@@ -360,7 +360,8 @@ public class ChatDesk internal constructor(
 
     /** Ends the turn that runs. */
     public fun stop() {
-        scope.launch { sender.stop(visit?.turn?.takeUnless { it.hasEnded }?.id) }
+        val turn = visit?.turn?.takeUnless { it.hasEnded }?.id
+        scope.launch { sender.stop(turn) }
     }
 
     /**
