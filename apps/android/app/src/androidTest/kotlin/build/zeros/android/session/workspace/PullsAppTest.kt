@@ -343,6 +343,21 @@ class PullsAppTest {
     }
 
     @Test
+    fun chatReviewKeepsMergeWhileOnlyAnOptionalCheckRuns() {
+        becomeReady()
+        pull.optional = setOf(SamplePull.SIMULATOR)
+        pull.start(SamplePull.SIMULATOR)
+        open()
+        openPage()
+        waitFor("4 of 5")
+        text("Merge").assertIsEnabled()
+        save("session-113-running")
+        merge()
+        waitForSession()
+        assertEquals("squash", pull.mergedBy)
+    }
+
+    @Test
     fun chatReviewKeepsMergeBesideAnOptionalFailure() {
         becomeReady()
         pull.optional = setOf(SamplePull.SIMULATOR)

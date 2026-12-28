@@ -44,10 +44,10 @@ private fun standing(
     val isClear = pull.mergeability == "clean" || pull.mergeability == "has_hooks"
     val isPassing =
         isClear && pull.isMergeable != false && checks.failed == 0 && checks.running == 0 && checks.waiting == 0
-    val isMergeableWithFailures =
-        pull.isMergeable == true && (pull.isUnstable || (isClear && checks.areFailuresOptional))
+    val allowsOutstandingChecks =
+        pull.isMergeable == true && (pull.isUnstable || (isClear && checks.onlyOptionalChecksRemain))
     return when {
-        !checks.isRequiredFailed && !checks.isRequiredOpen && (isPassing || isMergeableWithFailures) -> {
+        !checks.isRequiredFailed && !checks.isRequiredOpen && (isPassing || allowsOutstandingChecks) -> {
             PullRequestStanding.ReadyToMerge
         }
 
