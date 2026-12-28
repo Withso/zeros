@@ -232,6 +232,29 @@ describe("Claude native launch policy",()=>{
 });
 
 describe("Claude explicit approval hints", () => {
+  it.each(["Bash", "mcp__claude-in-chrome__navigate"])("waits two hours for a local %s approval and distinguishes withdrawal", async tool => {
+    const perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("wait"), resultOk("wait")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], perms), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Continue" }] });
+      await tick();
+      const ask = captured[0].canUseTool as (name: string, input: object, options: object) => Promise<Record<string, unknown>>;
+      vi.useFakeTimers();
+      const abort = new AbortController();
+      const first = ask(tool, {}, { signal: abort.signal, toolUseID: "one" });
+      const second = ask(tool, {}, { signal: abort.signal, toolUseID: "two" });
+      vi.advanceTimersByTime(2 * 60 * 60_000);
+      expect(adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } })).toBe(true);
+      expect(await first).toMatchObject({ behavior: "allow" });
+      abort.abort();
+      expect(await second).toMatchObject({ behavior: "deny", message: "Nobody answered." });
+      vi.useRealTimers();
+      await turn;
+    } finally { vi.useRealTimers(); await adapter.dispose(); }
+  });
+
   const hints = [
     { defaultToNo: true },
     { suppressAlwaysAllowRule: true },

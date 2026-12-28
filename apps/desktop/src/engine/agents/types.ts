@@ -321,8 +321,9 @@ export interface AgentAdapterContext {
   sessionDirRoot: string;
   /** Emit events up to the gateway. */
   emit: AgentGatewayEvents;
-  /** Every onPermissionRequest reaches a person who answers it or lets it
-   * time out. Providers may then ask about calls their own safety check could
+  /** Gateway approvals can block a turn outside the provider process. */
+  watchToolApprovals?: (executionId: string, listener: (waiting: boolean) => void) => () => void;
+  /** Every onPermissionRequest reaches a person. Providers may then ask about calls their own safety check could
    * not judge. Hosts that answer prompts automatically leave this unset. */
   personAnswersPermissions?: boolean;
   /** A remote host's sessions, whatever mode they run in: they stay in their own checkout. */

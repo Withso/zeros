@@ -98,7 +98,10 @@ describe("Cursor tool approvals", () => {
     expect(approval).toBeTypeOf("function");
 
     const signal = new AbortController().signal;
+    vi.useFakeTimers();
     const approving = approval(SHELL, { signal });
+    try { vi.advanceTimersByTime(2 * 60 * 60_000); } finally { vi.useRealTimers(); }
+    expect(settled).toEqual([]);
     expect(asked).toHaveLength(1);
     expect(asked[0]!.request).toMatchObject({
       sessionId,

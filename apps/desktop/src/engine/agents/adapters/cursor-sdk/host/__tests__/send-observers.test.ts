@@ -62,6 +62,7 @@ describe("Cursor host send observers", () => {
         ? new Promise<{ kind: "approved" }>((resolve) => { approve = () => resolve({ kind: "approved" }); })
         : new Promise<never>(() => {});
     });
+    vi.useFakeTimers();
     const pending = f.agent.send({ text: "Synthetic" }, { local: { force: true, onToolApproval } } satisfies CursorSdkSendOptions);
     const sent = f.transport.requests.at(-1)!;
     expect(sent.args.options).toEqual({ local: { force: true } });
@@ -70,6 +71,7 @@ describe("Cursor host send observers", () => {
     const request = { kind: "shell", command: "rm -rf build", workingDirectory: "/repo" };
     f.transport.line?.(JSON.stringify({ k: "ev", ev: "run.toolApproval", runId, approvalId: "a1", request }) + "\n");
     await vi.waitFor(() => expect(onToolApproval).toHaveBeenCalledWith(request, expect.anything()));
+    try { await vi.advanceTimersByTimeAsync(2 * 60 * 60_000); } finally { vi.useRealTimers(); }
     approve();
     await vi.waitFor(() => expect(f.transport.requests.at(-1)).toMatchObject({
       op: "approval.respond", args: { approvalId: "a1", decision: { kind: "approved" } },

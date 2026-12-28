@@ -1476,8 +1476,8 @@ export class CursorSdkAdapter implements AgentAdapter {
           resolve(cursorToolApprovalDecision(response));
         };
         const onAbort = () => finish();
-        const timer = setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS);
-        timer.unref?.();
+        const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         pending.set(permissionId, finish);
         context.signal.addEventListener("abort", onAbort, { once: true });
         this.ctx.emit.onPermissionRequest(AGENT_ID, permissionId, permission);
