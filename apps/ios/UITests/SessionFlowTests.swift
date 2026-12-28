@@ -121,6 +121,41 @@ final class SessionFlowTests: SessionAsksCase {
 
     // MARK: Reading
 
+    @MainActor private func retryShortChat(_ retry: (XCUIApplication, XCUIElement) -> Void) throws {
+        let app = try open("Planning session", in: Self.own, "-fixture-chat-retry")
+        let saved = words(app, "The notebook now has a summary.")
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        choose("Plan review", app)
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        choose("Planning session", app)
+        let notice = app.buttons["Not up to date"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.isHittable)
+        retry(app, notice)
+        XCTAssertTrue(words(app, "Two checks passed.").waitForExistence(timeout: 8), "The retry didn't bring the changed answer")
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(saved.exists)
+    }
+
+    @MainActor func testTappingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { _, notice in press(notice) }
+    }
+
+    @MainActor func testPullingAShortStaleChatBringsTheNews() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+    }
+
+    @MainActor func testPullingFromTheTopOfAShortStaleChat() throws {
+        try retryShortChat { app, _ in
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.21))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.90)))
+        }
+    }
+
     @MainActor func testWhatYouMayOnlyRead() throws {
         var app = try open("Plan review", in: Self.readOnly)
         XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 10))

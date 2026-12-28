@@ -99,6 +99,7 @@ struct SessionTimelineScroll: View {
                     SessionChatLoader(label: "Loading new messages").frame(height: 24).accessibilityIdentifier("news-loader")
                 }
             }
+            .background { StreamRefreshControl() }
             .opacity(!isShown ? 0 : editing == nil ? 1 : 0.35)
             .animation(.easeOut(duration: 0.2), value: editing)
         }
@@ -116,6 +117,12 @@ struct SessionTimelineScroll: View {
         // `scrolled` closes the field. Left to the scroll view, the field drops to the bottom in one step, with the
         // keyboard still sliding down over it, and closes only after that.
         .scrollDismissesKeyboard(.never)
+        .scrollBounceBehavior(model.canPullToRetry ? .always : .automatic)
+        .streamRefreshable(enabled: model.canPullToRetry, topMargin: SessionChatMetrics.top) {
+            guard model.canPullToRetry else { return !model.isBehind }
+            await store.open()
+            return !model.isBehind
+        }
     }
 
     /// What the chat learns from where it is scrolled to, and what moves it.
