@@ -34,8 +34,8 @@ struct SessionTimeline: View {
             if online, state != .gone { retry() }
         }
         .onChange(of: store.transcript.ended) {
-            // A deleted chat answers like one that can't be read. The workspace's list knows which it is.
-            guard !store.transcript.loading, store.transcript.missed, store.transcript.value == nil, store.sender.pathOnline else { return }
+            // A failed read alone leaves the saved rows in place. The list can confirm a deletion.
+            guard !store.transcript.loading, store.transcript.missed, !store.requestedOlder, store.sender.pathOnline else { return }
             let workspaces = model.workspaces, workspace = model.workspace
             Task { await workspaces.loadSessions(in: workspace) }
         }

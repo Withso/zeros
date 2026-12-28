@@ -133,7 +133,7 @@ nonisolated struct SendContent: Sendable {
     }
 }
 
-private nonisolated extension CloudPromptRequest {
+nonisolated extension CloudPromptRequest {
     /// What goes unseen before the words of a side chat's first message.
     func preamble(_ breaks: [Int]?) -> String? {
         guard case .text(let text, _)? = prompt.first else { return nil }
@@ -457,6 +457,7 @@ final class ChatSender {
                 try? await persist()
                 return
             }
+            guard valid else { return }
             let outcome = await transport.send(key, body: head.body)
             guard valid else { return }
             queue.settle(head.id, outcome, at: now())
@@ -952,9 +953,12 @@ final class ChatSender {
         wake?.cancel()
     }
 
+    func savesSettled() async { _ = await lastSave?.result }
+
     /// Saves run in the order they were asked for, and each call returns once its snapshot is durable: `snapshot`, or
     /// the queue as it is now.
     private func persist(_ snapshot: ChatSendQueue? = nil) async throws {
+        guard valid else { throw SendError.gone }
         let snapshot = snapshot ?? queue, previous = lastSave, journal = journal, key = key
         let save = Task {
             _ = await previous?.result

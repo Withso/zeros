@@ -553,7 +553,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        if Self.openingNews, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
+        if Self.openingNews || Self.openingDeleted, key.chatID == (Self.longChat ? "chat-2" : "chat-1"), revision == 1 { return try await Self.news() }
         let history = try history(key)
         if Self.slow.contains("-fixture-chat-retry"), key.chatID == "chat-1", revision == 1 {
             guard missedNews else {
@@ -622,6 +622,7 @@ actor FixtureTransport: ShellTransport {
     }
 
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }

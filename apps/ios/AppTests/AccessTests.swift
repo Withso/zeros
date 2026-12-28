@@ -36,6 +36,221 @@ struct AccessTests {
         return (scope, store)
     }
 
+    @Test func aMissingChatLosesOnlyItsTranscriptEvenIfAnOlderListStillNamesIt() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let transport = AccessScript()
+        let (scope, store) = try await opened(transport, cache: cache)
+        let other = try #require(scope.chats.store(for: Self.late))
+        await other.open()
+        await store.composer.load()
+        store.composer.insert(ComposerText("Keep this draft"))
+        let base = try await cache.read(Self.chat)
+        let snapshot = try #require(base.snapshot)
+
+        await transport.failHistory(CloudRefusal(status: 404, code: "chat_not_found"))
+        await store.open()
+        await scope.workspaces.loadSessions(in: Self.workspace, fresh: true)
+        await scope.accessSettled()
+        await scope.workspaces.savesSettled()
+        await store.composer.settled()
+
+        #expect(!scope.authorizes(.chat(Self.chat)))
+        #expect(store.transcript.value?.read.snapshot?.messageCount == nil)
+        #expect(scope.chats.existing(Self.chat) == nil)
+        #expect(try await cache.read(Self.chat).snapshot == nil)
+        #expect(try await cache.commit(snapshot, replacing: base) == .invalidated)
+        let saved = await SavedCopy(journal: cache, owner: Self.owner).sessions(Self.workspace.workspaceID)
+        #expect(saved?.chats.contains { $0.id == Self.chat.chatID } == false)
+        #expect(saved?.chatDeletions.contains(Self.chat.chatID) == true)
+        let drafts = try await cache.attachments.drafts(of: Self.owner.account)
+        let recovered = drafts.filter { $0.key.workspace == Self.workspace && $0.key != Self.chat }
+        #expect(recovered.count == 1)
+        #expect(recovered.values.first?.text == ComposerText("hello\n\nKeep this draft"))
+        #expect(try await cache.sendQueue(Self.chat).isEmpty)
+        #expect(try await !cache.sendQueue(Self.elsewhere).isEmpty)
+        #expect(scope.authorizes(.chat(Self.late)))
+        #expect(other.transcript.value != nil)
+        #expect(try await cache.read(Self.late).snapshot != nil)
+    }
+
+    private static let writable = owner.workspace(FixtureTransport.writableID)
+    private static let writing = ChatCacheKey(workspace: writable, chatID: "chat-1")
+
+    private func launch(_ server: AccessScript, _ cache: GRDBChatCache) async -> OrganizationStores {
+        let scope = OrganizationStores(key: Self.owner, generation: UUID(), transport: server, cache: cache,
+                                       isPersonal: false, now: Date.init)
+        // Home resumes queues before you open any workspace.
+        await scope.chats.restoreDrafts()
+        await scope.chats.resumeSaved()
+        await scope.workspaces.load()
+        await scope.workspaces.openWorkspace(Self.writable)
+        return scope
+    }
+
+    @Test func aDeletionAddsWaitingMessagesAndTheFieldToTheNewChatInOrder() async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        let scope = await launch(server, cache)
+        let new = try #require(scope.workspaces.startSession(in: Self.writable))
+        let field = try #require(scope.chats.store(for: new)).composer
+        await field.load()
+        field.insert(ComposerText("Already here"))
+
+        scope.chats.setLive([Self.writable.workspaceID: [Self.writing.chatID: .working]], workspaceID: { $0 })
+        let old = try #require(scope.chats.store(for: Self.writing))
+        let path = ".context/attachments/notes/notes.md"
+        let file = PromptAttachment(id: "notes", name: "notes.md", content: .reference(
+            path: path, absolutePath: "/w/" + path, mimeType: "text/markdown", size: 4, kind: .file))
+        try await old.sender.send("First", attachments: [file], options: SendOptions())
+        await old.sender.posting?.value
+        try await old.sender.send("Second", options: SendOptions())
+        await old.sender.posting?.value
+        try #require(old.sender.queue.entries.map(\.state) == [.waiting, .waiting])
+        await old.composer.load()
+        let pill = ComposerPill(kind: .file, value: "App/ActivityLead.swift")
+        old.composer.insert(ComposerText([.words("Check "), .pill(pill)]))
+        try await cache.attachments.write(Data("data".utf8), as: "local", in: Self.writing)
+        let item = ComposerItem(id: "local", kind: .file, name: "local.txt", detail: "4 bytes",
+                                mimeType: "text/plain", size: 4, file: "local", state: .failed)
+        try #require(old.composer.hold(item))
+
+        // Neither field has to finish saving before the deletion arrives.
+        await server.omit(Self.writing.chatID, deleted: true)
+        await scope.workspaces.loadSessions(in: Self.writable, fresh: true)
+        await scope.accessSettled()
+        await old.composer.settled()
+        await field.settled()
+        let expected = ComposerText([.words("Already here\n\nFirst\n\nSecond\n\nCheck "), .pill(pill)])
+        #expect(field.text == expected)
+        #expect(field.items.map(\.name) == ["notes.md", "local.txt"])
+        #expect(try await cache.sendQueue(Self.writing).isEmpty)
+        #expect(try await cache.attachments.draft(Self.writing) == nil)
+        #expect(try await cache.attachments.draft(new)?.text == expected)
+        #expect(await server.posted.isEmpty)
+        let copy = try await cache.attachments.open("local", in: new)
+        #expect(try copy.read(at: 0, count: 4) == Data("data".utf8))
+    }
+
+    @Test func deletionKeepsTheEditInItsQueuePositionAndTheDraftAfterIt() async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        let scope = await launch(server, cache)
+        scope.chats.setLive([Self.writable.workspaceID: [Self.writing.chatID: .working]], workspaceID: { $0 })
+        let old = try #require(scope.chats.store(for: Self.writing))
+        for words in ["First", "Original", "Third"] {
+            try await old.sender.send(words, options: SendOptions())
+            await old.sender.posting?.value
+        }
+        await old.composer.load()
+        old.composer.insert(ComposerText("Set aside"))
+        let middle = try #require(old.sender.queue.entries.first { $0.text == "Original" })
+        let request = try #require(old.sender.edit(middle.id))
+        await old.composer.beginEditing(request)
+        old.composer.text = ComposerText("Revised")
+        let photo = ComposerItem(id: "edit", kind: .photo, name: "edit.png", detail: "4 bytes",
+                                 mimeType: "image/png", size: 4, file: "edit", state: .failed)
+        let bytes = Data([0x89, 0x50, 0x4e, 0x47])
+        try await cache.attachments.write(bytes, as: photo.id, in: Self.writing)
+        try #require(old.composer.hold(photo))
+
+        await server.omit(Self.writing.chatID, deleted: true)
+        await scope.workspaces.loadSessions(in: Self.writable, fresh: true)
+        await scope.accessSettled()
+        let new = try #require(scope.workspaces.startSession(in: Self.writable))
+        let draft = try #require(try await cache.attachments.draft(new))
+        #expect(draft.text == ComposerText("First\n\nRevised\n\nThird\n\nSet aside"))
+        #expect(draft.items.map(\.name) == [photo.name])
+        #expect(await server.posted.isEmpty)
+        #expect(try await cache.sendQueue(Self.writing).isEmpty)
+        let copy = try await cache.attachments.open(photo.id, in: new)
+        #expect(try copy.read(at: 0, count: bytes.count) == bytes)
+    }
+
+    @Test func aPhotoAloneCanBeFoundInNewChatAfterRelaunch() async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        let photo = ComposerItem(id: "photo", kind: .photo, name: "photo.png", detail: "4 bytes",
+                                 mimeType: "image/png", size: 4, file: "photo", state: .failed)
+        let bytes = Data([0x89, 0x50, 0x4e, 0x47])
+        try await cache.attachments.write(bytes, as: photo.id, in: Self.writing)
+        try await cache.attachments.save(ComposerDraft(items: [photo], changedAt: .now), for: Self.writing)
+        let first = await launch(server, cache)
+        await server.omit(Self.writing.chatID, deleted: true)
+        await first.workspaces.loadSessions(in: Self.writable, fresh: true)
+        await first.accessSettled()
+        await first.workspaces.savesSettled()
+        first.invalidate()
+
+        let next = await launch(server, cache)
+        let new = try #require(next.workspaces.startSession(in: Self.writable))
+        #expect(new != Self.writing)
+        let field = try #require(next.chats.store(for: new)).composer
+        await field.load()
+        #expect(field.text.isBlank)
+        #expect(field.items.map(\.name) == [photo.name])
+        #expect(try await cache.attachments.draft(Self.writing) == nil)
+        #expect(await server.posted.isEmpty)
+        let copy = try await cache.attachments.open(photo.id, in: new)
+        #expect(try copy.read(at: 0, count: bytes.count) == bytes)
+    }
+
+    @Test func aSavedDeletionPreventsAutomaticDeliveryBeforeTheWorkspaceOpens() async throws {
+        let cache = GRDBChatCache.inMemory(), server = AccessScript()
+        await server.omit(Self.writing.chatID, deleted: true)
+        let first = await launch(server, cache)
+        await first.accessSettled()
+        await first.workspaces.savesSettled()
+        first.invalidate()
+        // An older app left a waiting message under the deleted ID.
+        try await cache.save(queue("00000000-0000-4000-8000-000000000003"), for: Self.writing)
+        let next = await launch(server, cache)
+        await next.accessSettled()
+        #expect(await server.posted.isEmpty)
+        let new = try #require(next.workspaces.startSession(in: Self.writable))
+        let field = try #require(next.chats.store(for: new)).composer
+        await field.load()
+        #expect(field.text == ComposerText("hello"))
+        #expect(try await cache.sendQueue(Self.writing).isEmpty)
+        #expect(try await cache.sendQueue(new).isEmpty)
+        await next.chats.resumeSaved()
+        #expect(await server.posted.isEmpty)
+        #expect(field.text == ComposerText("hello"))
+    }
+
+    @Test func aListedDeletionWinsOverAnUnfinishedRead() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let transport = AccessScript()
+        let (scope, _) = try await opened(transport, cache: cache)
+        let store = try #require(scope.chats.store(for: Self.late))
+        await transport.holdNextRange()
+        let reading = Task { await store.open() }
+        await transport.waitForHeldRange()
+        await transport.omit(Self.late.chatID, deleted: true)
+        await scope.workspaces.loadSessions(in: Self.workspace, fresh: true)
+        await scope.accessSettled()
+        await transport.releaseRange()
+        await reading.value
+        #expect(store.transcript.value?.read.snapshot?.messageCount == nil)
+        #expect(scope.chats.existing(Self.late) == nil)
+        #expect(try await cache.read(Self.late).snapshot == nil)
+        #expect(try await cache.read(Self.chat).snapshot != nil)
+    }
+
+    @Test func aShortListAndFailedReadsAreNotProofOfDeletion() async throws {
+        let cache = GRDBChatCache.inMemory()
+        let transport = AccessScript()
+        let (scope, store) = try await opened(transport, cache: cache)
+        for failure: any Error in [CloudReadFailure.transient, URLError(.notConnectedToInternet), URLError(.timedOut),
+                                   CloudRefusal(status: 404, code: "not_found"), CloudRefusal(status: 503, code: "chat_not_found")] {
+            await transport.failHistory(failure)
+            await store.open()
+            #expect(store.transcript.missed)
+            #expect(store.transcript.value != nil)
+        }
+        await transport.omit(Self.chat.chatID, deleted: false)
+        await scope.workspaces.loadSessions(in: Self.workspace, fresh: true)
+        await scope.accessSettled()
+        #expect(scope.authorizes(.chat(Self.chat)))
+        #expect(try await cache.read(Self.chat).snapshot != nil)
+    }
+
     @Test func removalErasesTheWorkspacesTranscriptsAndQueuedMessages() async throws {
         let cache = GRDBChatCache.inMemory()
         let (scope, store) = try await opened(AccessScript(), cache: cache)
@@ -150,6 +365,10 @@ private actor AccessScript: ShellTransport {
     func holdNextList() { holdingList = true }
     func waitForHeldList() async { if heldList == nil { await withCheckedContinuation { listStarted = $0 } } }
     func releaseList() { heldList?.resume(); heldList = nil }
+    private var historyError: (any Error)?
+    private var omitted: (id: String, deleted: Bool)?
+    func failHistory(_ error: any Error) { historyError = error }
+    func omit(_ id: String, deleted: Bool) { omitted = (id, deleted) }
     func failLists() { failing = true }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) async throws -> CloudHistoryReply<TranscriptRange> {
@@ -178,18 +397,29 @@ private actor AccessScript: ShellTransport {
     }
 
     func since(_ key: ChatCacheKey, revision: Int) async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
-        try await fixture.since(key, revision: revision)
+        if let historyError { throw historyError }
+        return try await fixture.since(key, revision: revision)
     }
     func detail(_ key: ChatCacheKey.Workspace) async throws -> CloudWorkspaceResponse { try await fixture.detail(key) }
     func repositories(_ owner: OrganizationKey) async throws -> RepositoryListing { try await fixture.repositories(owner) }
     func identity(for account: ChatCacheKey.Account) async throws -> CloudMeResponse { try await fixture.identity(for: account) }
     func sessions(_ workspace: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<CloudChatListResult> {
-        try await fixture.sessions(workspace)
+        let reply = try await fixture.sessions(workspace)
+        guard let omitted else { return reply }
+        let chats = reply.result.chats.filter { $0.id != omitted.id }
+        let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chats))
+        let result: [String: Any] = ["chats": rows, "chatDeletions": omitted.deleted ? [omitted.id] : []]
+        return try JSONDecoder().decode(CloudHistoryReply<CloudChatListResult>.self,
+                                        from: JSONSerialization.data(withJSONObject: ["result": result]))
     }
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         try await fixture.prompts(key, query: query)
     }
-    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { .refused("unexpected_send") }
+    private(set) var posted: [ChatCacheKey] = []
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        posted.append(key)
+        return .refused(omitted?.id == key.chatID && omitted?.deleted == true ? "conversation_deleted" : "unexpected_send")
+    }
     func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
         throw ShellError.missingFixture
     }

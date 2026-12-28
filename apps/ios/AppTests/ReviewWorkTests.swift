@@ -101,6 +101,41 @@ import ZerosCore
         }
     }
 
+    @Test func aDeletedSideChatKeepsItsQueuedReviewAndQuotePreviews() async throws {
+        let threads: CloudGithubReply<CloudReviewThreads> = try await ReviewScript().github(chat.workspace, .inlineReview(7))
+        let comment = try #require(ReviewComment.all(threads.result, [], reading: ReviewRow.visibleBody).first)
+        let row = ReviewRow(comment: comment, reference: comment.reference(repository: "org/api", number: 7))
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = ComposerModel(key: chat, files: AttachmentFiles(directory: folder))
+        await old.load()
+        old.addReview(comment, reference: row.reference, label: row.label, detail: row.place)
+        old.addQuote("Selected words", answer: "answer")
+        try await sessionWait { old.items.count == 2 && old.items.allSatisfy { $0.file != nil } }
+        var items = old.items
+        for index in items.indices {
+            let path = AttachmentPolicy.path(id: items[index].id, name: items[index].name)
+            items[index].state = .uploaded(path: path, absolutePath: "/workspace/" + path)
+        }
+        let words = ComposerMessage(ComposerText("Please fix"), items: items)
+        let prefix = SessionSideChat.opening + ">\nEarlier work\n</context_handoff>\n\nUser message:\n"
+        let content = SendContent(text: words.text, attachments: words.attachments).continued(prefix, shown: words.text)
+        let request = CloudPromptRequest(chatId: chat.chatID, userMessageId: "queued", agentId: .claude,
+                                         prompt: content.prompt, startedAt: 0, bubble: content.bubble)
+        let entry = QueuedSend(try CloudPendingSend(request), id: "queued", text: words.text,
+                               attachments: content.names, createdAt: .now)
+        let key = ChatCacheKey(workspace: chat.workspace, chatID: "new")
+        let new = ComposerModel(key: key, files: old.files)
+        try await new.recover([entry], edit: nil, field: ComposerDraft(changedAt: .now), from: chat)
+        #expect(new.text.sent == "Please fix")
+        #expect(new.items.first?.review == row.reference)
+        #expect(await old.files.review(items[0].id, in: key)?.reference == row.reference)
+        let quote = try #require(new.items.last)
+        #expect(quote.quotedAnswer(in: key.chatID) == nil)
+        let preview = try #require(new.url(of: quote))
+        #expect(try String(contentsOf: preview, encoding: .utf8) == "Selected words")
+    }
+
     @Test func attachmentsHideCommentsExceptInsideCode() throws {
         let text = """
         Use defaults <!-- hidden

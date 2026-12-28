@@ -21,6 +21,7 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    @ObservationIgnored var missing: () -> Void = {}
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
     private(set) var openingRows: TranscriptSnapshot?
@@ -140,8 +141,14 @@ final class ChatStore {
                     self.openingRows = nil
                 }
             }
-            let next = try await TranscriptReader(transport: self.transport, cache: self.cache)
-                .read(base, count: summary.historyCache?.messageCount, older: older)
+            let next: ChatCacheRead
+            do {
+                next = try await TranscriptReader(transport: self.transport, cache: self.cache)
+                    .read(base, count: summary.historyCache?.messageCount, older: older)
+            } catch let refusal as CloudRefusal where refusal.status == 404 && refusal.code == "chat_not_found" {
+                if !Task.isCancelled { self.missing() }
+                throw refusal
+            }
             if !older { self.readAt = self.now() }
             if let held = self.transcript.value, held.read.generation == next.generation,
                held.read.snapshot == next.snapshot { return held }
@@ -195,12 +202,12 @@ final class ChatStore {
         }
     }
 
-    func invalidate() {
+    func invalidate(keepingDraft: Bool = false) {
         openingRows = nil
         transcript.invalidate()
         queue.invalidate()
         picked = nil
-        composer.invalidate()
+        composer.invalidate(keepingDraft: keepingDraft)
         isVisible = false
         wantedRevision = 0
         sender.invalidate()
@@ -222,6 +229,8 @@ final class ChatRegistry {
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
+    var chatMissing: (ChatCacheKey) -> Void = { _ in }
+    private var recovery: Task<Void, Never>?
     private var recent: [ChatStore] = []
     private var entries: [ChatCacheKey: WeakStore] = [:]
     let allowances = ChatAllowances()
@@ -277,7 +286,7 @@ final class ChatRegistry {
     }
 
     func store(for key: ChatCacheKey) -> ChatStore? {
-        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace else { return nil }
+        guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, !drafts.isDeleted(key) else { return nil }
         entries = entries.filter { $0.value.store != nil }
         // Open windows may still own a store beyond the strong retention limit.
         let store = entries[key]?.store ?? made(key)
@@ -294,6 +303,7 @@ final class ChatRegistry {
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
+        store.missing = { [weak self] in self?.chatMissing(key) }
         store.place = places[key]?.id
         store.asks.allowances = allowances
         store.placeTop = places[key]?.top
@@ -370,9 +380,11 @@ final class ChatRegistry {
             store.composer.adopt(drafts.text(key))
         }
         // Files wait beside the words. What no message needs any more, an earlier launch left behind.
-        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] where !draft.items.isEmpty {
-            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil else { continue }
-            drafts.keep(drafts.text(key), files: true, for: key)
+        for (key, draft) in (try? await cache.attachments.drafts(of: owner.account)) ?? [:] {
+            guard valid, owner.workspace(key.workspace.workspaceID) == key.workspace, entries[key]?.store == nil,
+                  !drafts.isDeleted(key) else { continue }
+            let plain = drafts.text(key)
+            drafts.keep(plain.isEmpty ? draft.text.copied : plain, files: !draft.items.isEmpty, for: key)
         }
         // Keep the local sources of queued quotes and reviews for the next edit.
         var kept = Set<String>()
@@ -398,10 +410,79 @@ final class ChatRegistry {
     /// Chats with messages saved from an earlier launch keep going without being opened.
     func resumeSaved() async {
         guard valid, let keys = try? await cache.chatsWithSends(owner.account) else { return }
-        for key in keys where owner.workspace(key.workspace.workspaceID) == key.workspace {
-            guard let store = store(for: key) else { continue }
-            await store.sender.load()
+        let copy = SavedCopy(journal: cache, owner: owner)
+        let grouped = Dictionary(grouping: keys, by: \.workspace)
+        for workspace in Set(grouped.keys).union(drafts.workspaces.map { owner.workspace($0) }) {
+            let chats = grouped[workspace] ?? []
+            guard valid, owner.workspace(workspace.workspaceID) == workspace else { continue }
+            // Home resumes sends before the workspace opens. Even its last saved list may have no survivors.
+            let saved: CloudChatListResult?
+            do { saved = try await copy.savedList(workspace.workspaceID) } catch { continue }
+            guard valid else { return }
+            if let saved, !saved.chatDeletions.isEmpty {
+                let local = drafts.chatIDs(in: workspace.workspaceID).union(chats.map(\.chatID))
+                let gone = local.intersection(saved.chatDeletions).filter {
+                    !drafts.isDeleted(ChatCacheKey(workspace: workspace, chatID: $0))
+                }
+                if !gone.isEmpty { await deleted(gone, in: workspace, list: saved).value }
+            }
+            for key in chats { await store(for: key)?.sender.load() }
         }
+    }
+
+    /// Stop delivery synchronously. Keep the old stores until their last saves reach disk, and serialize moves
+    /// so two deletions in one workspace can share the same new field.
+    func deleted(_ ids: Set<String>, in workspace: ChatCacheKey.Workspace, list: CloudChatListResult) -> Task<Void, Never> {
+        let old = entries.compactMap { key, entry in
+            key.workspace == workspace && ids.contains(key.chatID) ? entry.store : nil
+        }
+        // Invalidation clears the sender's edit ID. The field still holds the unsaved change at this point.
+        var edits: [ChatCacheKey: ComposerModel.QueuedEdit] = [:]
+        for store in old {
+            if let id = store.sender.editing, store.composer.isChanging {
+                edits[store.key] = .init(id: id, text: store.composer.text, items: store.composer.items)
+            }
+        }
+        let target = drafts.reserve(in: workspace, list: list)
+        invalidate(workspace: workspace, chatIDs: ids)
+        let previous = recovery
+        let task = Task {
+            await previous?.value
+            defer { drafts.finished(target) }
+            for store in old {
+                await store.sender.savesSettled()
+                await store.composer.settled()
+            }
+            guard valid, await drafts.restore(), let queues = try? await cache.chatsWithSends(owner.account) else { return }
+            let queued = queues.filter { $0.workspace == workspace }.map(\.chatID)
+            let pending = drafts.chatIDs(in: workspace.workspaceID).union(queued).union(old.map { $0.key.chatID })
+            for id in ids.intersection(pending).sorted() {
+                let key = ChatCacheKey(workspace: workspace, chatID: id)
+                guard valid, drafts.isDeleted(key) else { return }
+                let composer = old.first { $0.key == key }?.composer
+                try? await recover(key, composer: composer, edit: edits[key], into: target)
+            }
+            await drafts.settled()
+        }
+        recovery = task
+        return task
+    }
+
+    private func recover(_ key: ChatCacheKey, composer: ComposerModel?, edit: ComposerModel.QueuedEdit?,
+                         into target: ChatCacheKey) async throws {
+        let queue = try await cache.sendQueue(key)
+        let saved = try await cache.attachments.draft(key)
+        let field = composer?.lastDraft ?? saved ?? ComposerDraft(text: ComposerText(drafts.text(key)), changedAt: now())
+        let waiting = queue.entries.filter { !$0.wasStopped }
+        if !waiting.isEmpty || !field.isEmpty {
+            guard let store = store(for: target) else { return }
+            try await store.composer.recover(waiting, edit: edit, field: field, from: key)
+        }
+        // The new field is durable before either original is removed.
+        guard valid, drafts.isDeleted(key) else { return }
+        if !queue.holdsNothing { try await cache.save(ChatSendQueue(), for: key) }
+        if saved != nil { try await cache.attachments.save(ComposerDraft(changedAt: now()), for: key) }
+        drafts.keep("", files: false, for: key)
     }
 
     /// Back in the foreground: try what waits once more.
@@ -422,21 +503,27 @@ final class ChatRegistry {
     }
 
     /// Ids match in any letter case: the account stream names workspaces in lowercase.
-    func invalidate(workspace: ChatCacheKey.Workspace) {
+    func invalidate(workspace: ChatCacheKey.Workspace, chatIDs: Set<String>? = nil) {
         let id = workspace.workspaceID.lowercased()
         func matches(_ key: ChatCacheKey) -> Bool {
             key.workspace.account == workspace.account && key.workspace.workspaceID.lowercased() == id
+                && (chatIDs?.contains(key.chatID) ?? true)
         }
-        for (key, entry) in entries where matches(key) { entry.store?.invalidate() }
+        for (key, entry) in entries where matches(key) { entry.store?.invalidate(keepingDraft: chatIDs != nil) }
         entries = entries.filter { !matches($0.key) }
         recent.removeAll { matches($0.key) }
         live = live.filter { !matches($0.key) }
         lastLive = lastLive.filter { !matches($0.key) }
         places = places.filter { !matches($0.key) }
-        allowances.forget(workspace)
+        if let chatIDs {
+            for chatID in chatIDs { allowances.forget(ChatCacheKey(workspace: workspace, chatID: chatID)) }
+        } else {
+            allowances.forget(workspace)
+        }
         let prefix = mark(id)
-        lastChats.removeAll { $0.hasPrefix(prefix) }
+        lastChats.removeAll { $0.hasPrefix(prefix) && (chatIDs?.contains(String($0.dropFirst(prefix.count))) ?? true) }
         settings?.set(lastChats, forKey: Self.lastChatsKey)
+        guard chatIDs == nil else { return }
         drafts.forget(id)
         bridges.close { $0.account == workspace.account && $0.workspaceID.lowercased() == id }
     }

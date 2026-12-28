@@ -26,7 +26,7 @@ struct OpeningControl: View {
     let online: Bool
 
     var body: some View {
-        if FixtureTransport.openingReconnect || FixtureTransport.openingNews || FixtureTransport.populated {
+        if FixtureTransport.openingReconnect || FixtureTransport.openingNews || FixtureTransport.populated || FixtureTransport.openingDeleted {
             let replies = OpeningReplies.shared
             Button(action: replies.advance) { Color.clear.frame(width: 32, height: 32).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
@@ -41,6 +41,7 @@ extension FixtureTransport {
     /// Two launches of the same example account share a store and a last chat, isolated from other tests.
     static let openingCache = ProcessInfo.processInfo.environment["OPENING_CACHE"].flatMap(UUID.init(uuidString:))
         .map { "fixture-" + $0.uuidString }
+    static let openingDeleted = ProcessInfo.processInfo.arguments.contains("-fixture-opening-deleted")
     static let openingNews = ProcessInfo.processInfo.arguments.contains("-fixture-opening-news")
     static let openingReconnect = ProcessInfo.processInfo.arguments.contains("-fixture-opening-reconnect")
     static let openingPath = AsyncStream.makeStream(of: Bool.self)
@@ -85,6 +86,10 @@ extension FixtureTransport {
     @MainActor static func news() async throws -> CloudHistoryReply<CloudMessageDeltaResult> {
         let replies = OpeningReplies.shared
         replies.reads += 1
+        if openingDeleted {
+            await replies.wait(for: 1)
+            throw CloudRefusal(status: 404, code: "chat_not_found")
+        }
         await replies.wait(for: 2)
         let count = longChat ? 503 : 2
         let row: [String: Any] = ["index": count, "msgId": "plan-3", "kind": "text", "createdAt": 1_700_000_000_002,
