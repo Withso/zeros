@@ -158,6 +158,16 @@ struct SessionPageTests {
         }
     }
 
+    @Test(arguments: ["failed", "cancelled"])
+    func aRetryComparesWithTheLastModelThatAnswered(_ status: String) {
+        let first = turn("Plan", "claude-opus-5-5")
+        let attempt = turn("Build", "claude-opus-5-5", status: status)
+        let retry = turn("Retry", "claude-sonnet-5-6")
+        let page = Script.page([first, .agent("Ready"), attempt, retry, .agent("Done")])
+        #expect(Script.lines(page) == ["you: Plan", "answer: Ready", "you: Build",
+                                       "line: Now with Sonnet 5.6", "you: Retry", "answer: Done"])
+    }
+
     @Test func aMacSwitchIsNotRepeatedAndAPreviousSwitchDoesNotHideTheNextOne() {
         let first = turn("Plan", "claude-opus-5-5"), next = turn("Build", "claude-sonnet-5-6")
         for kind in ["model_switch", "harness_switch"] {
