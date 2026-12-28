@@ -7,6 +7,9 @@ const historyBytes = 5_000_000_000;
 // Page by file and version number. The scratch index keeps the byte-budget
 // pass ordered without a blocking sort of the entire history or a long lock.
 export async function prune(db: Database.Database, now: number, signal?: AbortSignal) {
+  const expireReceipts = db.prepare(`DELETE FROM drive_saves WHERE rowid IN
+    (SELECT rowid FROM drive_saves WHERE created_at < ? ORDER BY created_at LIMIT 256)`);
+  while (!signal?.aborted && expireReceipts.run(now - 90 * day).changes === 256) await setImmediate();
   const files = db.prepare("SELECT id,deleted_at,change FROM drive_files WHERE drive_id=?");
   const versions = db.prepare(`SELECT rowid,number,bytes,created_at,replaced_at,
     EXISTS(SELECT 1 FROM drive_copies c WHERE c.file_id=v.file_id AND c.version_id=v.id) pinned

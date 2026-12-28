@@ -547,10 +547,10 @@ it("remembers a UUID across restart, deletion, history pruning and permanent exp
   const again = openDriveStore()!;
   expect(await send()).toMatchObject({ result: "saved", saved: { id: a.id }, newest: { id: b.id } });
   for (const answer of [await send("b"), await send("a", "other"), await send("a", "notes.md", b.id)]) {
-    expect(answer).toMatchObject({ result: "refused", code: "taken" });
+    expect(answer).toMatchObject({ result: "refused", code: "reused" });
   }
   expect(again.details(drive)?.counter).toBe(2);
-  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2040, 1, 1));
+  const clock = vi.spyOn(Date, "now").mockReturnValue(a.created_at + 31 * 86400000);
   await again.cleanup();
   expect(await send()).toMatchObject({ result: "saved", saved: null, newest: { id: b.id } });
   const deletion = randomUUID();
@@ -559,7 +559,7 @@ it("remembers a UUID across restart, deletion, history pruning and permanent exp
   expect(gone.result).toBe("deleted");
   expect(await drop()).toEqual(gone);
   expect((await send()).newest?.kind).toBe("deleted");
-  clock.mockReturnValue(Date.UTC(2040, 3, 1));
+  clock.mockReturnValue(a.created_at + 62 * 86400000);
   await again.cleanup();
   expect(await send()).toEqual({ result: "saved", saved: null, newest: null });
   expect(await drop()).toEqual({ result: "deleted", saved: null, newest: null });
@@ -622,7 +622,6 @@ it("reports validation per path and rolls a failed mark back with its version an
   const plan = (sql: string, ...args: unknown[]) =>
     JSON.stringify(db.prepare("EXPLAIN QUERY PLAN " + sql).all(...args));
   expect(plan(changesQuery, drive, 0, 2)).toContain("drive_changes");
-  expect(plan("SELECT * FROM drive_versions WHERE save_id=?", id)).toContain("drive_version_save");
   expect(plan("SELECT * FROM drive_saves WHERE save_id=?", id)).toContain("sqlite_autoindex_drive_saves");
 });
 
@@ -636,4 +635,35 @@ it.each([true, false])("serializes 50 concurrent writes without gaps, shared pat
   expect(store.details(drive)?.counter).toBe(changes.length);
   for (const [i, write] of writes.entries()) expect(String(await store.read(write.saved.id))).toBe("value" + i);
   if (shared) expect(store.history(writes[0].file_id)).toHaveLength(50);
+});
+
+it("expires receipts after 90 days and keeps a retry with an expired base beside the current text", async () => {
+  const { store, drive, save, db } = await setup();
+  const base = await save("start");
+  const id = randomUUID();
+  const send = () => store.save(drive, "notes.md", Buffer.from("old"), base.id, agent, id);
+  const old = accepted(await send());
+  const newest = await save("current", old.id);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(old.created_at + 90 * 86400000);
+  await store.cleanup();
+  expect(await send()).toMatchObject({ result: "saved", saved: null, newest: { id: newest.id } });
+  clock.mockReturnValue(old.created_at + 91 * 86400000);
+  await store.cleanup();
+  expect(db.prepare("SELECT count(*) FROM drive_saves").pluck().get()).toBe(0);
+  const retry = await send();
+  expect(retry).toMatchObject({ result: "both", newest: { id: newest.id } });
+  expect(String(await store.read(retry.saved!.id))).toBe("old");
+  expect(store.list(drive)).toHaveLength(2);
+  expect(store.list(drive).find((row) => row.path === "notes.md")?.id).toBe(newest.id);
+  expect(await send()).toEqual(retry);
+});
+
+it("distinguishes a missing target and invalid program input", async () => {
+  const { store, drive } = await setup();
+  await expect(store.save(drive, "a", Buffer.from("x"), null, agent, "1")).rejects.toThrow(/UUID/);
+  expect(await store.delete(drive, "missing", "missing", agent, randomUUID())).toMatchObject({
+    result: "refused",
+    code: "gone",
+  });
+  expect(await store.restore(drive, "missing", agent, randomUUID())).toMatchObject({ result: "refused", code: "gone" });
 });

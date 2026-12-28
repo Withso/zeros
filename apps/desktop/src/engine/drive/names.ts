@@ -6,7 +6,7 @@ export const maxBytes = 100_000_000;
 export const maxFiles = 10_000;
 
 export class DriveError extends Error {}
-export type RefusalCode = "name" | "key" | "size" | "taken" | "full";
+export type RefusalCode = "name" | "key" | "size" | "taken" | "reused" | "gone" | "full";
 export class Refusal extends DriveError {
   constructor(
     readonly code: RefusalCode,

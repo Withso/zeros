@@ -55,11 +55,11 @@ interface Input {
 export function decide({ edit, head, writer, base, saveId, now, counter, ids }: Input): Decision {
   const rows: Version[] = [];
   const append = (kind: Version["kind"], content: Content, parent: string | null, second: string | null = null) => {
-    const beside = kind === "beside" ? head : null;
+    const beside = kind === "beside" && parent === head?.id ? head : null;
     const row: Version = {
       id: rows.length ? ids.second : ids.first,
-      file_id: beside ? ids.file : (head?.file_id ?? ids.file),
-      number: beside ? 1 : (head?.number ?? 0) + (kind === "merged" ? 2 : 1),
+      file_id: kind === "beside" ? ids.file : (head?.file_id ?? ids.file),
+      number: kind === "beside" ? 1 : (head?.number ?? 0) + (kind === "merged" ? 2 : 1),
       sha256: content.sha256,
       bytes: content.bytes,
       kind,
@@ -87,6 +87,8 @@ export function decide({ edit, head, writer, base, saveId, now, counter, ids }: 
     if (head.sha256 === edit.content.sha256) return { result: "same", rows, saved: head };
     if (head.sha256 !== edit.start?.sha256) {
       if (edit.prior) return { result: "same", rows, saved: edit.prior };
+      // A late delivery with an expired start cannot displace a live file.
+      if (base !== null && !edit.start) return { result: "both", rows, saved: append("beside", edit.content, base) };
       if (head.id !== base) {
         if (edit.merged) {
           const saved = append("saved", edit.content, base);

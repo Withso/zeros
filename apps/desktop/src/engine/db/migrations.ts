@@ -2095,7 +2095,6 @@ MIGRATIONS.push({
       UNIQUE(file_id, number)
     );
     CREATE INDEX drive_blob_refs ON drive_versions(sha256);
-    CREATE INDEX drive_version_save ON drive_versions(save_id);
     -- Retries must outlive pruning, including saves that wrote no version.
     CREATE TABLE drive_saves (
       save_id TEXT PRIMARY KEY NOT NULL,
@@ -2103,8 +2102,10 @@ MIGRATIONS.push({
       request TEXT NOT NULL,
       result TEXT NOT NULL,
       file_id TEXT NOT NULL,
-      saved_id TEXT
+      saved_id TEXT,
+      created_at INTEGER NOT NULL
     );
+    CREATE INDEX drive_save_time ON drive_saves(created_at);
     CREATE INDEX drive_saves_by_drive ON drive_saves(drive_id);
     CREATE TABLE drive_copies (
       place TEXT NOT NULL,

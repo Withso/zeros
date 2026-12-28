@@ -107,12 +107,12 @@ export class DriveStore {
   }
   private version(id: string) {
     const version = this.db.prepare("SELECT * FROM drive_versions WHERE id=?").get(id) as Version | undefined;
-    if (!version) throw new Refusal("taken", "This version is no longer available.");
+    if (!version) throw new Refusal("gone", "This version is no longer available.");
     return version;
   }
   private head(file: string, drive: string) {
     const entry = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(file, drive) as Entry | undefined;
-    if (!entry) throw new Refusal("taken", "This file is no longer available.");
+    if (!entry) throw new Refusal("gone", "This file is no longer available.");
     return entry;
   }
   read(id: string) {
@@ -145,13 +145,13 @@ export class DriveStore {
   private replay(req: Request): Answer | undefined {
     const { drive, saveId, request } = req;
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(saveId))
-      throw new Refusal("name", "Use a random UUID for each save.");
+      throw new TypeError("Use a random UUID for each save.");
     const done = this.db.prepare("SELECT * FROM drive_saves WHERE save_id=?").get(saveId) as
       | { drive_id: string; request: string; file_id: string; result: Outcome; saved_id: string | null }
       | undefined;
     if (!done) return;
     if (done.drive_id !== drive || done.request !== request)
-      throw new Refusal("taken", "This save identifier was already used.");
+      throw new Refusal("reused", "This save identifier was already used.");
     const newest = this.db.prepare(entries + " WHERE f.id=? AND f.drive_id=?").get(done.file_id, drive) as
       | Entry
       | undefined;
@@ -181,7 +181,13 @@ export class DriveStore {
           checkRoom(this.db, drive);
           const name =
             row.kind === "beside"
-              ? availableName(this.db, drive, path, head!.author ?? head!.who, head!.created_at)
+              ? availableName(
+                  this.db,
+                  drive,
+                  path,
+                  row.author ?? row.who,
+                  row.parent_id === head!.id ? head!.created_at : now,
+                )
               : path;
           this.db
             .prepare("INSERT INTO drive_files(id,drive_id,path,path_key,newest_id,change) VALUES (?,?,?,?,'',?)")
@@ -201,10 +207,12 @@ export class DriveStore {
           .run(row.id, row.kind === "deleted" ? now : null, row.change, row.file_id);
       }
       if (rows.length) this.db.prepare("UPDATE drives SET counter=counter+? WHERE id=?").run(rows.length, drive);
-      const file = saved?.file_id ?? head!.file_id;
+      const file = head?.file_id ?? saved!.file_id;
       this.db
-        .prepare("INSERT INTO drive_saves(save_id,drive_id,request,result,file_id,saved_id) VALUES(?,?,?,?,?,?)")
-        .run(saveId, drive, req.request, result, file, saved?.id ?? null);
+        .prepare(
+          "INSERT INTO drive_saves(save_id,drive_id,request,result,file_id,saved_id,created_at) VALUES(?,?,?,?,?,?,?)",
+        )
+        .run(saveId, drive, req.request, result, file, saved?.id ?? null, now);
       if (mark && saved) this.recordCopy(mark.place, saved.id, mark.mtimeMs, mark.path, mark.ctimeMs);
       return { result, saved: saved ? this.version(saved.id) : null, newest: this.head(file, drive) };
     })();
