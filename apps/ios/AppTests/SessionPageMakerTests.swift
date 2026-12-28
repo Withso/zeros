@@ -37,6 +37,10 @@ struct SessionPageMakerTests {
         #expect(!Script.lines(partial).contains { $0.hasPrefix("line:") })
         let full = await maker.make(snapshot([first] + tail), .init())
         #expect(Script.lines(full).filter { $0.hasPrefix("line:") } == ["line: Now with Sonnet 5.6"])
+        let same = Stored.you("Check", id: "last", next.fields)
+        let page = await maker.make(snapshot([first] + tail + [same, .agent("Checked")], revision: 2), .init())
+        let rows = SessionTimelineRow.all(page.items, turns: page.turns, outgoing: [])
+        #expect(rows.filter { if case .line = $0.item { true } else { false } }.count == 1)
     }
 
     @Test func onlyWhatChangedIsReadAgain() async {
