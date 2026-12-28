@@ -3134,18 +3134,18 @@ it("records an hour of writing faster than slow delivery without ending the turn
   const id = await h.session();
   vi.useFakeTimers();
   h.sessions.relaySlow(true);
-  const piece = "x".repeat(500);
-  for (let tick = 0; tick < 7200; tick++) {
+  const piece = "x".repeat(125);
+  for (let tick = 0; tick < 28800; tick++) {
     h.gateway.text(id, piece);
     h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(tick), title: "Step", kind: "other" } as SessionUpdate);
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(125);
   }
   h.gateway.finish(id);
   await vi.advanceTimersByTimeAsync(1);
   expect(h.events.at(-1)).toMatchObject({ kind: "done", stopReason: "end_turn" });
-  expect(h.texts(turnId).join("") === piece.repeat(7200)).toBe(true);
+  expect(h.texts(turnId).join("") === piece.repeat(28800)).toBe(true);
   const updates = h.events.filter(e => e.kind === "update");
-  expect(updates).toHaveLength(14400);
+  expect(updates).toHaveLength(57600);
   expect(updates.filter(e => e.delivery === "deferred")).toHaveLength(3600);
   expect(updates.filter(e => !e.delivery)).toHaveLength(0);
 });
@@ -3181,4 +3181,55 @@ it("shares ten slow updates per second fairly among thirty visible chats", async
     expect(h.events.filter(e => e.kind === "update")).toHaveLength(10 * i);
   }
   for (const { turnId } of turns) expect(h.texts(turnId)).toEqual(["hello"]);
+});
+
+it.each([false, true])("keeps one visible chat at its own pace beside 29 hidden ones, slow %s", async slow => {
+  const h = harness();
+  let visible = 29;
+  const turns = Array.from({ length: 30 }, (_, i) => h.start({ chatId: "chat-" + i, streamView: () => visible === i ? "visible" : "hidden" }));
+  await Promise.all(turns.map(t => t.started));
+  const ids = await Promise.all(turns.map((_, i) => h.session(i)));
+  vi.useFakeTimers();
+  h.sessions.relaySlow(slow);
+  for (let tick = 0; tick < 80; tick++) {
+    for (const id of ids) h.gateway.text(id, "a");
+    vi.advanceTimersByTime(50);
+  }
+  expect(h.texts(turns[29]!.turnId)).toHaveLength(slow ? 4 : 16);
+  visible = 0;
+  h.sessions.viewsChanged();
+  h.gateway.question(ids[29]!);
+  expect(h.events.at(-1)?.kind).toBe("question");
+  for (const id of ids) h.gateway.text(id, "x");
+  vi.advanceTimersByTime(slow ? 1000 : 250);
+  expect(h.texts(turns[0]!.turnId).at(-1)).toContain("x");
+});
+
+it("sends small slow batches directly, keeping their original order", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  h.gateway.text(id, "first");
+  h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: "step", title: "Step", kind: "other" } as SessionUpdate);
+  h.gateway.text(id, "last");
+  vi.advanceTimersByTime(1400);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates.map(e => e.update.sessionUpdate)).toEqual(["agent_message_chunk", "tool_call", "agent_message_chunk"]);
+  expect(updates.every(e => !e.delivery)).toBe(true);
+});
+
+it("keeps a batch live when padding the history reply would cost more bytes", async () => {
+  const h = harness();
+  h.start({ streamView: () => "visible" });
+  const id = await h.session();
+  vi.useFakeTimers();
+  h.sessions.relaySlow(true);
+  for (let i = 0; i < 6; i++) h.gateway.update(id, { sessionUpdate: "tool_call", toolCallId: String(i), title: "Report",
+    kind: "other", status: "completed", content: [{ type: "content", content: { type: "text", text: "x".repeat(6500) } }] } as SessionUpdate);
+  vi.advanceTimersByTime(2000);
+  const updates = h.events.filter(e => e.kind === "update");
+  expect(updates).toHaveLength(6);
+  expect(updates.every(e => !e.delivery)).toBe(true);
 });

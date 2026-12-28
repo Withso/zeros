@@ -17,7 +17,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { HOST_TOOL_NAMES, PUBLISH_SERVER, type PublishAsk, type PublishOutcome } from "./publish-tool";
 import { catalogModels, listedModel } from "./catalog-models";
 import { askedSettings, fittingSettings, type HostModelAsk, type HostModelSettings, sameSettings, settingsEnv } from "./model-settings";
-import { BODY } from "@zeros/protocol/relay/records";
+import { BODY, wireSize } from "@zeros/protocol/relay/records";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -367,6 +367,7 @@ interface Turn {
    */
   outbox: Outgoing[];
   slowTail?: PublishedUpdate;
+  slowBatch?: { remaining: number; next: number };
   waiting: { bytes: number; updates: number };
   readyAt?: number;
   streamView?: () => StreamView;
@@ -1369,28 +1370,37 @@ export class HostAgentSessions {
     const now = Date.now();
     const order = [...this.turns.values()].filter(turn => !turn.tripped && turn.readyAt !== undefined && turn.readyAt <= now)
       .sort((a, b) => (a.served ?? 0) - (b.served ?? 0));
+    // Check again at delivery: the viewer may have moved while we gathered.
+    // Recording for absent readers must not compete with a visible chat.
+    for (const turn of order) if (turn.streamView?.() === "hidden") this.flushAll(turn, true);
     while (order.length && this.pace.messages >= 1 && this.pace.bytes > 0) {
       const turn = order.shift()!;
+      if (turn.readyAt === undefined) continue;
       const bytes = this.sendNext(turn);
       if (bytes) this.spend(bytes);
       turn.served = ++this.served;
-      if (turn.outbox.length) order.push(turn);
+      if (turn.outbox.length && turn.readyAt <= now) order.push(turn);
     }
     this.schedule();
   }
 
   /** Publishes everything the turn has waiting, before a prompt or the turn's end, which must follow it. */
-  private flushAll(turn: Turn): void {
+  private flushAll(turn: Turn, hidden = turn.streamView?.() === "hidden"): void {
     this.refill();
     while (turn.outbox.length || turn.slowTail) {
       const bytes = this.sendNext(turn);
-      if (bytes) this.spend(bytes);
+      if (bytes && !hidden) this.spend(bytes);
     }
   }
 
   private sendNext(turn: Turn): number {
-    if (this.slow || turn.slowTail) return this.recordBatch(turn, false);
+    if (turn.slowTail || (this.slow && cheaperFromHistory(turn))) return this.recordBatch(turn, false);
+    if (this.slow) turn.slowBatch ??= { remaining: turn.waiting.updates, next: Date.now() + RELAY_ALLOWANCE.slowTurnMs };
     const event = this.takeNext(turn);
+    if (turn.slowBatch && (!this.slow || --turn.slowBatch.remaining <= 0 || !turn.outbox.length)) {
+      if (this.slow && turn.outbox.length) turn.readyAt = turn.slowBatch.next;
+      turn.slowBatch = undefined;
+    }
     if (!event) return 0;
     this.publish(turn, event);
     return activitySize(event.update);
@@ -1404,6 +1414,7 @@ export class HostAgentSessions {
    */
   private recordBatch(turn: Turn, early: boolean): number {
     const ready = turn.readyAt;
+    turn.slowBatch = undefined;
     let last = turn.slowTail;
     while (turn.outbox.length) {
       const event = this.takeNext(turn);
@@ -2169,6 +2180,40 @@ export class HostAgentSessions {
       ...(request.expiresAt !== undefined ? { deadline: request.expiresAt } : {}),
     });
   }
+}
+
+/**
+ * One marker plus two window round trips costs at least five records when
+ * the tail doesn't cover the gap. Compare padded bytes too: a page can
+ * round up to a larger record than all its entries would use separately.
+ * The envelope estimates include the event cursor or the window row id.
+ */
+function cheaperFromHistory(turn: Turn): boolean {
+  const tail = RELAY_ALLOWANCE.warmHistoryEntries;
+  if (turn.waiting.updates < tail) return false;
+  const packet = (size: number) => wireSize("bulk", Math.min(BODY.bulk, size));
+  const request = packet(400);
+  let live = 0, history = request, records = 1, page = 0, rows = 0;
+  const finish = () => {
+    if (!rows) return;
+    history += request + packet(page + 256);
+    records += 2;
+    page = rows = 0;
+  };
+  for (let i = turn.outbox.length - 1; i >= 0; i--) {
+    const entry = turn.outbox[i]!;
+    const size = Math.ceil(entry.size / entry.updates);
+    for (let n = 0; n < entry.updates; n++) {
+      live += packet(size + 256);
+      const row = Math.max(128, size - OUTGOING_OVERHEAD + 128);
+      if (page + row + 256 > BODY.bulk) finish();
+      page += row;
+      rows++;
+      if (records === 1 && rows === tail) finish();
+    }
+  }
+  finish();
+  return records < turn.waiting.updates && history < live;
 }
 
 /** An update's size as it waits and as it is sent: its JSON, plus `OUTGOING_OVERHEAD`. */
