@@ -119,46 +119,56 @@ extension SessionModel {
         guard let history = store.sender.editHistory,
               let revision = fields["historyState"]?.objectValue?["revision"]?.integer,
               let last = fields["messages"]?.arrayValue?.last?.objectValue?["msgId"]?.text,
-              history.lastMessage == nil || history.lastMessage == last,
               history.revision == nil || history.revision == revision,
               history.userRevision == nil || history.userRevision == userRevision else { throw changed }
-        if history.userRevision == nil {
-            try await compareShown(history.shown, with: fields, revision: revision, userRevision: userRevision)
-        }
+        try await compareShown(history, with: fields, revision: revision)
         let sequence = try await history.sequence(store)
         guard store.sender.editHistory === history else { throw SendError.inProgress }
         return ["revision": .integer(Int64(revision)), "lastMsgId": .string(last),
                 "userRevision": .integer(Int64(userRevision)), "sequence": .string(sequence)]
     }
 
-    /// With no live counter at the start, compare the visible suffix, including edits under unchanged IDs.
-    private func compareShown(_ shown: [CloudIndexedMessage], with window: SessionRow.Fields,
-                              revision: Int, userRevision: Int) async throws {
+    /// Walk back through new work to the row that was last on screen. Without a live text revision,
+    /// keep going from there to compare the messages the person saw when they began editing.
+    private func compareShown(_ history: SessionEditHistory, with window: SessionRow.Fields, revision: Int) async throws {
         let changed = SessionEditHistory.changed
-        guard !shown.isEmpty else { throw changed }
-        var fields = window, remaining = shown.count
-        while remaining > 0 {
-            guard let messages = fields["messages"]?.arrayValue, !messages.isEmpty,
-                  fields["cutRevision"] == true, fields["historyState"]?.objectValue?["revision"]?.integer == revision,
-                  (fields["userRevision"]?.integer ?? 0) == userRevision else { throw changed }
-            for item in messages.reversed().prefix(remaining) {
+        guard let anchor = history.lastMessage, history.userRevision != nil || !history.shown.isEmpty else { throw changed }
+        var fields = window, seeking = true, remaining = history.shown.count
+        var cursors = Set<String>()
+        while true {
+            guard let messages = fields["messages"]?.arrayValue, let first = messages.first?.objectValue?["msgId"]?.text,
+                  fields["historyState"]?.objectValue?["revision"]?.integer == revision,
+                  cursors.insert(first).inserted else { throw changed }
+            for item in messages.reversed() {
+                guard let current = item.objectValue, let id = current["msgId"]?.text else { throw changed }
+                if seeking && id != anchor {
+                    guard let kind = current["kind"]?.text else { throw changed }
+                    if kind == "text", !history.local.contains(id) {
+                        guard let payload = current["payload"]?.text else { throw changed }
+                        let row = SessionRow(id: id, kind: kind, payload: payload, createdAt: nil)
+                        guard row.role != "user" else { throw changed }
+                    }
+                    continue
+                }
+                seeking = false
+                if remaining == 0 { return }
                 remaining -= 1
-                let row = shown[remaining]
-                guard let current = item.objectValue, current["msgId"]?.text == row.msgId,
-                      current["kind"]?.text == row.kind, let payload = current["payload"]?.text else { throw changed }
+                let row = history.shown[remaining]
+                guard id == row.msgId, current["kind"]?.text == row.kind,
+                      let payload = current["payload"]?.text else { throw changed }
                 if payload != row.payload {
-                    let old = SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: nil)
-                    let new = SessionRow(id: row.msgId, kind: row.kind, payload: payload, createdAt: nil)
+                    let old = SessionRow(id: id, kind: row.kind, payload: row.payload, createdAt: nil)
+                    let new = SessionRow(id: id, kind: row.kind, payload: payload, createdAt: nil)
                     guard old.role == new.role, old.fields["text"] == new.fields["text"] else { throw changed }
                 }
+                if remaining == 0 { return }
             }
-            if remaining > 0 {
-                var params = TranscriptLiveWindow.request(key.chatID)
-                params["before"] = .integer(Int64(shown[remaining].index + 1))
-                let page = try await requests.request("messages.window", params, timeout: .seconds(20))
-                guard let older = page.objectValue else { throw changed }
-                fields = older
-            }
+            // A count from before the edit cannot locate this page after more rows were appended.
+            var params = TranscriptLiveWindow.request(key.chatID)
+            params["beforeMsgId"] = .string(first)
+            let page = try await requests.request("messages.windowOlder", params, timeout: .seconds(20))
+            guard let older = page.objectValue else { throw changed }
+            fields = older
         }
     }
 

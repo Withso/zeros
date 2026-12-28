@@ -109,7 +109,7 @@ import ZerosCore
         let model = try await open(["messages.window": window, "prompts.list": queue, "turns.reset": Self.reset,
                                     "changed": .bool(changed), "expectedHistory": [
                                         "revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "4"]])
-        model.chat.newest.window = Self.knownWindow
+        try showKnownTail(in: model)
         model.change(message)
         model.composer.text = ComposerText("edited")
         if changed {
@@ -127,6 +127,13 @@ import ZerosCore
         "messageFeed": ["epoch": "one", "sequence": 1], "messages": [], "userRevision": 3,
     ])
 
+    private func showKnownTail(in model: SessionModel) throws {
+        let last = SessionSample(messages: [.agent("Checked", id: "tail")]).rows[0]
+        let row = try JSONDecoder().decode(CloudIndexedMessage.self, from: JSONEncoder().encode(last))
+        model.store.shownRows = { TranscriptSnapshot(revision: 1, messageCount: 1, rows: [0: row], historyState: nil) }
+        model.chat.newest.window = Self.knownWindow
+    }
+
     private func guarded(_ expected: String, serverOffset: TimeInterval) async throws -> (SessionModel, SessionSampleTransport) {
         let model = try await open([
             "messages.window": ["cutRevision": true, "historyState": ["revision": 7], "userRevision": 3,
@@ -135,7 +142,7 @@ import ZerosCore
             "turns.reset": Self.reset,
             "expectedHistory": ["revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": .string(expected)],
         ])
-        model.chat.newest.window = Self.knownWindow
+        try showKnownTail(in: model)
         return (model, try #require(model.store.transport as? SessionSampleTransport))
     }
 
@@ -265,7 +272,11 @@ import ZerosCore
         let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count,
                                           rows: Dictionary(uniqueKeysWithValues: rows.map { ($0.index, $0) }), historyState: nil)
         var current = earlier.messages
-        if scenario == "removed" { current.removeLast() }
+        if scenario == "removed" { current.removeAll() }
+        if scenario == "older page" {
+            current.append(.raw("status", ["state": "working"], id: "status"))
+            current.append(.raw("text", ["role": "system", "text": "Started"], id: "notice"))
+        }
         if scenario == "changed words" { current[0] = .user("revised elsewhere", id: message.id) }
         if scenario == "teammate" { current.append(.user("another request", id: "other")) }
         if scenario == "waiting" { current.append(.user("also check this", id: "local")) }
