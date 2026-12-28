@@ -40,7 +40,14 @@ describe("Boat API boundary", () => {
     await expect(f.client.request("/snapshots/snapshot_fixture/tree", { maxResponseBytes: 65 * 1024 * 1024 })).rejects.toThrow();
     expect(f.fetcher).not.toHaveBeenCalled();
   });
-  it.each(["boat_starting", "boat_restoring"])("retains only the closed boot classification for %s", async code => {
+  it.each(["/sandboxes", "/sandboxes/bx_23456789/fork"])("keeps an old %s receipt uncertain after a request change", async path => {
+    const f = fixture();
+    f.fetcher.mockResolvedValue(Response.json({ ok: false, code: "idempotency_key_reused" }, { status: 409 }));
+    await expect(f.client.request(path, { method: "POST", idempotencyKey: "same", body: { noEnv: true } }))
+      .rejects.toMatchObject({ code: "provider_idempotency_conflict", retryable: true, httpStatus: 409 });
+    expect(f.fetcher).toHaveBeenCalledOnce();
+  });
+  it.each(["boat_starting", "boat_restoring", "sandbox_securing"])("retains only the closed boot classification for %s", async code => {
     const f = fixture();
     f.fetcher.mockResolvedValue(Response.json({ ok: false, code, message: "private-canary" }, { status: 409 }));
     const error = await f.client.request("/sandboxes/bx_23456789/commands", { method: "POST" }).catch(error => error);

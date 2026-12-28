@@ -1,7 +1,7 @@
 // A stateful Boat for tests. It encodes only what we rely on Boat for; each
 // assumption is listed in BOAT_FAKE_ASSUMPTIONS and nothing here talks to Boat.
 import { createHash } from "node:crypto";
-import type { BoatNamedSnapshotList, CloudV2CommandResult, CloudV2Compute } from "../boat.js";
+import { boatLabels, type BoatMachine, type BoatCreateInput, type BoatForkInput, type BoatNamedSnapshotList, type CloudV2CommandResult, type CloudV2Compute } from "../boat.js";
 import { BoatBootPendingError, BoatForkRefusedError, BoatSnapshotExpiredError } from "../boat-client.js";
 import { CloudProviderError } from "../provider-error.js";
 import { READY_COPY_SECRET_PATHS } from "../ready-copies.js";
@@ -19,7 +19,11 @@ export const BOAT_FAKE_ASSUMPTIONS = [
   { verified: "2026-11-21", assumption: "Boat refuses a fork of a machine still archiving (409 fork_failed, \"Fork needs a completed snapshot\") before making anything" },
   { verified: "2026-11-21", assumption: "stoppedAt is null while archiving and set when the machine becomes archived: the archive-end time, not the accept time" },
   { verified: false, assumption: "a reply can be lost after Boat acted, so the caller sees an error although the machine exists" },
-  { verified: "2026-11-21", assumption: "a fork carries its source's environment; a fork request's env does not replace it" },
+  { verified: "2026-11-21", assumption: "without noEnv, a fork carried its source's environment despite env: {}" },
+  { verified: false, assumption: "noEnv starts without account settings and a fork inherits no source variables" },
+  { verified: false, assumption: "keepFiles preserves sign-in files on snapshot and fork starts, including from a noEnv source" },
+  { verified: false, assumption: "a request label finds the same machine after a conflict across a settings change" },
+  { verified: false, assumption: "labels on create and fork belong only to the new machine and PATCH replaces all labels" },
   { verified: "2026-11-21", assumption: "a fork is a fresh boot from its source's disk: none of its source's processes, and its enabled units start" },
   { verified: "2026-11-21", assumption: "worker unit stays disabled: a unit stopped and disabled before a stop is inactive and disabled after resume and in a fork; one left enabled runs in both" },
   { verified: "2026-11-21", assumption: "an explicit stop freezes running processes and resume restores them; a stop is accepted while a command runs and archives normally" },
@@ -45,6 +49,7 @@ export const BOAT_FAKE_ASSUMPTIONS = [
 ] as const;
 
 type Machine = {
+  noEnv: boolean; keepFiles: boolean; labels: Record<string, string>;
   id: string; name: string; state: "running" | "archiving" | "archived" | "deleted";
   env: Record<string, string>; files: Map<string, string>; from: string | null; source: string | null;
   createdAt: number; stoppedAt: number | null;
@@ -107,7 +112,7 @@ export class FakeBoat implements CloudV2Compute {
   /** Names other deployments or people saved on the same account: listed, never this deployment's. */
   readonly foreignSnapshots = new Set<string>();
 
-  constructor(public clock: () => number = () => Date.now()) {}
+  constructor(public clock: () => number = () => Date.now(), public cleanMachines = false) {}
 
   /** The next call of `op` acts, then loses its reply. */
   loseNextReply(op: "create" | "fork" | "stop" | "delete"): void { this.lose.add(op); }
@@ -143,7 +148,7 @@ export class FakeBoat implements CloudV2Compute {
     return id;
   }
 
-  async create(input: { key: string; from?: string; name: string; env: Record<string, string> }) {
+  async create(input: BoatCreateInput) {
     this.record("create", input);
     const known = this.keyed(input.key);
     if (known) return this.replied("create", { sandboxId: known });
@@ -152,17 +157,20 @@ export class FakeBoat implements CloudV2Compute {
       throw new CloudProviderError("provider_request_failed", "Boat API request did not succeed", false, { httpStatus: 400 });
     }
     const files = new Map(input.from ? this.snapshots.get(input.from) ?? [] : []);
-    const id = this.make(input.key, { name: input.name, env: { ...input.env }, files, from: input.from ?? null, source: null });
+    const id = this.make(input.key, { noEnv: this.cleanMachines, keepFiles: this.cleanMachines && Boolean(input.from),
+      labels: boatLabels(input, "alpha", input.key), name: input.name, env: { ...input.env }, files, from: input.from ?? null, source: null });
     return this.replied("create", { sandboxId: id });
   }
 
-  async fork(sourceId: string, input: { key: string; name?: string; ttlSeconds: number }) {
+  async fork(sourceId: string, input: BoatForkInput) {
     this.record("fork", sourceId, input);
     const known = this.keyed(input.key);
     if (known) return this.replied("fork", { sandboxId: known });
     const source = this.live(sourceId);
     if (source.state !== "archived") throw new BoatForkRefusedError();
-    const id = this.make(input.key, { name: `${source.name} fork`, env: { ...source.env }, files: new Map(source.archive ?? source.files), from: null, source: sourceId,
+    const noEnv = this.cleanMachines || source.noEnv;
+    const id = this.make(input.key, { noEnv, keepFiles: this.cleanMachines, labels: boatLabels(input, "alpha", input.key),
+      name: `${source.name} fork`, env: noEnv ? {} : { ...source.env }, files: new Map(source.archive ?? source.files), from: null, source: sourceId,
       worker: { enabled: source.worker.enabled, active: source.worker.enabled }, leaseUntil: this.clock() + input.ttlSeconds * 1000 });
     return this.replied("fork", { sandboxId: id });
   }
@@ -213,6 +221,12 @@ export class FakeBoat implements CloudV2Compute {
     if (this.startingCommands) this.starting.set(sandboxId, this.startingCommands);
     // Boat's lease is the resume's ttl; boat.ts sends 24 hours when none is given.
     machine.state = "running"; machine.leaseUntil = this.clock() + (ttlSeconds ?? 24 * 60 * 60) * 1000;
+  }
+
+  async label(sandboxId: string, machine: BoatMachine) {
+    this.record("label", sandboxId, machine);
+    const target = this.live(sandboxId);
+    if (!Object.keys(target.labels).length) target.labels = boatLabels(machine, "alpha");
   }
 
   async extendLease(sandboxId: string) { this.record("extendLease", sandboxId); this.live(sandboxId); }
@@ -374,7 +388,7 @@ export class FakeBoat implements CloudV2Compute {
   machine(id: string): Machine | undefined { return this.machines.get(id); }
   /** Shortcut for tests that need a ready copy's source: a stopped machine. */
   stopped(name: string, files: Record<string, string> = {}): string {
-    const id = this.make(`fixture:${name}:${this.next}`, { name, env: {}, files: new Map(Object.entries(files)), from: null, source: null });
+    const id = this.make(`fixture:${name}:${this.next}`, { noEnv: false, keepFiles: false, labels: {}, name, env: {}, files: new Map(Object.entries(files)), from: null, source: null });
     const machine = this.machines.get(id)!;
     machine.state = "archived"; machine.stoppedAt = this.clock();
     return id;
