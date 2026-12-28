@@ -2872,20 +2872,20 @@ describe("a served host runs the providers' own sessions", () => {
       expect(live.map(event => event.kind)).toEqual(["text", "text", "done", "text", "done"]);
       expect(live).toMatchObject([
         { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
-        { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+        { kind: "text", text: "\n\n" + HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
       ]);
       const window = await a.read("messages.window", workspaceId, { chatId }) as { ok: true; result: { entries: Array<Record<string, unknown>> } };
       const views = window.result.entries.map(({ kind, text, stopReason }) => ({ kind, ...(text === undefined ? {} : { text }), ...(stopReason === undefined ? {} : { stopReason }) }));
       expect(views).toEqual([
         { kind: "user", text: "plan it" }, { kind: "text", text: "Here is the plan." }, { kind: "text", text: "Done planning." }, { kind: "done", stopReason: "end_turn" },
-        { kind: "user", text: "show me the token" }, { kind: "text", text: HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
+        { kind: "user", text: "show me the token" }, { kind: "text", text: "\n\n" + HOST_TRIPWIRE_TEXT }, { kind: "done", stopReason: "cancelled" },
       ]);
       const snapshot = JSON.stringify(await a.client.call("snapshot", {}));
       expect(snapshot).not.toMatch(/"update"|"failed"/);
 
       // The host keeps the full record: version 4 shapes, home and checkout paths made relative, and the real ending.
       const rows = hostDbOf(running).prepare("SELECT kind, body FROM host_transcript WHERE chat_id = ? ORDER BY seq").all(chatId) as Array<{ kind: string; body: string }>;
-      expect(rows.map(row => row.kind)).toEqual(["user", "update", "update", "update", "update", "update", "update", "done", "user", "text", "done"]);
+      expect(rows.map(row => row.kind)).toEqual(["user", "update", "update", "update", "update", "update", "update", "done", "user", "update", "done"]);
       expect(rows.at(-1)!.body).toBe("failed");
       const updates = rows.filter(row => row.kind === "update").map(row => JSON.parse(row.body));
       expect(updates).toContainEqual(expect.objectContaining({ toolCallId: "plan", todos: [{ content: "Read src/app.ts", status: "completed" }, { content: "Fix it", status: "in_progress" }] }));

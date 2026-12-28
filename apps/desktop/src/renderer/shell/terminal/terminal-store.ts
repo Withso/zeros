@@ -688,13 +688,14 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
 export function clearTerminalFolders(
   folders: readonly string[],
   owner?: string | ((folder: string) => boolean),
+  retainedRoots?: readonly string[],
 ): void {
   const removedRoots = [...new Set(folders.filter(Boolean))];
   if (removedRoots.length === 0) return;
   const projects = typeof owner === "string" ? loadProjects() : [];
   const folderWasRemoved = typeof owner === "function" ? owner : (folder: string) =>
     owner
-      ? folderIsOwnedByProject(folder, owner, projects, removedRoots)
+      ? folderIsOwnedByProject(folder, owner, projects, removedRoots, retainedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
   // An archive supplies its own ownership predicate and retains its layout.
   if (typeof owner !== "function")

@@ -1348,6 +1348,7 @@ export class RemoteHostBridge implements RemoteRouter {
     });
     const panel: PanelActions = {
       target, ...state,
+      chatAgentId: chatId => this.content(target.hostId)?.workspaces[target.workspaceId]?.chats.find(chat => chat.chatId === chatId)?.agentId,
       rewind: (chatKey, messageId) => this.rewind(chatKey, messageId),
       undoRewind: resetId => this.undoRewind(resetId),
       access: async () => {

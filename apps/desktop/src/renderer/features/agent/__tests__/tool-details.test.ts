@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { renderDetail } from "../renderers/event-row-renderer";
+import { groupShowsFailure } from "../renderers/tool-failure";
 import { metaForEvent } from "../renderers/event-meta";
 import type { AgentToolMessage } from "../use-agent-session";
 import type { RendererContext } from "../renderers/types";
@@ -379,4 +380,31 @@ describe("expanded tool details", () => {
     expect(html).toContain("<img");
     expect(html).not.toContain("&quot;data&quot;");
   });
+});
+
+it("keeps a stopped command quiet in the row, details and folded group while preserving real failures", () => {
+  const command = tool({ rawInput: { description: "Run every test", command: "pnpm test" },
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] });
+  expect(metaForEvent(command)).toMatchObject({ label: "Run every test", trailing: "Stopped", expandable: true });
+  expect(metaForEvent(command).target).toBeUndefined();
+  expect(render(command)).toContain("$ pnpm test");
+  expect(render(command)).toContain("No output was captured.");
+  expect(groupShowsFailure([command], true)).toBe(false);
+  const failed = tool({ status: "failed", rawOutput: "Permission denied" });
+  expect(groupShowsFailure([failed, command], true)).toBe(true);
+});
+
+it("keeps the command in a stopped row without a description", () => {
+  const row = tool({ rawInput: { command: "sleep 60" }, rawOutput: { _zerosToolCompletion: "stopped" } });
+  expect(metaForEvent(row)).toMatchObject({ target: "sleep 60", trailing: "Stopped" });
+});
+
+it("labels a stopped child group quietly even when folded", () => {
+  const ctx = { subagentChildren: new Map(), pendingQuestionToolCallIds: new Set() } as unknown as RendererContext;
+  const message = tool({ toolKind: "subagent", title: "Agent", rawInput: { description: "Run tests" },
+    rawOutput: { _zerosToolCompletion: "stopped", status: "stopped" } });
+  const html = renderToStaticMarkup(createElement(SubagentCard, { message, ctx }));
+  expect(html).toContain(">Stopped<");
+  expect(html).not.toContain("text-red-text");
+  expect(groupShowsFailure([message], true)).toBe(false);
 });

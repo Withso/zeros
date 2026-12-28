@@ -1,6 +1,7 @@
+import { remoteTurnNoticeText } from "../../../shared/remote-turn-notice";
 import { REMOTE_REFUSAL_FALLBACK_TEXT, REMOTE_STRUCTURED_REFUSALS_VERSION } from "@zeros/protocol/remote-pairing";
 import { remoteHostOperationPermission } from "@zeros/protocol/remote-host";
-import { remoteUpdateText, RemoteStopReasonSchema } from "@zeros/protocol/remote-agents";
+import { type RemoteAgentUpdate, remoteUpdateText, RemoteStopReasonSchema } from "@zeros/protocol/remote-agents";
 import type { HostResult, RemoteHostEvent } from "../host/adapter";
 import type { HostTranscriptEntry } from "../host/transcript";
 
@@ -64,13 +65,19 @@ export function requestsForSession(result: HostResult, forms: RequestForms): Hos
     ? { ...result, result: { ...result.result as object, requests: (requests as object[]).flatMap(request => requestForSession(request, forms) ?? []) } } : result;
 }
 
+// Text-only apps concatenate all the pieces of a turn.
+function earlierText(turnId: string, update: RemoteAgentUpdate) {
+  const notice = remoteTurnNoticeText(turnId, update);
+  return notice === null ? remoteUpdateText(update) : "\n\n" + notice;
+}
+
 export function eventForSession(event: RemoteHostEvent, structured: boolean, agentSessions: boolean, authority = false, forms: RequestForms = {}): RemoteHostEvent | null {
   if (event.kind === "permission" || event.kind === "question") return requestForSession(event, forms);
   if (!authority && (event.kind === "message" || event.kind === "queue")) return null;
   if (event.kind === "rewound" && !forms.chatRewinds) return null;
   if (!agentSessions) {
     if (event.kind === "update") {
-      const text = remoteUpdateText(event.update);
+      const text = earlierText(event.turnId, event.update);
       return text === null ? null : { kind: "text", workspaceId: event.workspaceId, chatId: event.chatId, turnId: event.turnId, text };
     }
     if (event.kind === "done") return { ...event, stopReason: earlierStopReason(event.stopReason) };
@@ -86,7 +93,7 @@ export function entryForSession(entry: HostTranscriptEntry, structured: boolean,
   }
   if (!agentSessions) {
     if (entry.kind === "update") {
-      const text = remoteUpdateText(entry.update);
+      const text = earlierText(entry.turnId, entry.update);
       return text === null ? null : { seq: entry.seq, turnId: entry.turnId, kind: "text", text, recordedAt: entry.recordedAt };
     }
     if (entry.kind === "done") return { ...entry, stopReason: earlierStopReason(entry.stopReason) };
