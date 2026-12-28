@@ -86,7 +86,7 @@ internal class SampleGithub(
         sent: SampleRequest,
     ): JsonObject {
         val request = sent.body
-        if (workspace.isViewOnly) throw SampleRefusal(CONFLICT, "workspace_read_only")
+        if (!workspace.canWrite) throw SampleRefusal(CONFLICT, "workspace_read_only")
         val name = request.text("op")
         val answer = answers[name]
         if (answer == null || request.parameters.keys != PARAMETERS[name].orEmpty()) {

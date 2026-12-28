@@ -85,10 +85,16 @@ internal class SampleWorkspace(
     val pullRequest: Int? = null,
     /** Someone else's, which this account follows and can only read. */
     val isViewOnly: Boolean = false,
-    var canWrite: Boolean = !isViewOnly,
     /** By path, the words in each. */
     val files: Map<String, String> = emptyMap(),
 ) {
+    private var writer: Boolean? = null
+    var canWrite: Boolean
+        get() = writer ?: !isViewOnly
+        set(value) {
+            writer = value
+        }
+
     var feed = SampleFeed()
     var historyReplacement = true
 
@@ -146,7 +152,10 @@ internal class SampleWorkspace(
             put("following", isViewOnly)
             put("pinned", false)
             put("readOnly", !canWrite)
-            put("canExecute", canWrite)
+            writer?.let {
+                put("teamWriting", 1)
+                put("canExecute", it)
+            }
             put("canManage", !isViewOnly)
             putJsonObject("capabilities") {
                 listOf("design", "browser", "terminal", "files", "git").forEach { put(it, true) }

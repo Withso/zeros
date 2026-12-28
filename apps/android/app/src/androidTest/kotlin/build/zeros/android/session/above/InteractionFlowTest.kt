@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleAccount
@@ -19,6 +20,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class InteractionFlowTest : AboveFlow() {
+    init {
+        workspace.canWrite = true
+    }
+
     private fun frame(json: String) {
         app.waitUntil { app.cloud.isConnected(workspace) }
         compose.runOnIdle { app.cloud.ask(chat, WireJson.parseToJsonElement(json).jsonObject) }
@@ -78,6 +83,7 @@ class InteractionFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(650)
         compose.onNodeWithText("Approve").assertDoesNotExist()
         compose.onNodeWithText("Reject").assertDoesNotExist()
+        compose.onNodeWithText("Keep the existing rows", substring = true).assertIsDisplayed()
         field.assertIsDisplayed()
         send("A separate message")
         app.waitUntil { prompts.isNotEmpty() }
@@ -175,7 +181,12 @@ class InteractionFlowTest : AboveFlow() {
     }
 
     @Test
-    fun aDeclineElsewhereReturnsTheFirstAnswerToTheField() {
+    fun aDeclineElsewhereReturnsTheFirstAnswerToTheField() = declineElsewhere(edit = false)
+
+    @Test
+    fun aDeclineWhileEditingDoesNotReturnTheAnswerTwice() = declineElsewhere(edit = true)
+
+    private fun declineElsewhere(edit: Boolean) {
         open()
         frame(
             """
@@ -189,13 +200,20 @@ class InteractionFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(650)
         send("Keep these words")
         waitFor(hasText("Second part"))
+        if (edit) {
+            compose.mainClock.advanceTimeBy(650)
+            compose.onNodeWithText("Back").performClick()
+            press("Keep these words")
+            compose.waitForIdle()
+            field.assertTextContains("Keep these words")
+        }
         compose.runOnIdle { app.cloud.declineElsewhere(chat) }
         waitFor(hasText("Answered on another device"))
         compose.waitForIdle()
         field.assertTextContains("Keep these words")
         assertTrue(app.cloud.frames.none { it.text("type") == "AGENT_QUESTION_RESPONSE" })
         assertTrue(prompts.isEmpty())
-        Screenshots.save(compose.pictureWithDialogs(), "session-065-words")
+        if (!edit) Screenshots.save(compose.pictureWithDialogs(), "session-065-words")
     }
 
     @Test

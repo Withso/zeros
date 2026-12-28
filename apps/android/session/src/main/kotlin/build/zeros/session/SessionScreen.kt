@@ -157,8 +157,9 @@ public fun SessionScreen(
         val shared = workspace?.let { it.following != null } ?: true
         val unknown = if (shared) Author(stringResource(R.string.session_unknown_writer)) else null
         val reading = rights?.isViewOnly == true && !room.isClosed
+        val otherPlan = known.asks.waiting.any { !it.mayAnswer && it.ask is Plan }
         val viewerAsk =
-            if (reading) {
+            if (reading || otherPlan) {
                 val asks =
                     remember(chat, desk) {
                         val history = chat.state.map { it.transcript }.distinctUntilChanged()
@@ -256,7 +257,7 @@ public fun SessionScreen(
                         around.Cards(Modifier.weight(1f, fill = false), isAsking = known.asks.waiting.isNotEmpty())
                         ChatBackground(live)
                         field?.Above()
-                        if (viewerAsk != null && missing == null) ViewerCard(viewerAsk)
+                        if (reading && viewerAsk != null && missing == null) ViewerCard(viewerAsk)
                     },
                     // What can't be read can't be answered.
                     field = field?.takeIf { missing == null && !it.isHidden() }?.let { { it.Field() } },

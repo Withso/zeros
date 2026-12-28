@@ -57,6 +57,10 @@ public class QuestionDraft(
 
     internal fun submitted() = written.clear()
 
+    internal fun editingInField() {
+        written -= item.id
+    }
+
     internal fun unsent(): String? =
         items
             .filter { !it.isSecret && it.id in written }

@@ -52,8 +52,8 @@ public interface AboveActions : QueueActions {
     /** Sends the message once more that the phone had no room for. */
     public fun saveAgain()
 
-    /** Goes into the message field, with [words] in it where nothing stands there yet. */
-    public fun write(words: String?)
+    /** Focuses the message field. Returns true if the empty field took over [words]. */
+    public fun write(words: String?): Boolean
 
     /** Leaves the message field, and what stands in it stays there. */
     public fun stopWriting()
@@ -173,7 +173,7 @@ private fun AskedCard(
                     draft = draft,
                     onAnswer = onAnswer,
                     onRetry = onRetry,
-                    onWrite = { actions.write(draft.words) },
+                    onWrite = { if (actions.write(draft.words)) draft.editingInField() },
                     onOpen = actions::stopWriting,
                     clock = clock,
                 )

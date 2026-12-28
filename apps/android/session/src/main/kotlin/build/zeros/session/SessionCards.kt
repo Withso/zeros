@@ -120,10 +120,12 @@ internal class SessionCards(
         above.seen = seen
     }
 
-    override fun write(words: String?) {
+    override fun write(words: String?): Boolean {
         val field = composer.state.words
-        if (words != null && field.words.isBlank) field.show(Words(words))
+        val moved = words != null && field.words.isBlank
+        if (moved) field.show(Words(words))
         composer.state.write()
+        return moved
     }
 
     override fun stopWriting(): Unit = focus.clearFocus()

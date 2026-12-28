@@ -120,7 +120,7 @@ class AboveCardsTest {
 
         override fun saveAgain() = Unit
 
-        override fun write(words: String?) = Unit
+        override fun write(words: String?) = false
 
         override fun stopWriting() = Unit
 
