@@ -3,6 +3,7 @@ package build.zeros.android.session.above
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.Screenshots
 import build.zeros.android.cloud.SampleMessage
@@ -52,6 +53,17 @@ class ServerFailureTest : AboveFlow() {
         assertEquals(listOf("Compare the two previews", "Continue"), prompts.map { it.shown })
         assertEquals(prompts.first().text, prompts.last().text)
         assertEquals("claude-sonnet-5-6", prompts.last().body.text("model"))
+    }
+
+    @Test
+    fun effortAloneDoesNotResend() {
+        outage(true)
+        press("Choose a model")
+        compose.onNodeWithText("Effort", substring = true).performClick()
+        press("Medium")
+        compose.mainClock.advanceTimeBy(4000)
+        assertEquals(1, prompts.size)
+        compose.onNodeWithText("Choose a model").assertExists()
     }
 
     @Test

@@ -324,13 +324,15 @@ internal class SessionCards(
     ) {
         when (asked.action) {
             Action.ChooseModel -> {
-                work.launch {
-                    val before = options
-                    composer.showModels()
-                    snapshotFlow { composer.state.isCovered }.first { !it }
-                    // The field knows the choice only a moment after the menu has closed.
-                    val chosen = withTimeoutOrNull(A_MOMENT) { composer.look.first { options != before } }
-                    if (chosen != null) desk.act(asked.trouble, Action.TryAgain)
+                composer.showModels { choice ->
+                    work.launch {
+                        // Only a model tap can retry. Wait for its choice to reach the field.
+                        val chosen =
+                            withTimeoutOrNull(A_MOMENT) {
+                                composer.look.first { it.agent.choice == choice }
+                            }
+                        if (chosen != null) desk.act(asked.trouble, Action.TryAgain)
+                    }
                 }
             }
 
