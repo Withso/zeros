@@ -11,7 +11,7 @@ import type { HostAgentEvent } from "../adapter";
 import type { KeptRule } from "../kept-approvals";
 import { withoutOwnGitLogin } from "../../agents/git-login";
 import {
-  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX, HOST_REPLY_MAX_BYTES,
+  HOST_CANCEL_GRACE_MS, HOST_FAILED_TURN_TEXT, HOST_SILENT_TEXT, HOST_IDLE_SESSION_MS, HOST_IDLE_SESSIONS, HOST_RESUME_FAILED_TEXT, HOST_OUTBOX_MAX,
   HOST_OVERFLOW_TEXT, HOST_UPDATE_RATE, HostAgentSessions,
   HOST_MODE_ASKS_TEXT, HOST_MODE_RESET_TEXT, HOST_MODEL_RESET_TEXT, HOST_SETTINGS_RESET_TEXT, type HostChatChoices, type HostPromptChoice, type HostSessionBindings, type HostSessionEvents, type HostSessionGateway, type HostSessionOpen, type HostSessionProvider,
   type HostSessionTripwire,
@@ -175,6 +175,10 @@ function choiceStore(initial: Record<string, Partial<HostPromptChoice>> = {}) {
   };
   return store;
 }
+
+const closingNotice = (turnId: string, text: string) => ({
+  kind: "update", turnId, update: { sessionUpdate: "agent_message_chunk", messageId: `host-notice:${turnId}`, text },
+});
 
 function harness(options: { runtime?: false | HostAgentRuntime; verify?: (file: { executable: string; sha256: string }) => void; interpreter?: { executable: string; sha256: string };
   tripwire?: HostSessionTripwire; bindings?: HostSessionBindings; gateway?: FakeGateway; choices?: HostChatChoices;
@@ -570,6 +574,7 @@ describe("host agent sessions", () => {
       bindings.set("chat-1", "claude", binding("native-1"));
       const h = await failed(failure("disconnected", { exit }), { bindings }, "partial");
       expect(h.said).toEqual(["partial", "Claude stopped before it finished (code 3)."]);
+      expect(h.events.at(-2)).toEqual(closingNotice(h.events.at(-1)!.turnId, h.said[1]!));
       expect(h.gateway.calls).toContain(`end:${h.sessionId}`);
       h.start();
       await h.session(1);
@@ -697,7 +702,7 @@ describe("host agent sessions", () => {
     ]);
   });
 
-  it("publishes a long reply in bounded pieces and ends a reply past its limit", async () => {
+  it("publishes a long reply in bounded pieces without splitting surrogate pairs", async () => {
     const h = harness();
     const { turnId } = h.start();
     const sessionId = await h.session();
@@ -709,9 +714,50 @@ describe("host agent sessions", () => {
     expect(pieces.join("")).toBe(`${"x".repeat(16_383)}\u{1F600}${"y".repeat(20_000)}`);
     // No piece ends in half a surrogate pair.
     expect(pieces.every(piece => !/[\uD800-\uDBFF]$/.test(piece))).toBe(true);
-    h.gateway.text(sessionId, "z".repeat(HOST_REPLY_MAX_BYTES));
-    expect(await h.done(turnId)).toMatchObject({ stopReason: "cancelled" });
-    expect(h.texts(turnId).join("")).not.toContain("z");
+    h.gateway.finish(sessionId);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("delivers a 12 MiB reply without keeping a second copy for replacements", async () => {
+    vi.useFakeTimers();
+    const h = harness(), { turnId } = h.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const session = h.gateway.sessions[0]!.sessionId;
+    for (let i = 0; i < 48; i++) {
+      const chunk = String(i).padEnd(256 * 1024, "x");
+      h.gateway.text(session, chunk, { messageId: "m" });
+      vi.advanceTimersByTime(4_000);
+      expect(h.texts(turnId).join("") === chunk).toBe(true);
+      h.events.length = 0;
+    }
+    const turn = h.sessions["turns"].get("chat-1")!;
+    expect(turn.waiting.bytes).toBe(0);
+    expect(JSON.stringify([...turn.messages]).length).toBeLessThan(512);
+    h.gateway.finish(session);
+    expect(await h.done(turnId)).toMatchObject({ stopReason: "end_turn" });
+  });
+
+  it("keeps a provider message out of the host notice id even when its text and id match", async () => {
+    const h = harness(), { turnId } = h.start(), sessionId = await h.session();
+    const messageId = `host-notice:${turnId}`;
+    h.gateway.text(sessionId, HOST_FAILED_TURN_TEXT, { messageId });
+    h.gateway.fail(sessionId);
+    await h.done(turnId);
+    expect(h.events[0]).toMatchObject({ kind: "update", update: { text: HOST_FAILED_TURN_TEXT, messageId: expect.not.stringMatching(/^host-notice:/) } });
+    expect(h.events.at(-2)).toEqual(closingNotice(turnId, HOST_FAILED_TURN_TEXT));
+  });
+
+  it("checks replacement prefixes across pieces, even inside a surrogate pair", async () => {
+    const h = harness(), { turnId } = h.start(), session = await h.session();
+    const message = { messageId: "m" }, replace = { ...message, textMode: "replace" as const };
+    h.gateway.text(session, "a\ud83d", message);
+    h.gateway.text(session, "\ude00", message);
+    h.gateway.text(session, "a😁wrong", replace);
+    h.gateway.text(session, "a😀b", replace);
+    h.gateway.text(session, "a😀bc", replace);
+    h.gateway.finish(session);
+    await h.done(turnId);
+    expect(h.texts(turnId).join("")).toBe("a😀bc");
   });
 
   it("offers a permission to the turn's owner and answers it with a once-only choice", async () => {
@@ -877,7 +923,7 @@ describe("host agent sessions", () => {
       await pass(59);
       expect(over()).toBe(false);
       await pass(1);
-      expect(h.events.slice(-2)).toEqual([{ kind: "text", turnId, text: HOST_SILENT_TEXT }, { kind: "done", turnId, stopReason: "failed" }]);
+      expect(h.events.slice(-2)).toEqual([closingNotice(turnId, HOST_SILENT_TEXT), { kind: "done", turnId, stopReason: "failed" }]);
     });
 
     it("works as long as it likes with a word now and then", async () => {
@@ -1653,7 +1699,7 @@ describe("host session activity and the credential tripwire", () => {
     expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
     expect(h.texts(turnId)).toEqual([HOST_OVERFLOW_TEXT]);
     const sent = h.events.filter(event => event.turnId === turnId);
-    expect(sent.at(-2)).toEqual({ kind: "text", turnId, text: HOST_OVERFLOW_TEXT });
+    expect(sent.at(-2)).toEqual(closingNotice(turnId, HOST_OVERFLOW_TEXT));
     const flood = sent.flatMap(event => event.kind === "update" && "toolCallId" in event.update && event.update.toolCallId.startsWith("flood-") ? [event.update.toolCallId] : []);
     const held = Math.floor(HOST_OUTBOX_MAX.bytes / 39_000);
     expect(flood.length).toBeGreaterThan(held * 0.9);
@@ -1669,7 +1715,7 @@ describe("host session activity and the credential tripwire", () => {
     for (let index = 0; index < 1_000; index++)
       small.gateway.update(nextSession, { sessionUpdate: "tool_call", toolCallId: `small-${index}`, title: "x", kind: "other" } as SessionUpdate);
     expect(await small.done(next.turnId)).toMatchObject({ stopReason: "failed" });
-    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 1);
+    expect(small.updates(next.turnId)).toHaveLength(HOST_OUTBOX_MAX.updates + 2);
     expect(logged.mock.calls[1]![0]).toMatch(new RegExp(`in ${HOST_OUTBOX_MAX.updates + 1} updates were waiting`));
   });
 
@@ -1718,7 +1764,7 @@ describe("host session activity and the credential tripwire", () => {
       const sessionId = await h.session();
       send(h.gateway, sessionId);
       expect(await h.done(turnId)).toMatchObject({ stopReason: "failed" });
-      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["text", "done"]);
+      expect(h.events.filter(event => event.turnId === turnId).map(event => event.kind)).toEqual(["update", "done"]);
       expect(h.texts(turnId)).toEqual([HOST_TRIPWIRE_TEXT]);
     }
   });

@@ -671,6 +671,16 @@ describe("workspace-bridge read ops", () => {
 });
 
 describe("workspace archive / restore bridge", () => {
+  it("never sends an unrestricted deletion when removing a repository", async () => {
+    const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", result: { ok: true } }));
+    await bridgeWorkspaceDelete({ request } as unknown as RuntimeClient, {
+      workspaceId: "ws1", includeBranch: false, expectedRepoRoot: "/code/one", expectedUncommitted: 2,
+    });
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({
+      op: "workspace.deleteFromRepository", params: { workspaceId: "ws1", expectedRepoRoot: "/code/one", expectedUncommitted: 2 },
+    }), 60_000);
+  });
+
   it("uses a separate RPC for missing-only deletion so older engines fail closed", async () => {
     const request = vi.fn(async () => ({
       type: "WORKSPACE_RESPONSE",

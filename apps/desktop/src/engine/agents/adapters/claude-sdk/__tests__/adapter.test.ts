@@ -4968,6 +4968,48 @@ describe("ClaudeSdkAdapter", () => {
     },
   );
 
+  it.each([false, true])("keeps an explicit No when Stop arrives before Claude sends the denial result (host %s)", async onHost => {
+    const emitted: SessionNotification[] = [], perms: PermCapture[] = [];
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-1"), {
+      type: "assistant", message: { content: [{ type: "tool_use", id: "test", name: "Bash", input: { command: "pnpm test" } }] },
+    }]]);
+    const adapter = new ClaudeSdkAdapter({ ...makeCtx(emitted, perms), ...(onHost && { onHost: true as const }) }, { queryFn });
+    const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+    try {
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("test")] as never });
+      await vi.waitFor(() => expect(emitted.some(n => n.update.sessionUpdate === "tool_call")).toBe(true));
+      const ask = captured[0].canUseTool as (name: string, input: object, options: object) => Promise<Record<string, unknown>>;
+      const decision = ask("Bash", { command: "pnpm test" }, { signal: new AbortController().signal, toolUseID: "test" });
+      adapter.respondToPermission({ permissionId: perms[0].id, response: { outcome: { outcome: "selected", optionId: "reject_once" } } });
+      expect((await decision).behavior).toBe("deny");
+      // The host stops forwarding activity as soon as cancellation begins.
+      if (onHost) expect(emitted.at(-1)?.update).toMatchObject({ sessionUpdate: "tool_call_update", status: "failed" });
+      await adapter.cancel({ sessionId });
+      await turn;
+      expect(emitted.map(n => n.update).filter(u => u.sessionUpdate === "tool_call_update")).toMatchObject([{ status: "failed" }]);
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each(["cancel", "dispose"])("settles a running command before EOF on %s", async end => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-1"), {
+      type: "assistant", message: { content: [{ type: "tool_use", id: "test", name: "Bash", input: { command: "pnpm test" } }] },
+    }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    try {
+      const sessionId = session.sessionId;
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("test")] as never });
+      await vi.waitFor(() => expect(emitted.some(n => n.update.sessionUpdate === "tool_call" && n.update.kind === "execute")).toBe(true));
+      if (end === "dispose") await adapter.dispose();
+      else await adapter.cancel({ sessionId });
+      await turn;
+      expect(emitted.map(n => n.update)).toContainEqual(expect.objectContaining({
+        sessionUpdate: "tool_call_update", status: "completed", rawOutput: expect.objectContaining({ _zerosToolCompletion: "stopped" }),
+      }));
+    } finally { await adapter.dispose(); }
+  });
+
   it("cancel() interrupts the live query and settles a clean EOF as cancelled", async () => {
     const emitted: SessionNotification[] = [];
     // A batch with no result so the turn stays in flight until we cancel.

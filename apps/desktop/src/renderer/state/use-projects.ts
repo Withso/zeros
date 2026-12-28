@@ -38,6 +38,7 @@ import {
 } from "./projects-store";
 import {
   findProjectForFolder,
+  indexWorkspaceRoots,
   repoSlugFromWorktreePath,
 } from "./workspace-resolution";
 import {
@@ -171,10 +172,8 @@ export function useFolderProject(
 ): Project | null {
   const readCloudProject = () => folder && isCloudWorkspace(folder) ? cloudProjectForFolder(folder) : null;
   const cloudProject = useSyncExternalStore(subscribeCloudWorkspaces, readCloudProject, readCloudProject);
-  return useMemo(
-    () => cloudProject ?? findProjectForFolder(folder ?? null, projects),
-    [cloudProject, folder, projects],
-  );
+  const read = () => cloudProject ?? findProjectForFolder(folder ?? null, projects);
+  return useSyncExternalStore(subscribeFolderOwners, read, read);
 }
 
 /** Reconcile the Local repository cache on connection boundaries, including
@@ -286,6 +285,10 @@ function advanceWorkspaceRevision(repoSlug: string): void {
  * subscribed to yet (e.g. an unregistered-repo row) so the union re-renders and
  * re-derives its slug set. */
 const liveUnionListeners = new Set<() => void>();
+function subscribeFolderOwners(listener: () => void) {
+  liveUnionListeners.add(listener);
+  return () => { liveUnionListeners.delete(listener); };
+}
 function notifyLiveUnion(): void {
   for (const fn of liveUnionListeners) {
     try {
@@ -312,6 +315,7 @@ for (const [repoSlug, rows] of loadPersistedWorkspaceLists()) {
   workspaceCache.setData(repoSlug, rows);
   workspaceCache.invalidate(repoSlug);
   provisionalWorkspaceSlugs.add(repoSlug);
+  indexWorkspaceRoots(repoSlug, rows, workspaceCache.keys());
   for (const w of rows) {
     workspaceSlugById.set(w.id, repoSlug);
     if (!repoSlugFromWorktreePath(w.path)) {
@@ -498,7 +502,7 @@ function loadCachedWorkspaceCollection(
  * source cache (superseding any in-flight per-repo load via the cache's
  * generation guard), persist it, index its ids, and wake cross-repo union
  * consumers — including for slugs they aren't individually subscribed to yet. */
-function ingestWorkspaceRows(repoSlug: string, rows: Workspace[], cloudConfirmed = false): void {
+function ingestWorkspaceRows(repoSlug: string, rows: Workspace[], acceptEmpty = false): void {
   if (!repoSlug) return;
   const prior = workspaceCache.peekSnapshot(repoSlug).data;
   // Provisional-empty guard, as in loadCachedWorkspaces: a seeded slug that
@@ -507,7 +511,7 @@ function ingestWorkspaceRows(repoSlug: string, rows: Workspace[], cloudConfirmed
   // no longer provisional and still reaches []. Without it, one transient empty
   // response would blank every repo and persist [].
   if (
-    !cloudConfirmed &&
+    !acceptEmpty &&
     rows.length === 0 &&
     provisionalWorkspaceSlugs.has(repoSlug) &&
     prior &&
@@ -591,6 +595,8 @@ function patchArchivedCollections(
     const prior = workspaceCollectionCache.peekSnapshot(key).data;
     const rows = prior?.workspaces ?? [];
     const without = rows.filter((row) => row.id !== workspace.id);
+    if (action === "remove" && without.length !== rows.length && key === archivedWorkspacesKey(undefined))
+      persistArchivedWorkspaces(without);
     const next =
       action === "upsert"
         ? [workspace, ...without].sort(
@@ -699,6 +705,7 @@ export function commitWorkspaceDeleted(workspace: Workspace): void {
       ingestWorkspaceRows(
         workspace.repoSlug,
         prior.filter((row) => row.id !== workspace.id),
+        true, // A confirmed deletion can empty a provisional list.
       );
     }
     patchArchivedCollections(workspace, "remove");
@@ -742,6 +749,7 @@ export function setWorkspaceRowsForTesting(
  * the slug so the id→slug index tracks only currently-live rows (no unbounded
  * growth across a session's archives/deletes). */
 function reindexWorkspaceSlugs(repoSlug: string, rows: Workspace[]): void {
+  indexWorkspaceRoots(repoSlug, rows, workspaceCache.keys());
   const liveIds = new Set(rows.map((w) => w.id));
   for (const [id, slug] of workspaceSlugById) {
     if (slug === repoSlug && !liveIds.has(id)) workspaceSlugById.delete(id);
@@ -1142,6 +1150,7 @@ export function peekArchivedWorkspaces(): Workspace[] {
 /** Remove every renderer-side snapshot owned by a deleted repository. */
 export function forgetWorkspacesFor(repoSlug: string): void {
   if (!repoSlug) return;
+  indexWorkspaceRoots(repoSlug, [], workspaceCache.keys());
   forgetAdoptedWorktreesForRepo(repoSlug);
   provisionalWorkspaceSlugs.delete(repoSlug);
   provisionalEmptyGuardHeld.delete(repoSlug);

@@ -64,6 +64,7 @@ describe("dbChangedKinds", () => {
     "workspace.archive",
     "workspace.delete",
     "workspace.deleteMissing",
+    "workspace.deleteFromRepository",
     "workspace.createFromBranch",
     "workspace.adoptExisting",
     "workspace.proposeBranchName",
