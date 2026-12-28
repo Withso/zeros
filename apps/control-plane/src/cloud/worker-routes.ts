@@ -706,12 +706,16 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         const { compute, store } = deps;
         if (failed && compute && workspace.boatSandboxId) {
           // The failure is already visible. Check again after waiting for the disk, immediately before Stop.
+          const superseded = new Error("Workspace start superseded the stop");
           void stopKeepingWrites({
             inspect: id => compute.inspect(id),
             stop: async id => {
-              if (await store.refusedBootCurrent?.(workspace.id, id, input.bootId)) await compute.stop(id);
+              if (!await store.refusedBootCurrent?.(workspace.id, id, input.bootId)) throw superseded;
+              await compute.stop(id);
             },
-          }, workspace.boatSandboxId, { sleep }).catch(() => deps.logger?.warn("[cloud-v2] could not confirm stop after a refused boot"));
+          }, workspace.boatSandboxId, { sleep }).catch(reason => {
+            if (reason !== superseded) deps.logger?.warn("[cloud-v2] could not confirm stop after a refused boot");
+          });
         }
       }
       throw error;
