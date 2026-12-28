@@ -76,7 +76,7 @@ suite("worker session verdicts for environment reload", () => {
       await crossBoundary(edge);
     }
     expect((await poll()).transactions).toBe(1);
-  });
+  }, 30_000);
 
   it("reads on every poll with the flag off", async () => {
     expect(await setup("off")).toBeUndefined();

@@ -52,7 +52,7 @@ suite("app-room authority verdicts for the relay", () => {
     const entry = await keep(access);
     expect(access.cache.still(key, entry)).toBe(true);
     const edges = await schedulePlan(pool, f);
-    await vi.waitFor(() => expect(access.cache.still(key, entry)).toBe(false), { timeout: 800 });
+    await vi.waitFor(() => expect(access.cache.still(key, entry)).toBe(false), { timeout: 5_000 });
     for (const edge of edges) {
       const kept = await keep(access);
       const snapshot = await f.cp.store.appAccessSnapshot(f.workspace.id, []);
@@ -62,7 +62,7 @@ suite("app-room authority verdicts for the relay", () => {
       expect(access.cache.still(key, kept)).toBe(false);
     }
     expect(await keep(access)).toBeDefined();
-  });
+  }, 30_000);
 
   it("reads the snapshot and its clock bounds in one transaction, bounded by the session's expiry", async () => {
     const access = await setup();

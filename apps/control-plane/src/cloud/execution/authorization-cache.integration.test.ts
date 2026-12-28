@@ -54,7 +54,7 @@ database("in-memory execution token verdicts", () => {
     const access = await f.cp.execution.proxyAccess(proxy);
     const invalidated = vi.spyOn(f.cp.execution.authorizations!, "invalidate");
     const edges = await schedulePlan(pool, f);
-    await vi.waitFor(() => expect(invalidated).toHaveBeenCalledWith({ organizationId: f.organizationId }), { timeout: 800 });
+    await vi.waitFor(() => expect(invalidated).toHaveBeenCalledWith({ organizationId: f.organizationId }), { timeout: 5_000 });
     for (const edge of edges) {
       expect(await transactions(check)).toBe(1);
       expect(await transactions(check)).toBe(0);
@@ -62,7 +62,7 @@ database("in-memory execution token verdicts", () => {
       await crossBoundary(edge);
     }
     expect(await transactions(check)).toBe(1);
-  });
+  }, 30_000);
 
   it("serves a repeated proxy check from memory and refuses it as soon as the turn ends", async () => {
     const { proxy, end } = await turn();

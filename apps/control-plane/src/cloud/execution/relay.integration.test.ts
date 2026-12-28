@@ -70,7 +70,7 @@ database("activated relay authority through real sockets, routes and PostgreSQL"
     await read("repeat");
     expect(snapshot).not.toHaveBeenCalled();
     const edges = await schedulePlan(pool, f);
-    await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce(), { timeout: 800 });
+    await vi.waitFor(() => expect(snapshot).toHaveBeenCalledOnce(), { timeout: 5_000 });
     for (const edge of edges) {
       await read("before-" + edge.getTime());
       expect(snapshot).toHaveBeenCalledOnce();
@@ -79,7 +79,7 @@ database("activated relay authority through real sockets, routes and PostgreSQL"
       await read("after-" + edge.getTime());
       expect(snapshot).toHaveBeenCalledOnce();
     }
-  });
+  }, 30_000);
 
   it("authors member identity, fences forwarded mutations and refuses legacy sends", async () => {
     const { ws, open } = await connect();

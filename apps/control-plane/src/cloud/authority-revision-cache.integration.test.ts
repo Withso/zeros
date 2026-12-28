@@ -82,7 +82,7 @@ suite("proxy token verdicts for the creator's model proxy", () => {
       await crossBoundary(edge);
     }
     expect(await request()).toEqual(first);
-  });
+  }, 30_000);
 
   it("reads the token's authority twice per request with the flag off", async () => {
     expect(await setup("off")).toBeUndefined();

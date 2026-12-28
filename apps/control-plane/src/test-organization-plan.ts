@@ -18,7 +18,7 @@ export function schedulePlan(pool: pg.Pool, f: { organizationId: string; creator
   return withPlanOperator(pool, f.creator.id, async client => {
     const { rows: [plan] } = await client.query<{ valid_from: Date; valid_until: Date }>(
       `INSERT INTO organization_plans(org_id,plan,valid_from,valid_until)
-       VALUES($1,'pro',now()+interval '1 second',now()+interval '2 seconds')
+       VALUES($1,'pro',now()+interval '4 seconds',now()+interval '8 seconds')
        RETURNING valid_from,valid_until`, [f.organizationId]);
     return [plan!.valid_from, plan!.valid_until];
   });

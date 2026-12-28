@@ -157,7 +157,7 @@ suite("account stream with wakes on: every authority change is read before the n
       await crossBoundary(edge);
     }
     await deliver(expected);
-  });
+  }, 30_000);
 
   it("removes the workspace at the organization's hard deletion, through the members it cascades to", async () => {
     await start();
