@@ -48,6 +48,23 @@ class ContinueThenTest {
         }
 
     @Test
+    fun cancellingOnAFullPhoneKeepsThePlanVisibleUntilSaved() =
+        planned { phone ->
+            phone.saved.isFull = true
+            phone.sender.cancelPlan()
+            phone.wait(1.seconds)
+            assertTrue(phone.state.isPhoneFull)
+            assertEquals("failed", phone.state.planned?.continueTurn)
+            phone.saved.isFull = false
+            phone.sender.cancelPlan()
+            phone.wait(1.seconds)
+            assertNull(phone.state.planned)
+            phone.start()
+            phone.wait(2.minutes)
+            assertTrue(phone.server.texts.isEmpty())
+        }
+
+    @Test
     fun bothPhonesUseTheSameCaseSensitiveNames() {
         assertEquals("97c68fed-7ba4-5720-97ad-6d45adb92486", continuationId("chat-1", "message-1"))
         assertEquals(

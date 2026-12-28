@@ -308,8 +308,8 @@ public class ChatSender internal constructor(
         val id = state.value.planned?.id ?: savingPlan ?: return
         scope.launch {
             cancelledPlan = id
-            val saved = change(mustSave = false) { if (it.planned?.id == id) it.unplanned() else it }
-            if (!saved) change { it }
+            val saved = change { if (it.planned?.id == id) it.unplanned() else it }
+            if (!saved && cancelledPlan == id) cancelledPlan = null
         }
     }
 

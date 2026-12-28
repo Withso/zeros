@@ -61,6 +61,21 @@ class RecoveryFlowTest : AboveFlow() {
     }
 
     @Test
+    fun aFailedCancellationKeepsTheButtonSelected() {
+        limit()
+        press("Continue then")
+        waitFor(hasText("Continue then") and isSelected())
+        app.sends.isFull = true
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsSelected()
+        waitFor(hasText("Phone is full, not saved"))
+        app.sends.isFull = false
+        press("Continue then")
+        compose.onNodeWithText("Continue then").assertIsNotSelected()
+        waitUntilGone(hasText("Phone is full, not saved"))
+    }
+
+    @Test
     fun aLongSideChatSurvivesTwoModelChangesAndARestart() = retrySideChat(140_000)
 
     @Test
