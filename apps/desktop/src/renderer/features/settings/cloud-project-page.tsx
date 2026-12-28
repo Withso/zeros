@@ -108,7 +108,7 @@ export function CloudProjectPage({ project, organization, canManage, userKey, co
           </SettingsRow>
           {project.repositories.map(entry => (
             <SettingsRow key={entry.repository} leading={<GithubIcon className="text-fg3 size-4" aria-hidden />} label={entry.repository}
-              hint={setupLine(entry) ? <code className="font-mono">{setupLine(entry)}</code> : "No setup script"}>
+              hint={setupLine(entry) ? <code className="font-code">{setupLine(entry)}</code> : "No setup script"}>
               {project.canEdit ? (
                 <>
                   <RepositoryBranchSelect userKey={userKey} repositoryId={entry.repositoryId} repository={entry.repository} value={entry.defaultBranch}

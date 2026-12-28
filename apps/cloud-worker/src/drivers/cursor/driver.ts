@@ -38,7 +38,7 @@ interface Turn {
   /** One "Reconnecting agent" notice per reconnect, cleared on `connected`. */
   reconnecting?: boolean;
   modeId: "agent" | "plan";
-  id: string; runId?: string; model: string; effort?: string; fast: boolean; context?: string; stopped: boolean; closing: boolean;
+  id: string; runId?: string; model: string; effort?: string; fast: boolean; frozenSpeed?: "fast" | "off"; context?: string; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
   callbackUsage?: TurnUsage; streamedUsage?: TurnUsage;
   /** Sum of completed model calls (SDK 1.4+); the usage a failed run leaves. */
@@ -93,7 +93,7 @@ export class CursorDriver implements Driver {
     return { nativeSessionId: this.nativeSessionId! };
   }
 
-  async prompt(content: ContentBlock[]): Promise<PromptResponse> {
+  async prompt(content: ContentBlock[], frozenSpeed?: "fast" | "off"): Promise<PromptResponse> {
     this.ready();
     if (this.active || this.stopping) throw new Error("Cursor already has an active turn.");
     const parent = this.parentRole ? [{ type: "text" as const, text: this.parentRole }, { type: "text" as const, text: parentPayload(content) }] : undefined;
@@ -105,7 +105,7 @@ export class CursorDriver implements Driver {
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
     const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const done = new Promise<void>(yes => { finish = yes; });
-    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
+    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: frozenSpeed === undefined ? this.fast : frozenSpeed === "fast", frozenSpeed, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
       controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
         onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model, ...(turn.context ? { params: [{ id: "context", value: turn.context }] } : {}) }), shellOutputIntervalMs: 250,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
@@ -260,7 +260,7 @@ export class CursorDriver implements Driver {
       }, 1200);
       turn.poll.unref();
       driverTiming(this.input, "turn_sent");
-      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
+      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.frozenSpeed ? { frozenSpeed: turn.frozenSpeed } : {}), ...(turn.context ? { context: turn.context } : {}) });
       if (this.active === turn && (!result.runId || result.runId !== turn.runId))
         throw withTurnFailure(new Error("Cursor returned a different native run."), { reason: "run_identity_invalid" });
     } catch (error) {

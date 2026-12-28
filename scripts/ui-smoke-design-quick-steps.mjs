@@ -41,11 +41,16 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     return true;
   };
   const height = () => page.locator('[data-design-style-property="height"] input:visible').first();
-  const open = async (tab, delay = 150) => {
+  const open = async (tab, delay = 150, free = false) => {
     // The other tab's open panels would come along.
     await page.evaluate(() => localStorage.clear());
     await page.goto(`${origin}/${HARNESS}?layoutGestures&engineDelayMs=${delay}${tab}`, { waitUntil: "networkidle" });
     await page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]').first().waitFor({ timeout: 30_000 });
+    // Only free layers can move together. The single-layer reorder still needs the row.
+    if (free) {
+      await page.evaluate(() => window.__zerosHarnessWriteHome(source => source.replace("display:flex", "display:block")));
+      await expect(layer("home-hero")).toHaveCSS("display", "block");
+    }
     await page.evaluate(async ([id, nodeIds]) => {
       window.__zerosHarnessDesignSurface.ui.getState().setViewport(id, { zoom: 0.6, panX: 330, panY: 120 });
       const { selectDesignTargets } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
@@ -66,6 +71,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
       return still;
     }), { intervals: [120] }).toBe(true);
   };
+  const openFree = (tab, delay) => open(tab, delay, true);
   /** Command keeps the drag from snapping, so its way is exact. */
   let pointer;
   const drag = async (x, y, { release = true, again = false, exact = true } = {}) => {
@@ -82,7 +88,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   };
 
   for (const [name, tab] of [["today's tab", ""], ["the new tab", "&newDesignTab&panelClosed"]]) {
-    await open(tab);
+    await openFree(tab);
     await height().fill("90");
     await drag(48, 24);
     check(`${name}: a value typed right before a drag is kept, and so is the drag`, await both("90px", "80px", "40px") && await toasts() === 0);
@@ -94,19 +100,19 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
     await page.keyboard.press("Meta+Shift+z");
     check(`${name}: Redo brings both back`, await both("90px", "80px", "40px"));
 
-    await open(tab);
+    await openFree(tab);
     await drag(24, 24);
     await drag(24, 24);
     check(`${name}: a second drag right after the first goes on from its place`, await both("80px", "80px", "80px") && await toasts() === 0);
   }
 
-  await open("");
+  await openFree("");
   await height().fill("90");
   await drag(48, 24);
   await page.keyboard.press("ArrowRight");
   check("an arrow key right after the drag moves the layers on from their new place", await both("90px", "81px", "40px"));
 
-  await open("&newDesignTab&panelClosed", 500);
+  await openFree("&newDesignTab&panelClosed", 500);
   await height().fill("90");
   await drag(48, 24);
   await page.keyboard.press("Meta+z");
@@ -114,7 +120,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await page.waitForTimeout(600);
   check("a dropped drag doesn't come back", await both("90px", "-", "-") && await toasts() === 0);
 
-  await open("&newDesignTab&panelClosed", 500);
+  await openFree("&newDesignTab&panelClosed", 500);
   await height().fill("90");
   await drag(48, 24, { release: false });
   await page.keyboard.press("Escape");
@@ -133,7 +139,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
   await expect.poll(selected).toEqual(["home-action"]);
   check("a slow click right after typing still picks the layer", await both("90px", "-", "-"));
 
-  await open("&newDesignTab&panelClosed");
+  await openFree("&newDesignTab&panelClosed");
   await drag(48, 24, { release: false });
   await expect.poll(again(async () => (await shown())[0])).toBe("80px/80px/40px");
   await page.evaluate(async (id) => {
@@ -220,7 +226,7 @@ export async function runDesignQuickStepsSmoke({ page, check }) {
 
   // A drag that was let go while a save runs is decided, whatever comes next.
   const waiting = async (next) => {
-    await open("&newDesignTab&panelClosed", 300);
+    await openFree("&newDesignTab&panelClosed", 300);
     await height().fill("90");
     await drag(48, 24);
     await next();

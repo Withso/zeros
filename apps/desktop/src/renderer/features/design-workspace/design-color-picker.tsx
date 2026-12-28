@@ -25,7 +25,7 @@ import { designTokenGroups } from "./design-token-catalog";
 import { useDesignTokens } from "./design-token-context";
 import { checkerboardBackground, DesignColorSwatch } from "./design-color-swatch";
 import { useDesignFieldOrigin } from "./design-field-origins";
-import { designInputResetsOnAltBackspace, useDesignFieldOverlays } from "./design-field-overlays";
+import { designInputResetsOnAltBackspace, finishDesignFieldInput, useDesignFieldOverlays } from "./design-field-overlays";
 import {
   DesignTokenDetachButton,
   DesignTokenPill,
@@ -1252,7 +1252,7 @@ export function DesignColorValueInputs({
     (restore: () => void) => (event: React.KeyboardEvent<HTMLInputElement>) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        event.currentTarget.blur();
+        finishDesignFieldInput(event.currentTarget);
       } else if (event.key === "Escape") {
         event.preventDefault();
         skipRef.current = true;

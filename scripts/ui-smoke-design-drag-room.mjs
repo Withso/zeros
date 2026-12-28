@@ -261,6 +261,41 @@ export async function runDesignDragRoomSmoke({ page, check }) {
   }
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
+  for (const [name, styles] of [
+    ["siblings in a column", { hero: { "flex-direction": "column" } }],
+    ["one free layer and one in a grid", { hero: { display: "grid" }, heading: { position: "absolute", left: "320px" } }],
+  ]) {
+    await open(styles);
+    await select("heading", "copy");
+    const start = await boxes();
+    const first = await writes();
+    const source = () => page.evaluate(() => window.__zerosHarnessHomeSource());
+    const before = await source();
+    const x = start.heading.x + start.heading.width / 2;
+    const y = start.heading.y + start.heading.height / 2;
+    const notice = page.getByText("Move one layer at a time", { exact: true });
+    await page.mouse.click(x, y);
+    await expect(outline("copy")).toBeHidden();
+    await expect(notice).toHaveCount(0);
+    await select("heading", "copy");
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 1);
+    await expect(notice).toHaveCount(0);
+    await page.mouse.move(x, y + 5);
+    await expect(notice).toBeVisible();
+    await expect(page.getByText("Layers in a row or column can’t be moved together yet. Nothing was changed.", { exact: true })).toBeVisible();
+    await page.mouse.move(x, y + 75, { steps: 5 });
+    expect(await boxes()).toEqual(start);
+    await page.mouse.up();
+    await expect(notice).toHaveCount(1);
+    await expect(outline("heading")).toBeVisible();
+    await expect(outline("copy")).toBeVisible();
+    expect(await writes()).toBe(first);
+    expect(await source()).toBe(before);
+    check(`a drag of ${name} stops at the first move and leaves both selected`, true);
+  }
+
   for (const timing of ["during drag", "at release", "conflict"]) {
     await open(undefined, "&newDesignTab&autoLayout");
     await select("heading", "copy");

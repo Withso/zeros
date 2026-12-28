@@ -44,15 +44,16 @@ export function designMenuTarget(input: {
 
 interface Row { label: string; Icon: ComponentType; shortcut?: string; run(): void }
 
-export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, hiding, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
+export function DesignCanvasMenu({ open, anchor, frame, layers, selected, stands, hiding, canvas, main, onClose, onSelectLayer, onSelectFrame, onMakeComponent, onShowCode, onDuplicateIndependent }: {
   open: boolean;
   anchor: MenuAnchor;
   frame: { title: string };
   layers: readonly DesignCanvasMenuLayer[];
   /** The selected layers of the frame; none for the frame itself. */
   selected: readonly string[];
-  /** They can be wrapped in a frame, and change places front to back. */
-  free: boolean;
+  /** How they stand in their parent: free ones change places front to back,
+   * and those of a row or a column can be put in a frame too. */
+  stands: "free" | "flow" | null;
   hiding: DesignSelectionHiding | null;
   canvas: RefObject<HTMLElement>;
   /** The way from an instance to its main component. */
@@ -78,11 +79,11 @@ export function DesignCanvasMenu({ open, anchor, frame, layers, selected, free, 
       ...(onDuplicateIndependent ? [{ label: "Duplicate as independent frame", Icon: Duplicate, run: onDuplicateIndependent }] : []),
       ...(hiding ? [command("hide", hiding.hidden ? Eye : EyeClosed, hiding.hidden ? "Show" : "Hide")] : []),
     ],
-    free || selected.length === 0 ? [command("front", BringToFront), command("back", SendToBack)] : [],
+    stands === "free" || selected.length === 0 ? [command("front", BringToFront), command("back", SendToBack)] : [],
     [
       ...(main ? [{ label: main.label, Icon: Component, run: main.open }] : []),
       ...(onMakeComponent ? [{ label: "Make component", Icon: Component, run: onMakeComponent }] : []),
-      ...(free ? [command("frame-selection", Frame)] : []),
+      ...(stands ? [command("frame-selection", Frame)] : []),
       ...(onShowCode ? [{ label: "Show the code", Icon: Braces, run: onShowCode }] : []),
     ],
     [{ label: "All commands", shortcut: commandsKeys, Icon: Search, run: () => requestAppPalette("commands") }],
