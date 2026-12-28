@@ -404,7 +404,8 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             if let result = sample.answers[op + path] ?? sample.answers[op] {
                 push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": result])
             } else {
-                push(["type": "WORKSPACE_ERROR", "requestId": id, "op": .string(op), "code": "NOT_FOUND",
+                let code = op == "workspace.rerunSetup" ? "CLOUD_V2_UNSUPPORTED" : "NOT_FOUND"
+                push(["type": "WORKSPACE_ERROR", "requestId": id, "op": .string(op), "code": .string(code),
                       "message": "The sample has no answer"])
             }
         default: break

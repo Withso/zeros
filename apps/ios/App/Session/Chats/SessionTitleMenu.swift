@@ -54,12 +54,15 @@ private struct SessionTitleChats: View {
     var body: some View {
         Section {
             ForEach(SessionTitleMenu.listed(model)) { chat in
+                let draft = model.workspaces.hasDraft(model.chatKey(chat))
                 // A tick is a toggle's in Apple's menus; choosing the chat you are in changes nothing.
                 Toggle(isOn: Binding { chat.id == model.key.chatID } set: { _ in model.show(chat) }) {
                     Text(verbatim: chat.name)
                     let words = SessionChatWords.state(model.status(of: chat.id), of: chat)
                     if !words.isEmpty { Text(verbatim: words) }
+                    if draft { Image("lucide-pencil") }
                 }
+                .accessibilityIdentifier(draft ? "chat-draft-\(chat.id)" : "chat-\(chat.id)")
             }
         }
     }

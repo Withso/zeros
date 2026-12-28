@@ -433,6 +433,7 @@ final class OrganizationStores {
         }
         workspaces.writingEnded = { [weak chats] in chats?.allowances.forget($0) }
         workspaces.chatEnded = { [weak chats] in chats?.allowances.forget($0) }
+        chats.nameFirst = { [weak workspaces] in await workspaces?.nameFirstMessage($0, title: $1) }
         chats.chatMissing = { [weak workspaces] in workspaces?.chatMissing($0) }
         workspaces.chatsDeleted = { [weak self] workspace, ids, list in
             guard let self else { return }

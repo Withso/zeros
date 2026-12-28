@@ -94,6 +94,7 @@ nonisolated struct TranscriptGroup: Identifiable {
 nonisolated struct TranscriptPage: Sendable {
     let read: ChatCacheRead
     var groups: [TranscriptGroup] = []
+    private(set) var excludedPrompts: Set<String> = []
     var children: [String: [TranscriptEntry]] = [:]
 
     /// Read away from the screen: a long chat has hundreds of rows.
@@ -113,6 +114,7 @@ nonisolated struct TranscriptPage: Sendable {
             rows.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)))
         }
         let stored = rows.map(\.1)
+        excludedPrompts = Set(stored.lazy.filter { $0.role == "user" && !$0.isPersonalPrompt }.map(\.id))
         missingOpening = TurnChangeReader.missingOpening(stored)
         changes = TurnChangeReader.changes(stored)
         let entries = rows.map { ($0.0, TranscriptEntry($0.1)) }

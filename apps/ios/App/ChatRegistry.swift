@@ -21,6 +21,7 @@ final class ChatStore {
     }
     /// Keeps the place past this store, which the registry may let go after other chats are opened.
     @ObservationIgnored var keepsPlace: @MainActor (String?, CGFloat?) -> Void = { _, _ in }
+    @ObservationIgnored var nameFirst: (String) async -> Void = { _ in }
     @ObservationIgnored var missing: () -> Void = {}
     let transcript = Resource<TranscriptPage>()
     /// The screen can lay out saved messages while the other parts of the chat read the same rows.
@@ -104,7 +105,10 @@ final class ChatStore {
         sender.accepted = { [weak self] in
             guard let self else { return }
             if let id = sender.newest { planDecisions.accepted(id) }
-            summaryLookup = Task { await self.accepted() }
+            let receipt = sender.queue.delivered
+            // The queue keeps the words shown in the bubble separately from the request's instructions and files.
+            let first = receipt?.id == sender.newest && receipt?.sequence == "1" ? receipt?.text : nil
+            summaryLookup = Task { await self.accepted(first: first) }
         }
         composer.mirrored = { [weak self] words, _ in
             guard let self else { return }
@@ -118,9 +122,15 @@ final class ChatStore {
 
     /// A message was accepted. In a session started here, the first one creates it on the server: read it from the
     /// workspace's sessions, then its history if it is on screen.
-    func accepted() async {
+    func accepted(first: String? = nil) async {
         created = true
-        await lookUpSummary()
+        if let first, metadata?.chat.title == nil, let title = ChatNaming.title(first) {
+            await findSummary(key)
+            await nameFirst(title)
+            if isVisible, metadata != nil, transcript.value == nil { await open() }
+        } else {
+            await lookUpSummary()
+        }
     }
 
     /// Reads the summary of a session made here, then its history if it is on screen.
@@ -270,6 +280,7 @@ final class ChatRegistry {
     private let metadata: (ChatCacheKey) -> CloudChatSummary?
     private let findSummary: @MainActor (ChatCacheKey) async -> Void
     private let drafts: UnsentDrafts
+    var nameFirst: (ChatCacheKey, String) async -> Void = { _, _ in }
     var chatMissing: (ChatCacheKey) -> Void = { _ in }
     private var recovery: Task<Void, Never>?
     private var recent: [ChatStore] = []
@@ -345,6 +356,7 @@ final class ChatRegistry {
     private func made(_ key: ChatCacheKey) -> ChatStore {
         let store = ChatStore(key: key, cache: cache, transport: transport, metadata: metadata, findSummary: findSummary,
                               bridge: bridges[key.workspace], now: now)
+        store.nameFirst = { [weak self] title in await self?.nameFirst(key, title) }
         store.missing = { [weak self] in self?.chatMissing(key) }
         store.place = places[key]?.id
         store.asks.allowances = allowances

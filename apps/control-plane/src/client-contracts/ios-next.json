@@ -4028,7 +4028,7 @@
       "headers": {
         "Idempotency-Key": "{requestId}",
         "X-Zeros-Client": "ios/alpha/0.1.0",
-        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1",
+        "X-Zeros-Client-Features": "workspace-title-code-points, workspace-repositories-v1, setup-rerun-v1",
         "X-Zeros-Team-Sharing": "1"
       },
       "id": "workspaces.connect",

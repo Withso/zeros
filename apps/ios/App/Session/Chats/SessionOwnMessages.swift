@@ -5,6 +5,12 @@ extension SessionModel {
     func showOwnMessages() { present("own-messages") { [self] in SessionOwnMessages(model: self) } }
 }
 
+nonisolated extension SessionRow {
+    var isPersonalPrompt: Bool {
+        isYours && !isHidden && parent == nil && fields["autoAction"]?.text == nil && fields["localFrom"]?.objectValue == nil
+    }
+}
+
 /// Something a person wrote in the chat.
 nonisolated struct SessionOwnMessage: Identifiable, Equatable, Sendable {
     let id: String
@@ -24,13 +30,13 @@ nonisolated struct SessionOwnMessage: Identifiable, Equatable, Sendable {
     /// Those in the part of the chat that the phone holds, for when the server can't be asked.
     static func held(in page: TranscriptPage?) -> [Self] {
         (page?.groups.flatMap(\.entries) ?? []).compactMap { entry in
-            guard case .user(let text) = entry.content else { return nil }
+            guard case .user(let text) = entry.content, page?.excludedPrompts.contains(entry.id) != true else { return nil }
             return Self(id: entry.id, text: text, date: entry.createdAt.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
 }
 
-/// All messages people wrote in this chat, the newest at the bottom. A tap goes to that place in the chat.
+/// Your messages in this chat, the newest at the bottom. A tap goes to that place in the chat.
 struct SessionOwnMessages: View {
     let model: SessionModel
     /// Nil until they were read.
@@ -64,15 +70,48 @@ struct SessionOwnMessages: View {
 
     private func read() async {
         guard messages == nil else { return }
-        // One that was never sent isn't on the server.
-        guard model.isListed else { return messages = SessionOwnMessage.held(in: model.page) }
         do {
-            messages = try await model.workspaces.sentMessages(model.key).map(SessionOwnMessage.init)
+            if model.isListed {
+                let prompts = try await model.workspaces.sentMessages(model.key).map(SessionOwnMessage.init)
+                let own = await mine(prompts)
+                messages = try await visible(own)
+                return
+            }
         } catch {
             guard !Task.isCancelled else { return }
-            let held = SessionOwnMessage.held(in: model.page)
-            if held.isEmpty { failed = true } else { messages = held }
+            if model.page == nil { failed = true; return }
         }
+        messages = await mine(SessionOwnMessage.held(in: model.page))
+    }
+
+    private func mine(_ candidates: [SessionOwnMessage]) async -> [SessionOwnMessage] {
+        guard model.row?.isShared != false else { return candidates }
+        let book = SessionSenderBook(key: model.key, reads: model.store.transport)
+        await book.identify(candidates.map(\.id))
+        let mine = book.mine.union(model.chat.mine)
+        return candidates.filter { mine.contains($0.id) }
+    }
+
+    /// The index has no visibility flags. Check older matches too, stopping as soon as all are accounted for.
+    private func visible(_ own: [SessionOwnMessage]) async throws -> [SessionOwnMessage] {
+        let page = model.page, snapshot = page?.read.snapshot
+        var missing = Set(own.map(\.id))
+        var shown = Set(SessionOwnMessage.held(in: page).map(\.id))
+        missing.subtract(shown)
+        missing.subtract(page?.excludedPrompts ?? [])
+        var end = snapshot?.messageCount ?? model.store.metadata?.historyCache?.messageCount ?? 0
+        while !missing.isEmpty && end > 0 {
+            try Task.checkCancellation()
+            let start = max(0, end - CloudHistoryRequest.rangeLimit)
+            defer { end = start }
+            if let snapshot, (start..<end).allSatisfy({ snapshot.rows[$0] != nil }) { continue }
+            let older = try await model.workspaces.history(model.key, .range(chatId: model.key.chatID, fromIndex: start, toIndex: end))
+            for row in older.rows where missing.remove(row.msgId) != nil {
+                let message = SessionRow(id: row.msgId, kind: row.kind, payload: row.payload, createdAt: row.createdAt)
+                if message.isPersonalPrompt { shown.insert(row.msgId) }
+            }
+        }
+        return own.filter { shown.contains($0.id) }
     }
 
     private func go(_ message: SessionOwnMessage) {
