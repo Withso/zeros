@@ -367,3 +367,15 @@ describe("confirmed workspace cache transitions", () => {
     expect(peekWorkspacesFor(slug)).toEqual([exact]);
   });
 });
+
+it("resolves shared managed paths by saved checkout and retains the other owner after deletion", async () => {
+  const { findProjectForFolder } = await import("../workspace-resolution");
+  const a = { ...workspace("ws_one", "copy"), path: "/home/zeros/workspaces/copy/one" };
+  const b = { ...workspace("ws_two", "copy"), repoRoot: "/other/copy", path: "/home/zeros/workspaces/copy/two" };
+  const projects = [a,b].map(row => ({ ...row, name: "Copy", originUrl: null, addedAt: 0 }));
+  setWorkspaceRowsForTesting("copy", [a,b]);
+  expect(findProjectForFolder(b.path + "/src", projects)).toBe(projects[1]);
+  commitWorkspaceDeleted(a);
+  expect(peekWorkspacesFor("copy")).toEqual([b]);
+  expect(findProjectForFolder(b.path, projects)).toBe(projects[1]);
+});

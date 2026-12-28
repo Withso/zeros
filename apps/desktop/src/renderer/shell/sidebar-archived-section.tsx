@@ -13,7 +13,7 @@ import {
 } from "../features/team/organization-capabilities";
 import { restoreWorkspaceWithFeedback } from "../state/archive-actions";
 import { selectArchivingRows, usePendingWorkspacesStore } from "../state/pending-workspaces";
-import { findProjectForFolder, folderIsWithinRoot } from "../state/workspace-resolution";
+import { projectForWorkspace, folderIsWithinRoot } from "../state/workspace-resolution";
 import { selectActiveFolder, useWorkspaceStore } from "../state/store";
 import { useArchivedWorkspaces, useProjects } from "../state/use-projects";
 import { useOpenWorkspace } from "../state/use-open-workspace";
@@ -141,8 +141,7 @@ export function SidebarArchivedSection({
               key={workspace.id}
               workspace={workspace}
               machine={row?.machine}
-              project={(row ? projects.find((project) => project.id === row.projectId) : projects.find((project) => project.repoSlug === workspace.repoSlug) ??
-                findProjectForFolder(workspace.repoRoot, projects)) ?? null}
+              project={(row ? projects.find((project) => project.id === row.projectId) : projectForWorkspace(workspace, projects)) ?? null}
               repositoryName={row?.repository.name}
               active={!!activeFolder && folderIsWithinRoot(activeFolder, workspace.path)}
               grouped={variant === "group"}

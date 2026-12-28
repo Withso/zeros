@@ -19,7 +19,7 @@ import { projectDisplayName } from "../state/project-identity";
 import type { ShortcutId } from "../../../shared/shortcut-table";
 import { shortcutText } from "../state/shortcuts";
 import type { ChatThread } from "../state/store";
-import { folderIsWithinRoot } from "../state/workspace-resolution";
+import { folderIsWithinRoot, projectForWorkspace } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import type { DetectedOpenApp } from "../platform/open-apps";
@@ -822,7 +822,7 @@ export function workspacePaletteEntries(
     .sort((a, b) => b.at - a.at || a.workspace.id.localeCompare(b.workspace.id))
     .map(({ workspace, at }) => {
       const label = workspaceLabel(workspace);
-      const own = projects.find((project) => project.repoSlug === workspace.repoSlug);
+      const own = projectForWorkspace(workspace, projects);
       const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
       const branch = branchDisplayName(workspace.branch);
       // Its ids name another computer, so none of them is a name to show.

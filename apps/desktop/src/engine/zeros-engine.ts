@@ -227,6 +227,7 @@ import {
 } from "./git";
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
+import { stopGitTransfers } from "./git/git-transfer";
 import { listKnownRepoRoots } from "./db/projects";
 import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup, getLocalChatMcpOrganizationId } from "./settings/team-context";
@@ -602,6 +603,7 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.adoptExisting",
   "workspace.archive",
   "workspace.delete",
+  "workspace.deleteFromRepository",
   "workspace.deleteMissing",
   "workspace.restore",
   "workspace.recover",
@@ -3419,6 +3421,7 @@ export class ZerosEngine {
   }
 
   private async stopEngine(): Promise<void> {
+    const transfers = stopGitTransfers();
     this.snapshotWarmStopped = true;
     this.stopSettingsNotices?.();
     this.stopSettingsNotices = null;
@@ -3545,6 +3548,7 @@ export class ZerosEngine {
     // A janitor may be queued behind a tool's workspace mutation. Retire those
     // owners first; joining the janitor before disposing them can deadlock Stop.
     if (maintenanceStopped) await settle(() => maintenanceStopped);
+    await settle(() => transfers);
     await settle(() => closeGitCredentialBroker());
     for (const transport of this.transports) {
       await settle(() => transport.stop());
@@ -8776,6 +8780,7 @@ export class ZerosEngine {
         if (
           op !== "workspace.archive" &&
           op !== "workspace.delete" &&
+          op !== "workspace.deleteFromRepository" &&
           op !== "workspace.deleteMissing" &&
           op !== "workspace.restore" &&
           op !== "workspace.recover"
