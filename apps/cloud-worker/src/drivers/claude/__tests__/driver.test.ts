@@ -738,3 +738,41 @@ it("does not intercept an ordinary Claude session ending", async () => {
   query.push(result(sent.uuid));
   await turn;
 });
+
+it.each(["interrupt", "dispose"] as const)("settles live commands before detaching on %s", async end => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  await driver.open(input);
+  const turn = driver.prompt(text("test")), query = queries[0];
+  await query.read();
+  query.push({ type: "assistant", session_id: nativeId, message: { role: "assistant", content: ["failed", "one", "two"].map(id =>
+    ({ type: "tool_use", name: "Bash", id, input: { command: id } })) } });
+  query.push({ type: "user", session_id: nativeId, message: { role: "user", content: [
+    { type: "tool_result", tool_use_id: "failed", is_error: true, content: "Permission denied" },
+  ] } });
+  await tick();
+  await driver[end]();
+  await turn;
+  const results = events.map(e => e.update).filter(u => u.sessionUpdate === "tool_call_update");
+  const failed = { status: "failed", rawOutput: "Permission denied" };
+  const stopped = { status: "completed", rawOutput: { _zerosToolCompletion: "stopped" }, content: [] };
+  expect(results).toMatchObject([failed, stopped, stopped]);
+});
+
+it("keeps an explicit No when Stop arrives before Claude sends the denial result", async () => {
+  const { driver, queries } = setup(), events: SessionNotification[] = [];
+  driver.onEvent(event => events.push(event));
+  await driver.open({ ...input, modeId: "plan", onPermission: async () => ({ outcome: { outcome: "selected", optionId: "reject_once" } }) });
+  const turn = driver.prompt(text("test")), query = queries[0];
+  await query.read();
+  query.push({ type: "assistant", session_id: nativeId, message: { role: "assistant", content: [
+    { type: "tool_use", name: "Bash", id: "test", input: { command: "pnpm test" } },
+  ] } });
+  await tick();
+  const decision = await query.args.options.canUseTool!("Bash", { command: "pnpm test" },
+    { signal: new AbortController().signal, toolUseID: "test" } as never);
+  expect(decision?.behavior).toBe("deny");
+  await driver.interrupt();
+  await turn;
+  expect(events.map(e => e.update).filter(u => u.sessionUpdate === "tool_call_update")).toMatchObject([{ status: "failed" }]);
+});

@@ -14,8 +14,8 @@ describe("the Zeros gateway in Codex (D52)", () => {
     const env: Record<string, string> = {};
     const args = buildMcpServerOverrides([gatewayRegistration({ url: "http://127.0.0.1:4100/mcp", authorization: `Bearer ${"a".repeat(43)}` }, env)]);
     expect(args).toContain('mcp_servers.zeros-gateway.default_tools_approval_mode="approve"');
-    // Past Zeros' 30 minute approval wait plus the call itself, under Codex's one hour cap.
-    expect(args).toContain("mcp_servers.zeros-gateway.tool_timeout_sec=1920");
+    const deadline = args.find(arg => arg.startsWith("mcp_servers.zeros-gateway.tool_timeout_sec="));
+    expect(Number(deadline?.split("=")[1])).toBeGreaterThan(2 * 60 * 60);
     expect(args.join(" ")).not.toContain("a".repeat(43));
   });
 });

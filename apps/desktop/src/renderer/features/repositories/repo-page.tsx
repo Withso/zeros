@@ -36,6 +36,7 @@
 // context menu ("Repository Settings"), and the legacy `repo:<id>:<section>`
 // settings deep links (settings-page redirects them here).
 
+import { workspaceBelongsToProject } from "../../state/workspace-resolution";
 import { ArchiveLineText } from "../dashboard/archive-line";
 import { workspaceTitles } from "../dashboard/dashboard-model";
 import { useCloudArchiveLine } from "../../state/cloud-retention";
@@ -329,12 +330,12 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
       filterRowsForOrganization(
         listedWorkspaces.filter(
           (workspace) =>
-            !isLocalMainWorkspace(workspace) ||
-            workspace.repoRoot === project.repoRoot,
+            workspaceBelongsToProject(workspace, project) ||
+            (cloudSide && workspaceBelongsToProject(workspace, cloudSide)),
         ),
         activeOrganization,
       ),
-    [activeOrganization, listedWorkspaces, project.repoRoot],
+    [activeOrganization, listedWorkspaces, project, cloudSide],
   );
   const workspaces = useLiveVisible(accessibleWorkspaces);
   const history = useMemo(
@@ -343,7 +344,7 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
         accessibleWorkspaces,
         filterRowsForOrganization(
           archives.workspaces.filter(
-            (row) => row.repoSlug === project.repoSlug || row.repoSlug === cloudSide?.repoSlug,
+            (row) => workspaceBelongsToProject(row, project) || (cloudSide && workspaceBelongsToProject(row, cloudSide)),
           ),
           activeOrganization,
         ),
@@ -351,15 +352,15 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
     [
       accessibleWorkspaces,
       archives.workspaces,
-      project.repoSlug,
+      project,
       cloudSide,
       activeOrganization,
     ],
   );
   const rawPendingCreates = usePendingCreatesFor(project.repoSlug);
   const pendingCreates = useMemo(
-    () => filterRowsForOrganization(rawPendingCreates, activeOrganization),
-    [activeOrganization, rawPendingCreates],
+    () => filterRowsForOrganization(rawPendingCreates.filter(row => workspaceBelongsToProject(row, project)), activeOrganization),
+    [activeOrganization, rawPendingCreates, project],
   );
   const pending = useMemo(
     () => dedupePendingCreates(pendingCreates, accessibleWorkspaces),

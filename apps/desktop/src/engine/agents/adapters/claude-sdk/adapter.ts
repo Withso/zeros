@@ -3739,6 +3739,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // rule survives across chats/CLI AND the session stops re-prompting.
         // "Allow once"/"Allow for this chat" just allow. Cancelled / unknown /
         // timeout / abort → deny.
+        const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
         const settle = (response: RequestPermissionResponse) => {
           const outcome = (
             response as { outcome?: { outcome?: string; optionId?: string } }
@@ -3748,7 +3749,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           // Validate at the adapter too: a stale renderer choice must not
           // restore a broader grant that this particular ask never offered.
           if (!request.options.some((option) => option.optionId === optionId)) {
-            deny();
+            unanswered();
             return;
           }
           if (optionId === "allow_project") {
@@ -3758,26 +3759,20 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
+            if (optionId === "reject_once") state.translator.noteCommandDenied(options.toolUseID, this.ctx.onHost);
             deny();
           }
         };
-
-        // Auto-deny if the user never answers (window closed / dropped UI)
-        // so a tool call can't block the turn forever.
-        const timer = setTimeout(() => {
-          if (!state.pendingPermissions.has(permissionId)) return;
-          state.pendingPermissions.delete(permissionId);
-          deny();
-        }, PERMISSION_RESPONSE_TIMEOUT_MS);
-        timer.unref?.();
 
         // If the whole query aborts (cancel/dispose) while we're waiting,
         // release the gate so the SDK can unwind.
         const onAbort = () => {
           if (!state.pendingPermissions.has(permissionId)) return;
           state.pendingPermissions.delete(permissionId);
-          deny();
+          unanswered();
         };
+        const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+        timer?.unref?.();
         options.signal.addEventListener("abort", onAbort, { once: true });
 
         state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval: requiresExplicitApproval || toolName === "ExitPlanMode" }));
@@ -3878,9 +3873,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           behavior: "deny",
           message: "User denied this browser action.",
         });
+      const unanswered = () => finish({ behavior: "deny", message: "Nobody answered." });
       const settle = (response: RequestPermissionResponse) => {
         const outcome = response.outcome;
-        if (outcome.outcome !== "selected") return deny();
+        if (outcome.outcome !== "selected") return unanswered();
         if (outcome.optionId === "allow_once") {
           return finish({ behavior: "allow", updatedInput: input });
         }
@@ -3893,17 +3889,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         }
         deny();
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        deny();
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
-        deny();
+        unanswered();
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       options.signal.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, Object.assign(settle, { requiresExplicitApproval }));
       if (options.signal.aborted) {
@@ -4130,18 +4122,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         );
         resolve(result);
       };
-      const timer = setTimeout(() => {
-        if (!state.pendingPermissions.has(permissionId)) return;
-        state.pendingPermissions.delete(permissionId);
-        finish({ behavior: "cancelled" });
-      }, PERMISSION_RESPONSE_TIMEOUT_MS);
-      timer.unref?.();
       const onAbort = () => {
         if (!state.pendingPermissions.has(permissionId)) return;
         state.pendingPermissions.delete(permissionId);
         clearTimeout(timer);
         finish({ behavior: "cancelled" });
       };
+      const timer = this.ctx.onHost ? setTimeout(onAbort, PERMISSION_RESPONSE_TIMEOUT_MS) : undefined;
+      timer?.unref?.();
       signal?.addEventListener("abort", onAbort, { once: true });
       state.pendingPermissions.set(permissionId, (response) => {
         clearTimeout(timer);
