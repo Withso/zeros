@@ -238,12 +238,12 @@ export async function runDesignLayoutSmoke({ page, waitFor, check }) {
     .getByRole("button", { name: "Align left", exact: true })
     .click();
   check(
-    "alignment works with no automatic layout",
+    "alignment brings the rotated edge to the parent without automatic layout",
     await waitFor(
       () =>
         heading.evaluate(
           (element) =>
-            element.style.left === "0px" &&
+            Math.abs(element.getBoundingClientRect().left - element.parentElement.getBoundingClientRect().left) <= 0.5 &&
             element.style.right === "auto" &&
             getComputedStyle(element.parentElement).display === "block",
         ),

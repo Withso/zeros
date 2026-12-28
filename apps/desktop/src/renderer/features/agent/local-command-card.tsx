@@ -44,7 +44,7 @@ function CommandText({ command }: { command: string }) {
     return () => resized.disconnect();
   }, [command]);
   return <pre ref={ref} onScroll={look} data-more-below={more ? "" : undefined}
-    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-mono text-3xxs leading-4 break-all whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{command}</pre>;
+    className={cn("text-fg2 max-h-40 min-w-0 overflow-auto font-code text-3xxs leading-4 break-all whitespace-pre-wrap select-text", more && "mask-b-from-85%")}>{command}</pre>;
 }
 
 /** Asks the person to run one command from a cloud agent. Nothing runs

@@ -709,6 +709,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
     teamSharing,
+    ...(mcp ? { chatTools: mcp.store } : {}),
     execution,
     store,
     computers,
