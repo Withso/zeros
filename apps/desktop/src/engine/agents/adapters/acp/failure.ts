@@ -19,17 +19,19 @@ export function acpReason(input: unknown): string {
     // Diagnostics following a path or credential can themselves contain spaces.
     const prose = line.replace(/\p{Cc}/gu, " ")
       .replace(/\b(?:https?|file):\/\/.*$/i, "")
-      .replace(/(?:^|[\s("`'=:])(?:[a-z]:[\\/]|(?:~|\.{1,2})?[\\/]|[\w.-]+(?:\\|\/[\w.-]+[\\/]|\/[\w.-]+\.[a-z]{1,8}\b)).*$/i, "")
-      .replace(/\b(?:authorization|(?:(?:x[-_])?api[-_ ]?)?key|(?:access[-_ ]?|refresh[-_ ]?|id[-_ ]?)?token|password|secret|bearer|basic)["']?\s*[:=].*$/i, "")
-      .replace(/\b(?:(?:Bearer|Basic|token(?!\s+limit\b)|api[-_ ]?key)\s+|sk-|AIza|gh[pousr]_).*$/i, "")
+      .replace(/(?:^|[\s(["'`])(?:[^\s:/]+:\S*(?:@|\[email\])|\S*[?&][\w.-]+=).*$/i, "")
+      .replace(/(?:^|[\s[("`'=:])(?:[a-z]:[\\/]|(?:~|\.{1,2})?[\\/]|[\w.-]+\\|(?:[\w.-]+\/)+[\w.-]+\.[a-z]{1,8}\b).*$/i, "")
+      .replace(/\b(?:[\w-]+\s*=|(?:authorization|(?:(?:x[-_])?api[-_ ]?)?key|(?:access[-_ ]?|refresh[-_ ]?|id[-_ ]?)?token|password|secret|bearer|basic)["']?\s*[:=]).*$/i, "")
+      .replace(/\b(?:(?:Bearer|Basic)\s+|(?:token|api[-_ ]?key)\s+(?!(?:limit|has|is|was|provided|expired|invalid|missing)\b)|sk-|AIza|gh[pousr]_).*$/i, "")
       .replace(/\[(?:redacted|jwt|api-key|email)\].*$/i, "")
       .trim();
     const text = redactSensitive(prose).replace(/\[(?:redacted|email)\].*$/, "").trim();
     if (!text || GENERIC.test(text) || /[{}]|^\s*at\s+/.test(text)) continue;
-    lines.push(text.length > 96 ? text.slice(0, 95).trimEnd() + "…" : text);
+    lines.push(text);
     if (lines.length === 2) break;
   }
-  return lines.join("\n");
+  const reason = lines.join(" ");
+  return reason.length > 160 ? reason.slice(0, 159).trimEnd() + "…" : reason;
 }
 
 export function acpLimit(message: string, ...codes: unknown[]) {
@@ -41,9 +43,11 @@ export function acpRequestFailure(error: JsonRpcRequestError, agentId: string, s
   const data = record(error.data);
   const detail = record(data.error);
   const original = error.message.slice(error.method.length + 2);
-  const message = acpReason(detail.message) || acpReason(data.message) || acpReason(original);
-  const limited = LIMIT_STATUS.test(original) || error.data === "quota" ||
-    acpLimit(message, error.code, data.status, data.statusCode, data.code, data.type, detail.code);
+  const reasons = [detail.message, data.message, error.data === "quota" ? undefined : error.data, original];
+  const message = reasons.map(acpReason).find(Boolean);
+  const limited = error.data === "quota" || reasons.some(value => typeof value === "string" && LIMIT_STATUS.test(value)) ||
+    /\b(?:402|429)\b/.test(message ?? "") ||
+    acpLimit(message ?? "", error.code, data.status, data.statusCode, data.code, data.type, detail.code, detail.type);
   if (!message && !limited && stage !== "prompt")
     return new JsonRpcRequestError(error.method, { code: error.code, message: "The agent could not open the session." });
   return new AgentFailureError({

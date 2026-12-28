@@ -10,6 +10,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import { resolveAgentCapabilityPorts } from "../../../capabilities";
 import type { AgentGatewayEvents } from "../../../types";
 import { acpCredentialSnapshot, acpCredentialUnavailable, providerCredential, seedProviderCredentials } from "../../../provider-credentials";
+import { antigravityProvider } from "../../antigravity/provider";
 import type { AcpProviderDescriptor, AcpSessionGuard } from "../descriptor";
 import { acpManifestEntry, createAcpAdapter, discoverAcpSessionOptions } from "../index";
 
@@ -1204,7 +1205,7 @@ it.each(["opencode", "antigravity"])("cleans %s errors before history or diagnos
   const error = { code: -32603, message: "Internal error", data: { code: "quota", message: detail } };
   await adapter.newSession({ ...opts, env: { FIXTURE_PROMPT_ERROR: JSON.stringify(error) } });
   await expect(prompt("hello")).rejects.toMatchObject({
-    failure: { agentId: id, kind: "rate-limited", message: "Quota reached.\nTry tomorrow." },
+    failure: { agentId: id, kind: "rate-limited", message: "Quota reached. Try tomorrow." },
   });
 });
 
@@ -1444,4 +1445,21 @@ describe("a session with a guard", () => {
     expect(updates()).toContainEqual(expect.objectContaining({ sessionUpdate: "tool_call", toolCallId: "earlier" }));
     expect(updates()).not.toContainEqual(expect.objectContaining({ sessionUpdate: "error_notice" }));
   });
+});
+
+it("keeps a final Antigravity quota warning as a failed turn even with usage", async () => {
+  const { adapter, opts, prompt, updates } = setup({ id: "antigravity", onSessionUpdate: antigravityProvider.onSessionUpdate });
+  await adapter.newSession(opts);
+  await expect(prompt("quota warning")).rejects.toMatchObject({
+    failure: { kind: "rate-limited", message: "Quota exceeded for this model.", stage: "prompt" },
+  });
+  expect(updates().filter(update => update.sessionUpdate === "error_notice")).toHaveLength(0);
+  await expect(prompt("empty", { turnId: "turn-b" })).resolves.toMatchObject({ stopReason: "end_turn" });
+});
+
+it("lets a later Antigravity reply supersede a quota warning", async () => {
+  const { adapter, opts, prompt, updates } = setup({ id: "antigravity", onSessionUpdate: antigravityProvider.onSessionUpdate });
+  await adapter.newSession(opts);
+  await expect(prompt("quota recovered")).resolves.toMatchObject({ stopReason: "end_turn" });
+  expect(updates().filter(update => update.sessionUpdate === "error_notice")).toHaveLength(0);
 });

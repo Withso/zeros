@@ -403,7 +403,16 @@ export class AcpSession {
       nativeSessionId: this.nativeId!,
       runtimeVersion: this.runtimeVersion,
       mcpServers: this.mcpServerNames,
-      emit: (update) => this.emit(update, turnId),
+      emit: (update) => {
+        // Antigravity can report a limit as text and then return end_turn.
+        // Hold it until we know whether the agent went on to reply.
+        if (this.active && !parent && turnId === this.lastTurn &&
+            update.sessionUpdate === "error_notice" && update.failureKind === "rate-limited") {
+          this.emptyPromptNotice = update;
+          return;
+        }
+        this.emit(update, turnId);
+      },
       forwardChildUpdate: (sid, update) => {
         if (!sid || sid === this.nativeId) return;
         if (this.children.has(sid)) {
@@ -592,7 +601,8 @@ export class AcpSession {
       }
     }
     const output = transcript || update.sessionUpdate === "usage_update";
-    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn)) {
+    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn) &&
+        (transcript || this.emptyPromptNotice.failureKind !== "rate-limited")) {
       this.emptyPromptNotice = undefined;
     }
     if (transcript && this.active && ownerTurn === this.lastTurn)
@@ -901,9 +911,12 @@ export class AcpSession {
         stopReason: stopReason.parse(result.stopReason),
         usage: turnUsage(result.usage, this.descriptor.outputTokens),
       };
-      if (this.emptyPromptNotice && response.stopReason === "end_turn" &&
-          result.usage === undefined && !signal.aborted && !this.cancelTimer) {
-        this.emit(this.emptyPromptNotice, this.lastTurn);
+      if (this.emptyPromptNotice && response.stopReason === "end_turn" && !signal.aborted && !this.cancelTimer) {
+        if (this.emptyPromptNotice.failureKind === "rate-limited")
+          throw new AgentFailureError({
+            agentId: this.descriptor.id, stage: "prompt", kind: "rate-limited", message: this.emptyPromptNotice.message,
+          });
+        if (result.usage === undefined) this.emit(this.emptyPromptNotice, this.lastTurn);
       }
       return { response, stopReason: response.stopReason };
     } catch (error) {

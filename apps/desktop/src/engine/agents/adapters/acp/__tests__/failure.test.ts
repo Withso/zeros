@@ -3,6 +3,10 @@ import { JsonRpcRequestError } from "../../shared/jsonrpc";
 import { acpReason, acpRequestFailure } from "../failure";
 
 it.each([
+  "OPENAI_API_KEY=fixture-private", "MY_SERVICE_TOKEN=fixture-private",
+  "AWS_SECRET_ACCESS_KEY=fixture-private", "user:fixture-private@host",
+  "user:fixture-private@example.test", "host/login?token=fixture-private",
+  "?token=fixture-private", "[~/Documents/fixture-private]",
   "key=fixture-private", "Token fixture-private", "api-key: fixture-private",
   "Authorization: Bearer fixture-private", "sk-" + "x".repeat(35),
   "https://user:fixture-private@example.test", "https://example.test/auth?code=fixture-private",
@@ -18,10 +22,38 @@ it("keeps a provider/model name and drops the stack and terminal escapes", () =>
     .toBe("Model not found: qwen/qwen3.5-coder.");
 });
 
-it("bounds each line before storage and ignores non-message data", () => {
-  const message = acpReason("Word ".repeat(40) + "\nSecond\nThird");
-  expect(message.length).toBeLessThanOrEqual(103);
-  expect(message).toMatch(/…\nSecond$/);
+it.each([
+  "Model not found: openrouter/qwen/qwen3-coder.",
+  "Invalid API key provided.",
+  "Your token has expired.",
+])("retains %s", message => {
+  expect(acpReason(message)).toBe(message);
+});
+
+it("takes plain text from error data through the same cleaning", () => {
+  const error = new JsonRpcRequestError("session/prompt", {
+    code: -32603, message: "Internal error", data: "Model unavailable. /home/fixture-private/config",
+  });
+  expect(acpRequestFailure(error, "opencode", "prompt").message).toBe("Model unavailable.");
+});
+
+it.each([
+  { message: "Insufficient\nbalance." },
+  { error: { type: "quota", message: "Please wait." } },
+  { message: "HTTP 429: Please wait." },
+  { message: "Request failed with status 429." },
+])("recognizes a limit in the provider's data, case %#", data => {
+  const error = new JsonRpcRequestError("session/prompt", { code: -32603, message: "Internal error", data });
+  expect(acpRequestFailure(error, "opencode", "prompt")).toMatchObject({ failure: { kind: "rate-limited" } });
+});
+
+it("clips the joined reason at 160 characters including the ellipsis", () => {
+  const message = "Word ".repeat(31) + "again";
+  expect(acpReason(message)).toBe(message);
+  expect(acpReason(message + " later.")).toBe(message.slice(0, 159) + "…");
+});
+
+it("ignores non-message data", () => {
   const failure = acpRequestFailure(new JsonRpcRequestError("session/prompt", {
     code: -32603, message: "Internal error", data: { body: "private", stack: "private" },
   }), "opencode", "prompt");

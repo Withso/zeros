@@ -293,6 +293,12 @@ function handlePrompt(params, id) {
       message("WRONG SESSION", "other-chat");
       message("Correct session");
       break;
+    case "quota recovered":
+    case "quota warning":
+      message("\n⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded for this model.");
+      if (command === "quota recovered") message("Hello");
+      reply(id, { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 0 } });
+      return;
     case "auth failure":
       error(id, -32000, "Authentication required");
       return;
