@@ -342,6 +342,9 @@ actor FixtureTransport: ShellTransport {
             chats.append(["id": "icons", "title": "Icon sizes", "archived": true, "updatedAt": Int(today.timeIntervalSince1970 * 1000)])
         }
         openingChats(&chats)
+        if Self.stopScenario == .newer, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-1" }) {
+            chats[index]["historyCache"] = ["messageCount": 2, "revision": 1]
+        }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }

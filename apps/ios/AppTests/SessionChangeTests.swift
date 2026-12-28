@@ -79,6 +79,7 @@ import ZerosCore
         let model = try await open(["turns.reset": done], live: .working)
         #expect(model.store.sender.canStop)
         try await model.startAgain(from: "yours")
+        await model.store.open(fresh: true) // Read the cancellation that confirms who stopped the turn.
         #expect(model.store.sender.queue.stops?.count == 1 && model.store.sender.stop == .idle)
         #expect(model.chat.change.cut == "yours")
     }
@@ -97,10 +98,17 @@ import ZerosCore
 
     @Test(arguments: [true, false])
     func aGuardedResetNeverRetriesAfterAHistoryChange(changed: Bool) async throws {
-        let window: CloudJSONValue = ["cutRevision": true, "historyState": ["revision": 7],
+        let window: CloudJSONValue = ["cutRevision": true, "userRevision": 3, "historyState": ["revision": 7],
                                       "messages": [["msgId": "tail", "kind": "text", "payload": "{}", "createdAt": 1]]]
-        let model = try await open(["messages.window": window, "turns.reset": Self.reset, "changed": .bool(changed),
-                                    "expectedHistory": ["revision": 7, "lastMsgId": "tail"]])
+        let queue: CloudJSONValue = ["queueRevision": 5, "epoch": "0", "items": [
+            ["state": "completed", "cancelRequested": false, "payload": nil, "receipt": [
+                "workspaceId": .string(SessionSampleTransport.workspaceID), "chatId": .string(SessionSample.chatID),
+                "userMessageId": "yours", "epoch": "0", "sequence": "4", "workspaceState": "running",
+                "acceptedAt": "2025-01-01T00:00:00.000Z"]],
+        ]]
+        let model = try await open(["messages.window": window, "prompts.list": queue, "turns.reset": Self.reset,
+                                    "changed": .bool(changed), "expectedHistory": [
+                                        "revision": 7, "lastMsgId": "tail", "userRevision": 3, "sequence": "4"]])
         model.change(message)
         model.composer.text = ComposerText("edited")
         if changed {

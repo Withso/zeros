@@ -27,6 +27,7 @@ struct WorkspaceBridgeTests {
         line.answer(try await line.asked(), ["cutRevision": true])
         _ = try await window.value
         line.breakOff()
+        await line.closed(0)
         let read = Task { try await bridge.request("messages.window", ["chatId": "a"], timeout: .seconds(5)) }
         line.answer(try await line.asked(), ["messages": []])
         _ = try await read.value

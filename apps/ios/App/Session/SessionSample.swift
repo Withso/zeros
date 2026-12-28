@@ -278,6 +278,7 @@ actor SessionSampleTransport: ShellTransport {
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) async throws -> CloudPromptListResponse {
         guard isSample(key) else { return try await base.prompts(key, query: query) }
+        if case .object(let page) = sample.answers["prompts.list"] { return try answer(page) }
         let after = Int(query.after) ?? 0
         let items = try sent.filter { (Int($0.sequence) ?? 0) > after }.map { receipt -> CloudJSONValue in
             let receipt = try JSONDecoder().decode(CloudJSONValue.self, from: JSONEncoder().encode(receipt))
@@ -405,6 +406,10 @@ nonisolated final class SessionSampleBridge: BridgeSocket, @unchecked Sendable {
             guard case .string(let op) = frame["op"] else { return }
             var path = ""
             if case .object(let params) = frame["params"], case .string(let value) = params["path"] ?? params["filePath"] { path = " " + value }
+            if op == "messages.window", sample.answers[op] == nil {
+                push(["type": "WORKSPACE_RESPONSE", "requestId": id, "op": .string(op), "result": ["messages": []]])
+                return
+            }
             if op == "turns.reset", let expected = sample.answers["expectedHistory"] {
                 guard case .object(let params) = frame["params"], params["expectedHistory"] == expected else {
                     push(["type": "WORKSPACE_ERROR", "requestId": id, "op": "turns.reset", "code": "VALIDATION_FAILED"])
