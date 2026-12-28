@@ -143,13 +143,18 @@ public class WorkspaceConnection internal constructor(
     override suspend fun reply(
         type: String,
         fields: JsonObject,
-        currentConnection: Boolean,
+        currentConnection: LinkFrame?,
         sent: (String) -> Unit,
     ): JsonElement =
         needing {
             here {
-                // Never carry a rule across a reconnect. The new turn owner must be checked on replay.
-                val link = if (currentConnection) socket ?: throw CloudFailure(Reason.Unreachable) else opened()
+                // Even a reconnect to the same worker needs fresh proof of the turn owner.
+                val link =
+                    when {
+                        currentConnection == null -> opened()
+                        currentConnection === memory.ready -> socket ?: throw CloudFailure(Reason.Unreachable)
+                        else -> throw CloudFailure(Reason.Unreachable)
+                    }
                 link.ask(type, fields, PATIENCE, sent)
             }
         }

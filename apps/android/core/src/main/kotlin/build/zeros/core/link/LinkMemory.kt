@@ -4,7 +4,8 @@ import build.zeros.core.composer.isCommands
 
 /** What the workspace said on this connection that is still true, for a screen that comes later. */
 internal class LinkMemory {
-    private var ready: LinkFrame? = null
+    var ready: LinkFrame? = null
+        private set
     private val sessions = LinkedHashMap<String, LinkFrame>()
     private val commands = LinkedHashMap<String, LinkFrame>()
     private val turns = LinkedHashMap<String, LinkFrame>()

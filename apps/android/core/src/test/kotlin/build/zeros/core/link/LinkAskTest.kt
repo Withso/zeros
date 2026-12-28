@@ -33,6 +33,21 @@ class LinkAskTest {
     }
 
     @Test
+    fun `a reply authorized before reconnect cannot go to a new socket of the same worker`() =
+        phone { phone ->
+            phone.open()
+            val ready = phone.listen().single()
+            phone.breaks(IOException())
+            wait(2.seconds)
+            phone.ready()
+            assertEquals(ready, phone.listen().single())
+            assertFailsWith<CloudFailure> {
+                phone.link.reply("AGENT_QUESTION_RESPONSE", json("{}"), ready) {}
+            }
+            assertTrue(phone.received().isEmpty())
+        }
+
+    @Test
     fun `preview needs the explicit wake protocol on this connection`() =
         phone { phone ->
             phone.open()

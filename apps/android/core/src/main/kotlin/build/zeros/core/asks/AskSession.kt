@@ -122,6 +122,9 @@ public class AskSession(
             viewerId != null && mayAnswer && ask.id in heard && link.state.value == LinkState.Open &&
                 (actor == viewerId || owner == viewerId || privateChat)
 
+    // A shared workspace needs the actor of a live request. Older workspaces allow answers without one.
+    private val Entry.needsOwner: Boolean get() = answer.usesRule || !allowed(null, null)
+
     private val Answer?.usesRule: Boolean get() = (this as? Answer.Choose)?.choice?.rememberedHere == true
 
     private val Entry.shownAsk: Ask
@@ -151,6 +154,8 @@ public class AskSession(
     private var takesPlanReviews = true
     private var expiry: Job? = null
     private var notices = 0L
+
+    private var ready: LinkFrame? = null
 
     /** What came since the link opened, so it waits for certain until its end is told. */
     private val heard = mutableSetOf<String>()
@@ -336,6 +341,7 @@ public class AskSession(
             }
 
             is AskFrame.Ready -> {
+                ready = frame
                 turnExecution = null
                 turnActor = null
                 entries.values.forEach { it.actor = null }
@@ -477,7 +483,8 @@ public class AskSession(
 
     /** It doesn't wait any more. When an answer may have done that, the same one once more tells. */
     private fun endOrConfirm(entry: Entry) {
-        if (entry.unsure != null && entry.unsure == entry.response) send(entry) else end(entry)
+        // A missing replay cannot authorize even a duplicate receipt check on a shared workspace.
+        if (!entry.needsOwner && entry.unsure != null && entry.unsure == entry.response) send(entry) else end(entry)
     }
 
     private fun dropLive(drop: (Entry) -> Unit) {
@@ -561,24 +568,29 @@ public class AskSession(
             entry.automatic = false
             return
         }
-        if (!entry.mayAnswer) return keepUndelivered(entry)
+        val response = entry.response ?: return keepUndelivered(entry)
+
+        // Only a replay can confirm ownership after reconnect or rule out a different, earlier answer.
+        fun needsReplay(): Boolean =
+            (entry.needsOwner && !entry.isMine) || (entry.unsure != null && entry.unsure != response)
+
+        if (needsReplay()) {
+            withTimeoutOrNull(PATIENCE) {
+                news.first { !entry.isCurrent || entry.isSettled || entry.route == null || !needsReplay() }
+            }
+        }
+        if (!entry.isCurrent) return
+        if (entry.isSettled) return end(entry)
+        if (!entry.mayAnswer || needsReplay()) return keepUndelivered(entry)
         // A plan can be parked at any moment.
         val route = entry.route ?: return keepUndelivered(entry)
-        val response = entry.response ?: return keepUndelivered(entry)
-        if (entry.unsure != null && entry.unsure != response) {
-            // An earlier answer may have counted. Only an ask that comes again after that gets another one.
-            withTimeoutOrNull(PATIENCE) { news.first { entry.isSettled || entry.unsure == null } }
-            if (!entry.isCurrent) return
-            if (entry.isSettled) return end(entry)
-            if (entry.route == null || entry.unsure != null) return keepUndelivered(entry)
-        }
-        if (!entry.mayAnswer || (entry.answer.usesRule && !entry.isMine)) return keepUndelivered(entry)
+        val connection = if (entry.needsOwner) ready ?: return keepUndelivered(entry) else null
         entry.unsure = response
         entry.isInFlight = true
         val failure =
             try {
                 val receipt =
-                    link.reply(route.type, route.fields(response), currentConnection = entry.answer.usesRule) {
+                    link.reply(route.type, route.fields(response), currentConnection = connection) {
                         entry.replies += it
                     } as? JsonObject
                 CloudFailure(CloudFailure.Reason.Refused).takeIf { receipt?.flag("accepted") == false }
