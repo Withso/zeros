@@ -225,14 +225,42 @@ it("keeps artwork by ID when a refresh cannot read it and replaces it when avail
   expect(getDetectedOpenApps()?.[0].iconDataUrl).toBe("updated");
 });
 
-it("retains only known rows already present when detection is inconclusive", async () => {
+it("keeps cached added and built-in rows and the default only while detection is inconclusive", async () => {
   const known = { id: "rider", name: "Rider", kind: "ide", iconDataUrl: "cached" };
   invoke.mockResolvedValueOnce([known, app]);
   await refreshDetectedOpenApps();
-  invoke.mockResolvedValueOnce([{ id: "rider", uncertain: true }, { id: "phpstorm", uncertain: true }]);
+  setOpenInDefaultId(app.id);
+  invoke.mockResolvedValueOnce(["rider", "phpstorm", app.id, "added:2"].map(id => ({ id, uncertain: true })));
   await refreshDetectedOpenApps();
-  expect(getDetectedOpenApps()).toEqual([known]);
+  expect(getDetectedOpenApps()).toEqual([known, app]);
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId())).toEqual(app);
   invoke.mockResolvedValueOnce([]);
   await refreshDetectedOpenApps();
   expect(getDetectedOpenApps()).toEqual([]);
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId()).id).toBe("finder");
+});
+
+it("restores the row in order and the default before a failed refresh finishes", async () => {
+  const next = { ...app, id: "added:2" };
+  invoke.mockResolvedValueOnce([app, next]);
+  await refreshDetectedOpenApps();
+  setOpenInDefaultId(app.id);
+  invoke.mockResolvedValueOnce("token");
+  await removeApp(app);
+  let fail!: (error: Error) => void;
+  const started = new Promise<void>(resolve => {
+    invoke.mockResolvedValueOnce(null).mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = reject;
+      resolve();
+    }));
+  });
+  const undo = toast.success.mock.calls[0][1].action.onClick();
+  await started;
+  const beforeRefresh = getDetectedOpenApps();
+  const pending = refreshDetectedOpenApps();
+  fail(Error("unavailable"));
+  await Promise.all([undo, pending]);
+  expect(beforeRefresh).toEqual([app, next]);
+  expect(getDetectedOpenApps()).toEqual([app, next]);
+  expect(resolveOpenInDefault(getDetectedOpenApps(), getOpenInDefaultId())).toEqual(app);
 });
