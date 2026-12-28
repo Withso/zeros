@@ -1139,6 +1139,26 @@ import ZerosCore
         try await sessionWait { screen.cards == [.error] }
     }
 
+    @Test(arguments: ["stop", "here", "elsewhere"]) func aScheduledRetryDoesNotOutliveItsTurn(change: String) async throws {
+        let screen = try await screen([.failed("Check the notebook", reason: "blocking_limit")])
+        screen.desk.act(.continueThen(Date().addingTimeInterval(3600)), on: try trouble(screen))
+        try await sessionWait { screen.cards == [.queue] && !screen.desk.acting }
+        switch change {
+        case "stop":
+            await screen.sender.stopTurn()
+            await screen.sender.resume()
+        case "here":
+            try await screen.sender.send("Never mind", options: SendOptions())
+        default:
+            await server.append(.said("Never mind", id: "newer"))
+            await screen.store.open()
+            await screen.sender.chatRead()
+        }
+        await screen.sender.drain()
+        #expect(!screen.sender.queue.entries.contains { $0.notBefore != nil })
+        #expect(await server.accepted.allSatisfy { $0.said == "Never mind" })
+    }
+
     @Test(.timeLimit(.minutes(1))) func theCardIsAwayWhileTheAgentWorksAndAfterYourNextMessage() async throws {
         let screen = try await screen([.failed("Fix the login page")])
         screen.sender.live = .working
@@ -1299,6 +1319,21 @@ import ZerosCore
         try await sessionWait(7) { screen.desk.trouble == nil && !screen.desk.acting }
         #expect(worker.compacts.count == 2 && screen.said.count == 2 && screen.desk.listening == nil)
         #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func closingAToolHintSurvivesReopeningButNotANewBlockingWait() async throws {
+        let first = try await screen([.said("Read the issue"), .signIn("linear")])
+        first.desk.close(try trouble(first))
+        let again = try await screen([.said("Read the issue"), .signIn("linear")])
+        #expect(again.desk.trouble == nil)
+        let wait = SessionTestRow.signIn("linear")
+        await server.append(SessionTestRow(id: "waiting", kind: wait.kind,
+                                          payload: wait.payload.replacingOccurrences(of: "mcp-tool-call", with: "mcp-sign-in-wait")))
+        again.sender.live = .working
+        await again.store.open()
+        #expect(again.desk.trouble?.id == "tool-linear-wait")
+        let another = try await screen([.said("Read the issue"), .signIn("another")])
+        #expect(another.desk.trouble?.id == "tool-another")
     }
 
     @Test(.timeLimit(.minutes(1))) func aToolsSignInOpensItsPageOnce() async throws {

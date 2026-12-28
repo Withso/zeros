@@ -109,6 +109,9 @@ struct WorkspaceShell: View {
             await scope.chats.resumeSaved()
             await scope.shared?.send()
             #if DEBUG
+            if FixtureTrouble.chosen == .reconnecting {
+                scope.chats.setLive([FixtureTransport.writableID: ["chat-1": .working]], workspaceID: { $0 })
+            }
             if FixtureTransport.openingNews {
                 scope.chats.setLive([FixtureTransport.writableID: ["chat-7": .waiting]], workspaceID: { $0 })
             }
