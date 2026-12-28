@@ -290,6 +290,10 @@ final class ChatRegistry {
             guard let self, self.valid, let store, self.entries[key]?.store === store else { return }
             self.drafts.keep(text, files: files, for: key)
         }
+        store.sender.savedQueue = { [weak self, weak store] waiting in
+            guard let self, valid, let store, entries[key]?.store === store else { return }
+            if waiting { drafts.queued.insert(key) } else { drafts.queued.remove(key) }
+        }
         store.sender.lastLive = lastLive[key]
         store.sender.inChat = { [weak store] id in
             store?.transcript.value?.read.snapshot.map { $0.rows.values.contains { $0.msgId == id } }

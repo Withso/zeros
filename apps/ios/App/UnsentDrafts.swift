@@ -7,6 +7,8 @@ import ZerosCore
 @MainActor @Observable
 final class UnsentDrafts {
     /// The workspaces with one, by lowercase id.
+    /// Queues are already saved separately. Keep just their chat keys for the workspace's list.
+    var queued: Set<ChatCacheKey> = []
     private(set) var workspaces: Set<String> = []
     /// By lowercase workspace id, then chat. An empty text was cleared before the saved copy was read.
     @ObservationIgnored private var texts: [String: [String: String]] = [:]
@@ -75,6 +77,7 @@ final class UnsentDrafts {
     /// Access to the workspace ended: the account's store drops its copy, with everything else of the workspace.
     func forget(_ workspace: String) {
         let id = workspace.lowercased()
+        queued = queued.filter { $0.workspace.workspaceID.lowercased() != id }
         texts[id] = nil
         files[id] = nil
         unsaved.remove(id)

@@ -134,10 +134,13 @@ extension SessionModel {
     }
 
     /// What the next message runs with; nil where the workspace offers no agent this app can use.
-    var sendOptions: SendOptions? { store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value) }
+    var sendOptions: SendOptions? {
+        if let choice = editing?.choice { return SendOptions(choice) }
+        return store.sendOptions(optionsRead?.missed == true ? nil : optionsRead?.value)
+    }
 
     var agentMenu: ComposerAgentMenu? {
-        ComposerAgentMenu(agentOptions, wanted: store.picked ?? store.lastRun, savedAgent: store.savedAgent,
+        ComposerAgentMenu(agentOptions, wanted: editing?.choice ?? store.picked ?? store.lastRun, savedAgent: store.savedAgent,
                           couldntLoad: optionsRead?.missed == true, isTryingAgain: optionsRead?.loading == true)
     }
 
@@ -148,6 +151,9 @@ extension SessionModel {
         switch choice {
         case .retry:
             Task { await workspaces.loadAgentOptions(workspace) }
+        case _ where editing != nil:
+            let picked = menu.pick(choice)
+            pickForEdit(agentOptions?.requested(picked, keeping: nil) ?? picked)
         // The server takes one agent for each chat, so another one starts a new chat, and what you wrote goes along.
         case .agent where store.savedAgent != nil:
             newChat(with: menu.pick(choice), bringing: true)
@@ -193,12 +199,22 @@ extension SessionModel {
             // The words answer what the agent asked as you sent them, and what you brought follows right behind them.
             if let asked, asked == self.desk.answering,
                SessionAnswering.take(composer.text.sent, files: composer.filesOnly, in: self) { return }
-            if case .queued(let id) = self.editing?.message {
-                try await self.store.sender.change(id, to: content, options: self.store.picked == nil ? nil : options)
+            if let editing = self.editing, editing.picked, let saved = self.store.savedAgent, saved != options.agent.rawValue {
+                let moving: String? = if case .queued(let id) = editing.message { id } else { nil }
+                guard await self.sendInNewChat(content, options: options, moving: moving) else { throw SendError.inProgress }
+                await self.store.sender.stopEditing()
+            } else if case .queued(let id) = self.editing?.message {
+                try await self.store.sender.change(id, to: content, options: self.editing?.picked == true ? options : nil)
             } else {
                 let sender = self.store.sender
                 if case .sent(let id) = self.editing?.message {
                     try await sender.check(content, options: options)
+                    let missing = await sender.missingChoice(options.agent, model: options.model)
+                    guard self.editing?.message == .sent(id: id) else { throw SendError.inProgress }
+                    if missing != nil {
+                        self.desk.blockedEdit = options
+                        throw SendError.inProgress
+                    }
                     try await self.replace(id) { try await sender.send(content, options: options, first: true, replaced: $0) }
                 } else {
                     try await sender.send(content, options: options)

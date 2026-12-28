@@ -875,9 +875,16 @@ final class WorkspaceStore {
         return chat
     }
 
+    /// The server only lists a new chat after its first post.
+    func waitingChats(in key: ChatCacheKey.Workspace) -> [String] {
+        guard let list = sessions(in: key)?.value else { return [] }
+        let known = Set(list.chats.map(\.id) + list.chatDeletions)
+        return drafts.queued.filter { $0.workspace == key && !known.contains($0.chatID) }.map(\.chatID).sorted()
+    }
+
     /// A session started on this phone, before or after the server lists it.
     func isStarted(_ key: ChatCacheKey) -> Bool {
-        started.contains(key) && document(key.workspace) != nil
+        document(key.workspace) != nil && (started.contains(key) || waitingChats(in: key.workspace).contains(key.chatID))
     }
 
     func session(_ key: ChatCacheKey) -> CloudChatSummary? {

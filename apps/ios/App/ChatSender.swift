@@ -386,15 +386,21 @@ final class ChatSender {
         do { return try CloudPendingSend(request) } catch CloudPromptValidationError.tooLarge { throw SendError.tooLarge }
     }
 
+    @ObservationIgnored var savedQueue: (Bool) -> Void = { _ in }
     var choices: CloudAgentOptions?
 
     /// A queued message can outlive the list the composer used. An unread list proves nothing about availability.
     private func missingChoice(_ message: QueuedSend) async -> String? {
         guard let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: message.plainBody),
-              request.planReview == nil, let options = try? await transport.agentOptions(key.workspace),
+              request.planReview == nil else { return nil }
+        return await missingChoice(request.agentId, model: request.model)
+    }
+
+    func missingChoice(_ agent: CloudAgentID, model: String?) async -> String? {
+        guard let options = try? await transport.agentOptions(key.workspace),
               options.workspaceId == key.workspace.workspaceID else { return nil }
         choices = options
-        return options.missing(agent: request.agentId.rawValue, model: request.model)
+        return options.missing(agent: agent.rawValue, model: model)
     }
 
     /// Sends what can go now, one message at a time.
@@ -770,7 +776,7 @@ final class ChatSender {
     /// the agent had already done something, so it is told to go on and not to repeat it. `original`: the words from the
     /// chat, for a turn whose message this phone doesn't hold. `at`: not before then, for a limit that ends.
     func tryAgain(continuing: Bool, original: String?, attachments: [PromptAttachment] = [],
-                  options: SendOptions, at time: Date? = nil) async throws {
+                  options: SendOptions, at time: Date? = nil, newChat: (@MainActor (SendContent, SendOptions) async -> Bool)? = nil) async throws {
         guard !submitting else { throw SendError.inProgress }
         if !loaded { await load() }
         let end = queue.lastEnd
@@ -784,6 +790,10 @@ final class ChatSender {
         guard !content.isEmpty else { throw SendError.empty }
         let shown = String(localized: "Continue")
         let retry = continuing ? content.continued(Self.continuation, shown: shown) : content.retried(shown: shown)
+        if let newChat {
+            guard await newChat(retry, options) else { throw SendError.inProgress }
+            return
+        }
         do {
             do {
                 try await send(retry, options: options, at: time, first: true)
@@ -929,6 +939,7 @@ final class ChatSender {
         }
         lastSave = save
         try await save.value
+        if valid { savedQueue(!queue.entries.isEmpty) }
     }
 }
 

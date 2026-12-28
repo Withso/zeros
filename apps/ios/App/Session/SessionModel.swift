@@ -22,6 +22,8 @@ struct SessionEditing: Equatable {
     }
 
     let message: Message
+    var choice: AgentChoice?
+    var picked = false
 }
 
 /// What the parts of one open session share. Each part reads the store by itself; only what two parts need stands here.
@@ -121,9 +123,17 @@ final class SessionModel {
 
     /// Puts a waiting message into the field with its pills and files. What stands there comes back afterwards.
     func edit(queued id: String, _ request: CloudPromptRequest) {
-        editing = SessionEditing(message: .queued(id: id))
+        let choice = AgentChoice(agent: request.agentId.rawValue, model: request.model ?? "", effort: request.effort,
+                                 permissionMode: request.permissionMode?.rawValue ?? "")
+        editing = SessionEditing(message: .queued(id: id), choice: choice)
         fieldFocused = true
         Task { await composer.beginEditing(request) }
+    }
+
+    func pickForEdit(_ choice: AgentChoice) {
+        editing?.choice = choice
+        editing?.picked = true
+        desk.blockedEdit = nil
     }
 
     func edit(_ message: SessionEditing.Message, text: String) {
@@ -136,6 +146,7 @@ final class SessionModel {
     func endEditing() {
         guard editing != nil else { return }
         editing = nil
+        desk.blockedEdit = nil
         composer.endEditing()
     }
 

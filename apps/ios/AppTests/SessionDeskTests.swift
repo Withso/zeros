@@ -1332,6 +1332,18 @@ import ZerosCore
         let list = try #require(screen.workspaces.agentOptions(screen.desk.key))
         list.retain(.options(onlyCodex))
         #expect(screen.desk.offers.agents.map(\.id) == ["codex"])
+        let failed = screen.desk.models(for: try trouble(screen))
+        #expect(failed.startsChat && failed.offers.agents.map(\.id) == ["codex"])
+        var retries = 0
+        screen.desk.hooks.retryInNewChat = { content, options in
+            #expect(content.bubble?.retryText == "Fix login" && options.agent == .codex)
+            retries += 1
+            return true
+        }
+        failed.choose("gpt", "codex")
+        failed.choose("gpt", "codex")
+        try await sessionWait { !screen.desk.acting }
+        #expect(retries == 1)
         try await screen.sender.send("Keep this", options: SendOptions(model: "retired"))
         await screen.sender.posting?.value
         let entry = try #require(screen.sender.queue.entries.first)

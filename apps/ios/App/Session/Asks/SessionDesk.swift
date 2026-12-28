@@ -18,6 +18,8 @@ final class SessionDesk {
         var edit: @MainActor (CloudPromptRequest) -> Void = { _ in }
         /// Opens a new chat of this workspace with this message sent in it. Nil where none can be started.
         var newChat: (@MainActor (SendContent, SendOptions) -> Void)?
+        var retryInNewChat: (@MainActor (SendContent, SendOptions) async -> Bool)?
+        var sendEdit: @MainActor (AgentChoice) -> Void = { _ in }
         var moveToNewChat: (@MainActor (String, SendContent, SendOptions) async -> Void)?
         /// Opens a web page.
         var open: @MainActor (URL) -> Void = { _ in }
@@ -437,7 +439,13 @@ final class SessionDesk {
 
     // MARK: What went wrong
 
+    /// The original turn and files stay in place while a sent edit needs a choice.
+    var blockedEdit: SendOptions?
+
     var trouble: SessionTrouble? {
+        if let blockedEdit {
+            return SessionTrouble(id: "edit-choice", kind: .modelUnavailable(modelName(blockedEdit.model)))
+        }
         if let unsaved, unsaved.sends == nil || unsaved.sends == sender.sends { return SessionTrouble(id: "not-saved", kind: .notSaved) }
         let busy = sender.atWork || sender.submitting || !outgoing.isEmpty || (isBehind && sender.queue.lastEnd == nil)
             || SendQueueFace.waitingForWorkspace(sender.queue, surroundings) != nil
@@ -570,7 +578,8 @@ final class SessionDesk {
     @ObservationIgnored weak var chat: SessionChat?
 
     /// Sends the turn's message once more, or tells the agent to go on with it when it had begun.
-    private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil) async throws {
+    private func goOn(from trouble: SessionTrouble, always: Bool = false, at time: Date? = nil,
+                      newChat: SendOptions? = nil) async throws {
         // The end this phone read can be of an older turn than the one the card is about.
         if let end = sender.queue.lastEnd, trouble.id != "turn-\(end.id)" { await sender.forgetEnd() }
         let end = sender.queue.lastEnd
@@ -579,7 +588,9 @@ final class SessionDesk {
         guard let current = self.trouble, current.id == trouble.id || current.id == "turn-\(retry.id)",
               sender.queue.lastEnd == end else { return }
         try await sender.tryAgain(continuing: retry.continuing, original: retry.words, attachments: retry.attachments,
-                                  options: options ?? SendOptions(continuing: store.metadata), at: time)
+                                  options: newChat ?? options ?? SendOptions(continuing: store.metadata), at: time,
+                                  newChat: newChat == nil ? nil : hooks.retryInNewChat)
+        if newChat != nil { close(current) }
     }
 
     // MARK: Another agent or model
@@ -590,12 +601,44 @@ final class SessionDesk {
     }
 
     private func offers(_ options: CloudAgentOptions?, keeping saved: String?) -> SessionOffers {
-        let agents = (options?.offeredAgents ?? []).filter { saved == nil || $0.id == saved }
+        let available = options?.offeredAgents ?? []
+        let agents = available.contains { $0.id == saved } ? available.filter { $0.id == saved } : available
         return SessionOffers(agents: agents.map { agent in
             SessionOffers.Agent(id: agent.id, name: agentName(agent.id), models: agent.models.map {
                 SessionOffers.Model(id: $0.id, name: AgentNames.model($0.label, agentName: agent.name))
             })
         })
+    }
+
+    /// Both kinds of card use the current list. A saved refusal describes what was missing at the time.
+    private func picker(_ list: CloudAgentOptions?, for agent: String?, effort: String?, mode: String?, excluding missing: String? = nil,
+                        choose: @escaping (AgentChoice, Bool) -> Void) -> SessionModelChoice {
+        let offered = offers(list, keeping: agent)
+        let startsChat = store.savedAgent != nil && !offered.agents.contains { $0.id == self.store.savedAgent }
+        let choices = startsChat ? offered : offered.without(missing)
+        return SessionModelChoice(offers: choices, startsChat: startsChat) { model, agent in
+            guard choices.agents.contains(where: { $0.id == agent && $0.models.contains(where: { $0.id == model }) }),
+                  let choice = list?.choice(preferring: AgentChoice(agent: agent, model: model, effort: effort,
+                                                                   permissionMode: mode ?? "")) else { return }
+            choose(choice, startsChat)
+        } read: { self.readOffers() }
+    }
+
+    func models(for trouble: SessionTrouble) -> SessionModelChoice {
+        let list = blockedEdit == nil ? agentOptions : sender.choices ?? agentOptions
+        let original = blockedEdit ?? options
+        return picker(list, for: store.savedAgent, effort: original?.effort, mode: original?.permissionMode?.rawValue,
+                      excluding: trouble.missingModel) { choice, startsChat in
+            guard !self.acting, self.trouble == trouble else { return }
+            if self.blockedEdit != nil {
+                self.hooks.sendEdit(choice)
+            } else if startsChat, let options = SendOptions(choice), self.hooks.retryInNewChat != nil {
+                self.perform { try await self.goOn(from: trouble, newChat: options) }
+            } else if !startsChat {
+                self.store.picked = choice
+                self.act(.chooseModel, on: trouble)
+            }
+        }
     }
 
     /// Runs the next messages with this model, in the mode and with the effort of now where it has them.
@@ -638,20 +681,14 @@ final class SessionDesk {
         guard let entry = sender.queue.entries.first(where: { $0.id == id }),
               entry.reason == ChatSendQueue.missingAgent || entry.reason == ChatSendQueue.missingModel,
               let request = try? JSONDecoder().decode(CloudPromptRequest.self, from: entry.plainBody) else { return nil }
-        let list = sender.choices ?? agentOptions
-        let fixed = entry.reason == ChatSendQueue.missingModel ? request.agentId.rawValue : nil
-        let choices = offers(list, keeping: fixed)
-        return SessionModelChoice(offers: choices, startsChat: fixed == nil && store.savedAgent != nil) { model, agent in
-            guard self.starting == nil, self.sender.queue.entries.contains(entry),
-                  choices.agents.contains(where: { $0.id == agent && $0.models.contains(where: { $0.id == model }) }),
-                  let pick = list?.choice(preferring: AgentChoice(agent: agent, model: model, effort: request.effort,
-                                                                  permissionMode: request.permissionMode?.rawValue ?? "")),
-                  let options = SendOptions(pick) else { return }
+        return picker(sender.choices ?? agentOptions, for: request.agentId.rawValue, effort: request.effort,
+                      mode: request.permissionMode?.rawValue) { pick, startsChat in
+            guard self.starting == nil, self.sender.queue.entries.contains(entry), let options = SendOptions(pick) else { return }
             self.starting = id
             Task {
                 defer { self.starting = nil }
                 guard self.sender.queue.entries.contains(entry) else { return }
-                if let saved = self.store.savedAgent, saved != agent {
+                if startsChat {
                     let content = SendContent(text: entry.text, prompt: request.prompt, bubble: request.bubble, names: entry.attachments)
                     await self.hooks.moveToNewChat?(id, content, options)
                 } else {
@@ -659,7 +696,7 @@ final class SessionDesk {
                     await self.sender.retry(id, with: options)
                 }
             }
-        } read: { self.readOffers() }
+        }
     }
 
     /// The card's button is at work.

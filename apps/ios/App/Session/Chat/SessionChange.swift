@@ -72,9 +72,9 @@ extension SessionModel {
     }
 
     /// Puts back what the workspace took away for a changed message that didn't go.
-    func bringBack() async {
+    @discardableResult func bringBack() async -> Bool {
         let saved = store.sender.queue.replaced
-        guard let taken = chat.change.taken ?? saved?.reset else { return }
+        guard let taken = chat.change.taken ?? saved?.reset else { return false }
         do {
             let answer = try await requests.request("turns.undoReset", ["resetId": .string(taken)], timeout: .seconds(120))
             // Without a word that it is back, the chat went on, or an earlier try did it and its answer got lost. The next
@@ -86,12 +86,14 @@ extension SessionModel {
             chat.change.cut = nil
             await store.sender.dropReplaced()
             tellOfFilesLeft(answer)
+            return isBack
         } catch {
             say(SessionNotice(id: "bring-back", words: String(localized: "Couldn’t bring the chat back"),
                               action: .init(title: String(localized: "Try again")) { [weak self] in
                                   self?.dismissSaid()
                                   Task { await self?.bringBack() }
                               }), for: .seconds(60))
+            return false
         }
     }
 
