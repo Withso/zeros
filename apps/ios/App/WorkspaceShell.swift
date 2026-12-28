@@ -91,6 +91,12 @@ struct WorkspaceShell: View {
             scope.newWorkspace.leftPending()
         }
         .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            if FixtureTransport.resumeFile {
+                FixtureTransport.away.withLock { $0 = phase == .background }
+                if phase == .background { FixtureTransport.uploadGate.continuation.finish() }
+            }
+            #endif
             if phase == .background {
                 scope.workspaces.backgrounded()
                 reads.hide()

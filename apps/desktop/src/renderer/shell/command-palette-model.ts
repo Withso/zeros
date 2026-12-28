@@ -186,7 +186,7 @@ export function paletteCapabilities(input: {
     searchText: workspace && !textSearchObstacle(input.folder!),
     chatSteps: input.onWorkspacePage && input.chatSteps,
     sidebar: input.sidebar !== false,
-    terminalAgent: codeWorkspace && input.terminalAgents,
+    terminalAgent: codeWorkspace && input.terminalAgents && !remote,
     browser: workspace && !cloud && !remote,
     review: workspace && !!input.workspace?.prNumber,
     requestReview: codeWorkspace && input.activeChat && !remote,

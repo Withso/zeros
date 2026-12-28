@@ -20,6 +20,8 @@ import {
 import { spawnStdioAgent } from "../shared/stdio-process";
 import type { AcpLaunchContext, AcpProviderDescriptor } from "./descriptor";
 import { resolveAcpRuntime } from "./runtime";
+import { JsonRpcRequestError } from "../shared/jsonrpc";
+import { acpRequestFailure } from "./failure";
 import { AcpSession } from "./session";
 
 export {
@@ -215,6 +217,8 @@ export function createAcpAdapter(
     } catch (error) {
       await session.close();
       if (slot.native === session) slot.native = undefined;
+      if (error instanceof JsonRpcRequestError)
+        throw acpRequestFailure(error, agentId, slot.resumeId ? "loadSession" : "newSession");
       throw error;
     }
   }

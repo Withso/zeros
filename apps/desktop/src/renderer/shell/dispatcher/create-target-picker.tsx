@@ -27,7 +27,7 @@ export function CreateTargetPicker({ branches, fallback, value, onChange, loadin
   const rows = current && !branches.includes(current) ? [current, ...branches] : branches;
   const label = current ? `Merge into ${current}` : "Merge into";
   return (
-    <Popover open={active && !disabled && open} onOpenChange={setOpen}>
+    <Popover open={active && !disabled && open} onOpenChange={next => { if (next) onIntent?.(); setOpen(next); }}>
       <Tooltip label={label} disabled={open}>
         <PopoverTrigger asChild>
           <Button type="button" variant="ghost" disabled={disabled} aria-label={label} data-create-target-trigger=""

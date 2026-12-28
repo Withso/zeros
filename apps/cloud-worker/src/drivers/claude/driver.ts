@@ -156,8 +156,12 @@ export class ClaudeDriver implements Driver {
    * directory from this same value: application variables can never set HOME or
    * CLAUDE_CONFIG_DIR (reserved names), and a context's own Git identity sets only GIT_*. */
   private childEnvironment(session: DriverOpen): NodeJS.ProcessEnv {
+    // Simple mode skips SDK Stop hooks and ignores setup tokens. Keep configuration and scratch
+    // inside the private provider home, with automatic context and background traffic disabled.
     if (session.botParent) return { ...agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken }
-      : { agent: "claude", apiKey: session.apiKey! }, { HOME: session.cwd, PATH: "/usr/bin:/bin" }), CLAUDE_CODE_SIMPLE: "1" };
+      : { agent: "claude", apiKey: session.apiKey! }, { HOME: session.cwd, PATH: "/usr/bin:/bin", TMPDIR: session.cwd }),
+      CLAUDE_CODE_TMPDIR: session.cwd, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1" };
     return agentEnvironment(session.oauthToken ? { agent: "claude", oauthToken: session.oauthToken } : { agent: "claude", apiKey: session.apiKey! },
       this.options.environment, session.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, session.gitEnvironment) : this.options.gitEnvironment,
       session.application?.variables, session.zerosEnvironment);
@@ -285,6 +289,11 @@ export class ClaudeDriver implements Driver {
     if (changed) this.effort = undefined;
   }
 
+  // Our Bot grant stays in Plan. Native Plan tells Claude not to call even the reply tool.
+  private nativeMode(mode: "plan" | "bypass") {
+    return this.input?.botParent ? "dontAsk" : claudePermissionMode(mode);
+  }
+
   async setMode(modeId: string): Promise<void> {
     this.ready();
     if (this.input?.botParent && modeId !== "plan") throw new Error("Invalid parent mode.");
@@ -294,7 +303,7 @@ export class ClaudeDriver implements Driver {
     if (this.active && process) {
       if (!process.query.setPermissionMode) throw new Error("Claude cannot change mode during this turn.");
       if (modeId === "bypass" && process.modeId === "plan") await this.leavePlan(process, () => revision === this.modeRevision);
-      else await process.query.setPermissionMode(claudePermissionMode(modeId));
+      else await process.query.setPermissionMode(this.nativeMode(modeId));
       if (this.process !== process || this.disposed) throw new Error("Claude session changed during mode selection.");
     }
     if (revision !== this.modeRevision) return;
@@ -436,12 +445,13 @@ export class ClaudeDriver implements Driver {
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: { ...claudeSettings(effort, fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
+      settings: { ...claudeSettings(effort, fast), ...(session.botParent ? { syncClaudeAiPlugins: false } : {}),
+        ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}),
         ...(this.autoCompactWindow !== undefined ? { autoCompactWindow: this.autoCompactWindow } : {}) },
       ...(effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),
-      permissionMode: claudePermissionMode(this.modeId),
+      permissionMode: this.nativeMode(this.modeId),
       ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
       ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: (name, input, options) => process && this.process === process
@@ -522,6 +532,7 @@ export class ClaudeDriver implements Driver {
         return reason ? { decision: "block", reason } : {};
       }] }];
       options.systemPrompt = botParentRole(session.botParent);
+      options.extraArgs = { "disable-slash-commands": null };
       options.tools = [];
       options.settingSources = [];
       options.strictMcpConfig = true;
@@ -628,6 +639,7 @@ export class ClaudeDriver implements Driver {
       }
       return { behavior: "allow", updatedInput: payload };
     }
+    if (optionId === "reject_once") this.mapper!.noteCommandDenied(options.toolUseID);
     return { behavior: "deny", message: "User denied this tool call." };
   }
 
@@ -656,7 +668,8 @@ export class ClaudeDriver implements Driver {
           this.publishCommands(process, frame.commands);
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
-          const inPlan = frame.permissionMode === "plan", modeId = inPlan || process.fullAccess === "refused" ? "plan" : "bypass";
+          const inPlan = frame.permissionMode === this.nativeMode("plan");
+          const modeId = inPlan || process.fullAccess === "refused" ? "plan" : "bypass";
           if (this.modeId === "plan" && !inPlan && !process.planExitApproved) throw new Error("Claude did not retain the requested Plan mode.");
           if (modeId !== this.modeId) {
             // Claude went back into Plan by itself.

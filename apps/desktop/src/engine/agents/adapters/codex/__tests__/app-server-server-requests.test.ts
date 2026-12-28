@@ -148,6 +148,22 @@ describe("codex app-server initiated requests", () => {
     harness.proc = null;
   });
 
+  it("fails a resume immediately when an older server ignores excludeTurns and sends too much history", async () => {
+    const fake = createFakeProcess();
+    harness.proc = fake.proc;
+    const runtime = await bootCodexAppServerRuntime({
+      cwd: "/tmp/project",
+      clientInfo: { name: "Zeros-test", version: "0.0.0" },
+    });
+    try {
+      const resume = runtime.resumeThread({ threadId: "saved", excludeTurns: true }).catch(error => error.message);
+      const { id } = await fake.waitFor(frame => frame.method === "thread/resume");
+      fake.send({ id, result: { thread: { id: "saved", turns: [{ text: "x".repeat(8 * 1024 * 1024) }] } } });
+      expect(await Promise.race([resume, new Promise(resolve => setImmediate(resolve))]))
+        .toBe("Codex could not resume this conversation.");
+    } finally { await runtime.dispose(); }
+  });
+
   it.each([undefined, null, false, true])("forwards process exit drain status without losing older payloads: %s", async outputDrainTimedOut => {
     const fake = createFakeProcess();
     harness.proc = fake.proc;

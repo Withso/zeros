@@ -10,6 +10,7 @@ extension SessionSample {
     nonisolated static func composer(_ name: String) -> SessionSample? {
         guard let number = composerNumber(name) else { return nil }
         var sample = SessionSample(messages: finished)
+        sample.uploads = FixtureAttachments()
         sample.answers = [
             "file.tree": ["files": ["Mac/desktop/src/renderer/shared/puzzle/", "Mac/desktop/src/renderer/shared/ui/puzzle-motion.ts",
                                     "apps/ios/Tests/puzzle-vectors.json", "apps/ios/App/Design/PuzzleGlyph.swift",
@@ -21,8 +22,6 @@ extension SessionSample {
             "file.read": ["kind": "text", "content": "struct ActivityLead: View {\n    let since: Date\n}\n"],
             "pullRequests": ["pullRequests": [["number": 1604, "title": "Bottom bar on iPad", "isDraft": false],
                                               ["number": 1611, "title": "Icons in the menu", "isDraft": false]]],
-            // Every file is there at once.
-            "attachment.write": ["relativePath": ".context/attachments/sample", "absolutePath": "/workspace/.context/attachments/sample"],
             "branchPullRequests": ["result": [["number": 1602, "title": "Icons on Home", "state": "merged"]]],
         ]
         sample.otherChats = [other("bottom-bar", "Bottom bar", hours: 24), other("release-notes", "Release notes", hours: 48)]

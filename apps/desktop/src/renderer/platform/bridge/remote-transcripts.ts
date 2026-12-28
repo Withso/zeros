@@ -34,6 +34,7 @@ export type RemotePrompt = AgentTextMessage & { sender?: RemoteSender };
 export type RemoteWentBack = AgentTextMessage & { wentBack?: true };
 
 interface Chat {
+  claude: boolean;
   prefix: string;
   messages: AgentMessage[];
   /** The host's number for the last entry `messages` holds. */
@@ -74,8 +75,9 @@ export class RemoteTranscripts {
     const prefix = await transcriptPrefix(host, chatId);
     const key = remoteScopedId(target, chatId);
     const known = this.chats.get(key);
-    const current = known?.prefix === prefix && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
-    const held: Chat = current ? known! : { prefix, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true, bare: [] };
+    const claude = host.chatAgentId?.(chatId) === "claude";
+    const current = known?.prefix === prefix && known.claude === claude && (!known.unread || !!known.reading || known.messages.length <= MAX_MESSAGES);
+    const held: Chat = current ? known! : { prefix, claude, messages: [], last: 0, at: 0, turn: null, waiting: [], unread: true, bare: [] };
     this.chats.delete(key);
     // Set again last, so the chat asked for longest ago is the first let go.
     if (current || this.deps.follows(target.hostId)) this.chats.set(key, held);
@@ -153,10 +155,10 @@ export class RemoteTranscripts {
   }
 
   private add(chat: Chat, entry: Step): void {
-    if (entry.kind === "taken-back") return void (chat.messages = foldStep(chat.messages, entry, chat.prefix));
+    if (entry.kind === "taken-back") return void (chat.messages = foldStep(chat.messages, entry, chat.prefix, chat.claude));
     // This computer's clock dates what arrives live, so the host's may be behind it.
     chat.at = Math.max(chat.at, entry.recordedAt);
-    chat.messages = foldEntry(chat.messages, { ...entry, recordedAt: chat.at }, chat.prefix);
+    chat.messages = foldEntry(chat.messages, { ...entry, recordedAt: chat.at }, chat.prefix, chat.claude);
     if (entry.kind === "user" && entry.sender) chat.bare.push(entry.sender.operationId);
     chat.last = entry.seq;
     chat.turn = entry.kind === "done" ? null : entry.turnId;
@@ -266,11 +268,12 @@ export async function olderMessages(host: PanelHost, chatId: string, beforeMsgId
   if (!/^[1-9]\d{0,15}$/.test(seq)) throw new RemoteRefusedError("stale-cursor");
   if (seq === "1") return [];
   const { steps } = await entriesFromPrompt(host, chatId, await readWindow(host, chatId, Number(seq)));
-  return steps.reduce<AgentMessage[]>((messages, step) => foldStep(messages, step, prefix), []);
+  const claude = host.chatAgentId?.(chatId) === "claude";
+  return steps.reduce<AgentMessage[]>((messages, step) => foldStep(messages, step, prefix, claude), []);
 }
 
-function foldStep(messages: AgentMessage[], step: Step, prefix: string): AgentMessage[] {
-  if (step.kind !== "taken-back") return foldEntry(messages, step, prefix);
+function foldStep(messages: AgentMessage[], step: Step, prefix: string, claude: boolean): AgentMessage[] {
+  if (step.kind !== "taken-back") return foldEntry(messages, step, prefix, claude);
   const last = messages.at(-1), turnId = last?.kind === "text" && last.role === "user" ? last.steeredTurnId ?? last.id : last?.turnId;
   const line: RemoteWentBack = { id: prefix + step.seq, kind: "text", role: "system", wentBack: true, text: `${step.by ?? "The workspace’s owner"} went back to an earlier message.`,
     createdAt: last?.createdAt ?? 0, ...(turnId && { turnId }) };
@@ -278,7 +281,7 @@ function foldStep(messages: AgentMessage[], step: Step, prefix: string): AgentMe
 }
 
 /** By the same code as a Local chat's updates. There, a turn has the id of the message that opened it. */
-function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefix: string): AgentMessage[] {
+function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefix: string, claude: boolean): AgentMessage[] {
   const at = entry.recordedAt;
   const id = prefix + entry.seq;
   const opened = openedBy(messages, entry.turnId);
@@ -289,7 +292,7 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
   const turnId = opened ?? entry.turnId;
   const row = { id, turnId, createdAt: at };
   if (entry.kind === "gap") return [...messages, { ...row, kind: "text", role: "agent", phase: "commentary", text: "Part of this turn wasn't recorded on the other computer." }];
-  if (entry.kind === "done") return opened ? endTurn(messages, opened, entry) : messages;
+  if (entry.kind === "done") return opened ? endTurn(messages, opened, entry, claude) : messages;
   if (entry.kind !== "text" && entry.kind !== "update") return messages;
   const update = entry.kind === "text" ? { sessionUpdate: "agent_message_chunk" as const, text: entry.text } : entry.update;
   return applyUpdate(messages, { turnId, update: localUpdate(update, at) } as SessionNotification).map((message, index) => {
@@ -299,14 +302,24 @@ function foldEntry(messages: AgentMessage[], entry: RemoteTranscriptEntry, prefi
 }
 
 /** What the end says stands on the message that opened the turn, as Cloud keeps it. A step that Stop or a failure cut off has no other end. */
-function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt }: Extract<RemoteTranscriptEntry, { kind: "done" }>): AgentMessage[] {
-  const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" ? "cancelled" : "failed";
+function endTurn(messages: AgentMessage[], opened: string, { stopReason, recordedAt }: Extract<RemoteTranscriptEntry, { kind: "done" }>, claude: boolean): AgentMessage[] {
+  const status = stopReason === "end_turn" ? "completed" : stopReason === "cancelled" || (claude && stopReason === "interrupted") ? "cancelled" : "failed";
   return messages.map(message => {
     if (message.kind === "text" && message.id === opened) return { ...message, turnSummary: {
       agentId: null, ord: 0, summary: null, startedAt: message.createdAt, endedAt: recordedAt, stopReason: status === "failed" ? null : stopReason, status, files: [] } };
-    return status !== "completed" && message.kind === "tool" && message.turnId === opened && (message.status === "pending" || message.status === "in_progress")
-      ? { ...message, status: "failed" } : message;
+    if (status === "completed" || message.kind !== "tool" || message.turnId !== opened ||
+        (message.status !== "pending" && message.status !== "in_progress")) return message;
+    if (!claude || message.toolKind !== "execute" || status === "failed") return { ...message, status: "failed" };
+    return { ...message, ...stoppedStep(message.title, message.toolKind) };
   });
+}
+
+/** The host shares a projected title, never the original command input. */
+export function stoppedStep(title: string, kind?: string) {
+  const command = kind === "execute" && title !== "Running shell command" &&
+    title.startsWith("Running ") && title.slice("Running ".length);
+  return { title, status: "completed" as const, ...(command && { rawInput: { command } }),
+    rawOutput: { _zerosToolCompletion: "stopped", output: "" }, content: [] };
 }
 
 export const toolContent = (content: readonly z.infer<typeof RemoteToolContentSchema>[]) =>
