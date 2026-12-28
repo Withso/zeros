@@ -7,9 +7,9 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
-import { wantsChatClosedAt } from "../chat-edits.js";
+import { ChatEditSchema, wantsChatClosedAt } from "../chat-edits.js";
 import { readCloudV2SharingHistory } from "../history.js";
-import { CLOUD_PROMPT_STOPPER_FEATURE, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
+import { CLOUD_PROMPT_STOPPER_FEATURE, CloudV2PromptIdSchema } from "../prompt-contract.js";
 import { promptStatusFields, promptStatusQuery } from "../prompt-status-query.js";
 import { ApiRenameSchema } from "../api/contract.js";
 import type { CloudTeamSharing } from "./store.js";
@@ -171,16 +171,16 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   app.post(`${path}/chats/:chatId/edit`,share(async c => {
     const parsed = CloudV2PromptIdSchema.safeParse(c.req.param("chatId"));
     if (!parsed.success) throw teamNotFound();
-    const patch = await body(c,z.object({ title: CloudV2SessionNameSchema.transform(value => value.trim()).optional(),archived: z.boolean().optional() })
-      .strict().refine(value => value.title !== undefined || value.archived !== undefined));
+    const patch = await body(c,ChatEditSchema);
     const id = uuid(c.req.param("id")!), user = c.get("user"), proof = await sharing.authority.admit(id,user);
     const active = await sharing.workspaces.prompts.execution?.active(id);
     if (!active && proof.view.role === "member") throw teamManagementDenied();
-    const chat = await sharing.workspaces.chatEdits.applyForManager({ organizationId: proof.view.workspace.organizationId,userId: user.id },id,parsed.data,
-      { ...(patch.title === undefined ? {} : { title: patch.title }),...(patch.archived === undefined ? {} : { archived: patch.archived }) },async tx => { if (active) await sharing.authority.assert(proof,tx); else await sharing.manager(proof,tx); },
+    const { applied, ...chat } = await sharing.workspaces.chatEdits.applyForManager(
+      { organizationId: proof.view.workspace.organizationId,userId: user.id },id,parsed.data,patch,
+      async tx => { if (active) await sharing.authority.assert(proof,tx); else await sharing.manager(proof,tx); },
       wantsChatClosedAt(c.req.header("X-Zeros-Client-Features")));
-    await touched(id);
-    return c.json({ chat });
+    if (applied !== false) await touched(id);
+    return c.json({ chat, applied });
   }));
   for (const verb of ["follow","unfollow","pin","unpin"] as const) app.post(`${path}/${verb}`,share(async c => {
     await body(c,empty,true);

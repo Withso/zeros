@@ -1,7 +1,8 @@
 import type pg from "pg";
+import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import type { CloudV2ChatEdit } from "./prompt-contract.js";
+import { CloudV2SessionNameSchema, type CloudV2ChatEdit } from "./prompt-contract.js";
 import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_LIVE_ACCESS } from "./workspace-access.js";
@@ -10,7 +11,16 @@ export function wantsChatClosedAt(features: string | undefined): boolean {
   return features?.split(",").some(value => value.trim() === "chat-closed-at-v1") === true;
 }
 
-type Patch = { title?: string; archived?: boolean };
+export const UNNAMED_CHAT_TITLES = ["", "Untitled", "New chat"];
+export const ChatEditSchema = z.object({
+  title: CloudV2SessionNameSchema.transform(value => value.trim()).optional(),
+  archived: z.boolean().optional(),
+  onlyIfUntitled: z.literal(true).optional(),
+}).strict().refine(value => value.onlyIfUntitled
+  ? value.title !== undefined && value.archived === undefined
+  : value.title !== undefined || value.archived !== undefined);
+
+type Patch = z.infer<typeof ChatEditSchema>;
 type Scope = { organizationId: string; userId: string };
 type EditRow = { chat_id: string; version: string; title: string | null; archived: boolean | null };
 const fields = (row: Pick<EditRow, "title" | "archived">): Patch => ({
@@ -31,7 +41,7 @@ export class CloudV2ChatEdits {
     return this.applyAuthorized(scope,workspaceId,chatId,patch,authorize,true,includeClosedAt);
   }
 
-  private async applyAuthorized(scope: Scope, workspaceId: string, chatId: string, patch: Patch, authorize: (tx: Tx) => Promise<void>, shared: boolean, includeClosedAt: boolean) {
+  private async applyAuthorized(scope: Scope, workspaceId: string, chatId: string, { onlyIfUntitled, ...patch }: Patch, authorize: (tx: Tx) => Promise<void>, shared: boolean, includeClosedAt: boolean) {
     return withSystemTx(this.pool, async tx => {
       const locked = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND org_id=$2 AND bot_parent IS NULL
         AND ($4::boolean OR creator_user_id=$3) AND state NOT IN ('deleting','deleted') FOR UPDATE`, [workspaceId, scope.organizationId, scope.userId, shared]);
@@ -52,21 +62,29 @@ export class CloudV2ChatEdits {
         throw new HttpError(409, "worker_update_required", "Update the workspace runtime before editing its sessions");
       if (patch.archived === true && current.working)
         throw new HttpError(409, "session_busy", "Cancel the session's current turn before archiving it");
-      const edited = await tx.query(`INSERT INTO cloud_v2_chat_edits(workspace_id,chat_id,version,title,archived)
-        VALUES($1,$2,1,$3,$4) ON CONFLICT(workspace_id,chat_id) DO UPDATE SET version=cloud_v2_chat_edits.version+1,
-          title=coalesce(EXCLUDED.title,cloud_v2_chat_edits.title), archived=coalesce(EXCLUDED.archived,cloud_v2_chat_edits.archived)
-        WHERE cloud_v2_chat_edits.version<9223372036854775806 RETURNING version`, [workspaceId, chatId, patch.title ?? null, patch.archived ?? null]);
-      if (!edited.rowCount) throw new HttpError(409, "session_version_exhausted", "This session cannot accept further edits");
       // Preserve the chat's JSON updatedAt: metadata edits must not reorder it.
-      const saved = (await tx.query<{ row: Record<string, unknown>; closed_at: Date | null }>(`
+      type Saved = { row: Record<string, unknown>; closed_at: Date | null };
+      const changed = (await tx.query<Saved>(`
         UPDATE cloud_v2_chats SET row=row || $3::jsonb,
           closed_at=CASE WHEN $4 AND row->'archived' IS DISTINCT FROM 'true'::jsonb THEN clock_timestamp()
                          WHEN NOT $4 THEN NULL ELSE closed_at END
-        WHERE workspace_id=$1 AND chat_id=$2 RETURNING row,closed_at`,
-        [workspaceId, chatId, JSON.stringify(patch), patch.archived ?? null])).rows[0]!;
-      await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [workspaceId]);
+        WHERE workspace_id=$1 AND chat_id=$2 AND ($5::text[] IS NULL OR btrim(coalesce(row->>'title',''))=ANY($5))
+        RETURNING row,closed_at`,
+        [workspaceId, chatId, JSON.stringify(patch), patch.archived ?? null, onlyIfUntitled ? UNNAMED_CHAT_TITLES : null])).rows[0];
+      // The workspace lock still orders this read with other edits and history writes.
+      const saved = changed ?? (await tx.query<Saved>(`SELECT row,closed_at FROM cloud_v2_chats
+        WHERE workspace_id=$1 AND chat_id=$2 AND deleted_at IS NULL`, [workspaceId, chatId])).rows[0];
+      if (!saved) throw notFound();
+      if (changed) {
+        const edited = await tx.query(`INSERT INTO cloud_v2_chat_edits(workspace_id,chat_id,version,title,archived)
+          VALUES($1,$2,1,$3,$4) ON CONFLICT(workspace_id,chat_id) DO UPDATE SET version=cloud_v2_chat_edits.version+1,
+            title=coalesce(EXCLUDED.title,cloud_v2_chat_edits.title), archived=coalesce(EXCLUDED.archived,cloud_v2_chat_edits.archived)
+          WHERE cloud_v2_chat_edits.version<9223372036854775806 RETURNING version`, [workspaceId, chatId, patch.title ?? null, patch.archived ?? null]);
+        if (!edited.rowCount) throw new HttpError(409, "session_version_exhausted", "This session cannot accept further edits");
+        await tx.query("SELECT pg_notify('zeros_cloud_v2_prompts',$1)", [workspaceId]);
+      }
       if (shared) await authorize(tx);
-      return { id: chatId, title: typeof saved.row.title === "string" ? saved.row.title : "", archived: saved.row.archived === true,
+      return { ...(onlyIfUntitled ? { applied: !!changed } : {}), id: chatId, title: typeof saved.row.title === "string" ? saved.row.title : "", archived: saved.row.archived === true,
         ...(includeClosedAt && saved.row.archived === true && saved.closed_at ? { closedAt: saved.closed_at.getTime() } : {}) };
     });
   }

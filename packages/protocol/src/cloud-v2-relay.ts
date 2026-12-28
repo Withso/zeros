@@ -352,7 +352,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
   /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
-  z.object({ t: z.literal("open"), clientId, attachmentResume: z.literal(true).optional(), fileSizes: z.literal(true).optional(), interactionResults: z.literal(true).optional(), setupRerun: z.literal(true).optional(), mcpFormFields: z.literal(true).optional(), contextCompact: z.literal(true).optional(), passive: z.literal(true).optional(),
+  z.object({ t: z.literal("open"), clientId, cutRevision: z.literal(true).optional(), attachmentResume: z.literal(true).optional(), fileSizes: z.literal(true).optional(), interactionResults: z.literal(true).optional(), setupRerun: z.literal(true).optional(), mcpFormFields: z.literal(true).optional(), contextCompact: z.literal(true).optional(), passive: z.literal(true).optional(),
     /** The worker's own inbound bridge only: the syncing Mac's device id (never from the control plane). */
     device: z.string().uuid().optional(),
     /** The worker's own inbound bridge only: a Mac's direct terminal socket, limited to `PTY_*` frames. */
