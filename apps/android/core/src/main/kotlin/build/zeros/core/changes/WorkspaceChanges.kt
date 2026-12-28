@@ -110,7 +110,7 @@ public class WorkspaceChanges(
 
     private var isOpen = false
     private var turn: TurnChanges? = null
-    private var followsLatest = false
+    private var followsLatest = true
     private var comparison = Comparison.WholeBranch
 
     private val lists = mutableMapOf<Comparison, ChangedFiles>()
@@ -232,9 +232,13 @@ public class WorkspaceChanges(
         }
 
     /** The page is on screen again as it was left, because the phone was turned for example. */
-    public fun reopen(): Unit =
+    public fun reopen(repository: String? = null): Unit =
         here {
             if (isOpen) return@here
+            if (selected != repository) {
+                selected = repository
+                surroundingsChanged()
+            }
             isOpen = true
             read(restarts = true)
             readFile()

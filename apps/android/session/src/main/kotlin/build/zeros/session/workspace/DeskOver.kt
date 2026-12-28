@@ -120,7 +120,7 @@ private fun WorkspaceDesk.Changes(around: OpenWorkspace) {
             }
         }
     }
-    FollowChanges(around, isPage = true)
+    FollowChanges(around, isPage = true, repository = visit.repository.takeIf { DeskPage.PullRequest in opened.pages })
     val current = chat
     val transcript =
         current
@@ -153,7 +153,7 @@ private fun WorkspaceDesk.FollowChanges(
 ) {
     DisposableEffect(around, repository) {
         changesFollowed++
-        if (isPage) around.changes.reopen() else around.changes.open(repository = repository)
+        if (isPage) around.changes.reopen(repository) else around.changes.open(repository = repository)
         onDispose {
             changesFollowed--
             val isPageNext = !isPage && DeskPage.Changes in opened.pages

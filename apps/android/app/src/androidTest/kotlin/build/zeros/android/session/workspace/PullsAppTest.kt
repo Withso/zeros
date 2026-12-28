@@ -17,6 +17,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -212,7 +213,11 @@ class PullsAppTest {
             request = parameters
             diff(workspace, parameters)
         }
-        open()
+        val restoration = StateRestorationTester(compose)
+        app.start(restoration)
+        waitForHome()
+        tap(running.name)
+        waitForSession()
         openPage("#413 · Open")
         waitFor("run-stream into release")
         tap("5 files changed")
@@ -221,6 +226,11 @@ class PullsAppTest {
         assertEquals("release", request?.text("base"))
         text("This turn").assertIsDisplayed()
         save("session-109-second")
+        request = null
+        app.restorePhone(restoration)
+        waitFor("ActivityLead.swift")
+        assertEquals(other, request?.text("repository"))
+        text("This turn").assertIsDisplayed()
         compose.pressBack()
         waitFor("run-stream into release")
         compose.pressBack()
