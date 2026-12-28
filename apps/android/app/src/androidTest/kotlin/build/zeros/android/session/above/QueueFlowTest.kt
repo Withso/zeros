@@ -10,10 +10,13 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import build.zeros.android.cloud.SampleScenes
 import build.zeros.core.WorkspaceState
+import build.zeros.core.home.AccountPlace
 import build.zeros.core.live.LiveState
+import build.zeros.core.trouble.TurnRecord
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
 
 /** What a person can do with the messages that wait, up to what reaches the server. */
 @RunWith(AndroidJUnit4::class)
@@ -60,6 +63,59 @@ class QueueFlowTest : AboveFlow() {
         compose.mainClock.advanceTimeBy(5_000)
         compose.waitForIdle()
         assertEquals(listOf("Replacement"), prompts.filter { it.state != "cancelled" }.map { it.text })
+    }
+
+    private fun offline() {
+        open()
+        compose.runOnIdle { app.cloud.isOnline = false }
+        send("A")
+        app.closeKeyboard()
+        waitFor(hasText("Waiting for connection"))
+    }
+
+    @Test
+    fun aStopAfterTheLastSeenTurnCountsWhenTheFirstStatusReadFailed() {
+        val path = "GET /v1/cloud-v2/workspaces/{id}/prompts"
+        val list = app.cloud.routes.getValue(path)
+        app.cloud.routes[path] = { throw IOException() }
+        offline()
+        val home = (app.home.place.value as AccountPlace.Inside).home
+        val transcript =
+            checkNotNull(
+                home.chats
+                    .open(workspace.id, chat.id)
+                    .state.value.transcript,
+            )
+        val turn = checkNotNull(TurnRecord.latest(transcript))
+        compose.runOnIdle {
+            app.cloud.routes[path] = list
+            receipt(turn.id, "Earlier", "completed")
+            receipt("mac", "Mac", "accepted")
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays("Earlier", "Mac")
+        waitFor(hasText("Paused after Stop"))
+    }
+
+    @Test
+    fun aSecondStopAfterAnOfflineResumeStillPauses() {
+        offline()
+        compose.runOnIdle {
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        waitFor(hasText("Paused after Stop"))
+        compose.runOnIdle { app.cloud.isOnline = false }
+        press("Resume")
+        compose.runOnIdle {
+            app.cloud.prompts.stop(chat)
+            app.cloud.isOnline = true
+        }
+        stays()
+        waitFor(hasText("Paused after Stop"))
+        press("Resume")
+        app.waitUntil { prompts.size == 1 }
     }
 
     @Test

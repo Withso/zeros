@@ -12,6 +12,7 @@ import build.zeros.core.chat.Transcript
 import build.zeros.core.live.LiveState
 import build.zeros.core.trouble.Trouble
 import build.zeros.core.trouble.TroubleFacts
+import build.zeros.core.trouble.TurnRecord
 import build.zeros.core.trouble.trouble
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -143,6 +144,13 @@ public class ChatSenders internal constructor(
                 foreground = foreground,
                 currentLimit = { machine -> currentLimit(address, machine) },
                 transcript = { transcript(address) },
+                lastSeen = {
+                    chats
+                        .open(workspaceId, address.chatId)
+                        .state.value.transcript
+                        ?.let(TurnRecord::latest)
+                        ?.id
+                },
                 refreshChat = { chats.open(address.workspace.workspaceId, address.chatId).refresh() },
             )
         val arrived = { message: QueuedMessage -> onArrived(address, message) }

@@ -24,6 +24,59 @@ import kotlin.time.Duration.Companion.seconds
 /** What waits on the phone, and everything a person does with it. */
 class QueueTest {
     @Test
+    fun aStopAfterResumeWhileTheAgentIsBusyStillWins() =
+        phone { phone ->
+            phone.server.stopCount = "1.0.0"
+            phone.tap { readWake() }
+            phone.live(LiveState.Working)
+            phone.type("A")
+            phone.tap { pause() }
+            phone.server.stopCount = "2.0.0"
+            phone.tap { resume() }
+            phone.server.stopCount = "3.0.0"
+            phone.live(LiveState.Idle)
+            phone.wait(10.seconds)
+            assertTrue(phone.state.isPaused)
+            assertTrue(phone.server.texts.isEmpty())
+        }
+
+    @Test
+    fun aLegacyServerStillHasSequencesForAStopAfterAnOfflineTap() =
+        phone { phone ->
+            phone.stillOpen = { true }
+            phone.start()
+            phone.tap { readWake() }
+            phone.isOnline.value = false
+            phone.type("A")
+            phone.server.others("Mac")
+            phone.server.end("Mac", PromptState.Cancelled)
+            phone.start()
+            phone.isOnline.value = true
+            phone.wait(10.seconds)
+            assertTrue(phone.state.isPaused)
+            assertEquals(listOf("Mac"), phone.server.texts)
+            phone.tap { resume() }
+            phone.wait(3.seconds)
+            assertEquals(listOf("Mac", "A"), phone.server.texts)
+        }
+
+    @Test
+    fun aNewStopBetweenResumeAndReconnectionStillWins() =
+        phone { phone ->
+            phone.server.stopCount = "1.0.0"
+            phone.tap { readWake() }
+            phone.isOnline.value = false
+            phone.type("A")
+            phone.tap { pause() }
+            phone.tap { resume() }
+            phone.server.stopCount = "2.0.0"
+            phone.isOnline.value = true
+            phone.wait(30.seconds)
+            assertTrue(phone.state.isPaused)
+            assertTrue(phone.server.texts.isEmpty())
+        }
+
+    @Test
     fun aStopDuringTheOfflineWaitSurvivesRestartAndResumeReadsAgain() =
         phone { phone ->
             phone.server.stopCount = "1.2.3"

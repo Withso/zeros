@@ -120,6 +120,10 @@ public data class QueuedMessage(
     internal val lastStop: String? = null,
     internal val hasWoken: Boolean = false,
     internal val refreshWake: Boolean = false,
+    /** Last confirmed prompt before the tap, for servers without a stop count. Zero means a confirmed empty list. */
+    internal val observedThrough: Long? = null,
+    /** A mirrored opening can identify the last seen sequence even if the first prompt read failed. */
+    internal val observedTurn: String? = null,
 ) {
     /** An exact Stop refused the edit. It can only come back as a new draft. */
     public val returnsEdit: Boolean get() = problem == SendProblem.HistoryChanged && replaces == null

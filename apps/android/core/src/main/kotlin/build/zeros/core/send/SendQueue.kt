@@ -364,7 +364,14 @@ public data class SendQueue internal constructor(
     private fun QueuedMessage.forResume(): QueuedMessage {
         if (!isHere || body != null) return this
         val read = stopCount != null || lastStop != null || refreshWake
-        return copy(stopCount = null, lastStop = null, hasWoken = false, refreshWake = read)
+        return copy(
+            stopCount = null,
+            lastStop = null,
+            hasWoken = false,
+            refreshWake = read,
+            observedThrough = null,
+            observedTurn = null,
+        )
     }
 
     internal fun checked(

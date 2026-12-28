@@ -59,6 +59,7 @@ internal class SendSigns(
     val foreground: StateFlow<Any?> = MutableStateFlow(null),
     val currentLimit: suspend (Workspace) -> Trouble.UsageLimit? = { null },
     val transcript: suspend () -> Transcript? = { null },
+    val lastSeen: () -> String? = { null },
     val refreshChat: suspend () -> Unit = {},
 )
 
@@ -107,6 +108,7 @@ public class ChatSender internal constructor(
     private var checkChat = false
     private var latestCount: String? = null
     private var readCount = false
+    private var latestSequence: Long? = null
     private var cancelledPlan: String? = null
 
     @Volatile
@@ -361,6 +363,8 @@ public class ChatSender internal constructor(
                         signs.workspace.value?.personStoppedAt
                             ?: "none".takeIf { latestCount != null || signs.stillOpen != null },
                     refreshWake = signs.stillOpen != null && !readCount,
+                    observedThrough = latestSequence.takeIf { latestCount == null },
+                    observedTurn = if (latestCount == null && latestSequence == null) signs.lastSeen() else null,
                     hasWoken = queue.messages.any { it.hasWoken },
                 )
             val tooLarge = message.isTooLarge
@@ -375,7 +379,15 @@ public class ChatSender internal constructor(
             val saved =
                 change(submitted = submitted) {
                     val stopped = submitted?.stopNumber?.let { number -> number != stops } == true
-                    val next = it.with(message, place, stopped)
+                    val placed = it.with(message, place, stopped)
+                    val next =
+                        if (it.isPaused && !placed.isPaused &&
+                            !signs.isOnline.value
+                        ) {
+                            placed.atResume(latestCount)
+                        } else {
+                            placed
+                        }
                     if (tooLarge) {
                         next.notSent(checkNotNull(next[messageId]), Posted.Refused(SendProblem.TooLarge))
                     } else if (unavailable) {
@@ -558,8 +570,28 @@ public class ChatSender internal constructor(
 
     /** What waited after a Stop, or in a closed session, goes on. */
     public suspend fun resume() {
-        here { change { it.resumed() } }
+        here {
+            // A busy agent may delay delivery. Save the comparison at Resume.
+            val before = stops
+            val guarded = latestCount != null || queue.messages.any { it.stopCount != null }
+            val comparison =
+                if (queue.isPaused && guarded && signs.isOnline.value) {
+                    try {
+                        count()
+                    } catch (_: CloudFailure) {
+                        latestCount
+                    }
+                } else {
+                    latestCount
+                }
+            change {
+                if (stops != before) it else it.resumed().atResume(comparison)
+            }
+        }
     }
+
+    private fun SendQueue.atResume(count: String?): SendQueue =
+        if (count == null) this else checked(count, signs.workspace.value?.personStoppedAt ?: "none")
 
     /**
      * The person closed the session, so what waits in it needs them, as after a Stop. Unlike [hold] this is saved.
@@ -797,6 +829,12 @@ public class ChatSender internal constructor(
 
     private suspend fun count(): String? {
         val result = client.prompts(chat, 0, limit = 1, readWake = true)
+        if (result.nextAfter == null) {
+            latestSequence = result.items
+                .lastOrNull()
+                ?.receipt
+                ?.sequence ?: 0
+        }
         latestCount = result.stopCount
         readCount = true
         return result.stopCount
@@ -1000,6 +1038,16 @@ public class ChatSender internal constructor(
         change(mustSave = false) { if (it.planned == message) it.unplanned() else it }
     }
 
+    /** Order comes from receipts alone. Without a shared sequence the phone cannot date a Stop. */
+    private suspend fun stoppedSince(message: QueuedMessage): Boolean {
+        val since = message.observedThrough
+        if (since == null && message.observedTurn == null) return false
+        val items = statuses(since ?: 0) { false }
+        val last =
+            since ?: items.find { it.receipt.userMessageId == message.observedTurn }?.receipt?.sequence ?: return false
+        return items.any { it.receipt.sequence > last && it.isStopOfSomeone }
+    }
+
     private suspend fun go(message: QueuedMessage) {
         val isKnown = signs.live.value != null && signs.workspace.value != null
         if (!isKnown && !message.joinsTurn && !hasListened) {
@@ -1024,10 +1072,10 @@ public class ChatSender internal constructor(
         if (!workspace.canRun) return fail(message, SendProblem.NoAccess)
         try {
             // That took a while, so something else can be next.
+            val waited = checkChat
             if (checkChat) {
                 val open = signs.stillOpen?.invoke() ?: true
                 if (!signs.isOnline.value || queue.next(isBusy) != message || sessionDeleted || isHeld) return
-                checkChat = false
                 if (!open) {
                     pause()
                     return
@@ -1040,15 +1088,28 @@ public class ChatSender internal constructor(
                 pause()
                 return
             }
-            if (needsCount) {
+            if (waited && signs.stillOpen != null && message.body == null && message.stopCount == null) {
+                val stopped = stoppedSince(message)
+                if (queue.next(isBusy) != message || isHeld || sessionDeleted) return
+                if (stopped) {
+                    pause()
+                    return
+                }
+            }
+            if (needsCount || (waited && message.stopCount != null && message.body == null)) {
                 val count = count()
                 if (message != queue.next(isBusy) || isHeld || sessionDeleted || !signs.isOnline.value) return
+                if (message.stopCount != null && count != message.stopCount) {
+                    pause()
+                    return
+                }
                 val last = workspace.personStoppedAt ?: "none"
                 val saved = change { if (it.next(isBusy) == message) it.checked(count, last) else it }
                 if (!saved) return hold(Hold.Busy, SAVE_AGAIN)
                 if (queue.next(isBusy) != message) return
             }
             if (signs.open()) return look()
+            checkChat = false
         } catch (failure: CloudFailure) {
             return if (failure.passes) hold(failure.hold) else fail(message, SendProblem.Refused)
         }
@@ -1531,6 +1592,7 @@ public class ChatSender internal constructor(
             readCount = true
             all += page.items
             val next = page.nextAfter
+            if (next == null) latestSequence = all.lastOrNull()?.receipt?.sequence ?: sequence
             if (next == null || next <= after || isEnough(all)) return all
             after = next
         }
