@@ -161,7 +161,11 @@ public fun FormCard(
             val wrong = draft.fields.firstOrNull { it.id in draft.problems }
             if (wrong != null) places.getValue(wrong.id).bringIntoView()
         }
-        val last = draft.fields.lastOrNull { it.input is Form.Input.Text || it.input is Form.Input.Number }
+        val last =
+            draft.fields.lastOrNull {
+                val input = it.input
+                input is Form.Input.Number || (input is Form.Input.Text && !input.hasPicker)
+            }
         for (field in draft.fields) {
             key(field.id) {
                 val action = if (field == last) ImeAction.Done else ImeAction.Next
@@ -217,7 +221,11 @@ private fun FormField(
         if (field.input !is Form.Input.YesOrNo) Beside(name, ZerosColors.fg2, isHidden = field.input.namesItself)
         when (val input = field.input) {
             is Form.Input.Text -> {
-                WordsField(draft.text(field), name, wrong, KeyboardType.Text, action)
+                if (input.hasPicker) {
+                    FormPicker(draft.text(field), input.format == "date", name, wrong, field.isRequired)
+                } else {
+                    WordsField(draft.text(field), name, wrong, KeyboardType.Text, action)
+                }
             }
 
             is Form.Input.Number -> {
@@ -381,3 +389,5 @@ private fun Set<String>.with(
 ): Set<String> = if (isIn) this + id else this - id
 
 private const val LINES = 5
+
+private val Form.Input.Text.hasPicker: Boolean get() = format == "date" || format == "time"

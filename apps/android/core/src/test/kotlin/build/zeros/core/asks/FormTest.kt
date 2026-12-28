@@ -7,6 +7,62 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 class FormTest {
+    @Test
+    fun `the tool checks dates numbers and counts before any reply can go`() {
+        val request =
+            RealRequests.form
+                .replace("\"Due date\"}", """ "Due date","type":"string","format":"date"}""")
+                .replace("\"Short\"}", """ "Short","type":"string","minLength":2,"maxLength":3}""")
+                .replace("\"Points\"}", """ "Points","type":"integer","minimum":1,"maximum":4}""")
+                .replace(
+                    Regex(""""label":\s*"Labels"}"""),
+                    """"label":"Labels","type":"array","minItems":1,"maxItems":1}""",
+                )
+        val form = assertIs<Form>(Frames.asked(Frames.question(request)).ask)
+        val bad =
+            mapOf(
+                "due" to FieldValue.Words("2025-02-29"),
+                "title" to FieldValue.Words("🐝"),
+                "points" to FieldValue.Words("2.5"),
+                "labels" to FieldValue.Chosen(setOf("value:0", "value:1")),
+            )
+        assertNull(form.replies(needed + bad))
+        assertEquals(bad.keys, form.problems(needed + bad).keys)
+        val valid = needed + mapOf("title" to FieldValue.Words("🐝🐝🐝"), "points" to FieldValue.Words("4"))
+        assertEquals(emptyMap(), form.problems(valid))
+        for (points in listOf("0", "5", "1e400", "9007199254740992")) {
+            assertNull(form.replies(valid + ("points" to FieldValue.Words(points))))
+        }
+        assertNull(form.replies(valid + ("labels" to FieldValue.Chosen(emptySet()))))
+    }
+
+    @Test
+    fun `only named string formats are checked`() {
+        fun accepts(
+            format: String,
+            words: String,
+        ): Boolean {
+            val request =
+                RealRequests.form.replace(
+                    "\"Due date\"}",
+                    """ "Due date","type":"string","format":"$format"}""",
+                )
+            val form = assertIs<Form>(Frames.asked(Frames.question(request)).ask)
+            return form.replies(needed + ("due" to FieldValue.Words(words))) != null
+        }
+        for ((format, good, bad) in listOf(
+            Triple("time", "08:30:00+05:30", "08:30"),
+            Triple("time", "23:59:59Z", "23:59:60Z"),
+            Triple("date-time", "2028-02-29T12:30:00Z", "2025-02-29T12:30:00Z"),
+            Triple("email", "a@example.org", "a@"),
+            Triple("uri", "https://example.org", "file.txt"),
+        )) {
+            assertEquals(true, accepts(format, good))
+            assertEquals(false, accepts(format, bad))
+        }
+        assertEquals(true, accepts("future", "anything"))
+    }
+
     private val form = assertIs<Form>(Frames.asked(Frames.question(RealRequests.form)).ask)
 
     private fun field(id: String) = form.fields.single { it.id == id }

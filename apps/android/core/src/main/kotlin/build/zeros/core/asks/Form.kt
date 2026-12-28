@@ -4,10 +4,7 @@ import build.zeros.core.AgentId
 import build.zeros.core.ServerValue
 import java.time.Instant
 
-/**
- * What a connected tool wants filled in. The server doesn't send the format or the limits of a field, not even that one
- * is a date, and a value that breaks them cancels the form without a word.
- */
+/** What a connected tool wants filled in, with the limits it chose to share. */
 public data class Form(
     override val id: String,
     override val chatId: String,
@@ -62,12 +59,38 @@ public data class Form(
 
         internal fun read(value: FieldValue?): Read =
             when (input) {
-                is Input.Text -> text(value, input)
-                is Input.Number -> number(value)
-                is Input.OneOf -> chosen(value, input.options, most = 1, none = null)
-                is Input.SomeOf -> chosen(value, input.options, Reply.MAX_OPTIONS, NONE.takeIf { input.takesNone })
-                is Input.YesOrNo -> chosen((value as? FieldValue.Yes)?.let { yes(it.isOn) })
-                Input.Unknown -> empty
+                is Input.Text -> {
+                    text(value, input)
+                }
+
+                is Input.Number -> {
+                    number(value, input)
+                }
+
+                is Input.OneOf -> {
+                    chosen(value, input.options, most = 1, none = null)
+                }
+
+                is Input.SomeOf -> {
+                    chosen(
+                        value,
+                        input.options,
+                        minOf(
+                            Reply.MAX_OPTIONS,
+                            input.maxItems ?: Reply.MAX_OPTIONS,
+                        ),
+                        NONE.takeIf { input.takesNone },
+                        input.minItems ?: 0,
+                    )
+                }
+
+                is Input.YesOrNo -> {
+                    chosen((value as? FieldValue.Yes)?.let { yes(it.isOn) })
+                }
+
+                Input.Unknown -> {
+                    empty
+                }
             }
 
         private fun text(
@@ -77,19 +100,25 @@ public data class Form(
             val words = (value as? FieldValue.Words)?.words.orEmpty().let { if (input.keepsBlanks) it else it.trim() }
             return when {
                 words.isEmpty() && !(isRequired && input.takesEmpty) -> empty
-                !Reply.takes(words) -> Read.Wrong(Problem.NotAllowed)
+                !Reply.takes(words) || !input.accepts(words) -> Read.Wrong(Problem.NotAllowed)
                 else -> Read.Right(Reply(id, emptyList(), words))
             }
         }
 
-        private fun number(value: FieldValue?): Read {
+        private fun number(
+            value: FieldValue?,
+            input: Input.Number,
+        ): Read {
             val words = (value as? FieldValue.Words)?.words.orEmpty().trim()
-            return when {
-                words.isEmpty() -> empty
-                NUMBER.matches(words) -> Read.Right(Reply(id, emptyList(), words))
-                WITH_COMMA.matches(words) -> Read.Right(Reply(id, emptyList(), words.replace(',', '.')))
-                else -> Read.Wrong(Problem.NotANumber)
-            }
+            val number =
+                when {
+                    words.isEmpty() -> return empty
+                    NUMBER.matches(words) -> words
+                    WITH_COMMA.matches(words) -> words.replace(',', '.')
+                    else -> return Read.Wrong(Problem.NotANumber)
+                }
+            if (!input.accepts(number)) return Read.Wrong(Problem.NotAllowed)
+            return Read.Right(Reply(id, emptyList(), number))
         }
 
         private fun chosen(
@@ -97,11 +126,12 @@ public data class Form(
             options: List<Option>,
             most: Int,
             none: String?,
+            least: Int = 0,
         ): Read {
             val ids = (value as? FieldValue.Chosen)?.ids ?: return empty
             val offered = options.map { it.id }.filter { it in ids }
             return when {
-                offered.size != ids.size || ids.size > most -> Read.Wrong(Problem.NotAllowed)
+                offered.size != ids.size || ids.size > most || ids.size < least -> Read.Wrong(Problem.NotAllowed)
                 ids.isEmpty() -> none?.let { chosen(it) } ?: empty
                 else -> Read.Right(Reply(id, offered, null))
             }
@@ -119,11 +149,16 @@ public data class Form(
             /** Nothing at all is a value too. */
             val takesEmpty: Boolean,
             val keepsBlanks: Boolean,
+            val format: String? = null,
+            val minLength: Int? = null,
+            val maxLength: Int? = null,
         ) : Input
 
-        /** Whether it has to be a whole one isn't said. */
         public data class Number(
             val first: String?,
+            val whole: Boolean = false,
+            val minimum: Double? = null,
+            val maximum: Double? = null,
         ) : Input
 
         public data class OneOf(
@@ -136,6 +171,8 @@ public data class Form(
             val first: Set<String>,
             /** Choosing none of them is an answer, which isn't the same as leaving the field empty. */
             val takesNone: Boolean,
+            val minItems: Int? = null,
+            val maxItems: Int? = null,
         ) : Input
 
         public data class YesOrNo(
