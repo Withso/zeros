@@ -43,7 +43,7 @@ struct SessionScreen: View {
                 ToolbarItem(placement: .topBarTrailing) { SessionMoreMenu(model: model) }
             }
             .sessionWorkspace(model)
-            .sheet(item: $model.sheet) { $0.content().sessionOver(model, inSheet: true) }
+            .sheet(item: $model.sheet, onDismiss: model.closedPill) { $0.content().sessionOver(model, inSheet: true) }
             .sessionOver(model, inSheet: false)
             .navigationDestination(item: $model.pushed) { $0.content() }
             .environment(model)

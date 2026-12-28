@@ -22,7 +22,7 @@ extension SessionModel {
     }
 
     /// Nil before the workspace's row was read.
-    fileprivate func makeLoader() -> ComposerListLoader? {
+    func makeLoader() -> ComposerListLoader? {
         guard let row else { return nil }
         let bridge = bridge, transport = store.transport, account = workspace.account
         return ComposerListLoader(api: transport.api, workspace: row, live: { op, params, timeout in
@@ -38,16 +38,45 @@ extension SessionModel {
     func opening(_ pill: ComposerPill) -> (() -> Void)? {
         switch pill.kind {
         case .pullRequest:
-            guard let repository = row?.repository, let url = URL(string: "https://github.com/\(repository)/pull/\(pill.value)") else { return nil }
-            return { UIApplication.shared.open(url) }
-        case .file: return { [weak self] in self?.showFile(pill.value) }
-        case .folder, .command, .skill: return nil
+            guard let repository = row?.repositories?.first?.repository ?? row?.repository,
+                  let url = URL(string: "https://github.com/\(repository)/pull/\(pill.value)") else { return nil }
+            return { [weak self] in
+                guard let self else { return }
+                if hasPullRequest(pill.value, repository: repository) { showPullRequest() }
+                else { UIApplication.shared.open(url) }
+            }
+        case .file, .folder: return { [weak self] in self?.showPath(pill) }
+        case .command, .skill: return nil
         }
     }
 
-    private func showFile(_ path: String) {
+    func hasPullRequest(_ number: String, repository: String) -> Bool {
+        work.pulls.contains { pull in
+            (pull.repository ?? row?.repository) == repository && pull.number.map(String.init) == number
+        }
+    }
+
+    private func showPath(_ pill: ComposerPill) {
+        guard sheet == nil, over == nil, cover == nil else { return }
+        let writing = fieldFocused
+        let draft = (composer.text, composer.selection, editing)
         fieldFocused = false
-        open(file: path)
+        if pill.kind == .folder {
+            present("folder-" + pill.value) { ComposerFolderContents(pill: pill, model: self) }
+        } else {
+            open(file: pill.value)
+        }
+        if writing { pillReturn = draft }
+    }
+
+    /// Only the originating sheet can hand focus back. Presenting another sheet cancels the return.
+    func closedPill() {
+        defer { pillReturn = nil }
+        guard let draft = pillReturn, sheet == nil, over == nil, cover == nil, pushed == nil,
+              field.viewing == nil, !field.showsPhotos, !field.voice.active, canWrite,
+              composer.text == draft.text, editing == draft.editing else { return }
+        composer.selection = draft.selection
+        fieldFocused = true
     }
 
     // MARK: Another chat
