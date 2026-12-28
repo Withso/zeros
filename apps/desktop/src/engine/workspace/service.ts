@@ -5,6 +5,7 @@ import type { OrganizationMcpStatus } from "../agents/gateway/organization-runti
 import { readBlobImage } from "../git/blob-image";
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import { workspaceBaseRefresh } from "../git/workspace-base-refresh";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
 import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, changeStoredMcpAccount, mcpAccountSignIn, deleteMcpServer, listStoredMcpAccounts, listStoredMcpUsedIn, mcpAccountInputSchema, mcpAccountsInputSchema, mcpMoveToCloudInputSchema, mcpRestoreInputSchema, mcpSetLogoInputSchema, mcpSetUsedInInputSchema, mcpUsedInInputSchema, moveStoredMcpServerToCloud, restoreStoredMcpServer, saveMcpServer, setStoredMcpLogo, setStoredMcpUsedIn, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
@@ -707,6 +708,7 @@ const WRITE_OPS = new Set<string>([
  * WRITE_OPS is a remote-security allowlist, and widening it would accidentally
  * expose local-only Git controls to relay clients. */
 const LIFECYCLE_GATED_WORKSPACE_OPS = new Set<string>([
+  "workspace.baseRefresh",
   "design.directory.change",
   "design.page.create",
   "design.page.rename",
@@ -3078,7 +3080,9 @@ export class WorkspaceService {
             runRepoScripts: true,
             allowAutoSetup: true,
           });
-          return created;
+          const reply = { ...created };
+          delete reply.baseRefresh;
+          return reply;
         }
         const fork = localCreateFork(params);
         const input: CreateWorkspaceInput = {
@@ -4698,6 +4702,9 @@ export class WorkspaceService {
         }
         return { ok: true, title };
       }
+      case "workspace.baseRefresh":
+        if (remote) throw new GitError({ code: "REMOTE_RESTRICTED", message: "Base refresh is only available on this computer." });
+        return workspaceBaseRefresh(reqStr(params, "workspaceId"), reqStr(params, "receipt"), optBool(params, "retry") ?? false, optBool(params, "shown"));
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));
       case "workspace.createFromBranchStatus":

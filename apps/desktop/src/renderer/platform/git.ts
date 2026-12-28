@@ -88,6 +88,7 @@ import {
   bridgeGhBranchList,
   bridgeGhRepoList,
   bridgeWorkspaceCreate,
+  bridgeWorkspaceBaseRefresh,
   bridgeWorkspaceForkCheck,
   type WorkspaceForkCheckWire,
   bridgeWorkspaceGet,
@@ -463,6 +464,7 @@ export interface PrLabel {
 }
 
 export interface CreatedWorkspace {
+  baseRefresh?: string;
   workspaceId: string;
   branch: string;
   path: string;
@@ -547,6 +549,10 @@ export async function workspacePrepareCreate(args: {
     requireBridge("create a workspace"),
     args,
   );
+}
+
+export function workspaceBaseRefresh(workspaceId: string, receipt: string, retry: boolean, shown = false) {
+  return bridgeWorkspaceBaseRefresh(requireBridge("refresh the workspace base"), workspaceId, receipt, retry, shown);
 }
 
 export async function workspaceCreate(

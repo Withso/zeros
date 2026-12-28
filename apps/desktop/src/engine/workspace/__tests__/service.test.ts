@@ -5891,6 +5891,7 @@ describe("WorkspaceService", () => {
       "messages.rowPart",
       "workspace.get",
       "workspace.lifecycleStatus",
+      "workspace.baseRefresh",
       "workspace.createFromBranchStatus",
       "design.frames",
       "design.frame",
@@ -5916,6 +5917,12 @@ describe("WorkspaceService", () => {
     ]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
+  });
+
+  it("keeps base retries Local and ignores receipts from a previous engine", async () => {
+    const params = { workspaceId: "ws_missing", receipt: "old", retry: true };
+    await expect(svc.handle("workspace.baseRefresh", params)).resolves.toEqual({ state: "quiet" });
+    await expect(svc.handle("workspace.baseRefresh", params, { remote: true })).rejects.toThrow();
   });
 
   it("answers a GitHub HTTPS offer only for a known workspace, offer and choice", async () => {
