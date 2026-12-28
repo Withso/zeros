@@ -45,6 +45,7 @@
     "./relay/passes": "./src/relay/passes.ts",
     "./relay/noise": "./src/crypto/noise/relay-noise.ts",
     "./relay/records": "./src/relay/records.ts",
+    "./relay/allowance": "./src/relay/allowance.ts",
     "./relay/rotation": "./src/relay/rotation.ts",
     "./relay/stream": "./src/relay/stream.ts",
     "./cloud-workspace-link": "./src/cloud-workspace-link.ts",
