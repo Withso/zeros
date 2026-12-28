@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -45,6 +46,16 @@ class ResumeUploadFlowTest : AboveFlow() {
 
     init {
         app.resolver = other.resolver
+    }
+
+    @Before
+    fun allowUploadNotifications() {
+        if (Build.FINGERPRINT != "robolectric" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            InstrumentationRegistry
+                .getInstrumentation()
+                .uiAutomation
+                .grantRuntimePermission(compose.activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun share(big: Boolean) {
@@ -267,12 +278,6 @@ class ResumeUploadFlowTest : AboveFlow() {
     fun cancellingTheTwoFileNotificationStopsBothUploads() {
         val activity = compose.activity
         val device = Build.FINGERPRINT != "robolectric"
-        if (device && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            InstrumentationRegistry
-                .getInstrumentation()
-                .uiAutomation
-                .grantRuntimePermission(activity.packageName, Manifest.permission.POST_NOTIFICATIONS)
-        }
         val answer = app.cloud.answers.getValue("WORKSPACE_REQUEST")
         app.cloud.answers["WORKSPACE_REQUEST"] = { frame ->
             if (frame.text("op") != "attachment.write" || frame.getValue("params").jsonObject.offset != chunk) {

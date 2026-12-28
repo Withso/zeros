@@ -24,9 +24,7 @@ import build.zeros.core.link.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
@@ -173,14 +171,6 @@ internal class Desk(
 
     init {
         scope.launch { drafts.upload(address, uploads, intake.coming) }
-        scope.launch {
-            // The person was told that it goes, so the files go up also after they left.
-            waiting.changes
-                .map { messages ->
-                    messages.any { it.chat.workspace == address }
-                }.distinctUntilChanged()
-                .collectLatest { if (it) link.stayOpen() }
-        }
     }
 }
 

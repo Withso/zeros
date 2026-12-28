@@ -112,7 +112,10 @@ internal class BigUploads(
                     byWorkspace.update { it - workspace }
                 }
             }
-            active.collectLatest { if (it) link.stayOpen() }
+            // One connection covers the transfer and the message waiting for it, even after leaving the screen.
+            combine(active, drafts.waitingUploads.changes) { transferring, waiting ->
+                transferring || waiting.any { it.chat.workspace == workspace }
+            }.distinctUntilChanged().collectLatest { if (it) link.stayOpen() }
         }
 
     private fun Tile.big(
