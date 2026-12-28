@@ -31,7 +31,7 @@ public enum CloudBridge {
     /// The bridge protocol version this client speaks (the shared protocol package's version file).
     public static let protocolVersion = 22
     /// Without this the control plane refuses to connect a client to a workspace that holds several repositories.
-    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1"
+    public static let connectFeatures = "workspace-title-code-points, workspace-repositories-v1, context-compact-v1"
 
     /// `POST …/workspaces/:id/connect?wakePolicy=explicit` for one workspace, asking for a ticket without waking it.
     public static func connectRequest(workspace: URL, idempotencyKey: String) throws -> URLRequest {
@@ -379,7 +379,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
     case ready(capabilities: [String])
     case rejected
     /// The chat's session is open; `executionId` names it for a request about the session itself.
-    case loaded(executionId: String? = nil, actingUserId: String? = nil)
+    case loaded(executionId: String? = nil, actingUserId: String? = nil, canCompact: Bool? = nil)
     case turn(chatId: String, executionId: String, actingUserId: String?)
     case ask(LiveAsk)
     case settled(chatId: String?, askID: String, outcome: LiveAskOutcome? = nil)
@@ -389,7 +389,10 @@ public enum BridgeServerFrame: Sendable, Equatable {
 
     private struct Envelope: Decodable { let type: String }
     private struct Ready: Decodable { let capabilities: [String]? }
-    private struct Loaded: Decodable { let executionId, actingUserId: String? }
+    private struct Loaded: Decodable {
+        let executionId, actingUserId: String?
+        let canCompact: Bool?
+    }
     private struct SessionUpdate: Decodable {
         let chatId, executionId: String
         let notification: Notification
@@ -486,7 +489,7 @@ public enum BridgeServerFrame: Sendable, Equatable {
         case "CONNECTION_REJECTED": return .rejected
         case "AGENT_SESSION_LOADED":
             let frame = try decoder.decode(Loaded.self, from: data)
-            return .loaded(executionId: frame.executionId, actingUserId: frame.actingUserId)
+            return .loaded(executionId: frame.executionId, actingUserId: frame.actingUserId, canCompact: frame.canCompact)
         case "AGENT_SESSION_UPDATE":
             guard let frame = try? decoder.decode(SessionUpdate.self, from: data),
                   frame.notification.update.sessionUpdate == "turn_state" else { return .ignored }
@@ -699,6 +702,7 @@ public struct LiveAskSession: Sendable, Equatable {
     /// The open session's own name, once the workspace has it.
     public private(set) var executionId: String?
     public private(set) var actingUserId: String?
+    public private(set) var canCompact: Bool?
     /// Frame id → the ask it answers.
     private var inFlight: [String: String] = [:]
     /// Asks whose end arrived while this phone's answer was still out: what comes back for it says whose answer won.
@@ -743,8 +747,9 @@ public struct LiveAskSession: Sendable, Equatable {
             guard !ready else { return [] }
             ready = true
             return [.connected, .load(agentId: agentId, chatId: chatId)]
-        case let .loaded(executionId, user):
+        case let .loaded(executionId, user, canCompact):
             self.executionId = executionId
+            self.canCompact = canCompact
             actingUserId = user
         case let .turn(chat, execution, user):
             guard chat == chatId, execution == executionId else { return [] }
@@ -830,6 +835,7 @@ public struct LiveAskSession: Sendable, Equatable {
         closing = [:]
         taken = []
         executionId = nil
+        canCompact = nil
         actingUserId = nil
     }
 

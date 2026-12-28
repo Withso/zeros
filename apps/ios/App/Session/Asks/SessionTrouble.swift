@@ -10,6 +10,9 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
         /// `until`: when the provider takes messages again, if it said so.
         case limit(until: Date?)
         case signedOut(agent: String)
+        case creatorLogin(agent: String)
+        case missingCreator
+        case planUsage(percent: Int, weekly: Bool)
         case modelUnavailable(String)
         case tooLong
         /// The agent tried to shorten the chat and couldn't.
@@ -28,6 +31,8 @@ nonisolated struct SessionTrouble: Identifiable, Equatable, Sendable {
     /// The same for as long as it is the same trouble, so that one you put away stays away.
     let id: String
     let kind: Kind
+    var creator: String?
+    var canCompact = true
     /// The model that can't run now.
     var missingModel: String? { if case .modelUnavailable(let name) = kind { name } else { nil } }
 
@@ -132,20 +137,20 @@ private nonisolated extension SessionTrouble.Kind {
     /// When a turn left several, the one that says most about why comes first.
     var rank: Int {
         switch self {
-        case .signedOut: 0
+        case .signedOut, .creatorLogin, .missingCreator: 0
         case .limit: 1
         case .modelUnavailable: 2
         case .noRoom: 3
         case .tooLong: 4
         case .cutOff: 5
         case .asleep, .silent: 6
-        case .stopped, .toolSignIn, .workLost, .notSaved: 7
+        case .stopped, .toolSignIn, .workLost, .notSaved, .planUsage: 7
         }
     }
 }
 
 /// The turn your newest message began: that message, and every row after it.
-private nonisolated struct SessionTroubleTurn {
+nonisolated struct SessionTroubleTurn {
     private typealias Fields = [String: CloudJSONValue]
 
     private struct Row {
@@ -153,6 +158,7 @@ private nonisolated struct SessionTroubleTurn {
         let kind: String
         let payload: String
         let createdAt: Int
+        let full: Bool
 
         /// Read only where it is needed: a tool's row can hold a whole file.
         var fields: Fields { (try? JSONDecoder().decode(Fields.self, from: Data(payload.utf8))) ?? [:] }
@@ -169,7 +175,8 @@ private nonisolated struct SessionTroubleTurn {
         var opening: Row?, context: Row?, later: [Row] = []
         for index in snapshot.rows.keys.sorted(by: >) {
             guard let stored = snapshot.rows[index] else { continue }
-            let row = Row(id: stored.msgId, kind: stored.kind, payload: stored.payload, createdAt: stored.createdAt)
+            let row = Row(id: stored.msgId, kind: stored.kind, payload: stored.payload, createdAt: stored.createdAt,
+                          full: stored.contextFull == true)
             if Self.opensTurn(row) {
                 opening = row
                 break
@@ -177,7 +184,8 @@ private nonisolated struct SessionTroubleTurn {
             later.append(row)
             // A long turn begins before the first loaded row: its message comes along with that page.
             if context == nil, let first = snapshot.turnOpenings[index] {
-                context = Row(id: first.msgId, kind: first.kind, payload: first.payload, createdAt: first.createdAt)
+                context = Row(id: first.msgId, kind: first.kind, payload: first.payload, createdAt: first.createdAt,
+                              full: first.contextFull == true)
             }
         }
         hasOpeningRow = opening != nil
@@ -195,6 +203,39 @@ private nonisolated struct SessionTroubleTurn {
     }
 
     var id: String? { opening?.id ?? rows.last?.id }
+
+    /// The worker may have stopped before writing a final summary. Only a receipt can tell why.
+    var possiblyInterrupted: String? {
+        switch summary["status"]?.text {
+        case nil, "running", "cancelled": opening?.id
+        default: summary["stopReason"]?.text == "cancelled" ? opening?.id : nil
+        }
+    }
+
+    var markedFull: Bool {
+        guard summary["status"]?.text != "completed" else { return false }
+        return opening?.full == true || rows.contains { row in
+            guard row.full, row.kind == "error_notice" else { return false }
+            let turn = row.fields["turnFailure"]?.objectValue?["turnId"]?.text
+            return opening == nil || turn == nil || turn == opening?.id
+        }
+    }
+
+    var isLimited: Bool {
+        troubles(agent: "", model: { _ in "" }).contains { if case .limit = $0 { true } else { false } }
+    }
+
+    /// Only a new manual step in this same turn can confirm a tap on Compact.
+    var manualCompact: (id: String, status: String)? {
+        for row in rows.reversed() where row.kind == "tool" && row.payload.contains("compaction") {
+            let fields = row.fields
+            if fields["toolKind"]?.text == "compaction", Self.ownNotice(fields),
+               fields["rawInput"]?.objectValue?["trigger"]?.text == "manual", let status = fields["status"]?.text {
+                return (row.id, status)
+            }
+        }
+        return nil
+    }
 
     /// The words that were sent; the chat may show others for them.
     var words: String? { opening.flatMap { ($0.fields["retryText"] ?? $0.fields["text"])?.text } }
@@ -241,6 +282,7 @@ private nonisolated struct SessionTroubleTurn {
         // You stopped it, or the server did: then the way the turn ended, which this phone reads apart, says which.
         guard status != "cancelled", reason != "cancelled", !wentOn else { return [] }
         var found: [SessionTrouble.Kind] = []
+        if markedFull { found.append(.tooLong) }
         if case .failed(let notice) = failure {
             found.append(kind(of: notice, agent: agent, model: model) ?? .stopped)
         }
@@ -306,10 +348,15 @@ private nonisolated struct SessionTroubleTurn {
         let cloud = notice["cloud"]?.objectValue ?? [:]
         // The exact reason first: a workspace without a creator also counts as an account problem in the wider one.
         switch cloud["reason"]?.text ?? notice["failureKind"]?.text ?? notice["turnFailure"]?.objectValue?["kind"]?.text {
-        case "auth-required" where cloud["loginRequiredFrom"]?.text != "creator":
+        case "creator-required": return .missingCreator
+        case "auth-required":
             let id = cloud["provider"]?.text ?? summary["agentId"]?.text
-            return .signedOut(agent: id.map { AgentNames.product(agentID: $0, name: agent) } ?? agent)
+            let product = id.map { AgentNames.product(agentID: $0, name: agent) } ?? agent
+            return cloud["loginRequiredFrom"]?.text == "creator" ? .creatorLogin(agent: product) : .signedOut(agent: product)
         case "rate-limited":
+            if let reset = notice["limitResetsAt"]?.milliseconds.map(Self.date), reset > Date() {
+                return .limit(until: reset)
+            }
             let until = (notice["retryAt"] ?? cloud["retryAt"])?.milliseconds.map(Self.date)
             return .limit(until: until)
         case "model-unavailable":

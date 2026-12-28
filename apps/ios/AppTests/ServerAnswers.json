@@ -604,7 +604,20 @@
             ],
             "defaultEffort": "medium"
           }
-        ]
+        ],
+        "usage": {
+          "provider": "claude",
+          "plan": "Pro",
+          "windows": [
+            {
+              "id": "five-hour",
+              "usedPercent": 91.5,
+              "resetsAt": 1800003600000,
+              "observedAt": 1800000000000,
+              "cycleId": "cycle"
+            }
+          ]
+        }
       }
     ],
     "permissionModes": [
@@ -776,7 +789,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "waiting" },
+          "contextFull": true
         }
       ],
       "historyState": {
@@ -787,7 +801,8 @@
         "msgId": "message-1",
         "kind": "text",
         "payload": "{}",
-        "createdAt": 1
+        "createdAt": 1,
+        "contextFull": true
       }
     },
     "workspace": {
@@ -808,7 +823,8 @@
           "payload": "{}",
           "createdAt": 1,
           "index": 0,
-          "permission": { "state": "waiting" }
+          "permission": { "state": "waiting" },
+          "contextFull": true
         }
       ],
       "historyState": {

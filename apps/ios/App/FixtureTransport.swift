@@ -97,6 +97,7 @@ actor FixtureTransport: ShellTransport {
         var revisited = template
         revisited["id"] = Self.writableID
         revisited["readOnly"] = false
+        if let trouble = FixtureTrouble.chosen { trouble.configure(&revisited) }
         if Self.sharedActor != nil {
             revisited["teamWriting"] = 1
             revisited["canExecute"] = true
@@ -334,6 +335,9 @@ actor FixtureTransport: ShellTransport {
             }
         }
         openingChats(&chats)
+        if let trouble = FixtureTrouble.chosen, workspace.workspaceID == Self.writableID, !chats.isEmpty {
+            chats[0] = trouble.chat(compacted: answeredAsks.contains("compact"))
+        }
         if steerStatus != nil, let index = chats.firstIndex(where: { $0["id"] as? String == "chat-7" }) {
             chats[index]["historyCache"] = ["messageCount": 501, "revision": 1]
         }
@@ -373,6 +377,9 @@ actor FixtureTransport: ShellTransport {
     }
 
     func senders(_ key: ChatCacheKey, of messages: [String]) async throws -> [String: String] {
+        if FixtureTrouble.chosen?.cause != nil, let actor = Self.sharedActor, messages.contains("request") {
+            return ["request": actor]
+        }
         guard Self.codexPlanID != nil || Self.slow.contains("-fixture-written-plan"), let actor = Self.sharedActor else { throw ShellError.missingFixture }
         return messages.contains("opening") ? ["opening": actor] : [:]
     }
@@ -460,6 +467,7 @@ actor FixtureTransport: ShellTransport {
             if key.chatID == "retry" || key.chatID == "model" {
                 return try failedTurn(index, missingModel: key.chatID == "model")
             }
+            if key.chatID == "chat-1", let trouble = FixtureTrouble.chosen { return try trouble.row(index) }
             if Self.slow.contains("-fixture-written-plan"), key.chatID == "chat-6" {
                 let payload = switch index {
                 case 0: #"{"role":"user","text":"Plan this","turnSummary":{"status":"completed","agentId":"codex"}}"#
@@ -617,6 +625,9 @@ actor FixtureTransport: ShellTransport {
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
         guard ownsChat(key), query.chatId == key.chatID else { throw ShellError.mismatchedOwner }
         let mine = sent.filter { $0.chatId == key.chatID && $0.workspaceId == key.workspace.workspaceID }
+        if key.chatID == "chat-1", let cause = FixtureTrouble.chosen?.cause, mine.isEmpty {
+            return try decode(FixtureTrouble.receipts(key, query: query, cause: cause))
+        }
         if mine.isEmpty && epoch == 0 {
             guard key.chatID == "chat-1", query.after == "0" else { throw ShellError.mismatchedOwner }
             return try decode("FixturePrompts")
@@ -631,11 +642,24 @@ actor FixtureTransport: ShellTransport {
         return try decode(["epoch": String(epoch), "items": items, "nextAfter": NSNull(), "queueRevision": sent.count])
     }
 
+    private var refusedForLogin: Data?
+    private var reportedMissingLogin = false
+
     func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
         if Self.openingDeleted, key.chatID == "chat-1" { return .neverLeft }
         guard ownsChat(key), let prompt = try? JSONDecoder().decode(CloudPromptRequest.self, from: body),
               prompt.chatId == key.chatID else { return .refused("mismatched_owner") }
         if let previous = sent.first(where: { $0.userMessageId == prompt.userMessageId }) { return .accepted(previous) }
+        if FixtureTrouble.chosen == .refused {
+            guard let refusedForLogin else {
+                self.refusedForLogin = body
+                return CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)
+            }
+            guard body == refusedForLogin else { return .refused("prompt_conflict") }
+        }
+        if let trouble = FixtureTrouble.chosen, !trouble.accepts(prompt, compacted: answeredAsks.contains("compact")) {
+            return .refused("invalid_request")
+        }
         guard let receipt: CloudPromptReceipt = try? decode([
             "workspaceId": key.workspace.workspaceID, "chatId": key.chatID, "userMessageId": prompt.userMessageId,
             "sequence": String(sent.count + 1), "epoch": String(epoch), "acceptedAt": "2026-01-01T00:00:00.000Z",
@@ -661,12 +685,17 @@ actor FixtureTransport: ShellTransport {
              "models": models] as [String: Any]
         }
         let levels = ["low", "medium", "high", "xhigh", "max"]
-        let agents: [[String: Any]] = [
+        var agents: [[String: Any]] = [
             agent("claude", "Claude", [model("claude-opus-5-5", "Claude Opus 5.5", levels, "medium"),
                                        model("claude-sonnet-5-5", "Claude Sonnet 5.5", levels)]),
             agent("codex", "Codex", [model("gpt-5.5", "GPT-5.5", ["low", "medium", "high"], "high")]),
             agent("cursor", "Cursor", []),
         ]
+        FixtureTrouble.chosen?.options(&agents)
+        if refusedForLogin != nil, !reportedMissingLogin {
+            reportedMissingLogin = true
+            agents[0] = agent("claude", "Claude", [])
+        }
         let modes: [[String: Any]] = [["id": "bypass", "label": "Full access"], ["id": "plan", "label": "Plan"]]
         let options: CloudAgentOptions = try decode(["workspaceId": key.workspaceID, "agents": agents,
                                                      "permissionModes": modes, "defaultPermissionMode": "bypass"])
@@ -751,6 +780,10 @@ nonisolated final class FixtureBridge: BridgeSocket, @unchecked Sendable {
             push(["type": "WORKSPACE_RESPONSE", "requestId": frame["id"] as? String ?? "", "op": "messages.window",
                   "result": ["messages": Self.checks(finished: true), "messageFeed": ["epoch": "run", "sequence": 4]]])
             feed.finish()
+        case "AGENT_LOAD_SESSION" where chat == "chat-1" && FixtureTrouble.chosen != nil:
+            if let trouble = FixtureTrouble.chosen { push(trouble.loaded(request: frame["id"] as? String ?? "")) }
+        case "AGENT_COMPACT" where FixtureTrouble.chosen?.canCompact == true:
+            answered.insert("compact")
         case "AGENT_LOAD_SESSION" where chat == "chat-7":
             guard !Self.liveRows else { return }
             if repeatApproval {

@@ -165,6 +165,19 @@ import ZerosCore
 
     // MARK: 117, the usage limit
 
+    @Test func theProvidersResetTakesPrecedenceOverAnEarlierRetry() throws {
+        let now = Int(Date().timeIntervalSince1970) * 1000
+        let reset = now + 3_600_000, retry = now + 60_000
+        for (fields, expected) in [
+            (#""limitResetsAt":\#(reset)"#, reset),
+            (#""limitResetsAt":\#(reset),"retryAt":\#(retry)"#, reset),
+            (#""limitResetsAt":\#(now - 1),"retryAt":\#(retry)"#, retry),
+        ] {
+            let card = try trouble(chat(asked("failed"), failed("rate-limited", fields)))
+            #expect(card?.action(now: Date()) == .continueThen(Date(timeIntervalSince1970: Double(expected) / 1000)))
+        }
+    }
+
     @Test func aLimitSaysWhenItWorksAgainAndOffersToContinueThen() throws {
         let today = Self.start + 2 * 3_600_000, until = Date(timeIntervalSince1970: Double(today) / 1000)
         let found = try trouble(chat(asked("failed", "error"), failed("rate-limited", #""retryAt":\#(today)"#)))
@@ -224,7 +237,10 @@ import ZerosCore
         let creators = failed("auth-required", """
         "cloud":{"source":"provider","reason":"auth-required","provider":"claude","loginRequiredFrom":"creator"}
         """)
-        for row in [none, creators] { #expect(try trouble(chat(asked("failed", "error"), row))?.kind == .stopped) }
+        #expect(try trouble(chat(asked("failed", "error"), none))?.title == "An admin has to choose a new creator")
+        let card = try trouble(chat(asked("failed", "error"), creators))
+        #expect(card?.title == "The creator has to connect Claude Code")
+        #expect(card?.action(now: Self.now) == nil && detail(card) == nil)
     }
 
     // MARK: 120, the model
@@ -379,6 +395,22 @@ import ZerosCore
         #expect(SessionTrouble.reconnecting(in: nil, busy: true) == nil)
         // It is a line in the chat, and no card.
         #expect(try trouble(chat(asked(), answer, retry), busy: true) == nil)
+    }
+
+    @Test func theLiveLineFollowsTheMainAgentsRetryUntilNewWorkOrTheEnd() {
+        typealias Row = SessionRowsScript.Stored
+        let opening = Row.you("Check the notebook")
+        let retry = Row(kind: "error_notice", fields: ["code": "api_retry", "severity": "warning", "recoverable": true])
+        var helper = retry
+        helper.fields["parentToolId"] = "helper"
+        let line = "Reconnecting the agent…"
+        func live(_ rows: Row...) -> String? { SessionRowsScript.page([opening] + rows, working: true).live?.text }
+        #expect(live(retry) == line)
+        #expect(live(helper) != line)
+        #expect(live(retry, helper) == line)
+        #expect(live(retry, .agent("I found it.")) != line)
+        #expect(live(retry, .read("notes.md")) != line)
+        #expect(SessionRowsScript.page([opening, retry]).live == nil)
     }
 
     // MARK: 125 and 148, the queue card

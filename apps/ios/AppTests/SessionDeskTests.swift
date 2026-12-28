@@ -1139,6 +1139,26 @@ import ZerosCore
         try await sessionWait { screen.cards == [.error] }
     }
 
+    @Test(arguments: ["stop", "here", "elsewhere"]) func aScheduledRetryDoesNotOutliveItsTurn(change: String) async throws {
+        let screen = try await screen([.failed("Check the notebook", reason: "blocking_limit")])
+        screen.desk.act(.continueThen(Date().addingTimeInterval(3600)), on: try trouble(screen))
+        try await sessionWait { screen.cards == [.queue] && !screen.desk.acting }
+        switch change {
+        case "stop":
+            await screen.sender.stopTurn()
+            await screen.sender.resume()
+        case "here":
+            try await screen.sender.send("Never mind", options: SendOptions())
+        default:
+            await server.append(.said("Never mind", id: "newer"))
+            await screen.store.open()
+            await screen.sender.chatRead()
+        }
+        await screen.sender.drain()
+        #expect(!screen.sender.queue.entries.contains { $0.notBefore != nil })
+        #expect(await server.accepted.allSatisfy { $0.said == "Never mind" })
+    }
+
     @Test(.timeLimit(.minutes(1))) func theCardIsAwayWhileTheAgentWorksAndAfterYourNextMessage() async throws {
         let screen = try await screen([.failed("Fix the login page")])
         screen.sender.live = .working
@@ -1299,6 +1319,75 @@ import ZerosCore
         try await sessionWait(7) { screen.desk.trouble == nil && !screen.desk.acting }
         #expect(worker.compacts.count == 2 && screen.said.count == 2 && screen.desk.listening == nil)
         #expect(await server.accepted.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["creator", "rights", "stop", "refused"])
+    func aCreatorLoginRetryCannotOutliveItsPermissionOrStartAnotherRetry(change: String) async throws {
+        let screen = try await screen([.said("Hello")])
+        let scope = OrganizationStores(key: SessionTestServer.owner, generation: UUID(), transport: server,
+                                       cache: screen.journal, isPersonal: false, now: Date.init)
+        let organization = try await FixtureTransport().identity(for: FixtureTransport.account).organizations[0]
+        scope.organization = { organization }
+        let model = SessionModel(store: screen.store, scope: scope)
+        defer { withExtendedLifetime(model) {} }
+        await scope.workspaces.openWorkspace(model.workspace)
+        try #require(model.desk.canAct)
+        await server.requireCreator()
+        try await screen.sender.send("Read the notes", options: SendOptions())
+        try await sessionWait { screen.sender.loginWatch != nil }
+        let watch = try #require(screen.sender.loginWatch)
+        switch change {
+        case "creator": await server.replaceCreator()
+        case "rights": await server.begin([], writes: false)
+        case "stop": await screen.sender.stopTurn()
+        default: await server.requireCreator()
+        }
+        await watch.value
+        #expect(screen.sender.loginWatch == watch)
+        #expect(await server.log.filter { $0.hasPrefix("post ") }.count == (change == "refused" ? 2 : 1))
+        #expect(await server.accepted.isEmpty)
+    }
+
+    @Test func aFullWindowRetiresOnlyThatCycleEvenAfterRelaunch() throws {
+        let key = SessionTestServer.key
+        let now = Date(timeIntervalSince1970: 100)
+        func reading(_ percent: Int, _ cycle: String?) throws -> CloudAgentOptions.Usage {
+            let id = cycle.map { "\"\($0)\"" } ?? "null"
+            let json = """
+            {"provider":"claude","windows":[{"id":"weekly","observedAt":100000,"resetsAt":300000,
+            "cycleId":\(id),"usedPercent":\(percent)}]}
+            """
+            return try JSONDecoder().decode(CloudAgentOptions.Usage.self, from: Data(json.utf8))
+        }
+        let first = SessionCardHints(key, settings: settings)
+        first.update(try reading(89, "first"), now: now)
+        #expect(first.warning == nil)
+        first.update(try reading(95, nil), now: now)
+        #expect(first.warning == nil)
+        first.update(try reading(90, "first"), now: now)
+        #expect(first.warning?.title == "90% of the weekly limit used")
+        first.update(try reading(100, "first"), now: now)
+        #expect(first.warning == nil)
+        let again = SessionCardHints(key, settings: settings)
+        again.update(try reading(97, "first"), now: now)
+        #expect(again.warning == nil)
+        again.update(try reading(97, "second"), now: now)
+        #expect(again.warning?.title == "97% of the weekly limit used")
+    }
+
+    @Test func closingAToolHintSurvivesReopeningButNotANewBlockingWait() async throws {
+        let first = try await screen([.said("Read the issue"), .signIn("linear")])
+        first.desk.close(try trouble(first))
+        let again = try await screen([.said("Read the issue"), .signIn("linear")])
+        #expect(again.desk.trouble == nil)
+        let wait = SessionTestRow.signIn("linear")
+        await server.append(SessionTestRow(id: "waiting", kind: wait.kind,
+                                          payload: wait.payload.replacingOccurrences(of: "mcp-tool-call", with: "mcp-sign-in-wait")))
+        again.sender.live = .working
+        await again.store.open()
+        #expect(again.desk.trouble?.id == "tool-linear-wait")
+        let another = try await screen([.said("Read the issue"), .signIn("another")])
+        #expect(another.desk.trouble?.id == "tool-another")
     }
 
     @Test(.timeLimit(.minutes(1))) func aToolsSignInOpensItsPageOnce() async throws {
@@ -1891,6 +1980,8 @@ actor SessionTestServer {
     }
 
     func append(_ row: SessionTestRow) { rows.append(row) }
+    func requireCreator() { refusals.append(CloudSendOutcome(status: 409, code: "agent_login_required", waitsForCreator: true)) }
+    func replaceCreator() { document = document.replacingOccurrences(of: "someone", with: "another") }
     func refuseNext(_ status: Int, _ code: String) { refusals.append(CloudSendOutcome(status: status, code: code)) }
     func refuseRequests(_ with: CloudRefusal?) { refusal = with }
     /// Nothing reaches the server.

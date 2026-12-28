@@ -4,6 +4,19 @@ import Foundation
 /// permissionMode. The server reads it from its database, so it never wakes the workspace. Ids stay strings so a newer
 /// server's agent or mode decodes; offer an agent only when `available`.
 public struct CloudAgentOptions: Codable, Sendable, Equatable {
+    /// Supplied only to the person whose plan pays for this provider.
+    public struct Usage: Codable, Sendable, Equatable {
+        public struct Window: Codable, Sendable, Equatable {
+            public let id: String
+            public let usedPercent: Double?
+            public let resetsAt: Int?
+            public let observedAt: Int
+            public let cycleId: String?
+        }
+        public let provider: String
+        public let windows: [Window]?
+    }
+
     public struct Model: Codable, Sendable, Equatable {
         public let id: String
         public let label: String
@@ -19,6 +32,7 @@ public struct CloudAgentOptions: Codable, Sendable, Equatable {
         public let available: Bool
         public let defaultModel: String?
         public let models: [Model]
+        public let usage: Usage?
     }
 
     public struct PermissionMode: Codable, Sendable, Equatable {
