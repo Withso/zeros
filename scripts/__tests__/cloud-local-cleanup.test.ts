@@ -100,7 +100,7 @@ it("deletes this instance's shared bases and their builders by its exact prefix,
   const foreign = [row({ name: base(`local-${other}`, ""), build_id: recentBuild }), row({ name: base("alpha", ""), build_id: recentBuild })];
   const done = await run([own, lost, ...foreign]);
   expect(done.calls.filter(call => call.startsWith("DELETE"))).toEqual([
-    "DELETE /sandboxes/bx_44444444", `DELETE /named-snapshots/${own.name}`, "DELETE /sandboxes/bx_55555555", `DELETE /named-snapshots/${lost.name}`]);
+    "DELETE /sandboxes/bx_44444444", `DELETE /saved-snapshots/${own.name}`, "DELETE /sandboxes/bx_55555555", `DELETE /saved-snapshots/${lost.name}`]);
   expect(done.calls.some(call => call.includes(other) || call.includes("zeros-alpha"))).toBe(false);
   expect(done.queries.find(q => q.sql.trimStart().startsWith("SELECT name"))?.params).toEqual([`zeros-local-${owner}-base-`]);
   expect(done.queries.filter(q => q.sql.includes("UPDATE cloud_v2_shared_bases SET state='deleted'")).map(q => q.params?.[0])).toEqual([own.name, lost.name]);

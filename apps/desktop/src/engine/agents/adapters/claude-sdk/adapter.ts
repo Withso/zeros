@@ -3752,6 +3752,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             if (toolName === "ExitPlanMode") state.planApprovedAt = Date.now();
             allow();
           } else {
+            if (optionId === "reject_once") state.translator.noteCommandDenied(options.toolUseID, this.ctx.onHost);
             deny();
           }
         };
