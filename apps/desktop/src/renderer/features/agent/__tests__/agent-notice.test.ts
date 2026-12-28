@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
+import { AgentNoticeText } from "../agent-notice";
 import { AuthenticationNotice } from "../authentication-notice";
 import { PROMPT_SURFACE_RADIUS } from "../composer-shell";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
@@ -56,6 +57,10 @@ const surfaceOf = (html: string) =>
   classList(html.match(/<div[^>]*\sdata-agent-notice\b[^>]*>/)?.[0]);
 
 describe("chat notices", () => {
+  it.each(["http://[::1]:5173/test", "http://[::1]"])("keeps the full IPv6 address %s inside prose", (url) => {
+    const html = renderToStaticMarkup(createElement(AgentNoticeText, { message: `See [${url}].` }));
+    expect(html).toContain(`href="${url}"`);
+  });
   it("cleans ANSI, JSON bodies and stack frames in notices and failure cards", () => {
     const message = "\u001b[31mAPI Error: 500 {\"error\":{\"message\":\"Try again shortly.\",\"debug\":\"trace-id\"}}\u001b[0m\n    at request (/tmp/sdk.mjs:1:2)";
     const row = notice({ message, severity: "error", recoverable: false });
