@@ -250,3 +250,50 @@ it.each([true, false])("binds the shared tools to the admitted Cloud turn and fe
   await relay.request(CLIENT_A, browserFrame("AGENT_CANCEL", { agentId: "codex", sessionId }));
   await expect(discover()).rejects.toThrow();
 });
+
+it.each(["claude", "codex", "cursor"] as const)("sends setup only to %s once per chat and phase, outside message history", async agentId => {
+  const f = await repositoryFixture(), relay = new FakeRelay(), drivers: FakeDriver[] = [];
+  let finish!: (code: number) => void;
+  const result = new Promise<number>(resolve => { finish = resolve; });
+  let started!: () => void;
+  const running = new Promise<void>(resolve => { started = resolve; });
+  const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport: relay, prepareCheckout: async () => ({ createdBranch: true }),
+    workspaceServices: { watch: false }, drivers: { [agentId]: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } },
+    setupRunner: async (_file, _args, options) => { options.output(Buffer.from("install step failed\n")); started(); return result; } });
+  cleanups.push(async () => { finish(0); await worker.dispose(); });
+  worker.start();
+  await relay.receive({ ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } },
+    workspace: { ...f.scope.workspace, setup: "make install" } });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await running;
+  const open = async (chatId: string) => {
+    const created = browserFrame("AGENT_NEW_SESSION", { agentId, chatId, cwd: f.scope.key });
+    await relay.request(CLIENT_A, created);
+    const sessionId = (relay.response(created.id) as unknown as { session: { sessionId: string } }).session.sessionId;
+    const driver = drivers.at(-1)!;
+    return async (text: string) => {
+      const count = driver.prompts.length;
+      await relay.request(CLIENT_A, browserFrame("AGENT_PROMPT", { agentId, sessionId, userMessageId: text, prompt: [{ type: "text", text }] }));
+      await expect.poll(() => driver.prompts.length).toBe(count + 1);
+      driver.complete();
+      return driver.prompts[count];
+    };
+  };
+  const one = await open("one"), two = await open("two");
+  expect(JSON.stringify(await one("first"))).toContain("still running");
+  expect(await one("again")).toEqual([{ type: "text", text: "again" }]);
+  expect(JSON.stringify(await two("second"))).toContain("still running");
+  finish(7);
+  await expect.poll(async () => {
+    const read = browserFrame("WORKSPACE_REQUEST", { op: "workspace.setupInfo", params: {} });
+    await relay.request(CLIENT_A, read);
+    return (relay.response(read.id) as { result?: { state: string } })?.result?.state;
+  }).toBe("failed");
+  expect(JSON.stringify(await one("check"))).toMatch(/failed.*7.*install step failed/);
+  expect(await one("retry")).toEqual([{ type: "text", text: "retry" }]);
+  expect(JSON.stringify(await two("also"))).toContain("install step failed");
+  const read = browserFrame("WORKSPACE_REQUEST", { op: "messages.window", params: { chatId: "one" } });
+  await relay.request(CLIENT_A, read);
+  expect(JSON.stringify(relay.response(read.id))).toContain("first");
+  expect(JSON.stringify(relay.response(read.id))).not.toMatch(/still running|install step failed/);
+});

@@ -18,6 +18,8 @@ public data class Draft(
     val expectedRevision: Long? = null,
     /** The worker compares this pair atomically with the cut. */
     val expectedHistory: CutHistory? = null,
+    /** On this phone only, until send. Clearing the text keeps the same draft. */
+    val wokeAtMillis: Long? = null,
 ) {
     /** Spaces and empty lines alone are no message, as on the Mac. */
     public val isEmpty: Boolean

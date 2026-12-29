@@ -69,6 +69,21 @@ export class OwnerRooms extends DurableObject<Bindings> {
       .toArray()[0];
   }
 
+  private takeNonce(nonce: string, now: number) {
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM requests WHERE at<=?", now - 4 * issuerRequestLife);
+    if (sql.exec("SELECT nonce FROM requests WHERE nonce=?", nonce).toArray().length) return false;
+    sql.exec("INSERT INTO requests VALUES (?,?)", nonce, now);
+    return true;
+  }
+
+  async usage(owner: string, roomId: string, slot: string, nonce: string) {
+    if (!this.owns(owner)) return null;
+    const current = this.lookup(roomId);
+    if (current?.state !== "active" || current.slot !== slot || !this.takeNonce(nonce, Date.now())) return null;
+    return this.env.ROOMS.getByName(roomId).totals(owner, slot);
+  }
+
   // Only the authenticated issuer reaches this RPC, through a binding or a
   // request signed with its key. No route takes an account identifier.
   reserve(owner: string, roomId: string, roomKey: string, nonce?: string): ReservationResult {
@@ -85,13 +100,7 @@ export class OwnerRooms extends DurableObject<Bindings> {
     const most = this.env.MANY_DEVICES === "1" ? many : usual;
     return this.ctx.storage.transactionSync<ReservationResult>(() => {
       sql.exec("DELETE FROM issues WHERE at<=?", now - HOUR);
-      if (nonce !== undefined) {
-        // A replayed signed request would replace the slot the issuer is signing.
-        sql.exec("DELETE FROM requests WHERE at<=?", now - 4 * issuerRequestLife);
-        if (sql.exec("SELECT nonce FROM requests WHERE nonce=?", nonce).toArray().length)
-          return { status: "invalid" };
-        sql.exec("INSERT INTO requests VALUES (?,?)", nonce, now);
-      }
+      if (nonce !== undefined && !this.takeNonce(nonce, now)) return { status: "invalid" };
       sql.exec(
         "DELETE FROM slots WHERE state='reserved' AND issuedAt<=?",
         now - ticketLife,
@@ -205,12 +214,12 @@ export default {
     if (
       !search &&
       request.method === "POST" &&
-      (pathname === "/issuer/reserve" || pathname === "/issuer/remove") &&
+      (pathname === "/issuer/reserve" || pathname === "/issuer/remove" || pathname === "/issuer/usage") &&
       issuerMounted(env)
     ) {
       if (env.ENABLED !== "1") return new Response(null, { status: 503 });
       try {
-        return await issuerRequest(request, env, pathname === "/issuer/reserve" ? "reserve" : "remove");
+        return await issuerRequest(request, env, pathname === "/issuer/reserve" ? "reserve" : pathname === "/issuer/remove" ? "remove" : "usage");
       } catch {
         return new Response(null, { status: 503 });
       }

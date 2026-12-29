@@ -6427,7 +6427,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         event.stopPropagation();
         return;
       }
-      const overlay = event.currentTarget.closest<HTMLElement>(
+      const pressedOverlay = event.currentTarget.closest<HTMLElement>(
         "[data-design-element-overlay]",
       );
       const finishClickSelection = () => {
@@ -6449,7 +6449,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           }).catch(() => {});
           return;
         }
-        const bounds = overlay
+        const bounds = pressedOverlay
           ?.closest<HTMLElement>("[data-design-frame]")
           ?.getBoundingClientRect();
         if (!bounds) return;
@@ -6510,7 +6510,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         if (startNodeGroupMove(event, frame, group, details)) return;
         }
       }
-      if (!overlay) return;
+      if (!pressedOverlay) return;
+      // Preparing an outside edit removes the outline, even when the same
+      // layer stays selected and the window still owns the pointer.
+      const currentOverlay = () => pressedOverlay.isConnected ? pressedOverlay :
+        frameElementsRef.current.get(frame.file)?.querySelector<HTMLElement>(
+          `[data-design-element-overlay="${CSS.escape(details.oid)}"]`,
+        );
+      const guidesFor = (element: HTMLElement) => element.parentElement?.querySelector<HTMLElement>(
+        `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
+      ) ?? null;
       if (
         gestureMode === "move" &&
         view.selectedNodeIds.length <= 1 &&
@@ -6547,17 +6556,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             isCurrent: () => nudgeLifetimeRef.current === lifetime,
             makeRoom: newDesignTab,
             paint: (geometry, parent) => {
+              const overlay = currentOverlay();
+              if (!overlay) return;
               const box = designSelectionBox(geometry);
               paintDesignNodeOverlayGeometry(
                 overlay,
                 designSelectionOverlayFrame(box),
               );
-              const guides =
-                overlay.parentElement?.querySelector<HTMLElement>(
-                  `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-                ) ?? null;
               paintDesignConstraintGuides(
-                guides,
+                guidesFor(overlay),
                 designSelectionBoxBounds(box),
                 box,
                 parent,
@@ -6647,15 +6654,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         sourceVersion: frame.sourceVersion,
         nodeId: details.oid,
       };
-      const spacingRoot = overlay.querySelector<HTMLElement>(
-        "[data-design-inline-spacing-root]",
-      );
-      // Constraint guides live in frame space beside the overlay, because they
-      // stay screen-aligned while the element itself may be turned.
-      const constraintGuides =
-        overlay.parentElement?.querySelector<HTMLElement>(
-          `[data-design-parent-guides="${CSS.escape(details.oid)}"]`,
-        ) ?? null;
+      let overlay = pressedOverlay;
+      let spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+      let constraintGuides = guidesFor(overlay);
       const layoutContainer = [
         "flex",
         "inline-flex",
@@ -6956,7 +6957,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const current = designWorkspaceView(workspaceId);
         if (!isCurrentDesignPageOwner(owner) || current.activeTheme !== selection.activeTheme ||
           current.selectionEvent !== selection.selectionEvent || next.tag !== details.tag ||
-          next.layout?.parentId !== details.layout?.parentId || !overlay.isConnected) return;
+          next.layout?.parentId !== details.layout?.parentId) return;
+        if (!overlay.isConnected) {
+          const replacement = currentOverlay();
+          if (!replacement) return;
+          overlay = replacement;
+          spacingRoot = overlay.querySelector<HTMLElement>("[data-design-inline-spacing-root]");
+          constraintGuides = guidesFor(overlay);
+        }
         previewInput.sourceVersion = next.sourceVersion;
         loop.author(latestStyles);
       });
@@ -7153,7 +7161,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
   const pendingGroupRef = useRef<PendingGroup | null>(null);
   /** The last paste, and the selection it leads to. */
-  const pasteAheadRef = useRef<{ selectionEvent: number | undefined; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
+  const pasteAheadRef = useRef<{ token: string; led: Promise<DesignWorkspaceViewState | null> } | null>(null);
   const clipboardRef = useRef<{
     group?: PendingGroup;
     token: string; frame: DesignCanvasFrameWire; nodeId: string | null;
@@ -7364,15 +7372,17 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const followGroup = copied.group?.ownsSelection();
       const lifetime = canvasLifetimeRef.current;
       const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner);
-      const ahead = pasteAheadRef.current?.selectionEvent === atPaste.selectionEvent ? pasteAheadRef.current : null;
+      const ahead = pasteAheadRef.current?.token === copied.token ? pasteAheadRef.current : null;
       const save = (async (): Promise<DesignWorkspaceViewState | null> => {
-        // A paste pressed while the one before it is saved goes where that one led.
+        // The copy becomes selected before its editor and clipboard are ready.
+        // Follow the previous paste only if its selection still holds.
         const before = await ahead?.led;
         const latest = clipboardRef.current;
         if (latest?.token !== copied.token) return null;
         const group = latest.group ? await latest.group.ready : null;
         if (latest.group && !group) return null;
-        const destinationView = before ?? (group && followGroup ? group.view : atPaste);
+        const destinationView = before && designSelectionUnchangedSince(workspaceId, before)
+          ? before : group && followGroup ? group.view : atPaste;
         const ownsPaste = () => current() && clipboardRef.current === latest && designSelectionUnchangedSince(workspaceId, destinationView);
         if (!ownsPaste()) return null;
         let clip = group ? { ...latest, group: undefined, frame: group.frame } : latest;
@@ -7447,7 +7457,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           if (ownsPaste()) throw new Error("The destination frame is still loading.");
           return null;
         }
-        if (!pasted && current()) throw new Error("The paste destination changed.");
+        if (!pasted && ownsPaste()) throw new Error("The paste destination changed.");
         const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId, cut: !!clip.cut || kept !== undefined }, destination.file, pasted,
           designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data));
         if (advanced && isPreparedDesignFrame(advanced) && clipboardRef.current === latest) {
@@ -7460,7 +7470,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const led = designWorkspaceView(workspaceId);
         return led.selectedNodeId === duplicateNodeId ? led : null;
       })();
-      pasteAheadRef.current = { selectionEvent: atPaste.selectionEvent, led: save.catch(() => null) };
+      pasteAheadRef.current = { token: copied.token, led: save.catch(() => null) };
       savedEditingSession?.retain(save);
       void save.catch(error => { if (current()) toast.error(copied.cut && !copied.nodeId ? "Couldn’t paste the frame" : "Couldn’t paste the selection", { description: errorMessage(error) }); });
     };

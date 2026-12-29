@@ -267,3 +267,14 @@ describe("isInternalFeatureActive — the effective gate", () => {
     expect(store.isInternalFeatureActive("copyLogs")).toBe(false);
   });
 });
+
+it("starts Drive off and only activates an opt-in for staff", async () => {
+  installLocalStorageStub();
+  signedInAs("developer");
+  const store = await freshStore();
+  expect(store.isInternalFeatureActive("drive")).toBe(false);
+  store.setInternalFeatureEnabled("drive", true);
+  expect(store.isInternalFeatureActive("drive")).toBe(true);
+  signedInAs(null);
+  expect(store.isInternalFeatureActive("drive")).toBe(false);
+});

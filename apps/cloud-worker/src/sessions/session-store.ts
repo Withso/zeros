@@ -118,6 +118,8 @@ export interface SessionData {
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
+  /** Latest setup phase sent to this chat's driver, without any log or prompt content. */
+  setupNotices?: string[];
   pendingInteractions?: SavedInteraction[];
   /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */
   interactionResults?: Record<string, InteractionRecord>;
@@ -631,6 +633,7 @@ export class SessionStore {
   interactionResult(chatId: string, msgId: string): InteractionRecord | undefined {
     return this.sessions.get(chatId)?.interactionResults?.["msg:" + msgId];
   }
+  setupNotices(chatId: string): readonly string[] { return this.sessions.get(chatId)?.setupNotices ?? []; }
   history(chatId: string): readonly CloudV2MessageRow[] { return this.sessions.get(chatId)?.rows ?? []; }
   /** Whether a turn is running in this chat (R3: the history mirror keeps holding its streaming row only then). */
   running(chatId: string): boolean { return !!this.sessions.get(chatId)?.inbox.some(entry => entry.state === "running"); }

@@ -7,6 +7,27 @@ type Element = DefaultTreeAdapterTypes.Element;
 const attribute = (element: Element, name: string) => element.attrs.find(attr => attr.name === name)?.value;
 const inherited = /^(?:color|font(?:-.+)?|line-height|letter-spacing|word-spacing|text-align|text-transform|white-space|--.+)$/i;
 
+function positionMatch(part: selectorParser.Pseudo, element: Element): boolean | undefined {
+  const position = /^:(first|last|only|nth|nth-last)-(child|of-type)$/.exec(part.value.toLowerCase());
+  if (!position || !element.parentNode) return;
+  const siblings = element.parentNode.childNodes.filter(node => "tagName" in node &&
+    (position[2] === "child" || node.tagName === element.tagName));
+  if (position[1] === "only") return siblings.length === 1;
+  const index = siblings.indexOf(element);
+  const rank = position[1]!.endsWith("last") ? siblings.length - index : index + 1;
+  if (!position[1]!.startsWith("nth")) return rank === 1;
+
+  const formula = part.nodes.join(",").toLowerCase().replace(/\s/g, "");
+  if (formula === "odd") return rank % 2 === 1;
+  if (formula === "even") return rank % 2 === 0;
+  if (/^[+-]?\d+$/.test(formula)) return rank === Number(formula);
+  const terms = /^([+-]?)(\d*)n([+-]\d+)?$/.exec(formula);
+  if (!terms) return;
+  const step = (terms[1] === "-" ? -1 : 1) * Number(terms[2] || 1);
+  const offset = rank - Number(terms[3] ?? 0);
+  return step === 0 ? offset === 0 : offset / step >= 0 && offset % step === 0;
+}
+
 function matches(part: selectorParser.Node, element: Element): boolean {
   if (part.type === "attribute") {
     const value = attribute(element, part.attribute);
@@ -16,7 +37,7 @@ function matches(part: selectorParser.Node, element: Element): boolean {
   if (part.type === "id") return attribute(element, "id") === part.value;
   if (part.type === "pseudo" && [":is", ":where"].includes(part.value))
     return part.nodes.some(branch => branch.nodes.every(node => node.type === "universal" || matches(node, element)));
-  if (part.type === "pseudo") return part.value === ":root" && element.tagName === "html";
+  if (part.type === "pseudo") return positionMatch(part, element) ?? (part.value === ":root" && element.tagName === "html");
   return part.type === "tag" && part.value === element.tagName;
 }
 
@@ -137,6 +158,14 @@ export function designTransferStyles(original: Element, ids: ReadonlyMap<string,
           selector.remove();
           continue;
         }
+        // Only the root changes siblings. Keep each positional test live for
+        // descendants and keep its specificity when fixing the root's result.
+        selector.walkPseudos(part => {
+          const matched = positionMatch(part, original);
+          if (matched === undefined) return;
+          if (matched) part.replaceWith(selectorParser().astSync(`:is(${scope}, ${part})`).first.first);
+          else part.parent!.insertAfter(part, selectorParser().astSync(`:not(:where(${scope}))`).first.first);
+        });
         if (rule.parent?.type === "rule") continue;
         // Keep direct rules in the form the editor can change and remove.
         const exact = named.length === 1 && selector.nodes.length === 1;

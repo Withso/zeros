@@ -86,13 +86,17 @@ async function text(store: DriveStore, row: Entry, preview = false) {
   }
   return !bytes.includes(0) && isUtf8(bytes) ? bytes.toString("utf8") : undefined;
 }
-async function search(store: DriveStore, rows: Entry[], query: string, signal?: AbortSignal) {
-  const hits: { path: string; line?: number; text?: string }[] = [];
+export function searchTerms(query: string) {
   const terms = query.toLowerCase().split(/\s+/);
   const match = (value: string) => {
     const lower = value.toLowerCase();
     return terms.every((term) => lower.includes(term));
   };
+  return { match, terms };
+}
+async function search(store: DriveStore, rows: Entry[], query: string, signal?: AbortSignal) {
+  const hits: { path: string; line?: number; text?: string }[] = [];
+  const { match, terms } = searchTerms(query);
   for (const row of rows) {
     signal?.throwIfAborted();
     if (match(row.path)) hits.push({ path: row.path });

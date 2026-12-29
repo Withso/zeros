@@ -1,3 +1,4 @@
+import { driveChanged } from "./events";
 import type Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 import { githubRemoteIdentity } from "../db/projects";
@@ -82,6 +83,7 @@ function absorb(db: Db, keep: string, other: string) {
   db.prepare("UPDATE drive_redirects SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("INSERT INTO drive_redirects SELECT id,?,finder_name,finder_key FROM drives WHERE id=?").run(keep, other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
+  driveChanged();
   return true;
 }
 

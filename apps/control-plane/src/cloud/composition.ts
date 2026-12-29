@@ -8,6 +8,7 @@ import { authorizeWorkspaceMcpServer, keptForSignIn, keptWorkspaceMcpServers, re
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
+import { startReleasedRuntime } from "./released-runtimes.js";
 import { withExecutionLifetimeRetry } from "./execution/lifetime.js";
 // Assembles cloud workspace v2 from configuration: one store, Boat, the relay
 // (realtime role), the lifecycle loop (worker role), the HTTP routes and the
@@ -67,7 +68,8 @@ import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2Che
 import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
-import { activeRuntimeQualification, readRuntimeCapabilities } from "./runtime-capabilities.js";
+import { installedRuntime } from "./installed-runtime.js";
+import { activeRuntimeQualification, readInstalledRuntimeCapabilities, readRuntimeCapabilities } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
@@ -220,6 +222,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
+  const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
+    ? installedRuntime(pool, v2.runtime, async pin =>
+        (await readInstalledRuntimeCapabilities(pin, v2.runtime.store, undefined, AbortSignal.timeout(3000)))?.features)
+    : undefined;
   const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime, preview);
   const runtimeCanary = config.deploymentChannel === "alpha" && v2.runtimeCanary ? new RuntimeCanaryAuthority(v2.runtimeCanary) : undefined;
   const defaultRuntimeForWorkspace = workspaceRuntimeResolver(pool, runtime, runtimeCanary?.policy);
@@ -729,8 +735,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(projects && projectRoutes ? { projects, resolveMemberRepository, projectRoutes, projectAccess: github.projectAccess } : {}),
     ...(botEvents ? { bots: {
       store: new CloudBots(pool),
-      // The menu stays closed. Only an isolated Dev preview can exercise the wire contract.
-      trialHandoff: !!verifiedPreview,
+      // Development skips the staff check, so only verified previews may hand over a conversation there.
+      agentChange: v2.promptOutbox === true && (config.deploymentChannel !== "development" || !!verifiedPreview),
       listProjects: (org, user) => projects ? projects.list(org, user) : Promise.resolve([]),
       readSource: async (bot, target, query, revision, check) => {
         if (!projects) noBotProject();
@@ -898,6 +904,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     repositorySetup: repositorySetupReports(pool),
     runtimeUpdates, runtimeHandoffs,
+    ...(installed ? { installedRuntime: installed } : {}),
     runtimeSha256ForWorkspace: async workspace => {
       const selected = await runtimeForWorkspace(workspace);
       return { sha256: selected.sha256, channel: selected === runtime && !isDevFixture(workspace) };
@@ -1252,6 +1259,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     compute,
     runtime,
     ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+    ...(installed ? { installedRuntime: installed } : {}),
     ...(workspaceCommands ? { commandWaits: (id: string) => withSystemTx(pool, tx => workspaceCommandWaits(tx, id)) } : {}),
     runtimeForWorkspace,
     authorizeWorkspace: async workspace => {
@@ -1368,8 +1376,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
       const links = fileLinkPasses ? startFileLinkRunner(fileLinkPasses) : async () => {};
       const stopDeletions = deletions?.start(compute);
+      const stopReleased = startReleasedRuntime(pool, v2.runtime.sha256);
       handoverChecks?.start();
-      return async () => { await Promise.all([local(), acting(), links(), stopDeletions?.(), handoverChecks?.stop()]); };
+      return async () => { await Promise.all([local(), acting(), links(), stopDeletions?.(), stopReleased(), handoverChecks?.stop()]); };
     },
     handoverDelivery,
     stopHandoverSignals: async () => { await handoverSignals?.stop(); } };
