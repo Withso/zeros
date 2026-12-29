@@ -1,22 +1,13 @@
 import { expect } from "@playwright/test";
-import { designFrameElementBox, editLayer, openLayersDrawer, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
+import { designFrameElementBox, selectForGesture, editLayer, openHomeLayers, showPropertiesTab } from "./ui-smoke-design-helpers.mjs";
 
 const workspaceId = "ws_design_harness";
 const displayed = '[data-design-frame="home.html"] iframe[data-design-document-buffer="displayed"][data-design-document-ready]';
 async function load(page, node = "home-hero", fixture = "layoutGestures") {
   await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?${fixture}&measureManipulation&scopedMutations&engineDelayMs=400`, { waitUntil: "networkidle" });
-  await openLayersDrawer(page);
-  await page.locator('[data-design-frame-row="home.html"]').click();
   await page.locator(displayed).waitFor();
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport("ws_design_harness", { zoom: 0.5, panX: 80, panY: 100 }));
-  const row = page.locator(`[data-design-sidebar-panel] [data-design-layer-id="${node}"]`);
-  for (let i = 0; i < 8 && !await row.isVisible(); i++) {
-    const folded = page.locator('[data-design-sidebar-panel] [role="treeitem"][aria-expanded="false"]:visible').first();
-    if (!await folded.count()) break;
-    await folded.locator("[data-layer-disclosure]").click();
-  }
-  await row.click();
-  await page.locator(`[data-design-selected-element][data-design-element-overlay="${node}"]`).waitFor();
+  await selectForGesture(page, node);
   await settled(page);
   return page.frameLocator(displayed);
 }
@@ -324,6 +315,7 @@ async function runDesignCopyChecks({ page, check }) {
   check("Option drag copies a top-level frame at release without moving its original and undoes in one step", true);
 
   frame = await load(page, "home-heading", "autoLayout");
+  await openHomeLayers(page);
   const sidebar = page.locator('[data-design-sidebar-panel]');
   await sidebar.locator('[data-design-layer-id="home-copy"]').click({ modifiers: ["Shift"] });
   await page.waitForFunction(id => window.__zerosHarnessDesignSurface.ui.getState().byWorkspace[id].selectedNodeIds.length === 2, workspaceId);
@@ -679,7 +671,7 @@ async function runDesignCopyOrderChecks({ page, check }) {
   // pixels away still covers its original, and must not end up inside it.
   for (const fixture of ["autoLayout&layoutGestures", "layoutGestures"]) {
     frame = await load(page, "home-hero", fixture);
-    await drag(frame, "home-hero", { x: 8, y: 6 }, undefined, { grip: { x: 0.9, y: 0.8 } });
+    await drag(frame, "home-hero", { x: 8, y: 6 }, undefined, { grip: { x: 0.7, y: 0.65 } });
     expect(await order(frame, "home-hero")).toEqual(["home-heading", "home-copy", "home-action"]);
     expect(await order(frame, "home-main")).toEqual(["home-hero", "copy"]);
     await undo(frame);
@@ -748,6 +740,7 @@ async function runDesignPasteAfterChangeChecks({ page, check }) {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   let frame = await load(page, "home-copy", fixture);
   await copy();
+  await openHomeLayers(page);
   await editLayer(page, row("home-action"));
   await press("ArrowRight", "ArrowRight");
   await settled(page);
@@ -800,6 +793,7 @@ async function runDesignPasteAfterChangeChecks({ page, check }) {
   frame = await load(page, "home-copy", fixture);
   await editLayer(page, page.locator('[data-design-frame-row="home.html"]'));
   await copy();
+  await openHomeLayers(page);
   await editLayer(page, row("home-copy"));
   await press("Backspace");
   await expect(frame.locator('[data-oid="home-copy"]')).toHaveCount(0);

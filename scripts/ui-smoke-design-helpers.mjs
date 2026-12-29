@@ -132,6 +132,28 @@ export async function openLayersDrawer(page) {
   await page.locator('[data-design-card-page] [role="tree"]:visible').first().waitFor({ state: "visible", timeout: 15_000 });
 }
 
+/** Set up a gesture on the home frame without covering the pointer target
+ * or moving a fixed camera to reveal the selection in the Layers card. */
+export async function selectForGesture(page, id, other) {
+  await page.evaluate(async (nodeIds) => {
+    const { selectDesignNodes } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-selection.ts");
+    const { designWorkspaceSnapshotCache } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-cache.ts");
+    const workspaceId = "ws_design_harness";
+    const snapshot = designWorkspaceSnapshotCache.getSnapshot(workspaceId).data;
+    await selectDesignNodes({
+      workspaceId,
+      folder: snapshot.lint.workspacePath,
+      frame: snapshot.frames.find(frame => frame.file === "home.html"),
+      nodeIds,
+      reveal: false,
+      explicit: true,
+    });
+  }, other ? [id, other] : [id]);
+  await expect(page.locator(other
+    ? "[data-design-multi-selection]"
+    : `[data-design-element-overlay="${id}"][data-design-selected-element]`)).toHaveCount(1);
+}
+
 /** Open the home fixture's disclosure when a page card starts folded. */
 export async function openHomeLayers(page) {
   await openLayersDrawer(page);

@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { designCanvasPoint } from "./ui-smoke-design-helpers.mjs";
+import { closeLayersCard, designCanvasPoint, openLayersDrawer } from "./ui-smoke-design-helpers.mjs";
 
 // These fixtures have opaque artboards. Verify their displayed pixels rather
 // than the passive hit box: GPU-backed overview roots intentionally have no
@@ -716,20 +716,26 @@ async function runOverviewEditorDemandChecks({ page, check, sourceReadySelector 
   await expect(editors).toHaveCount(1);
   await panels({ propertiesOpen: false });
   await expect(editors).toHaveCount(0);
-  await page.evaluate(async () => {
+  // Change only disclosure. Pointer or focus on the row would independently
+  // warm its editor and mask whether the card actually needs it.
+  const expandSurface = () => page.evaluate(async () => {
     const { useDesignLayerDisclosureStore } = await import('/apps/desktop/src/renderer/features/design-workspace/state/design-layer-disclosure.ts');
     useDesignLayerDisclosureStore.getState().updateFrame('ws_design_harness', 'surface-1.html', current => ({ ...current, treeExpanded: true }));
   });
+  const cameraX = () => page.locator('[data-design-canvas-world]').evaluate(
+    world => Math.round(new DOMMatrixReadOnly(getComputedStyle(world).transform).e),
+  );
+  const beforeLayers = await cameraX();
+  await expandSurface();
   await expect(editors).toHaveCount(0);
-  // Layers lives in the properties panel: an open drawer in a closed panel
-  // consumes no tree, so it keeps no editor.
-  await panels({ layersDrawerOpen: true });
-  await page.waitForTimeout(300);
+  await openLayersDrawer(page);
   await expect(editors).toHaveCount(0);
-  await panels({ propertiesOpen: true });
+  await expandSurface();
   await expect(page.locator('[data-design-frame="surface-1.html"] iframe[data-design-document-buffer]')).toHaveCount(1);
-  await panels({ propertiesOpen: false, layersDrawerOpen: false });
+  await closeLayersCard(page);
   await expect(editors).toHaveCount(0);
+  // Let the card give the camera its space back before setting a new zoom.
+  await expect.poll(cameraX).toBe(beforeLayers);
   await page.evaluate(() => window.__zerosHarnessDesignSurface.ui.getState().setViewport('ws_design_harness', { zoom: .4, panX: 32, panY: 96 }));
   await page.locator('[data-design-frame="home.html"]').click({ position: { x: 130, y: 80 } });
   await expect(page.locator('[data-design-frame="home.html"] iframe[data-design-document-ready]')).toHaveCount(1);
