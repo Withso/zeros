@@ -96,6 +96,7 @@ export const SETTINGS_CARD_LIST_CLS =
 export const SETTINGS_GROUP_RADIUS = "rounded-lg";
 
 export function SettingsGroup({
+  groupRef,
   title,
   description,
   action,
@@ -105,6 +106,7 @@ export function SettingsGroup({
 }: {
   title?: React.ReactNode;
   description?: React.ReactNode;
+  groupRef?: React.Ref<HTMLElement>;
   /** Beside the title, as in SettingsSection. */
   action?: React.ReactNode;
   children: React.ReactNode;
@@ -119,7 +121,7 @@ export function SettingsGroup({
     </div>
   );
   return (
-    <section aria-label={ariaLabel} className={cn("flex flex-col gap-2", className)}>
+    <section ref={groupRef} aria-label={ariaLabel} className={cn("flex flex-col gap-2", className)}>
       {action ? (
         <div className="flex items-start justify-between gap-4">
           {text || <span />}

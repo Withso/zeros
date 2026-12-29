@@ -94,6 +94,8 @@ function sameProject(a: Project, b: Project): boolean {
     a.id === b.id &&
     a.name === b.name &&
     a.repoRoot === b.repoRoot &&
+    a.registeredRoot === b.registeredRoot &&
+    a.previousRepoSlug === b.previousRepoSlug &&
     a.repoSlug === b.repoSlug &&
     a.originUrl === b.originUrl &&
     a.originRevision === b.originRevision &&

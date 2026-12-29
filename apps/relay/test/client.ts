@@ -26,7 +26,9 @@ export function request(path: string, proof: unknown, extra: Record<string, stri
   });
 }
 export async function open(path: string, proof: unknown, extra: Record<string, string> = {}) {
-  const res = await request(path, proof, extra);
+  return accept(await request(path, proof, extra));
+}
+export function accept(res: Awaited<ReturnType<typeof request>>) {
   expect(res.status).toBe(101);
   const socket = res.webSocket!;
   const messages: (string | ArrayBuffer)[] = [];
@@ -61,7 +63,7 @@ export async function setup(options: {
   expect(await register(registration.headers)).toBe(201);
   const { pair, roomId, slot, environment } = registration;
   const signer = signed(pair);
-  const connect = async (recovery = options.recovery === true) => {
+  const connect = async (recovery = options.recovery === true, headers = options.headers ?? {}) => {
     const nonce = id(),
       at = Date.now();
     const signature = signer.sign(
@@ -70,7 +72,7 @@ export async function setup(options: {
       ),
     );
     const proof = { roomId, slot, at, nonce, signature };
-    const host = await open("/host", proof, recovery ? { "X-Relay-Features": "recovery" } : options.headers ?? {});
+    const host = await open("/host", proof, recovery ? { "X-Relay-Features": "recovery" } : headers);
     const ready = await host.json();
     const { epoch, challenge } = ready;
     const publisher = new PassPublisher(signer, roomId, epoch, challenge);
@@ -104,6 +106,10 @@ export async function inspect(roomId: string) {
     age(ms: number): Promise<void>;
     /** Stops the room's clock, so its buckets don't refill during a test. */
     freeze(): Promise<void>;
+    /** Moves the room's clock on and stops it there. */
+    later(ms: number): Promise<void>;
+    /** Lets it go again from where it stopped. */
+    run(): Promise<void>;
     /** Stores `count` recovery passes of an earlier registration, expiring a day apart from two days on. */
     fill(count: number, revoked: boolean): Promise<void>;
     /** Each stored pass ID and whether it is revoked. */

@@ -56,6 +56,17 @@ database("in-memory sign-in verdicts", () => {
       return result.user;
     };
   };
+  it("announces an existing account's new desktop sign-in on its first request to the sessions route", async () => {
+    const check = createRequestAuthenticator({ ...config, signInNotices: true }, pool);
+    const who = person();
+    const visit = async () => check({ authorization: "Bearer " + await token(who), method: "GET", path: "/v1/auth/sessions" });
+    await visit();
+    expect((await pool.query("SELECT id FROM security_notification_outbox")).rowCount).toBe(0);
+    who.sid = person().sid;
+    await visit();
+    expect((await pool.query("SELECT template FROM security_notification_outbox")).rows).toEqual([{ template: "signed_in" }]);
+  });
+
   /** Transactions the work opens on any connection. */
   const transactions = async (run: () => Promise<unknown>) => {
     const scope = new AsyncLocalStorage<boolean>(), query = pg.Client.prototype.query;

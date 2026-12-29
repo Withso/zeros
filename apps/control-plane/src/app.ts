@@ -530,8 +530,8 @@ export function createApp(
   if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
-    app.route("/", createOpsPlanRoutes(pool, config.deploymentChannel));
-    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config.organizationPlans));
+    app.route("/", createOpsPlanRoutes(pool, config.organizationPlanOps === true));
+    app.route("/", createOpsRoutes(pool, config.deploymentChannel, config));
   }
   app.route(
     "/",

@@ -234,6 +234,8 @@ import {
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { backgroundChatToast } from "../../platform/notify-user";
 import { useCloudWorkspaceCanEdit } from "../../state/use-cloud-workspace-can-edit";
+import { sentCloudDraft } from "../../state/cloud-draft-wakes";
+import { requestCloudWorkspaceOpen } from "../../state/cloud-workspace-open-intent";
 import { useCloudSleepRules } from "../../state/use-cloud-wake";
 import { CloudWakeRow } from "@/renderer/shell/cloud-wake";
 import type { ExecutionBoundaryPortStatus } from "@zeros/protocol/containment";
@@ -299,7 +301,7 @@ import {
 } from "./agents-cache";
 import { invalidateCloudAgentRegistry, useWorkspaceAgentsRead } from "./workspace-agent-registry";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
-import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { missingFiles, ownPrompts, sentFromHere, usePromptRecall, type PromptRecall } from "./prompt-recall";
 import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -2316,6 +2318,11 @@ function AgentChatBody({
     onSlashCommand: runInlineSlashCommand,
     onSlashOpen: prepareSessionCommands,
     onTerminalCommand: openTerminalCommand,
+    onUserInsert: () => {
+      if (sleepRules && interactive && chatId && cloudChatTarget && !editingQueuedRef.current &&
+          cloudWorkspaceDocument(cloudChatTarget)?.status === "stopped")
+        requestCloudWorkspaceOpen(cloudWorkspaceKey(cloudChatTarget), { draft: chatId });
+    },
     onChange: () => {
       // Typing hands the virtual focus back to the composer.
       if (queueSelectedRef.current && !editingQueuedRef.current) {
@@ -4171,6 +4178,7 @@ function AgentChatBody({
       const releaseSubmittedComposer = () => {
         if (composerReleased) return;
         composerReleased = true;
+        if (fromComposer && sleepRules) sentCloudDraft(cloudWorkspaceKey(cloudTarget), chatId);
         if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
