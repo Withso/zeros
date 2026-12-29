@@ -31,7 +31,7 @@ export interface RemoteRouter {
   /** Differs whenever that host's connection or grant has. */
   accessKey(value: unknown): string;
   /** Retains a confirmed listing through a temporary disconnect under the same access. */
-  fileListKey?(folder: string): string | undefined;
+  fileListKey(folder: string): string | undefined;
 }
 
 /** With a frame, something on a host changed; without one, a host's connection or grant did. */
