@@ -15,7 +15,7 @@ import { checkContent, pathKey, Refusal, maxBytes } from "@zeros/protocol/drive/
 import { retainFile, retainVersion, receiptCutoff, overBudget } from "@zeros/protocol/drive/retention";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 
-import { inline, Objects } from "./objects";
+import { inline, Objects, type Packed } from "./objects";
 import type { Quota } from "./quota";
 export const limits = {
   bytes: maxBytes,
@@ -31,7 +31,7 @@ interface Saved {
   receipt: Receipt;
   at: number;
 }
-type Snapshot = { meta: string; seq: number; fragment: number; data: ArrayBuffer };
+type Snapshot = { meta: string; seq: number; fragment: number; data: ArrayBuffer | string };
 type FileRow = { meta: string; path: string; deleted_at: number | null };
 function head(row: FileRow | undefined): Entry | undefined {
   if (row) return { ...JSON.parse(row.meta), path: row.path, deleted_at: row.deleted_at };
@@ -115,11 +115,15 @@ export class Storage implements DriveView {
   head(file: string) {
     return head(this.run<FileRow>(heads + "WHERE f.file=?", file)[0]);
   }
-  version(id: string): Version | undefined {
+  version(id: string, localOnly = false): Version | undefined {
     if (this.supplied?.version.id === id) return this.supplied.version;
     const [file, seq] = id.split(":");
     if (!Number.isSafeInteger(Number(seq))) return;
-    const row = this.run("SELECT meta FROM versions WHERE file=? AND seq=?", file, Number(seq))[0];
+    const row = this.run(
+      "SELECT meta FROM versions WHERE file=? AND seq=?" + (localOnly ? " AND typeof(data)='blob'" : ""),
+      file,
+      Number(seq),
+    )[0];
     if (row) {
       const v = JSON.parse(String(row.meta)) as Version;
       if (v.id === id) return v;
@@ -172,7 +176,7 @@ export class Storage implements DriveView {
   }
   group(v: Entry) {
     const first = this.run(
-      "SELECT meta,length(data) n FROM versions WHERE file=? AND seq>coalesce((SELECT seq FROM versions WHERE file=? AND number<>? ORDER BY seq DESC LIMIT 1),0) ORDER BY seq LIMIT 1",
+      "SELECT meta,CASE WHEN typeof(data)='text' THEN json_extract(data,'$.fragment') ELSE length(data) END n FROM versions WHERE file=? AND seq>coalesce((SELECT seq FROM versions WHERE file=? AND number<>? ORDER BY seq DESC LIMIT 1),0) ORDER BY seq LIMIT 1",
       v.file_id,
       v.file_id,
       v.number,
@@ -180,7 +184,7 @@ export class Storage implements DriveView {
     const original = JSON.parse(String(first.meta)) as Version;
     return { started: original.created_at, baseBytes: original.bytes - Number(first.n), baseHash: null };
   }
-  read(id: string) {
+  read(id: string, objects?: Objects) {
     if (this.supplied?.version.id === id) return this.supplied.data;
     const v = this.version(id);
     if (!v) throw new Refusal("gone", "Missing version.");
@@ -193,6 +197,7 @@ export class Storage implements DriveView {
       v.change,
     );
     for (const row of rows) {
+      if (typeof row.data === "string") return (objects ?? new Objects()).read(v, JSON.parse(row.data) as Packed);
       remaining -= row.data.byteLength;
       bytes.set(new Uint8Array(row.data), remaining);
       if (!row.fragment) break;
@@ -200,6 +205,43 @@ export class Storage implements DriveView {
     this.reads += rows.rowsRead;
     if (remaining !== 0 || hash(bytes) !== v.sha256) throw Error("content");
     return bytes;
+  }
+  // Copies of a retained version can share its verified range without I/O.
+  private copy(v: Version) {
+    if (this.supplied?.version.id === v.id) return this.supplied.data;
+    const pointer = this.run(
+      "SELECT data FROM versions WHERE file=? AND seq=? AND typeof(data)='text'",
+      v.file_id,
+      v.change,
+    )[0];
+    return pointer ? String(pointer.data) : this.read(v.id);
+  }
+  private detach(file: string, seq: number) {
+    const child = this.run(
+      "SELECT seq,fragment,meta FROM versions WHERE file=? AND seq>? ORDER BY seq LIMIT 1",
+      file,
+      seq,
+    )[0];
+    if (child?.fragment) {
+      const first = JSON.parse(String(child.meta)) as Version;
+      this.run(
+        "UPDATE versions SET anchor=?,fragment=0 WHERE file=? AND seq=?",
+        this.read(first.id).buffer as ArrayBuffer,
+        file,
+        first.change,
+      );
+    }
+  }
+  archive(v: Version, pointer: Packed) {
+    if (!this.version(v.id, true)) return;
+    this.detach(v.file_id, v.change);
+    this.run(
+      "UPDATE versions SET data=?,anchor=NULL,fragment=0 WHERE file=? AND seq=? AND typeof(data)='blob'",
+      JSON.stringify(pointer),
+      v.file_id,
+      v.change,
+    );
+    if (this.cached?.id === v.id) this.cached = undefined;
   }
   list(bin = false, after = 0, limit = 256) {
     return this.run<FileRow>(
@@ -237,7 +279,7 @@ export class Storage implements DriveView {
       const prepared = prepare(this, op, now, limits);
       if ("answer" in prepared) return prepared.answer;
       const { head: current, merge, read } = prepared;
-      const load = (v: Version) => (v.bytes > inline ? (objects ??= new Objects()).read(v) : this.read(v.id));
+      const load = (v: Version) => (v.bytes > inline ? (objects ??= new Objects()).read(v) : this.read(v.id, objects));
       const before = merge?.current ?? (op.operation === "add" ? read : undefined);
       const previous = before ? load(before) : undefined;
       const incoming =
@@ -291,16 +333,19 @@ export class Storage implements DriveView {
               : v.kind === "merged"
                 ? combined!.bytes
                 : v.kind === "restored" || v.kind === "deleted" || (v.kind === "beside" && v.parent_id === current?.id)
-                  ? this.read((read ?? current!).id)
+                  ? this.copy(read ?? current!)
                   : bytes;
         // Bound reconstruction even when a retained minute has thousands
         // of tiny fragments. Keep the original fragment for the audit.
+        // A packed parent also forces an anchor, keeping local chains local.
         const depth =
           v.kind === "added" && v.bytes <= inline
             ? 1 +
               Number(
-                this.run("SELECT fragment FROM versions WHERE file=? ORDER BY seq DESC LIMIT 1", v.file_id)[0]
-                  ?.fragment ?? 0,
+                this.run(
+                  "SELECT CASE WHEN typeof(data)='text' THEN 31 ELSE fragment END fragment FROM versions WHERE file=? ORDER BY seq DESC LIMIT 1",
+                  v.file_id,
+                )[0]?.fragment ?? 0,
               )
             : 0;
         this.run(
@@ -309,7 +354,7 @@ export class Storage implements DriveView {
           v.change,
           v.number,
           JSON.stringify(v),
-          payload ? (payload.slice().buffer as ArrayBuffer) : null,
+          typeof payload === "string" ? payload : payload ? (payload.slice().buffer as ArrayBuffer) : null,
           depth % 32,
           depth === 32 ? (combined!.bytes.slice().buffer as ArrayBuffer) : null,
         );
@@ -433,20 +478,7 @@ export class Storage implements DriveView {
         }
         if (remove && !s.drop && rule !== "expire") {
           // Detach the nearest surviving prefix before deleting its base.
-          const child = this.run(
-            "SELECT seq,fragment,meta FROM versions WHERE file=? AND seq>? ORDER BY seq LIMIT 1",
-            s.file,
-            s.seq,
-          )[0];
-          if (child?.fragment) {
-            const first = JSON.parse(String(child.meta)) as Version;
-            this.run(
-              "UPDATE versions SET anchor=?,fragment=0 WHERE file=? AND seq=?",
-              this.read(first.id).buffer as ArrayBuffer,
-              s.file,
-              first.change,
-            );
-          }
+          this.detach(s.file, s.seq);
         }
         s.drop = remove;
         s.number = v.number;

@@ -33,6 +33,15 @@ export function entry(path: string, text: string, base: string | null = null, sa
   return { path, operation: "save", saveId, text, base, sha256: createHash("sha256").update(text).digest("hex") };
 }
 export type Inspector = {
+  inject(kind: string): Promise<void>;
+  waiting(): Promise<boolean>;
+  unblock(): Promise<void>;
+  nextPage(now: number): Promise<number | null>;
+  checkAll(): Promise<number>;
+  getCount(): Promise<number>;
+  setPressure(value: boolean): Promise<void>;
+  packed(): Promise<number>;
+  night(now: number): Promise<void>;
   claimed(): Promise<boolean>;
   reloadUploads(): Promise<void>;
   pauseOutput(): Promise<void>;

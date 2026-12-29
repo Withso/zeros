@@ -98,7 +98,7 @@ reads at most three distinct large inputs per attempt and writes one new
 large output if needed. A changed head can require another read and write.
 An append over the threshold reads its large base and writes the new
 snapshot. Copying a retained object into history or restoring it reuses
-its reference. This upload path runs zero nightly bucket operations.
+its reference. The room inventories uploaded objects during cleanup.
 
 Run `pnpm exec tsx apps/drive-rooms/load/large.ts` for the exact boundary
 and the 50-machine burst. A local run verified the 100 MB digest, then
@@ -112,6 +112,49 @@ Delivery took 1.285 s at p95 and 2.112 s at p99. The run counted 4,020
 Drive SQL writes including reservation inserts and deletes, 21 Drive key
 writes and 61 organization writes, or 4.102 per version. These local counts
 exclude seeding and the final audit. Hosted limits and latency remain untested.
+
+## Packing and cleanup
+
+The room first applies the ordinary history and bin rules. It packs surviving
+inline texts at least a day old, or earlier when SQLite exceeds 5 GB. It
+walks 128 versions per alarm and carries pending IDs across pages. Each
+immutable object at `<drive>/packs/<sha256>` holds at most 128 complete texts
+and 2 MiB including a format byte. The room reads the entire object back
+and verifies its length and SHA-256 before replacing the local bytes in one
+transaction. An unpacked addition keeps a local base. The wire format,
+version IDs, quotas and history stay the same.
+
+| Operation | Local R2 request count on success |
+| --- | --- |
+| New inline version, before packing | None |
+| Pack of N texts | One conditional PUT and one verification GET, or 1/N of each per text. An existing pack adds a HEAD. |
+| Read one packed text or use it in a merge | One range GET per nonempty input |
+| List or changes | At most one GET per distinct pack in the page. Peers on the same cursor can share a changes frame. |
+| Copy a retained range on delete or restore | None |
+| Nightly inventory | One LIST per page of up to 128 objects, including an initial LIST for an empty prefix. No per-object HEAD or GET. |
+| Collection | At most one bulk DELETE of up to 20 keys in 24 hours |
+
+Retries add the operations they repeat. At R2 Standard request prices,
+a million PUTs or LISTs cost $4.50, a million GETs or HEADs cost $0.36,
+and deletes are free. For example, 1,000 small texts in eight new packs
+and a single inventory page use nine class A and eight class B requests.
+These are request counts, excluding storage and the free allowance.
+
+An inventory checks the whole Drive prefix against **all** retained versions
+and pending uploads. It marks unreferenced contents, including abandoned
+uploads and packs whose last version expired. Reuse cancels a mark. Only a
+later complete inventory more than seven days and one hour after marking
+can delete an object. The extra hour allows for recovery time uncertainty.
+From 20 objects up, more than 5% unreferenced stops all deletion and logs
+only counts. Smaller Drives still require both inventories and the full
+delay. Each candidate is checked again immediately before deletion.
+A competing upload gets `unavailable` until that key is free.
+
+After restoring SQLite, call `resetAfterRestore` before reopening the room.
+It discards the old marks, inventory cursor and outstanding grants, rotates
+the comparison sign and schedules a fresh pass. R2 stays in place. The
+local rollback test restores the room tables and accounting snapshot
+while retaining the same bucket. Hosted point-in-time recovery is untested.
 
 ## Storage limits
 

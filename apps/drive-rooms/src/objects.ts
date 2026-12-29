@@ -12,12 +12,61 @@ function matches(object: R2Object | null, info: Content) {
   return object?.size === info.bytes && checksum && bytesToHex(new Uint8Array(checksum)) === info.sha256;
 }
 
-async function create(bucket: R2Bucket, name: string, info: Content, data: ReadableStream | Uint8Array) {
+export async function create(bucket: R2Bucket, name: string, info: Content, data: ReadableStream | Uint8Array) {
   const result = await bucket.put(name, data, {
     sha256: info.sha256,
     onlyIf: new Headers({ "If-None-Match": "*" }),
   });
   if (!matches(result ?? (await bucket.head(name)), info)) throw Error("object");
+}
+
+export const maxPack = 2 * 1024 * 1024;
+export type Packed = { key: string; size: number; offset: number; fragment: number };
+
+function checked(data: Uint8Array, info: Content) {
+  if (data.length !== info.bytes || bytesToHex(sha256(data)) !== info.sha256) throw Error("object");
+  return data;
+}
+
+export async function verified(bucket: R2Bucket, name: string, info: Content, offset?: number) {
+  if (!info.bytes) return checked(new Uint8Array(), info);
+  const object = await bucket.get(name, offset === undefined ? {} : { range: { offset, length: info.bytes } });
+  if (!object || !("body" in object) || (offset === undefined && object.size !== info.bytes)) throw Error("object");
+  return checked(new Uint8Array(await object.arrayBuffer()), info);
+}
+
+// Resolve one pack at a time and retain only the requested slices.
+// File order on the wire can be completely different from pack order.
+type Text = Content & { text?: string };
+export class PageReader {
+  private packs = new Map<string, { file: Text; ref: Packed }[]>();
+  private decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  add(file: Text, read: () => Uint8Array) {
+    try {
+      file.text = this.decoder.decode(read());
+    } catch (e) {
+      if (!(e instanceof NeedObject) || !e.packed) throw e;
+      const ref = e.packed;
+      const group = this.packs.get(ref.key) ?? [];
+      group.push({ file, ref });
+      this.packs.set(ref.key, group);
+    }
+  }
+  async fill(bucket: R2Bucket | undefined, drive: string) {
+    for (const [key, group] of this.packs) {
+      if (!bucket) throw Error("object");
+      const name = drive + "/" + key;
+      const { file, ref } = group[0];
+      if (group.length === 1) {
+        file.text = this.decoder.decode(await verified(bucket, name, file, ref.offset));
+        continue;
+      }
+      const data = await verified(bucket, name, { bytes: ref.size, sha256: key.slice("packs/".length) });
+      for (const { file, ref } of group) {
+        file.text = this.decoder.decode(checked(data.subarray(ref.offset, ref.offset + file.bytes), file));
+      }
+    }
+  }
 }
 
 // The transaction stops before changing a head or its charge. After I/O
@@ -26,29 +75,27 @@ export class NeedObject {
   constructor(
     readonly info: Content,
     readonly output?: Uint8Array,
+    readonly packed?: Packed,
   ) {}
 }
 export class Objects {
   private loaded = new Map<string, Uint8Array>();
-  read(info: Content) {
+  read(info: Content, packed?: Packed) {
     const data = this.loaded.get(info.sha256);
-    if (!data) throw new NeedObject(info);
+    if (!data) throw new NeedObject(info, undefined, packed);
     return data;
   }
   ensure(info: Content, bytes: Uint8Array) {
     if (!this.loaded.has(info.sha256)) throw new NeedObject(info, bytes);
   }
-  async fetch(bucket: R2Bucket, drive: string, { info, output }: NeedObject) {
+  async fetch(bucket: R2Bucket, drive: string, { info, output, packed }: NeedObject) {
     if (this.loaded.size >= 8 || info.bytes > 2_000_000) throw Error("retry");
     const name = key(drive, info);
     if (output) {
       await create(bucket, name, info, output);
       this.loaded.set(info.sha256, output);
     } else {
-      const object = await bucket.get(name);
-      if (!object || object.size !== info.bytes) throw Error("object");
-      const data = new Uint8Array(await object.arrayBuffer());
-      if (bytesToHex(sha256(data)) !== info.sha256) throw Error("object");
+      const data = await verified(bucket, packed ? drive + "/" + packed.key : name, info, packed?.offset);
       this.loaded.set(info.sha256, data);
     }
   }
