@@ -65,6 +65,7 @@ async function main(): Promise<void> {
         workspace.path,
         `refs/zeros/benchmark/${name}`,
         {
+          largeFiles: "keep",
           onTiming: (value) => {
             timing = value;
           },

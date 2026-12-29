@@ -20,11 +20,22 @@ import { setActiveBridge } from "../platform/bridge/active-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { useWorkspaceStore } from "../state/workspace-store";
 
+const editing = new URLSearchParams(location.search).has("edit");
+const original = [
+  "Keep people signed in for 30 days.",
+  "Done. A session now lasts 30 days, also after the browser is closed.",
+  "Add a “Remember me” tick box for that, with a test.",
+  "The tick box is there, on by default, and the test passes.",
+  "Does it work in Safari too?",
+  "Yes. Safari keeps the session for 30 days as well.",
+].map((text, index) => ({ id: "edit-" + index, text, kind: "text" as const,
+  role: index % 2 ? "agent" as const : "user" as const, createdAt: Date.now() - (6 - index) * 30_000 }));
+
 const fixtureAgent = { id: "fixture-acp", name: "Fixture ACP", installed: true, authenticated: true, version: "1", description: "" };
 const fixtureCreatedAt = Date.now() - 120_000;
 const agents = [fixtureAgent, { ...fixtureAgent, id: "codex", name: "Codex" }];
 const personal = { id: "acp-personal", folder: "/fixture/personal", agentId: fixtureAgent.id, agentName: fixtureAgent.name,
-  title: "ACP conversation", model: null, effort: "medium" as const, permissionMode: "auto" as const, createdAt: fixtureCreatedAt, updatedAt: fixtureCreatedAt };
+  title: editing ? "Fix the login redirect loop" : "ACP conversation", model: null, effort: "medium" as const, permissionMode: "auto" as const, createdAt: fixtureCreatedAt, updatedAt: fixtureCreatedAt };
 const organizationLocal = { ...personal, id: "acp-organization-local", folder: "/fixture/organization" };
 const cloud = { ...personal, id: "standard-cloud", agentId: "codex", agentName: "Codex", model: "gpt-6.1-sol",
   folder: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
@@ -50,6 +61,14 @@ const decisions: unknown[] = [];
 const sends: unknown[] = [];
 let refuseNextOption = false;
 const request = async (message: AgentUpdateConfigMessage) => {
+  if (editing) {
+    const { op, params } = message as unknown as { op: string; params: { turnId: string } };
+    if (op === "turns.get") return { type: "WORKSPACE_RESPONSE", result: { turn: { turnId: params.turnId }, resetCount: 3 } };
+    if (op === "turns.reset") return { type: "WORKSPACE_RESPONSE", result: {
+      resetId: "undo", replacementId: "replacement", applied: [], skipped: [], conflicts: [], truncated: original.length - original.findIndex(row => row.id === params.turnId),
+    } };
+    if (op === "turns.undoReset") return { type: "WORKSPACE_RESPONSE", result: { transcriptRestored: true, restored: [] } };
+  }
   const option = message.option;
   if (!option || message.type !== "AGENT_UPDATE_CONFIG") return { type: "WORKSPACE_RESPONSE", result: {} };
   configCalls.push(option);
@@ -84,6 +103,10 @@ for (const chat of chats) {
     configOptions: local ? sessionOptions : undefined, configRevision: local ? 1 : undefined,
     messages: [{ id: turnId, kind: "text", role: "user", text: "Review the plan and delegate the checks.", createdAt: fixtureCreatedAt }],
   });
+  if (editing) {
+    getStore().patchSession(chat.id, { messages: original, foregroundTurnId: "edit-4" });
+    continue;
+  }
   if (!local) continue;
   update(chat.id, { sessionUpdate: "tool_call", toolCallId: "delegate", title: "Check the plan", kind: "subagent",
     status: "completed", childSessionId: "verified-child" }, turnId);
@@ -108,7 +131,7 @@ const actions = {
   getSession: id => getStore().sessions[id],
   getSendGeneration: () => 0,
   getCloseActivity: id => closeActivityForSession(getStore().sessions[id], { localSendInFlight: false, queuedCount: 0 }),
-  hydrateChat: async () => {},
+  hydrateChat: async id => { if (editing) getStore().patchSession(id, { messages: original, status: "ready" }); },
   ensureSession: async () => {},
   holdQueue: () => {},
   releaseQueue: () => {},
@@ -118,9 +141,13 @@ const actions = {
     getStore().settlePendingPermission(id, "fixture-permission");
   },
   cancel: async id => { getStore().patchSession(id, { status: "ready" }); },
-  sendPrompt: async (id, text, _display, _attachments, _bubble, _segments, _auto, accepted, _outbox, _wake, preferred) => {
+  sendPrompt: async (id, text, _display, _attachments, _bubble, _segments, _auto, accepted, _outbox, _wake, preferred, _committed, admitEdit) => {
+    const replacementId = await admitEdit?.();
     const slot = getStore().sessions[id];
     sends.push({ id, text, followUp: providerFollowUpPolicy(slot) ?? preferred });
+    if (editing && replacementId) getStore().patchSession(id, { messages: [...slot.messages.filter(row => row.id !== replacementId), {
+      id: replacementId, kind: "text", role: "user", text, createdAt: Date.now(),
+    }], status: "streaming" });
     accepted?.();
   },
 } satisfies Partial<SessionsActions>;
@@ -145,7 +172,7 @@ function Harness() {
       <TooltipProvider>
         <Toaster />
         <main className="bg-bg1 text-fg1 flex h-screen flex-col">
-          <nav aria-label="Fixture controls" className="flex flex-wrap gap-2 p-3">
+          {!editing && <nav aria-label="Fixture controls" className="flex flex-wrap gap-2 p-3">
             <Button onClick={() => select(0)}>Personal local</Button>
             <Button onClick={() => select(1)}>Organization local</Button>
             <Button onClick={() => select(2)}>Organization cloud</Button>
@@ -158,7 +185,7 @@ function Harness() {
               }}>Late child output</Button>
               <Button onClick={() => getStore().patchSession(chat.id, { status: "streaming" })}>Start turn</Button>
             </>}
-          </nav>
+          </nav>}
           {chats.map((row, index) => (
             <div key={row.id} className={selected === index ? "flex min-h-0 flex-1 flex-col" : "hidden"} {...(selected === index ? {} : { inert: "" })}>
               <Chat id={row.id} active={selected === index} />

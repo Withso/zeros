@@ -336,7 +336,7 @@ final class SessionAsksLabTests: SessionAsksCase {
                                  line: UInt = #line) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-asks-lab", frame]
-        app.launch()
+        app.launchForTest()
         XCTAssertTrue(element(app, identifier).waitForExistence(timeout: 10), "\(frame): no \(identifier)", line: line)
         if keyboard { XCTAssertTrue(eventually { app.showsKeyboard }, "\(frame): no keyboard", line: line) }
         if let picture { shoot(app, frame, picture) }

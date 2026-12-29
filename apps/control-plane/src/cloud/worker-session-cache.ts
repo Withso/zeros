@@ -37,7 +37,8 @@ export const WORKER_SESSION_CACHE_INPUTS = {
   cloud_workspace_environment_current_pins: { columns: "all", insert: true },
   cloud_v2_github_sources: { columns: ["workspace_id", "source_repository", "repository_id"], insert: true },
   organizations: { columns: ["id", "deleted_at", "cloud_workspaces_allowed", "is_personal", "created_by"], insert: false },
-  organization_members: { columns: ["org_id", "user_id"], insert: true },
+  organization_members: { columns: ["org_id", "user_id", "role", "created_at"], insert: true },
+  organization_plans: { columns: ["org_id", "plan", "valid_from", "valid_until"], insert: true },
   organization_member_seat_periods: { columns: ["org_id", "user_id", "hold_periods"], insert: true },
   users: { columns: ["id", "auth_status", "deleted_at", "staff_role"], insert: false },
   account_entitlements: { columns: ["user_id", "plan", "cloud_workspaces_allowed", "status", "valid_from", "valid_until"], insert: true },
@@ -240,13 +241,14 @@ function scopeKeys(scopes: WorkerSessionScopes): string[] {
 
 /** Read in the session's transaction: the organization owner (whose Pro decides a Personal organization's access) and
  * the time from this transaction's clock to the next instant a clock-driven input of the session read can flip: a Hold
- * window of the creator's seat, or the validity of the creator's or owner's entitlement. */
+ * window of the creator's seat, or an organization plan or account entitlement starting or ending. */
 export async function workerSessionBounds(tx: Tx, session: Pick<CloudV2WorkerSession, "organizationId" | "creatorUserId">):
   Promise<{ ownerUserId: string | null; remainingMs: number | null }> {
   const row = (await tx.query<{ owner_user_id: string | null; remaining_ms: number | null }>(
     `SELECT o.created_by::text AS owner_user_id, (SELECT extract(epoch FROM min(b) - now()) * 1000 FROM (
         SELECT lower(r) AS b FROM organization_member_seat_periods p, unnest(p.hold_periods) r WHERE p.org_id=o.id AND p.user_id=$2
         UNION ALL SELECT upper(r) FROM organization_member_seat_periods p, unnest(p.hold_periods) r WHERE p.org_id=o.id AND p.user_id=$2
+        UNION ALL SELECT organization_plan_next_boundary(o.id)
         UNION ALL SELECT e.valid_from FROM account_entitlements e WHERE e.user_id IN ($2, o.created_by)
         UNION ALL SELECT e.valid_until FROM account_entitlements e WHERE e.user_id IN ($2, o.created_by)) bounds
       WHERE b > now())::float8 AS remaining_ms

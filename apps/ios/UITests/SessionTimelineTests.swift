@@ -62,7 +62,7 @@ final class SessionTimelineTests: SessionCase {
     @MainActor func testADeletedChatLeadsHome() {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-session-sample", "gone-6"]
-        app.launch()
+        app.launchForTest()
         wait(app.staticTexts["This chat is no longer available"], "A deleted chat has no words")
         shoot(app, "session-06-gone")
         app.buttons["Back to Home"].tap()
@@ -159,6 +159,7 @@ final class SessionTimelineTests: SessionCase {
             let app = launch(sample)
             let field = element(app, "composer")
             guard let end = lastAnswer(app) else { return XCTFail("\(sample) didn’t open at its end") }
+            waitUntilStill(end)
             let place = end.frame.minY
             app.buttons["composer-field"].tap()
             wait(app.keyboards.firstMatch, "The field has no keyboard")

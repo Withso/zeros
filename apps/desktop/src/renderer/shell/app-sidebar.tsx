@@ -762,6 +762,7 @@ export function AppSidebar({ hidden = false, remote }: { hidden?: boolean; remot
       cloudStatus: signal.cloudError ? "error" : null,
       awaiting: signal.awaiting,
       working: signal.working,
+      editing: signal.editing,
       unread: signal.unread,
     });
     return [{ id: workspace.id, label: workspaceLabel(workspace), status: status?.label ?? null }];

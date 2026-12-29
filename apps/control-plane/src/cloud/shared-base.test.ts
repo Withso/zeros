@@ -13,7 +13,7 @@ const hooks = () => ({ log: vi.fn(async (_text: string) => {}), assertHeld: vi.f
 describe("installBase", () => {
   it("provisions the sandboxed browser only on enabled builds and keeps other workspace features available on failure", async () => {
     const boat = new FakeBoat();
-    const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });
+    const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "zeros-alpha-build-00000000", env: {} });
     boat.script = (_machine, command) => command === DESIGN_BROWSER_INSTALL_COMMAND ? { exitCode: 1, stdout: "private", timedOut: false } : undefined;
     const steps = hooks();
     expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, designPreview: true, installScript: "true" }, steps)).toBe(true);
@@ -25,7 +25,7 @@ describe("installBase", () => {
 
   it("installs the runtime and Git LFS, bounded at 300 s each, and no script when there is none", async () => {
     const boat = new FakeBoat(), exec = vi.spyOn(boat, "exec"), execLong = vi.spyOn(boat, "execLong");
-    const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });
+    const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "zeros-alpha-build-00000000", env: {} });
     const steps = hooks();
     expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, publicKeys: [publicKey] }, steps)).toBe(true);
     expect(exec.mock.calls).toEqual([
@@ -39,7 +39,7 @@ describe("installBase", () => {
 
   it("installs the worker watchdog into the image only when it is enabled", async () => {
     const boat = new FakeBoat(), exec = vi.spyOn(boat, "exec");
-    const { sandboxId } = await boat.create({ key: "k", name: "zeros-alpha-build-00000000", env: {} });
+    const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "zeros-alpha-build-00000000", env: {} });
     await installBase(boat, sandboxId, { runtime: { sha256, url }, workerWatchdog: true }, hooks());
     await installBase(boat, sandboxId, { runtime: { sha256, url } }, hooks());
     expect(exec.mock.calls.map(([, command]) => command).filter(command => command.includes(sha256))).toEqual([
@@ -48,7 +48,7 @@ describe("installBase", () => {
 
   it("fails on the runtime, tolerates Git LFS, and runs an organization's script last as the workspace user", async () => {
     const boat = new FakeBoat();
-    const { sandboxId } = await boat.create({ key: "k", name: "b", env: {} });
+    const { sandboxId } = await boat.create({ kind: "base-build", key: "k", name: "b", env: {} });
     boat.script = (_machine, command) => command === GIT_LFS_INSTALL_COMMAND ? { exitCode: 100, stdout: "", timedOut: false } : undefined;
     const steps = hooks();
     expect(await installBase(boat, sandboxId, { runtime: { sha256, url }, installScript: "sudo -n apt-get install -y jq" }, steps)).toBe(true);

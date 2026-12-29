@@ -59,6 +59,27 @@ describe("downloadWorkspaceFile", () => {
     expect(platform.open).not.toHaveBeenCalled();
   });
 
+  it.each([["Local", LOCAL], ["cloud", CLOUD]])("saves the bytes of a %s text file that isn't UTF-8, not its text", async (_placement, cwd) => {
+    const lease = { download: vi.fn(async () => "/tmp/a.csv"), release: vi.fn() };
+    const createObjectURL = vi.fn(() => "blob:text");
+    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
+    platform.open.mockResolvedValue(lease);
+    for (const encoding of ["utf-16le", "windows-1252", "unknown"]) {
+      platform.read.mockResolvedValueOnce({ kind: "text", path: "a.csv", bytes: 8, content: "gr\ufffd", encoding, media });
+      await expect(downloadWorkspaceFile(cwd, "a.csv")).resolves.toBe(true);
+      expect(platform.open).toHaveBeenLastCalledWith({ cwd, path: "a.csv", bytes: 8, media });
+      // An older runtime has no bytes to give.
+      platform.read.mockResolvedValueOnce({ kind: "text", path: "a.csv", bytes: 8, content: "gr\ufffd", encoding });
+      await expect(downloadWorkspaceFile(cwd, "a.csv")).rejects.toThrow("can't be downloaded");
+    }
+    expect(createObjectURL).not.toHaveBeenCalled();
+    // This is UTF-8 that really holds the character.
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    platform.read.mockResolvedValueOnce({ kind: "text", path: "a.csv", bytes: 5, content: "gr\ufffd", encoding: "utf-8" });
+    await expect(downloadWorkspaceFile(cwd, "a.csv")).resolves.toBe(true);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
   it("opens a Local file through the native default-app command", async () => {
     await openWorkspaceFile(LOCAL, "out/build.zip");
     expect(platform.invoke).toHaveBeenCalledWith("open_item_default", { root: { kind: "local", folder: LOCAL }, path: "out/build.zip" });

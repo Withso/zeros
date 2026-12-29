@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "../../../state/workspace-store";
 import { backgroundBlocksPrompt, hasBackgroundAgentWork, hasRunningBackgroundCommand, loadedBackgroundTaskState } from "../background-task-state";
 import { classifyRpcError } from "../../../platform/bridge/failure";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
+import { beginQueuedEdit, endQueuedEdit } from "../queued-edits";
 import { QueueHolds, SendQueue } from "../send-queue";
 import * as admission from "../session-admission-policy";
 import * as lifecycle from "../session-reload-lifecycle";
@@ -63,7 +64,7 @@ function harness(slot: Partial<AgentSessionState>, { chat = {}, queued = [] }: {
       executionIdentity: { kind: "local" }, send: vi.fn(),
       request: (message: Record<string, unknown>) => new Promise((resolve, reject) => { requests.push({ message, resolve, reject }); }),
     },
-    sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds() }, sendingChatsRef: { current: sending },
+    sendQueueRef: { current: queue }, queueHeldRef: { current: new QueueHolds(chatId => useWorkspaceStore.getState().queuedEdits[chatId]?.messageId) }, sendingChatsRef: { current: sending },
     agentRestartsRef: map(), capabilityRefreshInFlightRef: map(), ensureInFlightRef: map(), loadFlightKeysRef: map(), loadFlightAdoptOnlyRef: map(),
     cancelGenerationsRef: map(), promptAbortRef: map(), prebindGoalSnapshotsRef: map(), prebindDirtySessionsRef: map(), flushBubbleRef: map(),
     cloudFlushRef: map(), cloudStopsRef: map(), beginCloudSendWaitRef: { current: null }, steerQueuedRef: { current: null }, releaseQueueRef: { current: vi.fn() },
@@ -179,11 +180,13 @@ describe("restarting an idle chat", () => {
   it("waits for an edit of a queued message to end", async () => {
     const h = harness({}, { queued: ["editing"] });
     h.actions.holdQueue!("chat");
+    beginQueuedEdit("chat", { messageId: "editing", said: "editing", from: null, draft: { text: "editing", attachments: [] } });
     const restarting = h.restart();
     await h.closed();
     await h.loaded();
     await restarting;
     expect(h.sent).toEqual([]);
+    endQueuedEdit("chat");
     h.actions.releaseQueue!("chat");
     await vi.waitFor(() => expect(h.sent).toEqual(["editing"]));
   });

@@ -54,6 +54,7 @@ d("cloud v2 shared base builds", () => {
     const creates = boat.calls.filter(call => call.op === "create");
     expect(creates).toHaveLength(1);
     const input = creates[0]!.args[0] as { from?: string; env: Record<string, string>; name: string };
+    expect(input).toMatchObject({ kind: "base-build", env: {} });
     expect(input.from).toBeUndefined();
     expect(input.name).toMatch(/^zeros-alpha-build-[0-9a-f]{8}$/);
     const builder = [...boat.machines.values()][0]!;
@@ -100,7 +101,7 @@ d("cloud v2 shared base builds", () => {
     expect(upToSync(boat)).toEqual(upToSync(computerBoat));
     expect(upToSync(boat)).toHaveLength(2);
     // And installBase is the definition both follow.
-    const direct = new FakeBoat(), { sandboxId } = await direct.create({ key: "k", name: "b", env: {} });
+    const direct = new FakeBoat(), { sandboxId } = await direct.create({ kind: "base-build", key: "k", name: "b", env: {} });
     await installBase(direct, sandboxId, { runtime: { sha256, url: await runtime.url() } }, { log: async () => {}, assertHeld: () => {} });
     expect(direct.commands.map(command => command.command)).toEqual(upToSync(computerBoat));
   });
@@ -131,6 +132,14 @@ d("cloud v2 shared base builds", () => {
     expect(boat.snapshots.has(`${NAME}-r1`)).toBe(false);
     expect(second.deleted_at).toEqual(expect.any(Date));
     expect(await sharedBaseState(bases, { channel: "alpha", runtimeSha256: sha256 })).toMatchObject({ state: "ready", name: earlier });
+  });
+
+  it.each(["computer_snapshot_credit_required", "computer_snapshot_plan_required"])("records and logs %s", async code => {
+    vi.spyOn(boat, "saveSnapshot").mockRejectedValueOnce(Object.assign(new Error("private-canary"), { code }));
+    expect(await execute()).toMatchObject({ code });
+    expect(await bases.row(NAME)).toMatchObject({ state: "failed", error_code: code });
+    expect(lines).toContainEqual(expect.stringContaining(`code=${code}`));
+    expect(lines.join(" ")).not.toContain("private-canary");
   });
 
   it("reports each failure by its closed code", async () => {

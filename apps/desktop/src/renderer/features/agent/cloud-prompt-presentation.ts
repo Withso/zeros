@@ -63,7 +63,11 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     if (active) activeId ??= payload.userMessageId;
     if (pending) pendingCount++;
     if (pending && entry.cancelRequested) stopping = true;
-    const queued = unavailable && pending && !active && presentation?.endedAt === undefined;
+    // A second dispatched prompt can still be waiting inside Codex. Its own
+    // acceptance or native row ends that wait, including after a reload.
+    const steering = payload.agentId === "codex" && payload.mode === "steer" &&
+      activeId !== undefined && activeId !== payload.userMessageId && state !== "accepted";
+    const queued = pending && presentation?.endedAt === undefined && (unavailable && !active || steering);
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
       // A failed receipt names no reason. One whose turn began ran on an agent, whose own notice, when present in the
       // turn, names the real reason; one refused before any agent ran (or not said) was never delivered.
@@ -92,7 +96,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
       equal(old.recoveryFailure, row.recoveryFailure) && equal(old.attachments, row.attachments) && equal(old.segments, row.segments) ? old : row;
   });
   const cancelled = ordered.find(entry => entry.cancelRequested && !promptTerminal(entry.state));
-  const view: CloudPromptView = { rows, states, ...(Object.keys(epochs).length ? { epochs } : {}), activeId, pendingId, pending: pendingEntries, presentations, pendingCount, waiting: rows.some(row => row.queued),
+  const view: CloudPromptView = { rows, states, ...(Object.keys(epochs).length ? { epochs } : {}), activeId, pendingId, pending: pendingEntries, presentations, pendingCount, waiting: unavailable && rows.some(row => row.queued),
     stopId: record.stop?.id ?? (stopping ? cancelled?.presentation?.operationId ?? `outbox-stop:${record.epoch}` : undefined),
     stopTurnId: record.stop?.turnId ?? cancelled?.payload.userMessageId,
     stopState: record.stop?.state, stopRequestedAt: record.stop?.requestedAt ?? cancelled?.presentation?.endedAt };
@@ -121,7 +125,7 @@ function currentPromptView(slot: AgentSessionState, view: CloudPromptView): Clou
   const activeId = current.find(row => view.states[row.id] === "dispatching" || view.states[row.id] === "accepted")?.id;
   const pending = view.pending && Object.fromEntries(Object.entries(view.pending).filter(([id]) => !retired(id)));
   const pendingId = pending ? current.find(row => pending[row.id])?.id : view.pendingId && !retired(view.pendingId) ? view.pendingId : undefined;
-  return { ...view, rows, activeId, pendingId, waiting: current.some(row => row.queued),
+  return { ...view, rows, activeId, pendingId, waiting: view.waiting && current.some(row => row.queued),
     ...(pending ? { pending, pendingCount: Object.keys(pending).length } : {}) };
 }
 
@@ -147,8 +151,16 @@ export function projectCloudPromptSession(slot: AgentSessionState): AgentSession
   const windowStart = slot.messages.reduce((first, row) => Math.min(first, row.createdAt), Infinity);
   // Until the history is here, only what waits or runs: an ended message would stand there alone, without its chat.
   const historyMissing = slot.transcriptState === "loading" && !slot.transcriptPresentation;
-  const pending = new Map(view.rows.filter(row => nativeIds.has(row.id) || (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
-    slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart)).map(row => [row.id,
+  // An edit keeps the queue's epoch. Older terminal receipts cannot put
+  // removed prompts back, and only the worker publishes an accepted edit.
+  const edit = slot.transcriptHistoryState?.revision
+    ? view.rows.reduce((last, row, index) => row.id.startsWith("edit-v1-") ? index : last, -1) : -1;
+  const pending = new Map(view.rows.filter((row, index) => {
+    if (nativeIds.has(row.id)) return true;
+    if (row.id.startsWith("edit-v1-") || index < edit && promptTerminal(view.states[row.id])) return false;
+    return (historyMissing ? view.pending?.[row.id] !== undefined : view.states[row.id] !== "completed") ||
+    slot.transcriptState === "resident" && (windowStart === Infinity || row.createdAt >= windowStart);
+  }).map(row => [row.id,
       row.queued && cloudTurnEnding(slot, row.id) ? { ...row, queued: false, queuedDelivery: undefined, queuedEditable: undefined } : row]));
   const position = new Map(view.rows.map((row, index) => [row.id, index]));
   let cursor = 0;
@@ -209,7 +221,10 @@ export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudProm
     ["ready", "failed", "auth-required"].includes(slot.status);
   const ending = foreground ? cloudTurnPresentations?.[foreground] : undefined;
   const nativeFailure = ending?.source === "native" && ending.status === "failed";
-  return { cloudOutbox: view, cloudTurnPresentations, cloudPromptPending: false, queuePaused: false, queuePauseReason: undefined,
+  // Messages can still wait in the app, behind an edit or after Stop. Their pause isn't the outbox's to end.
+  const waitsInApp = slot.messages.some(message => message.kind === "text" && message.queued);
+  return { cloudOutbox: view, cloudTurnPresentations, cloudPromptPending: false,
+    ...(waitsInApp ? {} : { queuePaused: false, queuePauseReason: undefined }),
     cloudSendWait: view.waiting ? { state: "waiting", phase: "starting-workspace", turnId: view.rows.find(row => row.queued)?.id,
       startedAt: slot.cloudSendWait?.startedAt ?? Date.now() } : undefined,
     cloudStop: view.stopId ? { operationId: view.stopId, turnId: view.stopTurnId ?? active ?? null, state: view.stopState ?? "pending", requestedAt: view.stopRequestedAt }

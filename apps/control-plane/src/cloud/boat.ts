@@ -17,25 +17,73 @@ export const BOAT_MAX_COMMAND_SECONDS = 600;
 const SNAPSHOT_SAVE_MS = 30 * 60_000;
 const NamedSnapshot = z.object({ snapshot: z.object({ status: z.string() }).passthrough() }).passthrough();
 
+export type BoatMachine =
+  | { kind: "workspace" | "backup-copy" | "recovery"; workspaceId: string; organizationId: string }
+  | { kind: "ready-copy" | "ready-copy-test" | "computer-build"; organizationId: string }
+  | { kind: "base-build" };
+export type CleanMachinePolicy = boolean | ReadonlySet<string>;
+
+export function cleanMachineEnabled(policy: CleanMachinePolicy, machine: BoatMachine): boolean {
+  return typeof policy === "boolean" ? policy : machine.kind !== "base-build" && policy.has(machine.organizationId.toLowerCase());
+}
+
+const DeletionId = z.string().regex(/^bdop_[a-f0-9]{32}$/);
+const Deletion = z.object({
+  id: DeletionId, kind: z.literal("sandbox"), targetId: z.string().regex(SANDBOX_ID),
+  status: z.enum(["pending", "processing", "blocked", "completed"]),
+  stage: z.enum(["removing", "waiting_for_uploads", "retrying", "completed"]).optional().catch(undefined),
+  requestedAt: z.string().datetime({ offset: true }), completedAt: z.string().datetime({ offset: true }).nullable(),
+  expectedBy: z.string().datetime({ offset: true }).nullish(),
+}).refine(value => value.status === "completed" || value.completedAt === null);
+export type BoatDeletion = z.infer<typeof Deletion>;
+type RecordDeletion = (operation: BoatDeletion, machine: BoatMachine) => Promise<void>;
+
+/** A successful DELETE removes the machine from Boat's lists immediately.
+ * Track the later disk purge independently, even after the workspace goes. */
+export async function deleteBoatMachine(compute: Pick<CloudV2Compute, "delete" | "recordDeletion">, sandboxId: string, machine: BoatMachine): Promise<void> {
+  // Use the role at deletion. A recovered machine may now be a workspace machine.
+  const operation = await compute.delete(sandboxId);
+  if (operation) await compute.recordDeletion?.(operation, machine);
+}
+
+export type BoatCreateInput = BoatMachine & { key: string; requestedAt?: string; from?: string; name: string; env: Record<string, string> };
+export type BoatForkInput = BoatMachine & { key: string; name?: string; ttlSeconds: number };
+
+export function workspaceMachine(workspace: { id: string; organizationId: string }, kind: "workspace" | "backup-copy" | "recovery") {
+  return { kind, workspaceId: workspace.id, organizationId: workspace.organizationId };
+}
+
+/** Allow only internal IDs, never names or environment contents. A fork gets its own labels. */
+export function boatLabels(machine: BoatMachine, channel: string, requestKey?: string): Record<string, string> {
+  return {
+    "zeros-channel": channel, "zeros-kind": machine.kind,
+    ...(requestKey ? { "zeros-request": createHash("sha256").update(requestKey).digest("hex") } : {}),
+    ...("organizationId" in machine ? { "zeros-organization": machine.organizationId } : {}),
+    ...("workspaceId" in machine ? { "zeros-workspace": machine.workspaceId } : {}),
+  };
+}
+
 export interface CloudV2Compute {
   /** Idempotent per key: a retry after a lost reply returns the same sandbox. */
   /** From a named snapshot, or Boat's stock image without `from`. */
-  create(input: { key: string; from?: string; name: string; env: Record<string, string> }): Promise<{ sandboxId: string }>;
+  create(input: BoatCreateInput): Promise<{ sandboxId: string }>;
   /** A new VM from another VM's disk, here an archived (stopped) one; the
    * source is not resumed. Idempotent per key, like create. Boat names every
    * fork "<source name> fork", whatever name is requested. */
-  fork(sourceId: string, input: { key: string; name?: string; ttlSeconds: number }): Promise<{ sandboxId: string }>;
+  fork(sourceId: string, input: BoatForkInput): Promise<{ sandboxId: string }>;
   /** A sandbox's name and state, e.g. "archiving" until a stop completes, then "archived". A stopped
    * machine whose disk Boat has expired still reads archived, with snapshotAvailable false and
    * dataExpiredAt set; never compute that expiry from stoppedAt (Alpha, 2026-11-21). */
   inspect(sandboxId: string): Promise<BoatInspection>;
   /** Re-arms the lease to `ttlSeconds` (default CLOUD_V2_LEASE_SECONDS); harmless on a running machine. */
   resume(sandboxId: string, ttlSeconds?: number): Promise<void>;
+  label?(sandboxId: string, machine: BoatMachine): Promise<void>;
   /** Boat sets the deadline to now + ttl, without restarting the sandbox. */
   extendLease(sandboxId: string, ttlSeconds: number): Promise<void>;
   stop(sandboxId: string): Promise<void>;
   /** Succeeds when the sandbox is already gone. */
-  delete(sandboxId: string): Promise<void>;
+  delete(sandboxId: string): Promise<BoatDeletion | void>;
+  recordDeletion?: RecordDeletion;
   exec(sandboxId: string, command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CloudV2CommandResult>;
   /** Runs past the per-command limit: starts a detached job, then polls it. */
   execLong(sandboxId: string, command: string, timeoutSeconds: number, input?: string, signal?: AbortSignal): Promise<CloudV2CommandResult>;
@@ -81,6 +129,12 @@ const Inspected = z.object({ sandbox: z.object({ name: z.string().max(256).nulla
  * Boat did not say (boat-disk.ts then cannot tell). */
 export type BoatInspection = { name: string | null; state: string; stoppedAt?: Date | null; snapshotAvailable?: boolean; dataExpiredAt?: Date | null;
   hydrated?: boolean; snapshotAttemptAt?: Date | null; snapshotStatus?: string | null };
+const LabelRead = z.object({ sandbox: z.object({ id: z.string(), labels: z.record(z.string(), z.string()) }) });
+const RequestMatches = z.object({
+  sandboxes: z.array(z.object({ id: z.string().regex(SANDBOX_ID), labels: z.record(z.string(), z.string()),
+    name: z.string().nullish(), createdAt: z.string().optional() })),
+  pageInfo: z.object({ hasMore: z.boolean(), nextCursor: z.string().nullish() }),
+});
 const Listed = z.object({
   sandboxes: z.array(z.object({ id: z.string(), name: z.string().nullable().optional(), createdAt: z.string() }).passthrough()),
   pageInfo: z.object({ nextCursor: z.string().nullable().optional(), hasMore: z.boolean() }).passthrough(),
@@ -103,41 +157,74 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
-    private readonly previewScope?: string,
+    private readonly settings: { channel: string; previewScope?: string; cleanMachines?: CleanMachinePolicy;
+      recordDeletion?: RecordDeletion; unclaimed?: (sandboxId: string) => Promise<boolean>; warn?: (message: string) => void } = { channel: "development" },
   ) {}
 
   // Boat retries must reuse the same VM without sharing a receipt across preview leases.
   private idempotencyKey(key: string): string {
-    return this.previewScope ? createHash("sha256").update(`${this.previewScope}:${key}`).digest("hex") : key;
+    const { previewScope } = this.settings;
+    return previewScope ? createHash("sha256").update(`${previewScope}:${key}`).digest("hex") : key;
   }
 
-  async create(input: { key: string; from?: string; name: string; env: Record<string, string> }) {
+  private async allocate(path: string, input: BoatCreateInput | BoatForkInput, body: Record<string, unknown>, copy: boolean) {
+    const idempotencyKey = this.idempotencyKey(input.key);
+    const labels = boatLabels(input, this.settings.previewScope ?? this.settings.channel, idempotencyKey);
+    try {
+      return await this.client.request(path, {
+        method: "POST", idempotencyKey,
+        body: {
+          type: this.machineType, ...body, monitoring: false, labels,
+          // Keep files written by an install script when starting from an existing disk.
+          ...(cleanMachineEnabled(this.settings.cleanMachines ?? false, input) ? { noEnv: true, ...(copy ? { keepFiles: true } : {}) } : {}),
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof CloudProviderError) || error.code !== "provider_idempotency_conflict" || this.settings.previewScope) throw error;
+      // A setting may have changed since a lost reply. A missing list entry never authorizes a new key.
+      // Preserve the original conflict on lookup failure, including a 404, so callers cannot infer a refusal.
+      const found = await this.previousRequest(input, labels).catch(() => null);
+      if (!found) throw error;
+      return { sandbox: { id: found } };
+    }
+  }
+
+  private async previousRequest(input: BoatCreateInput | BoatForkInput, labels: Record<string, string>): Promise<string | null> {
+    const candidates = async (filter: string) => {
+      const result = RequestMatches.parse(await this.client.request(`/sandboxes?limit=2&${filter}`, { method: "GET" }));
+      if (result.sandboxes.length > 1 || result.pageInfo.hasMore || result.pageInfo.nextCursor) {
+        (this.settings.warn ?? console.warn)("[cloud-v2] multiple Boat machines matched one request, deferring");
+        return null;
+      }
+      return result.sandboxes;
+    };
+    const matches = await candidates(`label=zeros-request%3D${labels["zeros-request"]}`);
+    if (!matches) return null;
+    const machine = matches[0];
+    if (machine) return Object.entries(labels).every(([name, value]) => machine.labels[name] === value) ? machine.id : null;
+
+    // Before labels, only a create had a distinct requested name. Sibling forks share one name.
+    if ("ttlSeconds" in input || !input.requestedAt || !this.settings.unclaimed) return null;
+    const legacy = (await candidates(`name=${encodeURIComponent(input.name)}`))?.[0];
+    if (!legacy || legacy.name !== input.name || Object.keys(legacy.labels).length || !legacy.createdAt ||
+        !(Date.parse(legacy.createdAt) > Date.parse(input.requestedAt))) return null;
+    return await this.settings.unclaimed(legacy.id) ? legacy.id : null;
+  }
+
+  async create(input: BoatCreateInput) {
     if (input.from !== undefined && !SNAPSHOT_NAME.test(input.from)) throw new Error("Invalid Boat snapshot name");
-    const reply = await this.client.request("/sandboxes", {
-      method: "POST",
-      idempotencyKey: this.idempotencyKey(input.key),
-      body: {
-        type: this.machineType,
-        ...(input.from ? { from: input.from } : {}),
-        name: input.name,
-        ttlSeconds: CLOUD_V2_LEASE_SECONDS,
-        env: input.env,
-        // Boat's process tracer would keep prompts and logins written to pipes.
-        monitoring: false,
-      },
-    });
+    const reply = await this.allocate("/sandboxes", input, {
+      ...(input.from ? { from: input.from } : {}), name: input.name, ttlSeconds: CLOUD_V2_LEASE_SECONDS, env: input.env,
+    }, Boolean(input.from));
     return { sandboxId: Created.parse(reply).sandbox.id };
   }
 
-  async fork(sourceId: string, input: { key: string; name?: string; ttlSeconds: number }): Promise<{ sandboxId: string }> {
+  async fork(sourceId: string, input: BoatForkInput): Promise<{ sandboxId: string }> {
     const source = this.id(sourceId);
     if (!Number.isSafeInteger(input.ttlSeconds) || input.ttlSeconds <= 0 || input.ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
-    const reply = await this.client.request(`/sandboxes/${source}/fork`, {
-      method: "POST",
-      idempotencyKey: this.idempotencyKey(input.key),
-      // The fork inherits nothing it does not need; the tracer stays off, as on every VM.
-      body: { type: this.machineType, ...(input.name ? { name: input.name } : {}), ttlSeconds: input.ttlSeconds, env: {}, monitoring: false },
-    });
+    const reply = await this.allocate(`/sandboxes/${source}/fork`, input, {
+      ...(input.name ? { name: input.name } : {}), ttlSeconds: input.ttlSeconds, env: {},
+    }, true);
     // A fork is an action receipt that names the new VM, not a ready VM.
     const forked = Forked.parse(reply), child = forked.sandbox?.id ?? forked.sandboxId;
     if (!child || child === source || (forked.sandbox && forked.sandboxId !== undefined && forked.sandboxId !== forked.sandbox.id))
@@ -158,6 +245,15 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   async resume(sandboxId: string, ttlSeconds: number = CLOUD_V2_LEASE_SECONDS): Promise<void> {
     if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
     await this.client.request(`/sandboxes/${this.id(sandboxId)}/resume`, { method: "POST", body: { ttlSeconds } });
+  }
+
+  async label(sandboxId: string, machine: BoatMachine): Promise<void> {
+    if (this.settings.previewScope) return;
+    const path = `/sandboxes/${this.id(sandboxId)}`;
+    // PATCH replaces all labels, so only backfill an explicitly unlabelled machine.
+    const { sandbox } = LabelRead.parse(await this.client.request(path, { method: "GET" }));
+    if (sandbox.id !== sandboxId || Object.keys(sandbox.labels).length) return;
+    await this.client.request(path, { method: "PATCH", body: { labels: boatLabels(machine, this.settings.channel) } });
   }
 
   async extendLease(sandboxId: string, ttlSeconds: number): Promise<void> {
@@ -190,12 +286,37 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     await this.client.request(`/sandboxes/${this.id(sandboxId)}/stop`, { method: "POST" });
   }
 
-  async delete(sandboxId: string): Promise<void> {
+  async delete(sandboxId: string): Promise<BoatDeletion | void> {
+    let reply: unknown;
     try {
-      await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "DELETE", confirmDelete: sandboxId });
+      reply = await this.client.request(`/sandboxes/${this.id(sandboxId)}`, { method: "DELETE", confirmDelete: sandboxId });
     } catch (error) {
       if (!notFound(error)) throw error;
+      return;
     }
+    // Older replies and the preview gateway have no usable operation endpoint.
+    if (this.settings.previewScope || !reply || typeof reply !== "object" || !("operation" in reply)) return;
+    const parsed = Deletion.safeParse(reply.operation);
+    if (parsed.success && parsed.data.targetId === sandboxId) return parsed.data;
+    (this.settings.warn ?? console.warn)("[cloud-v2] invalid Boat deletion receipt");
+  }
+
+  async recordDeletion(operation: BoatDeletion, machine: BoatMachine): Promise<void> {
+    try { await this.settings.recordDeletion?.(operation, machine); }
+    catch {
+      (this.settings.warn ?? console.warn)(`[cloud-v2] could not record Boat deletion operation=${operation.id} kind=${machine.kind}`);
+    }
+  }
+
+  async deletionOperation(id: string, sandboxId: string): Promise<BoatDeletion | null> {
+    if (this.settings.previewScope || !DeletionId.safeParse(id).success) throw new Error("Invalid Boat deletion operation");
+    let reply: unknown;
+    try { reply = await this.client.request(`/deletion-operations/${id}`, { method: "GET", timeoutMs: 8_000 }); }
+    catch (error) { if (notFound(error)) return null; throw error; }
+    const parsed = z.object({ operation: Deletion }).safeParse(reply);
+    if (!parsed.success || parsed.data.operation.id !== id || parsed.data.operation.targetId !== sandboxId)
+      throw new Error("Invalid Boat deletion status");
+    return parsed.data.operation;
   }
 
   async exec(sandboxId: string, command: string, timeoutSeconds: number, signal?: AbortSignal): Promise<CloudV2CommandResult> {
@@ -262,32 +383,32 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   /** Boat answers the save at once and finishes it in the background. */
   async saveSnapshot(sandboxId: string, name: string): Promise<void> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
-    await this.client.request("/named-snapshots", { method: "POST", body: { sandboxId: this.id(sandboxId), name } });
+    let joiningSave = false;
+    try {
+      await this.client.request("/saved-snapshots", { method: "POST", body: { sandboxId: this.id(sandboxId), name } });
+    } catch (error) {
+      if (!(error instanceof CloudProviderError) || error.code !== "computer_snapshot_save_in_progress") throw error;
+      joiningSave = true;
+    }
     for (const deadline = Date.now() + SNAPSHOT_SAVE_MS; Date.now() < deadline;) {
-      const { status } = NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot;
-      if (status === "ready") return;
-      if (status === "failed") throw Object.assign(new Error("snapshot save failed"), { code: "computer_snapshot_failed" });
+      const { snapshot } = NamedSnapshot.parse(await this.client.request(`/saved-snapshots/${name}`, { method: "GET" }));
+      // A name can be reused. Joining an existing save must never publish another builder's disk.
+      if (snapshot.status === "failed" || (joiningSave && snapshot.status === "ready" && (snapshot.name !== name || snapshot.sourceSandboxId !== sandboxId)))
+        throw Object.assign(new Error("snapshot save failed"), { code: "computer_snapshot_failed" });
+      if (snapshot.status === "ready") return;
       await this.sleep(5000);
     }
     throw Object.assign(new Error("snapshot save timed out"), { code: "computer_snapshot_timeout" });
   }
 
-  /** GET /named-snapshots/<name>: "ready" when it can start a machine, 404 when it does not exist
-   * (read on Alpha for this account's own snapshots; unverified for one another Boat organization saved). */
   async snapshotExists(name: string): Promise<boolean> {
-    if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
-    try {
-      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready";
-    } catch (error) {
-      if (notFound(error)) return false;
-      throw error;
-    }
+    return await this.snapshotState(name) === "present";
   }
 
   async snapshotState(name: string): Promise<"present" | "absent" | "unknown"> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
     try {
-      return NamedSnapshot.parse(await this.client.request(`/named-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready" ? "present" : "unknown";
+      return NamedSnapshot.parse(await this.client.request(`/saved-snapshots/${name}`, { method: "GET" })).snapshot.status === "ready" ? "present" : "unknown";
     } catch (error) {
       if (notFound(error)) return "absent";
       throw error;
@@ -295,7 +416,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   }
 
   async listNamedSnapshots(): Promise<BoatNamedSnapshotList> {
-    const listed = NamedSnapshots.parse(await this.client.request("/named-snapshots", { method: "GET" }));
+    const listed = NamedSnapshots.parse(await this.client.request("/saved-snapshots", { method: "GET" }));
     return {
       snapshots: listed.snapshots.map(snapshot => ({ name: snapshot.name, status: snapshot.status, createdAt: snapshot.createdAt ?? null })),
       allowance: listed.allowance ? { included: listed.allowance.included, used: listed.allowance.used, extra: listed.allowance.extra,
@@ -306,7 +427,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
   async deleteSnapshot(name: string): Promise<void> {
     if (!SNAPSHOT_NAME.test(name)) throw new Error("Invalid Boat snapshot name");
     try {
-      await this.client.request(`/named-snapshots/${name}`, { method: "DELETE", confirmDelete: name });
+      await this.client.request(`/saved-snapshots/${name}`, { method: "DELETE", confirmDelete: name });
     } catch (error) {
       if (!notFound(error)) throw error;
     }

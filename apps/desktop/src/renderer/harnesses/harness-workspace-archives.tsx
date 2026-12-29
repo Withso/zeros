@@ -16,6 +16,7 @@ if (!sessionStorage.getItem(epochKey)) {
   sessionStorage.setItem(epochKey, String(Date.now()));
 }
 const now = Number(sessionStorage.getItem(epochKey));
+const moved = new URLSearchParams(location.search).has("moved");
 const repo = {
   id: "example",
   name: "Example",
@@ -61,6 +62,12 @@ rows.push(
     path: `/Users/dev/zeros/workspaces/example/${id}`,
   })),
 );
+if (moved) {
+  rows = ["boston", "atlanta", "seville"].map((id, index) => ({
+    ...rows[0]!, id, branch: id, path: `/Users/dev/zeros/workspaces/example/${id}`,
+    archivedAt: null, archiveSnapshot: null, lastActiveAt: now - [12, 4, 21][index]! * 60_000,
+  }));
+}
 let cloudRows: (repoSlug?: string) => Workspace[] = () => [];
 let selectedFolder: string | null = null;
 Object.assign(window, {
@@ -70,14 +77,16 @@ Object.assign(window, {
     on: () => () => {},
   },
 });
-const { setActiveBridge } = await import("../platform/bridge/active-bridge");
+const { getActiveBridge, setActiveBridge } = await import("../platform/bridge/active-bridge");
 const requests: { op: string; params?: Record<string, unknown> }[] = [];
 const pendingHistoryReads = new Map<string, { promise: Promise<void>; finish(): void; readers: number }>();
+const archiveLoss = new URLSearchParams(location.search).get("archive-loss");
 const archiveFlights = new Map<string, (fail: boolean) => void>();
 setActiveBridge({
   executionIdentity: { kind: "local", sidecar: "active" },
   status: "connected",
   onStatusChange: () => () => {},
+  onExecutionIdentityChange: () => () => {},
   onMessage: () => () => {},
   on: () => () => {},
   request: async (message: {
@@ -106,9 +115,40 @@ setActiveBridge({
               : "none",
         snapshotAt: message.params?.workspaceId === "snapshot" ? now : null,
       };
+    if (moved && message.op === "workspace.recoveryInfo")
+      result = { action: "repository", snapshotAt: null, deletable: false,
+        disk: new URLSearchParams(location.search).has("disk") ? "Backup" : undefined };
+    if (message.op === "workspace.reconnectRepository") {
+      if (selectedFolder === "/fixture/failure") throw new Error("Fixture repair failed");
+      if (selectedFolder === "/fixture/working") result = { status: "working", workspace: rows[0] };
+      else if (selectedFolder === "/fixture/long") result = { status: "working", workspace: {
+        ...rows[0], title: "boston".repeat(60),
+      } };
+      else if (selectedFolder !== "/fixture/new") result = { status: "different" };
+      else {
+        repo.repoRoot = selectedFolder;
+        rows = rows.map(row => ({ ...row, repoRoot: repo.repoRoot, present: true }));
+        result = { status: "repaired", project: repo, count: rows.length, workspaces: rows };
+      }
+    }
     if (message.op === "project.list") result = { projects: [repo] };
     if (message.op === "workspace.get")
       result = rows.find((owner) => owner.id === message.params?.workspaceId);
+    if (message.op === "workspace.get" && message.params?.archiveCheck) {
+      if (archiveLoss && !message.params?.confirmedSubmodules) {
+        const multiple = archiveLoss === "mixed", unreadable = archiveLoss.startsWith("file");
+        const names = multiple ? ["backend", "lib", "report.txt"]
+          : archiveLoss === "files" ? ["report.txt", "plan.txt", "notes.txt"] : [unreadable ? "report.txt" : "backend"];
+        return {
+          type: "WORKSPACE_ERROR", op: message.op, code: "VALIDATION_FAILED", message: "Archive deferred",
+          context: { unsavedSubmodules: names, archiveLoss: {
+            files: multiple ? 1 : archiveLoss === "known" ? 3 : archiveLoss === "edits" ? 1 : 0,
+            commits: Number(multiple || archiveLoss === "known" || archiveLoss === "commit"),
+            unchecked: Number(multiple || archiveLoss === "unchecked"), unreadable: unreadable ? names.length : Number(multiple),
+          } },
+        };
+      }
+    }
     if (message.op === "workspace.archive") {
       const id = String(message.params?.workspaceId);
       result = await new Promise((resolve, reject) => {
@@ -259,28 +299,48 @@ if (retentionMode) {
 }
 const chats = rows.map((row) => ({
   id: cloudStoppedReference && row.id === "recent" ? cloudScopedId(cloudTarget, "recent-chat") : `${row.id}-chat`,
-  title: row.branch.replace("example/", ""),
+  title: moved ? "Fix the login redirect loop" : row.branch.replace("example/", ""),
   folder: row.path,
-  agentId: "fixture-agent",
-  agentName: "Fixture agent",
+  agentId: moved ? "codex" : "fixture-agent",
+  agentName: moved ? "Codex" : "Fixture agent",
   model: "",
   effort: "medium" as const,
   permissionMode: "auto" as const,
   createdAt: 1,
   updatedAt: 1,
 }));
-const activeReference = cloudStoppedReference || new URLSearchParams(location.search).has(
+const activeReference = !!archiveLoss || cloudStoppedReference || new URLSearchParams(location.search).has(
   "active-chat-reference",
 );
+if (archiveLoss) {
+  rows[0] = { ...rows[0]!, title: "boston" };
+  const { registerShellTabsActions } = await import("../shell/shell-tabs-actions");
+  registerShellTabsActions({
+    closeTabsForWorkspace: () => null, showTabNumber: () => false, goBack: () => false, leaveSettings: () => false,
+    openWorkspace: row => {
+      useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: row.path, repoRoot: row.repoRoot, chatId: chats[0]!.id });
+      return true;
+    },
+  });
+}
 if (activeReference) rows[0] = { ...rows[0]!, present: true, archivedAt: null };
 useWorkspaceStore.setState({
-  activePage: activeReference ? "workspace" : "dashboard",
-  activeChatId: activeReference ? chats[0]!.id : null,
+  activePage: activeReference || moved ? "workspace" : "dashboard",
+  activeChatId: activeReference || moved ? chats[0]!.id : null,
   chats,
 });
+if (moved) {
+  const { setWorkspaceRowsForTesting } = await import("../state/use-projects");
+  setWorkspaceRowsForTesting(repo.repoSlug, rows);
+  useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: rows[0]!.path, repoRoot: repo.repoRoot, chatId: chats[0]!.id });
+}
 Object.assign(window, {
   archiveFixture: {
     requests,
+    archive: async () => {
+      const { archiveWorkspaceWithFeedback } = await import("../state/archive-actions");
+      await archiveWorkspaceWithFeedback(rows[0]!, useWorkspaceStore.getState().dispatch);
+    },
     snapshot: () => useWorkspaceStore.getState(),
     forgetRetainedSession: (id: string, pendingRead = false) => {
       if (pendingRead) {
@@ -318,6 +378,9 @@ Object.assign(window, {
         repoRoot: owner.repoRoot,
         chatId: kind === "unbound" ? id : null,
       });
+    },
+    reconnectDisk: () => {
+      rows = rows.map(row => ({ ...row, present: true }));
     },
     selectFolder: (path: string | null) => {
       selectedFolder = path;
@@ -393,7 +456,7 @@ const sessions = {
           id: `${id}-prompt`,
           kind: "text",
           role: "user",
-          text: "Keep this conversation available",
+          text: moved ? "People who sign in on Safari land back on the login page. Find out why and fix it." : "Keep this conversation available",
           createdAt: now,
         },
         {
@@ -408,6 +471,7 @@ const sessions = {
           kind: "text",
           role: "agent",
           text:
+            moved ? "The loop is fixed. Safari dropped the session cookie because it was set after the redirect, so the login page opened again.\n\nThe callback now saves the session first and redirects second. I added a test that signs in with the same cookie rules as Safari." :
             id === "recent-other"
               ? "A separate saved conversation."
               : id === "recent-closed"
@@ -475,7 +539,7 @@ function HistoryRoute() {
     <div className="flex min-h-0 flex-1">
       <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {workspace && !workspaceIsReadOnly(workspace) && (
+        {!moved && workspace && !workspaceIsReadOnly(workspace) && (
           <div data-testid="restored-workspace">Workspace ready</div>
         )}
         {workspace && <ConversationPane workspace={workspace} />}
@@ -492,10 +556,15 @@ function Harness() {
         <TooltipProvider>
           <AddProjectProvider>
             {activeReference ? (
-              <ActiveTranscriptReference />
+              archiveLoss ? (
+                <main className="bg-bg1 text-fg1 flex h-screen">
+                  <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
+                  <div className="flex min-w-0 flex-1 flex-col"><ActiveTranscriptReference /></div>
+                </main>
+              ) : <ActiveTranscriptReference />
             ) : (
               <main className="bg-bg1 text-fg1 flex h-screen flex-col">
-                <nav className="flex gap-2 p-2" aria-label="Fixture navigation">
+                {!moved && <nav className="flex gap-2 p-2" aria-label="Fixture navigation">
                   <Button
                     onClick={() =>
                       useWorkspaceStore.setState({ activePage: "dashboard" })
@@ -510,7 +579,7 @@ function Harness() {
                   >
                     Settings fixture
                   </Button>
-                </nav>
+                </nav>}
                 <div
                   className={
                     activePage === "dashboard"
@@ -532,4 +601,7 @@ function Harness() {
     </AuthContext.Provider>
   );
 }
-createRoot(document.getElementById("root")!).render(<Harness />);
+const { BridgeContext } = await import("../platform/bridge/use-bridge");
+createRoot(document.getElementById("root")!).render(moved
+  ? <BridgeContext.Provider value={getActiveBridge()}><Harness /></BridgeContext.Provider>
+  : <Harness />);

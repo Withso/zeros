@@ -1,6 +1,7 @@
 import { readOpenCodeSelectedModels } from "@zeros/protocol/opencode-providers";
 import type { AcpProviderDescriptor } from "../acp/descriptor";
 import { buildSpawnEnvWithLoginPath } from "../shared/login-shell-path";
+import { OpenCodeBackgroundCommands } from "./background-commands";
 import { openCodeEmptyPromptNotice, projectOpenCodeCommands } from "./commands";
 import { OPENCODE_CHECKOUT_INSTRUCTIONS_ENV, openCodeCheckoutInstructions, writeOpenCodeInstructions } from "./checkout-instructions";
 import { openCodeEnvironment, openCodeLaunchEnvironment } from "./environment";
@@ -16,6 +17,7 @@ export const openCodeDescriptor: AcpProviderDescriptor = {
   docsUrl: "https://opencode.ai/docs/",
   runtime: openCodeRuntime,
   processModel: "per-chat",
+  backgroundCommands: options => new OpenCodeBackgroundCommands(options),
   followUp: "queue",
   credentialOptional: true,
   selectedModelIds: launch => readOpenCodeSelectedModels(launch.env),

@@ -26,7 +26,7 @@ import {
   JsonRpcStdioClient,
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
-import type { AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
+import type { AcpBackgroundCommands, AcpExtensionContext, AcpProviderDescriptor, AcpSessionGuard } from "./descriptor";
 import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
@@ -196,6 +196,7 @@ export class AcpSession {
   private closing?: Promise<void>;
   private configPending = false;
   private replaying = false;
+  backgroundCommands?: AcpBackgroundCommands;
   get busy() {
     return !!this.active || this.gates.size > 0 || this.configPending;
   }
@@ -235,7 +236,8 @@ export class AcpSession {
       this.settleGates();
       void this.close().catch(() => {});
     });
-    void process.exited.then(({ code, signal }) => {
+    void process.exited.then(async ({ code, signal }) => {
+      await this.backgroundCommands?.close().catch(() => {});
       this.clearTimers();
       this.settleGates();
       if (!this.closing || lostTransport)
@@ -367,6 +369,14 @@ export class AcpSession {
     this.early = [];
     this.earlyBytes = 0;
     this.replaying = false;
+    const pid = this.process.child.pid;
+    if (!this.ctx.onHost && pid && !this.closing) {
+      this.backgroundCommands = this.descriptor.backgroundCommands?.({ pid, env, changed: update => {
+        // A final shell snapshot can arrive while the session is closing.
+        this.ctx.emit.onSessionUpdate(this.descriptor.id, { sessionId: this.executionId, executionId: this.executionId, update });
+        if (!this.closing) this.onActivity();
+      } });
+    }
     return !!resumeId && method === "session/new";
   }
 
@@ -555,6 +565,8 @@ export class AcpSession {
       if (raw.status === "completed" || raw.status === "failed")
         this.nativeTools.delete(scopedId);
     }
+    if (scopedId && (raw.sessionUpdate === "tool_call" || raw.sessionUpdate === "tool_call_update"))
+      this.backgroundCommands?.observe(scopedId, raw);
     if (nativeId && (raw.status === "completed" || raw.status === "failed") && !this.askedTools.delete(nativeId) && raw.status === "completed")
       this.stopUnasked(String(raw.name), raw.rawInput);
     if (
@@ -984,6 +996,9 @@ export class AcpSession {
     this.closing ??= Promise.resolve().then(async () => {
       this.settleGates();
       this.clearTimers();
+      // Keep the provider alive until its detached shells have been reaped.
+      // The exit handler retries if the process table was unavailable.
+      await this.backgroundCommands?.close().catch(() => {});
       if (
         this.nativeId &&
         record(this.capabilities.sessionCapabilities).close

@@ -69,6 +69,8 @@ export function AddToChatPopup({
       schedule();
     };
     document.addEventListener("selectionchange", schedule);
+    // The editable diff draws a keyboard selection itself.
+    root.addEventListener("keyup", schedule);
     root.addEventListener("pointerdown", down, true);
     root.addEventListener("focusout", schedule);
     document.addEventListener("pointerup", up, true);
@@ -76,6 +78,7 @@ export function AddToChatPopup({
     return () => {
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener("selectionchange", schedule);
+      root.removeEventListener("keyup", schedule);
       root.removeEventListener("pointerdown", down, true);
       root.removeEventListener("focusout", schedule);
       document.removeEventListener("pointerup", up, true);

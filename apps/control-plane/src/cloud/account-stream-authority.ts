@@ -38,6 +38,7 @@ export const ACCOUNT_STREAM_INPUTS = {
   user_identities: ["sign_in"],
   auth_sessions: ["sign_in", "age"],
   organization_members: ["scope", "authorization"],
+  organization_plans: ["authorization", "age"],
   organization_member_seat_periods: ["authorization", "age"],
   organizations: ["authorization"],
   account_entitlements: ["authorization", "age"],
@@ -90,14 +91,16 @@ export class AccountStreamStore implements AccountStreamAuthority {
       const workspaces = new Map<string, AccountStreamGrant>();
       if (!live) return { session: false, workspaces };
       if (workspaceIds.length) {
-        const rows = (await tx.query<{ id: string; org_id: string; personal: boolean; creator: boolean; receipts: boolean }>(
-          `SELECT w.id::text,w.org_id::text,o.is_personal AS personal,(${CREATOR_HISTORY}) AS creator,(${RECEIPTS}) AS receipts
+        const rows = (await tx.query<{ id: string; org_id: string; personal: boolean; creator: boolean; receipts: boolean; plan_boundary: Date | null }>(
+          `SELECT w.id::text,w.org_id::text,o.is_personal AS personal,
+             organization_plan_next_boundary(o.id) AS plan_boundary, (${CREATOR_HISTORY}) AS creator,(${RECEIPTS}) AS receipts
            FROM cloud_v2_workspaces w JOIN organizations o ON o.id=w.org_id WHERE w.id=ANY($1::uuid[])`, [workspaceIds, user.id])).rows;
         // A Personal organization's workspace is answered by the creator route only; the team read refuses a batch that holds one.
         const shared = await this.shared(tx, rows.filter(row => !row.personal).map(row => row.id), user);
         for (const row of rows) {
           const history = row.creator || shared.has(row.id), receipts = this.options.receipts && row.receipts;
-          if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts, senders: shared.has(row.id) });
+          if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts, senders: shared.has(row.id),
+            ...(row.plan_boundary ? { planBoundary: row.plan_boundary.getTime() } : {}) });
         }
       }
       if (!baseline) return { session: true, sessionEndsAt, workspaces };

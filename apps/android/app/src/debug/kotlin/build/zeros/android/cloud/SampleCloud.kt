@@ -118,7 +118,29 @@ internal class SampleCloud(
                 { prompts.list(workspace(it), it) },
             "POST /v1/cloud-v2/workspaces/{id}/prompts/stop" to { prompts.stop(workspace(it), it) },
             "GET /v1/cloud-v2/organizations/{id}/repository-icons" to { icons() },
+            "GET /v1/organizations/{id}/extensions" to {
+                buildJsonObject {
+                    putJsonArray("extensions") {
+                        add(
+                            buildJsonObject {
+                                put("id", SAMPLE_FIGMA)
+                                put("revision", 1)
+                                putJsonObject("config") { put("auth", "oauth") }
+                            },
+                        )
+                    }
+                }
+            },
+            "POST /v1/organizations/{id}/extensions/mcp/oauth/start" to {
+                buildJsonObject { put("authorizationUrl", "https://example.com/sign-in") }
+            },
             "GET /v1/organizations/{id}/members" to { SampleAccount.members },
+            "GET /v1/cloud-v2/workspaces/{id}/chats/{id}/tools" to {
+                if (!it.hasFeature("chat-tools-v1") || !chats.exists(it)) {
+                    throw SampleRefusal(NOT_FOUND, "not_found")
+                }
+                composer.savedTools
+            },
             "GET /v1/cloud-v2/workspaces/{id}/agent-options" to
                 { composer.options(workspace(it), it.hasFeature("plan-usage-v1"), it.hasFeature("prompt-speed-v1")) },
         )

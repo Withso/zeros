@@ -187,6 +187,19 @@ export async function completeAttachmentSource(attachment: ComposerAttachment): 
   await releaseAttachmentSource(id);
   // Draft persistence must publish the confirmed reference before its recovery
   // bytes are reclaimed. If a writer fails, retain the bytes for recovery.
+  await dropUnusedSource(id);
+}
+
+/** What the drafts of a deleted chat leave behind. */
+export async function discardAttachmentSources(ids: readonly string[]): Promise<void> {
+  for (const id of ids) {
+    await Promise.allSettled([pending.get(id), pending.get(`${id}:portable`)].filter(Boolean));
+    await releaseAttachmentSource(id);
+    await dropUnusedSource(id);
+  }
+}
+
+async function dropUnusedSource(id: string): Promise<void> {
   for (const listener of confirmedListeners) listener();
   const retained = retainedAttachmentSourceIds();
   if (!retained) return;

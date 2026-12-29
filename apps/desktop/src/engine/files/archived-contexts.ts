@@ -323,6 +323,29 @@ export async function bringContextBack(input: Pick<ArchiveInput, "sourceRoot" | 
   }
 }
 
+/** The workspace is deleted for good. Its copy is found by its record: two repositories can share a folder name. */
+export async function deleteArchivedContext(input: Pick<ArchiveInput, "channelRoot" | "identity">): Promise<void> {
+  const key = hash(input.identity);
+  let root: Directory | undefined, records: Directory | undefined, repo: Directory | undefined, release: (() => Promise<void>) | undefined;
+  try {
+    try { root = openDirectory(path.join(input.channelRoot, "archived-contexts")); } catch (error) { if (missing(error)) return; throw error; }
+    release = await lock(root);
+    records = await directory(root, ".records");
+    await recoverPublications(root, records);
+    const record = (await readRecords(records)).find(item => item.key === key);
+    if (!record) return;
+    try { repo = childDirectory(root, record.repository); await removeTree(repo, record.workspace); } catch (error) { if (!unsafe(error)) throw error; }
+    repo?.close();
+    repo = undefined;
+    // Refused while another workspace of the repository has a copy in it.
+    await fs.rmdir(path.join(root.path, record.repository)).catch(() => {});
+    await fs.unlink(path.join(records.path, `${key}.json`));
+  } finally {
+    repo?.close(); records?.close();
+    try { await release?.(); } finally { root?.close(); }
+  }
+}
+
 /** The visible copy is disposable; Local's Git checkpoint remains the restore source. */
 export async function archiveContext(input: ArchiveInput, limits = ARCHIVED_CONTEXT_LIMITS): Promise<ArchivedContext | null> {
   const current = () => { if (input.isCurrent && !input.isCurrent()) throw new Error("Context archive owner changed."); };

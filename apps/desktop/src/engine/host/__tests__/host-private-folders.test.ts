@@ -78,14 +78,15 @@ const PLACES: Readonly<Record<string, (at: ReturnType<typeof around>) => Promise
     expect(await discoverHostCliLogin({ provider: "claude", executable: at.agent("echo '{\"loggedIn\":true}'"), home: at.home })).toMatchObject({ status: "signed-in" }),
   "a sign-in": async at => {
     const executable = at.agent(""), target = { path: "/usr/bin:/bin", homes: { HOME: at.home }, version: "2.1.353", runtime: { provider: "claude", source: "installed", executable, sha256: "a".repeat(64), version: "2.1.353" } } as unknown as Parameters<typeof prepareHostSignIn>[1];
-    const signIn = await prepareHostSignIn("claude", target, { verify: () => {}, exists: () => false, spawn: (file, _args, { cwd, env }) => {
+    const signIn = await prepareHostSignIn("claude", target, { verify: () => {}, exists: () => false, spawn: (file, args, { cwd, env }) => {
       execFileSync(env.BROWSER!, ["https://example.invalid"], { cwd, env });
-      execFileSync(file, [], { cwd, env });
+      execFileSync(file, args, { cwd, env });
       expect(env.BROWSER!.startsWith(at.private)).toBe(true);
       return { write() {}, resize() {}, kill() {}, onData() {}, onExit() {} };
     } });
     if (!signIn || signIn === "unsupported") throw new Error("No sign-in");
     signIn.shell(signIn.directory, { cols: 80, rows: 24 }, () => true);
+    expect(at.started()).toHaveLength(1);
     await signIn.cleanup();
   },
   "an Antigravity turn": async at => {

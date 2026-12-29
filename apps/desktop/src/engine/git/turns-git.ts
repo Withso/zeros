@@ -29,10 +29,11 @@
 // live turn is never disturbed.
 // ──────────────────────────────────────────────────────────
 
-import { applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
+import { turnListing, newlyTracked, turnAdd, checkTurnFiles, regularTurnBlob, type SkippedFile, snapshotObstacle, applyTurnReset as applySharedTurnReset, applyTurnSpanReset as applySharedTurnSpanReset,
   undoTurnReset as undoSharedTurnReset, type TurnResetHost, type TurnResetStep } from "@zeros/protocol/turns";
 export type { ResetFileOutcome, TurnResetResult, TurnResetStep } from "@zeros/protocol/turns";
 
+import { isUtf8 } from "node:buffer";
 import { constants, promises as fs } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { openLocalFile, openLocalDirectory } from "../local-orchestration/filesystem";
@@ -41,7 +42,9 @@ import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-tempor
 import * as nodePath from "node:path";
 
 import { CONTEXT_FOLDER } from "@zeros/protocol/attachment-policy";
-import { runFile, runGit, assertSafeGitRef } from "./git-exec";
+import { GitError } from "./errors";
+import { runFile, runGit, assertSafeGitRef, saysNoRepository } from "./git-exec";
+import { isLfsStandIn, lfsContent, lfsContentId, usesLfs } from "./lfs-files";
 import { prepareSnapshotIndex } from "./snapshot-index";
 
 // ── Identity for snapshot commits (commit-tree needs an author/committer; we
@@ -160,6 +163,15 @@ export interface SnapshotTimings {
   reusedIndex: boolean;
 }
 
+/** The tracked files under a pathspec that are as in the last commit. */
+export async function unchangedFiles(cwd: string, pathspec: string, signal?: AbortSignal): Promise<string[]> {
+  const list = async (args: string[]) => (await runGit(cwd, args, { signal, readOnly: true, maxBufferBytes: 256 * 1024 * 1024 })).stdout.split("\0").filter(Boolean);
+  const files = await list(["ls-files", "-z", "--", pathspec]);
+  if (files.length === 0) return [];
+  const changed = new Set(await list(["diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "HEAD"]));
+  return files.filter((file) => !changed.has(file));
+}
+
 /** Capture the whole working tree of `cwd` as a commit pinned at `ref`. Uses a
  *  scratch index so the user's real index is untouched — seeded from HEAD so a
  *  tracked path that is legitimately absent from the worktree (sparse-excluded
@@ -175,23 +187,32 @@ export async function snapshotWorkingTree(
   cwd: string,
   ref: string,
   opts: {
+    largeFiles: "keep" | SkippedFile[];
+    beforeUntracked?: string[];
+    preSnapshot?: string | null;
     parent?: string;
     forceAddPaths?: string[];
     excludePaths?: string[];
+    /** Confirmed unreadable files and unborn repositories, excluded before Git reads them. */
+    omitPaths?: readonly string[];
+    omitForcedPaths?: readonly string[];
     keepContext?: boolean;
     /** The exact files to add to HEAD's, instead of every file Git doesn't ignore. A caller that must leave out a Git
      *  repository inside the folder lists them: one without a commit fails `add -A`, and Git can silently skip files
      *  when it is told to exclude several paths. */
     newFiles?: readonly string[];
-    /** Tracked files recorded as HEAD has them, without reading them. */
+    /** Tracked files recorded as HEAD has them, without reading them. Unless given, those that Git LFS keeps elsewhere and
+     *  nobody changed: read without filters, a picture that arrives during a turn would look changed. */
     unchangedPaths?: readonly string[];
     onError?: (error: unknown) => void;
     onTiming?: (timings: SnapshotTimings) => void;
     /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
     warmOnly?: boolean;
+    /** Ephemeral copy for checking Undo or an intermediate reset. */
+    treeOnly?: boolean;
     /** Abandons the capture (its Git processes are killed). */
     signal?: AbortSignal;
-  } = {},
+  },
 ): Promise<string | null> {
   const timings: SnapshotTimings = {
     seedMs: 0,
@@ -201,10 +222,36 @@ export async function snapshotWorkingTree(
     reusedIndex: false,
   };
   const seedStartedAt = Date.now();
-  // Neither rule is part of the snapshot cache's key, so such a capture starts from HEAD and is never reused.
-  const cached = !opts.newFiles && !opts.unchangedPaths?.length;
+  // A previous turn's tree may still track a now ignored file or a directory
+  // that became a gitlink. Safety copies must discover both from scratch.
+  const cached = !opts.treeOnly && !ref.startsWith("refs/zeros/resets/") &&
+    !opts.omitPaths?.length && !opts.newFiles && !opts.unchangedPaths?.length;
   try {
-    const dir = await gitDir(cwd);
+    const skipped = opts.largeFiles;
+    // Share one real-index listing with the cache's attribute check. Only "?" entries need a size check.
+    const raw: Buffer[] = [];
+    const listing = skipped === "keep" ? undefined : runGit(cwd,
+      ["ls-files", "--cached", "--others", "--exclude-standard", "-t", "-z"],
+      { binary: true, signal: opts.signal, maxBufferBytes: 256 * 1024 * 1024 }).then(({ bytes, stderr }) => {
+        if (stderr || !bytes) return;
+        const tracked: string[] = [], others: string[] = [];
+        for (const entry of turnListing(bytes, raw)) {
+          if (entry) (entry.startsWith("? ") ? others : tracked).push(entry.slice(2));
+        }
+        return { tracked, others };
+      }).catch(() => undefined);
+    const checking = listing && skipped !== "keep" ? listing.then(async files => {
+      if (!files) return null;
+      if (opts.preSnapshot) {
+        const added = await runGit(cwd, ["diff", "--cached", "--name-only", "--diff-filter=A", "--no-renames", "-z", opts.preSnapshot, "--"], { signal: opts.signal });
+        for (const name of newlyTracked(files.tracked, opts.beforeUntracked ?? [], added.stdout)) files.others.push(name);
+      } else if (opts.beforeUntracked) {
+        for (const name of files.others) opts.beforeUntracked.push(name);
+      }
+      return checkTurnFiles(files.others, skipped, opts.preSnapshot ? "post" : "pre", path => fs.lstat(nodePath.join(cwd, path)));
+    }).catch(() => null) : [];
+    const [dir, unchanged] = await Promise.all([gitDir(cwd), opts.unchangedPaths ??
+      usesLfs(cwd).then(uses => uses ? unchangedFiles(cwd, ":(attr:filter=lfs)", opts.signal) : []).catch(() => [])]);
     if (!dir) return null;
     const scratch = nodePath.join(
       dir,
@@ -214,7 +261,7 @@ export async function snapshotWorkingTree(
     );
     const env = { ...SNAPSHOT_ENV, GIT_INDEX_FILE: scratch };
     try {
-      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
+      const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts, listing?.then(files => files?.tracked));
       timings.reusedIndex = indexCache.reused;
       // A warm is only worth its hashing when a later capture may reuse it.
       if (opts.warmOnly && !indexCache.cacheable) return null;
@@ -248,7 +295,7 @@ export async function snapshotWorkingTree(
       // Otherwise reset to HEAD, retaining only unchanged committed entries.
       // The final add always discovers and verifies current disk state.
       try {
-        await runGit(cwd, ["read-tree", "--reset", (cached && indexCache.tree) || "HEAD"], {
+        await runGit(cwd, ["read-tree", "--reset", (cached && !unchanged.length && indexCache.tree) || "HEAD"], {
           env,
           signal: opts.signal,
         });
@@ -269,12 +316,32 @@ export async function snapshotWorkingTree(
         if (paths.length > 0)
           await runGit(cwd, ["update-index", ...flags, "-z", "--stdin"], { env, signal: opts.signal, input: `${paths.join("\0")}\0` });
       };
-      await updateIndex(["--assume-unchanged"], opts.unchangedPaths);
-      await runGit(cwd, ["add", opts.newFiles ? "-u" : "-A"], { env, signal: opts.signal });
+      await updateIndex(["--assume-unchanged"], unchanged);
+      const excluded = await checking;
+      if (!excluded) return null;
+      // A small untracked file can still be present in the warmed index after growing.
+      await updateIndex(["--force-remove"], excluded);
+      const omit = [...opts.omitPaths ?? [], ...excluded];
+      const { args, input } = turnAdd(omit, raw);
+      const add = ["add", opts.newFiles ? "-u" : "-A", ...(omit.length || raw.length ? args : [])];
+      let blocked: string | undefined;
+      try {
+        await runGit(cwd, add, { env, input, signal: opts.signal, mapErrorCode: stderr => {
+          blocked = snapshotObstacle(stderr);
+          return undefined;
+        } });
+      } catch (error) {
+        // A partial tree must never become the recovery checkpoint of an archive, fork or reset.
+        if (!blocked || !ref.startsWith("refs/zeros/turns/") || opts.signal?.aborted) throw error;
+        if (skipped !== "keep") skipped.push({ path: blocked });
+        const retry = turnAdd([...omit, blocked], raw);
+        await runGit(cwd, ["add", "-A", ...retry.args], { env, input: retry.input, signal: opts.signal, timeoutMs: 3_000 });
+      }
       await updateIndex(["--add", "--remove", "--replace"], opts.newFiles);
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
+      const skipForced = [...opts.omitForcedPaths ?? opts.omitPaths ?? [], ...excluded];
       for (const candidate of opts.forceAddPaths ?? []) {
         if (!candidate || nodePath.isAbsolute(candidate)) continue;
         const normalized = nodePath.normalize(candidate);
@@ -290,6 +357,7 @@ export async function snapshotWorkingTree(
           continue;
         }
         const gitPath = normalized.split(nodePath.sep).join("/");
+        if (skipForced.some(name => gitPath === name || gitPath.startsWith(name + "/"))) continue;
         forcedPathspecs.push(`:(literal)${gitPath}`);
       }
       // Keep argv comfortably below platform limits for broad include files.
@@ -302,6 +370,7 @@ export async function snapshotWorkingTree(
             "-A",
             "--",
             ...forcedPathspecs.slice(offset, offset + 100),
+            ...skipForced.map(name => `:(exclude,literal)${name}`),
           ],
           { env, signal: opts.signal },
         );
@@ -328,6 +397,9 @@ export async function snapshotWorkingTree(
       const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
       if (!tree) return null;
+      if (opts.treeOnly) return tree;
+      // The next snapshot from this cache looks at them again.
+      if (cached) await updateIndex(["--no-assume-unchanged"], unchanged);
       if (opts.warmOnly) {
         // Only the engine's own stat cache is wanted: no commit, no ref.
         await indexCache.publish(tree).catch(() => {});
@@ -346,7 +418,7 @@ export async function snapshotWorkingTree(
       await runGit(cwd, ["update-ref", ref, commit]);
       // A failed publication never becomes the source of another snapshot.
       // Cache allocation is optional; the durable ref already owns the tree.
-      if (cached) await indexCache.publish(tree).catch(() => {});
+      if (cached && !blocked) await indexCache.publish(tree).catch(() => {});
       timings.writeMs = Date.now() - writeStartedAt;
       return commit;
     } finally {
@@ -394,7 +466,7 @@ async function dropUntrackedContext(
  *  hashing every file while the user waits. Writes no commit and no ref; the
  *  cache's own validation still decides whether a later capture may reuse it. */
 export async function warmSnapshotIndex(cwd: string, signal?: AbortSignal): Promise<boolean> {
-  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true, signal })) !== null;
+  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { largeFiles: [], warmOnly: true, signal })) !== null;
 }
 
 /** Best-effort delete of snapshot refs (on reset cleanup / chat delete). */
@@ -439,20 +511,28 @@ async function listRefs(cwd: string, prefix: string): Promise<string[]> {
   }
 }
 
-/** Delete EVERY turn + reset snapshot ref belonging to a chat — used when the
- *  chat itself is deleted, so its hidden snapshot commits become gc-able. */
+/** Delete every turn and reset snapshot ref of these chats and of no other, all or none. Throws when Git refuses. */
+export async function deleteChatsSnapshotRefs(cwd: string, chatIds: readonly string[]): Promise<void> {
+  if (chatIds.length === 0) return;
+  const { stdout } = await runGit(cwd, [
+    "for-each-ref",
+    "--format=%(refname)",
+    ...chatIds.flatMap((id) => [`refs/zeros/turns/${sanitize(id)}/`, `refs/zeros/resets/${sanitize(id)}/`]),
+  ], { env: { LC_ALL: "C" } });
+  const refs = stdout.split("\n").filter(Boolean);
+  if (refs.length > 0) await runGit(cwd, ["update-ref", "--stdin"], { input: refs.map((ref) => `delete ${ref}\n`).join("") });
+}
+
+/** Whether `deleteChatsSnapshotRefs` failed because Git found no repository at all, not because it refused. */
+export const isNoRepository = (error: unknown): boolean =>
+  error instanceof GitError && (error.context?.reason === "not_a_repository" || saysNoRepository(String(error.context?.stderr ?? "")));
+
+/** Best-effort form for a chat that only leaves the list. */
 export async function deleteAllChatSnapshotRefs(
   cwd: string,
   chatId: string,
 ): Promise<void> {
-  const c = sanitize(chatId);
-  const refs = [
-    ...(await listRefs(cwd, `refs/zeros/turns/${c}/`)),
-    ...(await listRefs(cwd, `refs/zeros/resets/${c}/`)),
-  ];
-  for (const ref of refs) {
-    await runGit(cwd, ["update-ref", "-d", ref]).catch(() => {});
-  }
+  await deleteChatsSnapshotRefs(cwd, [chatId]).catch(() => {});
 }
 
 /** Keep only the newest `keep` pre-reset snapshots for a chat; drop older ones
@@ -707,13 +787,8 @@ export async function blobOid(
   rev: string,
   path: string,
 ): Promise<string | null> {
-  try {
-    const { stdout } = await runGit(cwd, ["rev-parse", `${rev}:${path}`]);
-    const oid = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
-  } catch {
-    return null;
-  }
+  const { stdout } = await runGit(cwd, ["ls-tree", "-z", rev, "--", `:(literal)${path}`]);
+  return regularTurnBlob(stdout);
 }
 
 /** The blob OID of `path`'s stage-0 INDEX entry, or null when the path isn't in
@@ -730,16 +805,27 @@ async function indexBlobOid(cwd: string, path: string): Promise<string | null> {
   }
 }
 
+/** Names the content of a blob. For a file of Git LFS that is the same for the real file and for its stand-in, because a
+ *  snapshot can hold either. */
+async function contentId(cwd: string, oid: string | null, lfs: boolean): Promise<string | null> {
+  if (!oid || !lfs) return oid;
+  return lfsContentId(await blobBytes(cwd, oid));
+}
+
+async function blobBytes(cwd: string, oid: string): Promise<Buffer> {
+  return (await runGit(cwd, ["cat-file", "blob", oid], { binary: true, readOnly: true, maxBufferBytes: 64 * 1024 * 1024 })).bytes!;
+}
+
 /** The OID the on-disk file at `path` (relative to `cwd`) would hash to, or null
  *  when it doesn't exist on disk. */
-async function diskBlobOid(cwd: string, path: string): Promise<string | null> {
+async function diskBlobOid(cwd: string, path: string, lfs: boolean): Promise<string | null> {
   const contents = await readTurnFile(cwd, path);
   if (!contents) return null;
-  {
-    const { stdout } = await runGit(cwd, ["hash-object", `--path=${path}`, "--stdin"], { input: contents });
-    const oid = stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
-  }
+  if (lfs) return lfsContentId(contents);
+  const { stdout } = await runGit(cwd, ["hash-object", `--path=${path}`, "--stdin"], { input: contents });
+  const oid = stdout.trim();
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw new Error("Invalid file hash");
+  return oid;
 }
 
 function turnPath(cwd: string, relative: string): string {
@@ -768,7 +854,7 @@ async function readTurnFile(cwd: string, path: string): Promise<Buffer | null> {
 
 /** Stage Git's binary-safe checkout outside the working tree; all publication
  * and deletion effects use the pinned destination directory. */
-async function restoreTurnPath(cwd: string, path: string, revision: string | null, expectedOid?: string | null): Promise<void> {
+async function restoreTurnPath(cwd: string, path: string, revision: string | null, lfs: boolean, expectedOid?: string | null): Promise<void> {
   const target = turnPath(cwd, path);
   openBoundedDirectorySync(nodePath.dirname(target), true).close();
   const directory = await openLocalDirectory(nodePath.dirname(target));
@@ -789,7 +875,7 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
       else if (stat.isFile()) await fs.copyFile(source, temporary, constants.COPYFILE_EXCL);
       else throw new Error("Unsupported turn file type.");
     }
-    if (expectedOid !== undefined && await diskBlobOid(cwd, path) !== expectedOid)
+    if (expectedOid !== undefined && await diskBlobOid(cwd, path, lfs) !== expectedOid)
       throw new Error("The file changed during turn reset; retry after reviewing it.");
     if (!revision) await fs.unlink(destination).catch(error => { if (error.code !== "ENOENT") throw error; });
     else if (expectedOid === null) { await fs.link(temporary, destination); await fs.unlink(temporary); }
@@ -801,18 +887,24 @@ async function restoreTurnPath(cwd: string, path: string, revision: string | nul
   }
 }
 
-/** Text content of `path` in `rev`, or null if absent. `isBinary` flags a NUL
- *  byte (we won't 3-way-merge binary). */
+/** The text of a file. `isBinary` flags what we won't 3-way-merge: a NUL byte, letters that aren't UTF-8 and would
+ *  come back as �, or a stand-in whose file isn't here. */
+const mergeableText = (bytes: Buffer) => ({ text: bytes.toString("utf8"), isBinary: bytes.includes(0) || !isUtf8(bytes) || isLfsStandIn(bytes) });
+
+/** Text content of `path` in `rev`, or null if absent. A stand-in counts as the file it stands for when that is here. */
 async function showText(
   cwd: string,
   rev: string,
   path: string,
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
-    const { stdout } = await runGit(cwd, ["show", `${rev}:${path}`], {
+    const { bytes } = await runGit(cwd, ["show", `${rev}:${path}`], {
       maxBufferBytes: 64 * 1024 * 1024,
+      binary: true,
     });
-    return { text: stdout, isBinary: stdout.includes("\0") };
+    if (!bytes) return null;
+    const real = await lfsContent(cwd, bytes, 64 * 1024 * 1024);
+    return mergeableText(real instanceof Buffer ? real : bytes);
   } catch {
     return null;
   }
@@ -824,9 +916,7 @@ async function readDiskText(
 ): Promise<{ text: string; isBinary: boolean } | null> {
   try {
     const buf = await readTurnFile(cwd, path);
-    if (!buf) return null;
-    const text = buf.toString("utf8");
-    return { text, isBinary: buf.includes(0) };
+    return buf ? mergeableText(buf) : null;
   } catch {
     return null;
   }
@@ -935,7 +1025,7 @@ export async function turnPatch(
   try {
     const { stdout } = await runGit(
       cwd,
-      ["diff", "--no-color", "-U3", pre, post, "--", ...paths],
+      ["-c", "core.quotePath=false", "diff", "--no-color", "-U3", pre, post, "--", ...paths],
       { maxBufferBytes: 64 * 1024 * 1024 },
     );
     return stdout;
@@ -1000,19 +1090,37 @@ async function mergeText(
 
 // ── Reset (per-path restore) ─────────────────────────────
 
-function resetHost(cwd: string, chatId: string): TurnResetHost {
-  const available = new Map<string, Promise<boolean>>();
+function resetHost(cwd: string, chatId: string, identities?: ReadonlySet<string>): TurnResetHost {
+  const available = new Map<string, Promise<boolean>>(), kept = new Map<string, Promise<boolean>>();
+  const uses = usesLfs(cwd).catch(() => false);
+  const isLfs = (path: string) => {
+    let checking = kept.get(path);
+    if (!checking) kept.set(path, checking = uses.then(async uses => uses &&
+      (await runGit(cwd, ["check-attr", "-z", "filter", "--", path], { readOnly: true })).stdout.split("\0")[2] === "lfs"));
+    return checking;
+  };
   return {
     snapshotAvailable: revision => {
       let checking = available.get(revision);
       if (!checking) { checking = runGit(cwd, ["cat-file", "-e", `${revision}^{tree}`]).then(() => true, () => false); available.set(revision, checking); }
       return checking;
     },
-    blobOid: (revision, path) => blobOid(cwd, revision, path),
-    diskBlobOid: path => diskBlobOid(cwd, path),
-    indexBlobOid: path => indexBlobOid(cwd, path),
-    restore: (path, revision, expected) => restoreTurnPath(cwd, path, revision, expected),
-    restoreIndex: (path, revision) => runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", path]),
+    blobOid: async (revision, path) => contentId(cwd, await blobOid(cwd, revision, path), await isLfs(path)),
+    canReset: async path => {
+      try {
+        const info = await fs.lstat(turnPath(cwd, path));
+        if (identities?.has(`${info.dev}:${info.ino}`)) return false;
+        return info.isFile();
+      } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    },
+    diskBlobOid: async path => diskBlobOid(cwd, path, await isLfs(path)),
+    indexBlobOid: async path => contentId(cwd, await indexBlobOid(cwd, path), await isLfs(path)),
+    restore: async (path, revision, expected) => restoreTurnPath(cwd, path, revision, await isLfs(path), expected),
+    restoreIndex: async (path, revision) => {
+      // An older snapshot can hold the real file, and that is never staged.
+      if (await isLfs(path) && !isLfsStandIn(await blobBytes(cwd, (await blobOid(cwd, revision, path))!))) return;
+      await runGit(cwd, ["restore", `--source=${revision}`, "--staged", "--", path]);
+    },
     removeIndex: path => runGit(cwd, ["update-index", "--force-remove", "--", path]),
     readDiskText: path => readDiskText(cwd, path),
     showText: (revision, path) => showText(cwd, revision, path),
@@ -1034,7 +1142,7 @@ function resetHost(cwd: string, chatId: string): TurnResetHost {
       }
       return true;
     },
-    snapshot: phase => snapshotWorkingTree(cwd, resetRef(chatId, resetStamp(phase))),
+    snapshot: (phase, largeFiles = []) => snapshotWorkingTree(cwd, phase === "check" ? "" : resetRef(chatId, resetStamp(phase)), { largeFiles, treeOnly: phase === "check" }),
     prune: () => pruneResetSnapshots(cwd, chatId, RESET_SNAPSHOT_KEEP),
   };
 }
@@ -1043,10 +1151,10 @@ export function applyTurnReset(cwd: string, chatId: string, paths: string[], tar
   return applySharedTurnReset(resetHost(cwd, chatId), paths, targetCommit, baseCommit);
 }
 
-export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[]) {
-  return applySharedTurnSpanReset(resetHost(cwd, chatId), steps);
+export function applyTurnSpanReset(cwd: string, chatId: string, steps: TurnResetStep[], identities?: ReadonlySet<string>) {
+  return applySharedTurnSpanReset(resetHost(cwd, chatId, identities), steps);
 }
 
-export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null) {
-  return undoSharedTurnReset(resetHost(cwd, ""), snapshot, paths, mergeBase);
+export function undoTurnReset(cwd: string, snapshot: string, paths: string[], mergeBase?: string | null, identities?: ReadonlySet<string>) {
+  return undoSharedTurnReset(resetHost(cwd, "", identities), snapshot, paths, mergeBase);
 }

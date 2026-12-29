@@ -70,3 +70,24 @@ it("places Claude's compaction summary like Local: held, on a settled row, dropp
   expect(rows.map(row => row.kind === "tool" && row.content?.map(item => item.type === "content" && item.content.type === "text" && item.content.text)))
     .toEqual([["held"], ["early"], ["late"], ["alone"], ["next"], undefined, ["last"]]);
 });
+
+it.each(["late success", "late command", "aborted_tools", "child"])("keeps Local and Cloud in step for %s", scenario => {
+  for (const Translator of [ClaudeStreamTranslator, LocalTranslator]) {
+    const events: SessionNotification[] = [];
+    const t = new Translator({ sessionId: input.sessionId, emit: (e: SessionNotification) => events.push(e) });
+    const run = (name: string, id: string) => ({ type: "tool_use", name, id, input: { command: "sleep 60" } });
+    t.beginTurn();
+    if (scenario === "child") t.feed({ type: "assistant", message: { content: [run("Agent", "parent")] } });
+    if (scenario === "late command") t.endActivity();
+    t.feed({ type: "assistant", ...(scenario === "child" && { parent_tool_use_id: "parent" }), message: { content: [run("Bash", "cmd")] } });
+    if (scenario === "aborted_tools") t.feed({ type: "result", terminal_reason: "aborted_tools", is_error: true });
+    else if (scenario !== "late command") t.endActivity();
+    if (scenario.startsWith("late")) t.feed({ type: "user", message: { content: [
+      { type: "tool_result", tool_use_id: "cmd", is_error: scenario === "late command", content: "done" },
+    ] } });
+    const rows = events.reduce<AgentMessage[]>((list, event) => applyUpdate(list, event), []).filter(m => m.kind === "tool");
+    expect(rows).toHaveLength(scenario === "child" ? 2 : 1);
+    for (const row of rows) expect(row).toMatchObject({ status: "completed",
+      rawOutput: scenario === "late success" ? "done" : { _zerosToolCompletion: "stopped" } });
+  }
+});

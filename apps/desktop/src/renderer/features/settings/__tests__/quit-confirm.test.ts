@@ -25,18 +25,19 @@ beforeEach(() => {
 describe("quit confirm reporter", () => {
   it("reports the Local working count only when it changes, and zero when it stops", () => {
     const stop = startQuitConfirmReporter();
-    expect(reports()).toEqual([0]);
+    // A window that was just loaded knows no chat yet; main keeps the engine's number.
+    expect(reports()).toEqual([]);
 
     useSessionsStore.getState().setSession("chat-a", { ...BLANK, agentId: "claude", cwd: LOCAL_CWD, status: "streaming" });
     useSessionsStore.getState().setSession("chat-a", { ...BLANK, agentId: "claude", cwd: LOCAL_CWD, status: "streaming" });
-    expect(reports()).toEqual([0, 1]);
+    expect(reports()).toEqual([1]);
 
     useSessionsStore.getState().setSession("chat-a", { ...BLANK, agentId: "claude", cwd: LOCAL_CWD, status: "ready" });
-    expect(reports()).toEqual([0, 1, 0]);
+    expect(reports()).toEqual([1, 0]);
 
     useSessionsStore.getState().setSession("chat-b", { ...BLANK, agentId: "codex", cwd: LOCAL_CWD, status: "streaming" });
     stop();
-    expect(reports()).toEqual([0, 1, 0, 1, 0]);
+    expect(reports()).toEqual([1, 0, 1, 0]);
   });
 });
 

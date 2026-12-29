@@ -13,10 +13,9 @@ final class SessionChatsTests: SessionCase {
         XCTAssertTrue(element.waitForExistence(timeout: seconds), words + " didn’t show")
     }
 
-    /// Opens "⋯" and waits for its last item.
     @MainActor private func openMore(_ app: XCUIApplication) {
         app.buttons["More"].firstMatch.tap()
-        appears(app.buttons["Workspace details"].firstMatch, "The menu")
+        appears(app.buttons["Details"].firstMatch, "The menu")
     }
 
     @MainActor private func openAllChats(_ app: XCUIApplication) {
@@ -121,14 +120,26 @@ final class SessionChatsTests: SessionCase {
         let app = launch("chats-idle")
         openMore(app)
         var last = CGFloat.zero
-        for words in ["New chat", "Your messages", "Changes", "Pull request", "Tools", "Context and limits", "Workspace details",
+        for words in ["New chat", "Your messages", "Changes", "Pull request", "Details",
                       "In-between messages", "Rename", "Copy or share", "Close chat"] {
             let item = item(app, words)
             XCTAssertTrue(item.exists, words)
             XCTAssertGreaterThan(item.frame.midY, last, words + " isn’t in its place")
             last = item.frame.midY
         }
-        shoot(app, "session-140-menu")
+        let close = item(app, "Close chat")
+        let menu = app.collectionViews.containing(.button, identifier: "Details").firstMatch
+        XCTAssertTrue(menu.exists && menu.frame.contains(close.frame) && close.isHittable, app.debugDescription)
+        shoot(app, "session-138-menu")
+        openDetailsMenu(app)
+        last = 0
+        for words in ["Tools", "Context and limits", "Workspace details"] {
+            let row = item(app, words)
+            XCTAssertTrue(row.isHittable, words)
+            XCTAssertGreaterThan(row.frame.midY, last, words)
+            last = row.frame.midY
+        }
+        shoot(app, "session-138-menu-details")
     }
 
     @MainActor func testRenamingAChat() {
@@ -175,6 +186,7 @@ final class SessionChatsTests: SessionCase {
     @MainActor func testWorkspaceDetails() throws {
         let app = launch("workspace-details")
         openMore(app)
+        openDetailsMenu(app)
         app.buttons["Workspace details"].firstMatch.tap()
         appears(app.navigationBars["Workspace"].firstMatch, "The details")
         let list = app.collectionViews.firstMatch

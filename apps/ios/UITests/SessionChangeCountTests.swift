@@ -10,7 +10,7 @@ final class SessionChangeCountTests: SessionCase {
         for launch in 1...3 {
             if launch == 2 { app.launchArguments.append("-fixture-asleep") }
             if launch == 3 { app.launchEnvironment["FIXTURE_COUNT_RUN"] = UUID().uuidString }
-            app.launch()
+            app.launchForTest()
             let workspace = app.buttons["workspace-33333333-aaaa-4333-8333-333333333333"]
             XCTAssertTrue(workspace.waitForExistence(timeout: 15))
             workspace.tap()

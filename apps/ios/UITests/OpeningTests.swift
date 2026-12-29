@@ -18,7 +18,7 @@ final class OpeningTests: SessionAsksCase {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account"] + (long ? ["-fixture-opening-long"] : [])
         app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
-        app.launch()
+        app.launchForTest()
         open(app)
         press(app.buttons["session-title"].firstMatch)
         press(words(app, long ? "Long session" : "Planning session"))
@@ -31,7 +31,7 @@ final class OpeningTests: SessionAsksCase {
     @MainActor func testADeletedChatLeavesTheSavedCopyAndGoesBackHome() {
         let app = savedChat()
         app.launchArguments.append("-fixture-opening-deleted")
-        app.launch()
+        app.launchForTest()
         open(app)
         let message = words(app, "You said: What changed in the notebook?")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
@@ -45,7 +45,7 @@ final class OpeningTests: SessionAsksCase {
     @MainActor func testNewChatRecoversTheQueueAndDraftAfterDeletion() {
         let app = savedChat()
         app.launchArguments.append("-fixture-opening-deleted")
-        app.launch()
+        app.launchForTest()
         open(app)
         XCTAssertTrue(words(app, "You said: What changed in the notebook?").waitForExistence(timeout: 10))
         let field = app.textViews["composer-text"]
@@ -69,13 +69,14 @@ final class OpeningTests: SessionAsksCase {
     @MainActor func testLastChatIsReadableWhileTheWorkspaceAndHistoryRefresh() {
         let app = savedChat()
         app.launchArguments.append("-fixture-opening-news")
-        app.launch()
+        app.launchForTest()
         open(app)
         let message = words(app, "You said: What changed in the notebook?")
         let title = app.buttons["session-title"].firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10), "The saved chat waited for the workspace")
         XCTAssertFalse(element(app, "session-skeleton").exists)
         XCTAssertTrue(element(app, "news-loader").waitForExistence(timeout: 5))
+        waitUntilStill(message)
         let top = message.frame.minY
         event(app, "online 1")
         XCTAssertTrue(eventually { (title.value as? String)?.contains("Revised plan") == true })
@@ -89,7 +90,7 @@ final class OpeningTests: SessionAsksCase {
     @MainActor func testAPartlyVisibleRowStaysPutThroughBothReplies() throws {
         let app = savedChat(long: true)
         app.launchArguments.append("-fixture-opening-news")
-        app.launch()
+        app.launchForTest()
         open(app)
         XCTAssertTrue(element(app, "news-loader").waitForExistence(timeout: 10))
         let edge = app.navigationBars.firstMatch.frame.maxY
@@ -116,12 +117,12 @@ final class OpeningTests: SessionAsksCase {
         let app = XCUIApplication()
         app.launchEnvironment["OPENING_CACHE"] = UUID().uuidString
         app.launchArguments = ["-fixture-account", "-fixture-opening-zero"]
-        app.launch()
+        app.launchForTest()
         open(app)
         XCTAssertTrue(app.staticTexts["Couldn’t load this chat"].waitForExistence(timeout: 10))
         app.terminate()
         app.launchArguments = ["-fixture-account", "-fixture-opening-populated"]
-        app.launch()
+        app.launchForTest()
         open(app)
         XCTAssertTrue(element(app, "session-skeleton").waitForExistence(timeout: 10))
         event(app, "online 1")
@@ -133,7 +134,7 @@ final class OpeningTests: SessionAsksCase {
     @MainActor private func offline(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-opening-reconnect"] + arguments
-        app.launch()
+        app.launchForTest()
         open(app)
         XCTAssertTrue(app.staticTexts["You’re offline"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Try again"].isHittable)
@@ -151,7 +152,7 @@ final class OpeningTests: SessionAsksCase {
     @MainActor func testTheNetworkReturnsBeforeTheFailedReadEnds() {
         let app = XCUIApplication()
         app.launchArguments = ["-fixture-account", "-fixture-opening-reconnect", "-fixture-opening-late", "-fixture-opening-miss"]
-        app.launch()
+        app.launchForTest()
         open(app)
         event(app, "offline 1")
         event(app, "online 1")

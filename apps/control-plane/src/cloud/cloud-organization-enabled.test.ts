@@ -28,6 +28,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   "account-pro.ts": { count: 6, reason: "the guarded Pro transaction uses the individual account_entitlements column" },
   "cloud/rehearsal/live.ts": { count: 4, reason: "the rehearsal (operator tooling): account_entitlements' own column in its Pro read, and the local stack's staff organization it creates (never Personal), which writes false" },
   "cloud/rehearsal/plan.ts": { count: 1, reason: "the rehearsal's read-only diagnostic, printed when a projects read answers 404; it decides nothing" },
+  "plan-rights.ts": { count: 1, reason: "the plan comparison's report, which runs without the server's settings and so passes the Personal switch itself; its test holds the answer against the function, and it grants no access" },
   "cloud/worker-session-cache.ts": { count: 2, reason: "the cache's trigger catalogue: a change to the column (organizations and account_entitlements) drops cached verdicts; it decides nothing" },
 };
 const ALLOWED_MIGRATIONS: Record<string, { count: number; reason: string }> = {

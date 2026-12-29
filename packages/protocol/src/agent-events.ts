@@ -391,6 +391,9 @@ export interface BackgroundTask {
   name: string;
   /** Provider-native task category, intentionally open for forward compat. */
   taskType?: string;
+  /** Omit for the existing provider defaults. False hides an unavailable action. */
+  canStop?: boolean;
+  canOpen?: boolean;
   /** Native agent role, when this background task runs a subagent. */
   subagentType?: string;
   /** Epoch milliseconds. Preserved across metadata refreshes. */
@@ -681,6 +684,8 @@ export interface AvailableSubagentsUpdate {
 export interface BackgroundTasksUpdate {
   sessionUpdate: "background_tasks_update";
   tasks: BackgroundTask[];
+  /** Commands removed from this snapshot by an explicit Stop, for providers without transcript records. */
+  stoppedTaskIds?: string[];
   /** True only when the parent session reports idle while work remains. */
   waiting: boolean;
   /** Claude's parent can resume after prompt() has settled. Keep that activity
