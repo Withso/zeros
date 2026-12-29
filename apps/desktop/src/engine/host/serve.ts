@@ -38,6 +38,7 @@ import { HostPairings } from "./pairing";
 import { RealHostEnginePort } from "./engine-port";
 import { diskFull } from "./file-problem";
 import { ensureHostIdentity, type HostIdentity } from "./host-db";
+import { openHostGroups } from "./linux-groups";
 import { endEarlierCommands } from "./session-marks";
 import { HostReceiptLedger } from "./receipt-ledger";
 import { recoverHostWorkspaceCreates } from "./recovery";
@@ -589,7 +590,11 @@ export function hostServeSteps(options: {
     },
     installChatWorkspaceResolver: () => setChatWorkspaceResolver(hostChatWorkspaceResolver),
     uninstallChatWorkspaceResolver: () => setChatWorkspaceResolver(null),
-    endEarlierCommands: profile => endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir),
+    endEarlierCommands: async profile => {
+      await endEarlierCommands(profile.identity.profileId, profile.layout.runtimeDir);
+      // For its log. Somebody who starts it by hand can do nothing about it.
+      openHostGroups(line => { if (!process.stderr.isTTY) console.error(line); });
+    },
     // Host recovery, never the desktop lifecycle recovery: only creates proven
     // to be this profile's own are rolled forward or back.
     recoverWorkspaceLifecycles: profile => recoverHostWorkspaceCreates({

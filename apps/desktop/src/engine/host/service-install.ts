@@ -260,8 +260,8 @@ function startLaunchAgent(label: string, deps: ServiceInstallDeps, c: ReturnType
   return false;
 }
 
-const MEMORY_FILE = "50-zeros-memory.conf";
-const MEMORY_POLICY = "[Service]\nOOMPolicy=continue\n";
+/** A file each: one that is there already is never written again, and an older app knows only the first. */
+const MEMORY_POLICIES = { "50-zeros-memory.conf": "[Service]\nOOMPolicy=continue\n", "60-zeros-groups.conf": "[Service]\nDelegate=memory\n" };
 
 /** Keep the unit byte-for-byte recognizable by older apps. The updater uses
  * the same start as the CLI. Installation and removal already reload systemd. */
@@ -273,13 +273,13 @@ export function hostMemoryPolicy(label: string, action: "install" | "start" | "r
     if (action !== "remove") mkdirSync(dir, { recursive: true, mode: 0o700 });
     if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
     if (action === "remove") {
-      if (readPrivateFile(dir, MEMORY_FILE, MEMORY_POLICY.length) !== MEMORY_POLICY) return;
-      unlinkSync(path.join(dir, MEMORY_FILE));
+      for (const [name, policy] of Object.entries(MEMORY_POLICIES))
+        try { if (readPrivateFile(dir, name, policy.length) === policy) unlinkSync(path.join(dir, name)); } catch { /* The person's own. */ }
       try { rmdirSync(dir); } catch { /* Keep any other drop-ins. */ }
       return;
     }
-    const written = !lstatSync(path.join(dir, MEMORY_FILE), { throwIfNoEntry: false }) &&
-      writePrivateFile(dir, MEMORY_FILE, MEMORY_POLICY, { exclusive: true }) === "written";
+    const written = Object.entries(MEMORY_POLICIES).filter(([name, policy]) => !lstatSync(path.join(dir, name), { throwIfNoEntry: false }) &&
+      writePrivateFile(dir, name, policy, { exclusive: true }) === "written").length > 0;
     if (action !== "start") return;
     const { run } = context(deps);
     // A previous start could have stopped between publishing and reloading.
@@ -289,6 +289,10 @@ export function hostMemoryPolicy(label: string, action: "install" | "start" | "r
     // A read-only settings directory must not prevent the host from starting.
   }
 }
+
+/** Whether systemd leaves this service's group to the service, by what it has read so far. */
+export const dividesMemory = (label: string, deps: ServiceInstallDeps = {}): boolean =>
+  context(deps).run(SYSTEMCTL, ["--user", "show", "--property=Delegate", "--value", label + ".service"]).stdout.trim() === "yes";
 
 /** Starts it again, also after a permanent stop or too many crashes. */
 export function startService(label: string, deps: ServiceInstallDeps = {}): void {

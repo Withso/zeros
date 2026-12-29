@@ -230,7 +230,8 @@ export class HostSpaces {
       const exit = () => { if (gone) return; gone = true; clearTimeout(timer); for (const hear of exits) hear(); };
       // The app asks for what a terminal says, and one that is gone says nothing.
       const last = (line: string) => { note(line); timer = setTimeout(exit, 10_000); };
-      const [shell, args] = linuxWorkload("/bin/bash", []);
+      // It runs inside, where a space has its own group.
+      const [shell, args] = linuxWorkload("/bin/bash", [], undefined, null);
       const ready = this.job(native, account, checkout, [shell, ...args], { size: [cols, rows], onData: bytes => emit(decoder.decode(bytes, { stream: true })) }, () => !killed && authorized(), note).then(found => {
         running = found;
         void found.over.then(({ why }) => { if (why && !killed) last(why); else exit(); });
