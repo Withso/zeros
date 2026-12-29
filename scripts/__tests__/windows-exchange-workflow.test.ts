@@ -13,6 +13,11 @@ it("runs the Windows exchange checks only for relevant pull requests and reports
   expect(paths).toContain(path);
   expect(paths).toContain("apps/desktop/electron/remote-hosts/internal-installer.ts");
   expect(paths).toContain("scripts/exclusive-file-lock.mjs");
+  expect(paths).toContain("apps/desktop/electron/remote-hosts/internal-service-update.ts");
+  for (const name of ["profile-lock.ts", "private-file.ts", "windows-profile.ts", "update-files.ts", "update-record.ts", "windows-start.cs"])
+    expect(paths).toContain("apps/desktop/src/engine/host/" + name);
+  expect(paths).toContain("scripts/internal-release/sign.mjs");
+  expect(paths).not.toContain("scripts/packages/build.mjs");
   expect(paths.every(entry => !entry.includes("*"))).toBe(true);
   const job = workflow.jobs.exchange;
   expect(job).toMatchObject({ "runs-on": expect.stringMatching(/^windows-/) });

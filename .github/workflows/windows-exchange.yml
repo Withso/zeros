@@ -5,10 +5,17 @@ on:
     paths:
       - .github/workflows/windows-exchange.yml
       - apps/desktop/electron/remote-hosts/internal-installer.ts
+      - apps/desktop/electron/remote-hosts/internal-service-update.ts
       - apps/desktop/src/engine/host/exchange-schedule.ts
       - apps/desktop/src/engine/host/host-update.ts
       - apps/desktop/src/engine/host/installation-exchange.ts
+      - apps/desktop/src/engine/host/private-file.ts
+      - apps/desktop/src/engine/host/profile-lock.ts
+      - apps/desktop/src/engine/host/update-files.ts
+      - apps/desktop/src/engine/host/update-record.ts
       - apps/desktop/src/engine/host/windows-exchange.ts
+      - apps/desktop/src/engine/host/windows-profile.ts
+      - apps/desktop/src/engine/host/windows-start.cs
       - apps/desktop/src/engine/host/__tests__/exchange-schedule.test.ts
       - apps/desktop/src/engine/host/__tests__/installation-files.test.ts
       - apps/desktop/src/engine/host/__tests__/windows-exchange.test.ts
@@ -18,9 +25,9 @@ on:
       - scripts/__tests__/windows-start-file.test.ts
       - scripts/exclusive-file-lock.mjs
       - scripts/internal-release/exchange-files.mjs
+      - scripts/internal-release/sign.mjs
       - scripts/internal-release/standalone.mjs
       - scripts/internal-release/windows-program.mjs
-      - scripts/packages/build.mjs
 
 permissions:
   contents: read
