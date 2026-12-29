@@ -17,6 +17,17 @@ export function uuid(seed: number, index: number) {
     "-",
   );
 }
+export function plan(n: number, agents: number, seed: number) {
+  const agent = (n * 37 + seed) % agents;
+
+  const kind = (n * 43 + seed) % 100;
+  const path =
+    kind < 85 || kind === 99 ? "note" + (agent + 3) : kind < 95 ? "note" + (3000 + (agent % 20)) : "note5000";
+  const mark = "m" + n.toString(36);
+  const add = kind >= 95 && kind < 99;
+  const text = add ? mark : kind >= 85 && kind < 95 ? mark : (mark + " ").padEnd(kind === 99 ? 61440 : 4096, "x");
+  return { agent, path, mark, add, text };
+}
 export async function list(c: Socket) {
   const all = new Map<string, File>();
   let after: number | null = 0;
@@ -52,7 +63,7 @@ function rss() {
 }
 
 // The only control-plane calls. Reuse the same grant across room restarts.
-class Server {
+export class Server {
   grants = new Map<string, string>();
   reports = 0;
   railway = 0;
@@ -195,14 +206,8 @@ export async function load(h: Harness, seconds: number, speed: number, machines:
       }),
     );
     for (; n < count; n++) {
-      const agent = (n * 37 + seed) % agents;
+      const { agent, path, mark, add, text } = plan(n, agents, seed);
       const m = states[agent % machines];
-      const kind = (n * 43 + seed) % 100;
-      const path =
-        kind < 85 || kind === 99 ? "note" + (agent + 3) : kind < 95 ? "note" + (3000 + (agent % 20)) : "note5000";
-      const mark = "m" + n.toString(36);
-      const add = kind >= 95 && kind < 99;
-      const text = add ? mark : kind >= 85 && kind < 95 ? mark : (mark + " ").padEnd(kind === 99 ? 61440 : 4096, "x");
       const known = m.accepted.get(path);
       const visible = m.folder.get(path)!;
       const base = known && known.change > visible.change ? known : visible;

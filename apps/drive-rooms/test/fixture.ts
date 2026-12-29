@@ -1,3 +1,4 @@
+import { encodeReceipt } from "../src/receipts";
 import { Room as Real } from "../src/index";
 import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
@@ -116,10 +117,49 @@ export class Room extends Real {
       sql.exec("UPDATE files SET seq=? WHERE file=?", v.change, v.file_id);
     });
   }
-  audit() {
-    const rows = this.ctx.storage.sql.exec("SELECT seq,data,meta FROM versions ORDER BY seq");
+  growHistory(from: number, count: number) {
+    for (let i = from; i < from + count; i++) this.many(i === 1 ? "memory.md" : i === 2 ? "agents.md" : "note" + i, 99);
+  }
+  // Direct seed only. Use the real record layout and a uniform UUID range
+  // partition. Leave room for splits as production pages do.
+  growReceipts(from: number, to: number, total: number) {
+    const sql = this.ctx.storage.sql;
+    const stamp = Date.now() - 29 * 86400000;
+    const sample = encodeReceipt(
+      crypto.randomUUID(),
+      { drive_id: "seed", file_id: crypto.randomUUID(), saved_id: null, result: "same", request: "seed" },
+      stamp,
+    );
+    this.ctx.storage.transactionSync(() => {
+      for (let first = from; first < to; first += 900) {
+        const count = Math.min(900, to - first);
+        const page = new Uint8Array(count * sample.length);
+        const view = new DataView(page.buffer);
+        for (let i = 0; i < count; i++) {
+          const offset = i * sample.length;
+          page.set(sample, offset);
+          view.setUint32(offset, Math.floor(((first + i) * 2 ** 32) / total));
+        }
+        sql.exec(
+          "INSERT INTO receipts VALUES(?,?)",
+          first ? view.getUint32(0).toString(16).padStart(8, "0") : "",
+          page.buffer,
+        );
+      }
+    });
+  }
+  maintenance(trim: boolean) {
+    const now = Date.now();
+    const cursor = trim ? { file: "~", seq: 0, hours: {}, total: 1, border: Math.floor(now / 3600000) + 1 } : undefined;
+    this.ctx.storage.transactionSync(() => {
+      this.store.collect(now, cursor);
+      if (!trim) this.store.collectReceipts(now);
+    });
+  }
+  audit(after = 0) {
+    const rows = this.ctx.storage.sql.exec("SELECT seq,data,meta FROM versions WHERE seq>? ORDER BY seq", after);
     const ids: string[] = [];
-    let n = 0;
+    let n = after;
     for (const row of rows) {
       if (row.seq !== ++n) throw Error("counter gap");
       const v = JSON.parse(String(row.meta)) as Version;

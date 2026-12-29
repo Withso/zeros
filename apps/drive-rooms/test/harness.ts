@@ -45,7 +45,10 @@ export type Inspector = {
   restart: () => Promise<void>;
   seed: (n: number) => Promise<void>;
   many: (path: string, count: number) => Promise<void>;
-  audit: () => Promise<string[]>;
+  growHistory: (from: number, count: number) => Promise<void>;
+  growReceipts: (from: number, to: number, total: number) => Promise<void>;
+  maintenance: (trim: boolean) => Promise<void>;
+  audit: (after?: number) => Promise<string[]>;
   snapshot: (restore: boolean) => Promise<void>;
 };
 export type Harness = Awaited<ReturnType<typeof start>>;
@@ -89,6 +92,7 @@ export async function start(configured = true) {
   await mf.ready;
   let ns = await mf.getDurableObjectNamespace("ROOMS");
   return {
+    url: async () => (await mf.ready).href,
     replace: async () => {
       await mf.dispose();
       mf = launch();
@@ -131,7 +135,15 @@ export async function connect(
 ) {
   const response = await h.upgrade(drive, token);
   if (!response.webSocket) throw Error("Connection refused " + response.status);
-  const socket = response.webSocket;
+  return bind(response.webSocket, counter, sign, onChanges);
+}
+export async function bind(
+  socket: NonNullable<Awaited<ReturnType<Harness["upgrade"]>>["webSocket"]>,
+  counter: number,
+  sign: string | undefined,
+  onChanges?: (page: Reply, ack: () => void) => void,
+  count?: (type: string) => void,
+) {
   let closing = false;
   const queue: Reply[] = [];
   const wake = new Set<() => void>();
@@ -154,7 +166,7 @@ export async function connect(
     }
     for (const fn of [...wake]) fn();
   });
-  socket.accept();
+  socket.accept?.();
   function next(type: string): Promise<Reply> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -173,6 +185,7 @@ export async function connect(
     });
   }
   function send(type: string, fields: object = {}) {
+    count?.(type);
     socket.send(JSON.stringify({ v: 1, type, ...fields }));
   }
   send("hello", { counter, sign });

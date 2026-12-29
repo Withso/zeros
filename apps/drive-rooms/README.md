@@ -67,3 +67,100 @@ the latency sample. The test harness alone can seed tables, inspect original
 fragments, advance the save clock and restore a saved database. The cold list
 uses 100,000 small notes. No public network latency, external storage or
 desktop file I/O is included.
+
+## Populated room measurements
+
+Run `pnpm exec tsx apps/drive-rooms/load/measure.ts` on a local machine. The
+test fixture writes two million receipts and one million versions directly
+into an isolated database. Each of 10,000 files starts with 100 small
+versions. Each receipt page uses the real binary encoding with 900 uniformly
+spaced keys. The space figure includes SQLite overhead. The separate receipt
+test exercises splits and a common UUID prefix through the normal write path.
+
+The timer for startup starts after replacement of the local runtime and
+includes the first call into the room. A real save dated 29 days earlier
+is repeated after that replacement. Row counts come from SQL cursors.
+The cleanup measurement includes one page of versions and four pages of
+receipts. The trim measurement starts at the deletion pass with a cutoff
+that forces real deletions. The room tests exercise both passes end to end.
+
+Run the two five-minute tests separately on Linux.
+
+```sh
+pnpm exec tsx apps/drive-rooms/load/parallel.ts 300 1
+pnpm exec tsx apps/drive-rooms/load/parallel.ts 300 10
+```
+
+Both commands use loopback WebSockets to Miniflare. Add `fresh` for a
+comparison without the extra history. Four Node processes each run 16
+machines. Each machine has its own clock for gathering outstanding saves.
+At normal speed the controller replaces the runtime halfway through the
+test. The rush keeps the room running and checks catch-up after the last
+batch. A missing peer observation remains in the percentile denominator.
+The final comparison checks each folder against its peers and a digest of
+the room's complete list. The save audit starts at the initial counter.
+
+The output separates client and controller CPU time from workerd CPU time
+measured with Linux process counters. Inbound messages include hello, save
+packages, explicit reads and acknowledgements. Hourly figures scale the
+timed traffic and allow one hello per machine. The initial list, audit,
+comparison and later expiry are outside those counts. Lifetime write costs
+including cleanup are checked separately in the room tests. The 1,200 saves
+per minute per machine allow a full first upload of 10,000 files in just
+over eight minutes at a steady rate. Revisit this limit for DC-6.
+
+### Reading the counters
+
+The measurement command also uploads 10,000 small files in 64 packages to
+an empty room using the normal save path. This is separate from the direct
+seed and the timed run. It counts SQL work, without a fleet-wide download
+or an idle period waiting for retention.
+
+At ten times normal speed, each machine takes its own slot when the room
+asks for ten-second batches. Add `aligned` to keep their old schedule for
+comparison. The final tick flushes pending work in both cases. The run
+checks two times against one minute. `catchupMs` starts when the last client
+sends its final batch, including time waiting for that answer. `drainMs`
+starts at the scheduled end, so a generator falling behind cannot mask
+a backlog. Both end after all machines reach the final counter. The
+comparison and history audit run afterwards. A null percentile means too
+few peers saw individual writes before subsequent edits replaced them in a
+page. Only the normal run has a latency target.
+
+### Local sample on 29 December 2026
+
+The populated fixture occupied 51.2 bytes per ordinary receipt. Two runs
+measured 35.6–49.7 ms to open, 11.0–12.2 ms to save, 3.7–22.1 ms to retry,
+2.9–4.0 ms to retry a 29-day-old save, 9.9–12.8 ms to clean one page and
+7.6–8.3 ms to trim one page. Each save or retry read five SQL rows.
+Neither retry wrote a row. The two maintenance calls read 164 and 240 rows.
+
+| Five minutes, 64 machines | Normal | Rush, aligned | Rush, staggered |
+| --- | ---: | ---: | ---: |
+| Saves audited once | 5,000 | 50,000 | 50,000 |
+| Checked reads | 250 | 2,500 | 2,500 |
+| Seconds past scheduled end | 0.27 | 10.02 | 39.47 |
+| workerd CPU seconds | 17.48 | 169.47 | 183.78 |
+| Four clients, total CPU seconds | 30.03 | 135.60 | 164.94 |
+| Controller CPU seconds | 2.04 | 0.99 | 1.19 |
+| Longest room probe in seconds | 0.15 | 5.03 | 7.65 |
+| Peak workerd RSS in MiB | 358 | 409 | 406 |
+
+All folders matched. At normal speed p95 was 1.226 s and p99 was 1.271 s.
+The runtime replacement and reconnect took 0.81 s. A second normal run
+measured 1.250 s at p95, 1.310 s at p99, a 1.41 s reconnect and 285,052
+inbound messages per hour. The rush had no restart.
+The aligned rush saw up to 95 ms of client event loop delay while a save
+answer took up to 4.52 s. Room delivery merits further profiling. Staggering
+raised acknowledgement traffic from 19,136 to 26,816 messages and did not
+improve the measured drain time. These runs shared a Linux VM with other
+work, so the difference cannot be attributed to scheduling alone.
+
+At normal speed the clients sent 4,235 save packages, 19,200 acknowledgements
+and 250 reads in five minutes. With 64 initial hellos and no restart, this
+projects to 284,284 inbound messages per hour. The timed run wrote 20,000
+rows and read 89,649 rows, equivalent to 240,000 writes and about 1.08
+million reads per hour at the same rate of restarts. The separate initial
+upload took 40,343 writes and 50,784 reads. Budget for that upload once,
+plus retention, reconnects and any full comparisons. These are counts from
+local execution and estimates for longer runs. No hosted service was used.

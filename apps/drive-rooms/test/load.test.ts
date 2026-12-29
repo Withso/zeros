@@ -15,3 +15,12 @@ it("converges over WebSockets after retries, replacement and rollback", async ()
     await h.close();
   }
 }, 120000);
+
+it("bounds the rows touched by saves, retries and maintenance in a populated room", async () => {
+  const { measureGrown } = await import("../load/grown");
+  const result = await measureGrown(100, 20000);
+  expect(result.bytesPerReceipt).toBeLessThanOrEqual(60);
+  for (const key of ["save", "repeat", "oldRepeat"] as const) expect(result[key].reads).toBeLessThan(100);
+  for (const key of ["clean", "trim"] as const) expect(result[key].reads).toBeLessThan(600);
+  expect(result.trim.writes).toBeGreaterThan(0);
+}, 30000);
