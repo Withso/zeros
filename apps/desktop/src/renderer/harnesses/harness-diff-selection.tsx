@@ -53,6 +53,7 @@ const texts = new Map<string, [before: string, after: string]>([
   ["src/prices.ts", ["", source("price", long)]],
   ["src/refunds.ts", ["", source("refund", 200)]],
   ["src/taxes.ts", [source("tax", 120), source("tax", 120).replace("* 20;", "* 21;").replace("* 90;", "* 91;")]],
+  ["src/wrapped.txt", ["", "needle\n" + "long ".repeat(3000) + "needle here\n" + "end\n".repeat(25)]],
   ["src/short.ts", ["", source("short", 6)]],
   ["src/tiny.ts", ["", source("tiny", 6)]],
   ["src/hebrew.ts", ["", source("greeting", 200).replaceAll("cents: number", 'words = "שלום לכל העולם"')]],
@@ -64,7 +65,7 @@ const reads = { failing: false, held: false, waiting: [] as (() => void)[], coun
  *  a read of their own. */
 function changedFile(path: string): ChangedFile {
   const [before, after] = texts.get(path)!;
-  const unread = path === "src/refunds.ts";
+  const unread = path === "src/refunds.ts" || path.startsWith("src/item");
   if (path === "src/conflict.ts")
     return { path, status: "conflicted", staged: false, binary: false, additions: 0, deletions: 0, patch: "" } as ChangedFile;
   const count = after.split("\n").length - 1;
@@ -75,12 +76,21 @@ function changedFile(path: string): ChangedFile {
   } as ChangedFile;
 }
 const LISTS: Record<string, string[]> = {
+  measures: ["src/prices.ts"],
+  wrapped: ["src/wrapped.txt"],
   long: ["src/orders.ts", "src/prices.ts", "logo.png", "src/refunds.ts", "src/taxes.ts"],
   short: ["src/short.ts", "src/tiny.ts"],
   conflict: ["src/short.ts", "src/conflict.ts", "src/tiny.ts"],
   folds: ["src/taxes.ts"],
   edited: ["src/orders.ts", "src/taxes.ts"],
 };
+if (params.get("files") === "many") {
+  LISTS.many = Array.from({ length: 200 }, (_, index) => {
+    const path = `src/item${index}.ts`;
+    texts.set(path, ["", source("price", 25)]);
+    return path;
+  });
+}
 const shown = LISTS[params.get("files") ?? "long"];
 const picture = { path: "logo.png", status: "modified", staged: false, binary: true, additions: 0, deletions: 0, patch: "Binary files a/logo.png and b/logo.png differ\n" } as ChangedFile;
 const list = () => shown.map((path) => (path === picture.path ? picture : changedFile(path)));
@@ -95,6 +105,7 @@ class FixtureBridge extends WorkspaceRuntimeClient {
     const path = request.params?.filePath ?? request.params?.path ?? "";
     const text = texts.get(path);
     if (text) {
+      if (path.startsWith("src/item")) await new Promise(resolve => setTimeout(resolve, 8));
       reads.count++;
       if (reads.held) await new Promise<void>((resolve) => reads.waiting.push(resolve));
       if (reads.failing) throw new Error("The workspace is asleep.");
@@ -179,6 +190,7 @@ const fixture = {
   fail: (failing = true) => { reads.failing = failing; },
   release: () => { reads.held = false; for (const resume of reads.waiting.splice(0)) resume(); },
   waiting: () => reads.waiting.length,
+  reads: () => reads.count,
   text: (path: string) => texts.get(path)![1],
   before: (path: string) => texts.get(path)![0],
   /** What "Add to chat" would name. */

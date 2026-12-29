@@ -417,6 +417,11 @@ export function ChangesSurface({
     baseBranch,
     ...(hideWhitespace ? ["hide-whitespace"] : []),
   ]);
+  // Find moves the list highlight without asking the viewer to navigate a
+  // second time to the top of the file. A normal selection takes over again.
+  const [foundPath, setFoundPath] = useState<string | null>(null);
+  useLayoutEffect(() => setFoundPath(null), [selected, selectionRequest, diffOwnerKey]);
+  const listSelection = foundPath && diffFiles.some(file => file.path === foundPath) ? foundPath : selected;
   const queryForFile = useCallback(
     (file: ChangedFile): WorkspaceFileDiffQuery => {
       const intent = changeOpenIntent(model.scope, model.turnFilter, file);
@@ -840,7 +845,7 @@ export function ChangesSurface({
   const rowActions: RowActions = useMemo(
     () => ({
       itemFolder: active ? folder : undefined,
-      selected,
+      selected: listSelection,
       busy: model.busy,
       // Discard only under the "All changes" filter (the full per-file revert
       // needs the whole-tree context) — never a turn view. Workbench's targets are
@@ -856,7 +861,7 @@ export function ChangesSurface({
     [
       active,
       folder,
-      selected,
+      listSelection,
       model.busy,
       model.turnFilter,
       model.scope.kind,
@@ -919,7 +924,7 @@ export function ChangesSurface({
   ]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div data-changes-surface="" tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
       <WorkbenchTabToolbar>
         <div
           data-testid="changes-toolbar"
@@ -950,6 +955,7 @@ export function ChangesSurface({
                 active={active}
                 files={viewerFiles}
                 selected={selected}
+                onFindFile={setFoundPath}
                 selectionRequest={selectionRequest}
                 requestedFile={tab.changesRequestedFile}
                 workspaceId={workspaceId}

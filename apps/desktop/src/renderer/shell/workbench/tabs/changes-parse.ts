@@ -27,6 +27,7 @@ export interface ChangedFile {
   patch: string;
   /** True for a binary file (no textual diff). */
   binary: boolean;
+  tooLarge?: boolean;
   /** True when the change is in the index (staged) — drives the green/grey
    *  state dot in the Changes list. Set by the caller from `git status`, not by
    *  the diff parser. */

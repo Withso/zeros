@@ -2,6 +2,7 @@
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
+import { setPrefs } from "../shared/theme/store";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { TurnInfo } from "../platform/turns";
@@ -47,7 +48,33 @@ const latest = { ...turn, turnId: "latest", ord: 3, startedAt: turn.endedAt! + 1
 const workspace = { id: root, path: root, repoRoot: root, repoSlug: "turn-fixture", baseBranch: "main" } as Workspace;
 setWorkspaceRowsForTesting(workspace.repoSlug, [workspace]);
 const requests: { op?: string; params?: Record<string, unknown> }[] = [];
-const patchFor = (path: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-before\n+after\n`;
+const find = params.has("find");
+if (find) {
+  setPrefs({ mode: params.get("theme") === "light" ? "light" : "dark" });
+  turn.files = ["api/users", "jobs/inactive", "routes/accounts", "routes/admin", "todos/archive", "users/users"]
+    .map(path => ({ path: `src/${path}.ts`, additions: 2, deletions: 2, status: "modified" }));
+  for (let i = 0; i < Number(params.get("skipped")); i++)
+    turn.files.push({ path: `assets${i}.bin`, status: "modified", additions: 0, deletions: 0 });
+}
+const patchFor = (path: string) => {
+  const header = `diff --git a/${path} b/${path}\n`;
+  if (path.endsWith(".bin")) return header + `Binary files a/${path} and b/${path} differ\n`;
+  const diff = `${header}--- a/${path}\n+++ b/${path}\n`;
+  if (!find) return diff + "@@ -1 +1 @@\n-before\n+after\n";
+  return diff + `@@ -1,9 +1,9 @@
+ import { json } from "../http";
+ import { requireOwner } from "../auth";
+-import { removeUser } from "../users/users";
++import { deleteUser } from "../users/users";
+${" "}
+ export async function remove(request: Request) {
+   const user = await requireOwner(request);
+-  await removeUser(user.id);
++  await deleteUser(user.id);
+   return json({ ok: true });
+ }
+`;
+};
 const noop = () => {};
 
 class FixtureBridge extends WorkspaceRuntimeClient {
@@ -79,7 +106,7 @@ setActiveBridge(new FixtureBridge());
 for (const record of [turn, nextTurn]) turnRowCache.setData(turnRowKey(chatId, record.turnId), record);
 const initial = defaultScopeFor(root);
 useWorkspaceStore.setState({ activeChatId: null, activePage: "workspace", newAgentFolder: root,
-  workbenchByScope: { [root]: { ...initial, activeId: initial.tabs.find(tab => tab.type === "files")!.id } } });
+  workbenchByScope: { [root]: { ...initial, activeId: initial.tabs.find(tab => tab.type === (find ? "changes" : "files"))!.id } } });
 Object.assign(window, { __turnChanges: {
   state: () => useWorkspaceStore.getState().workbenchByScope[root],
   filter: () => getChangesFilter(root), requests: () => requests,
@@ -116,6 +143,13 @@ function Fixture() {
   const state = useWorkspaceStore(value => value.workbenchByScope[root]);
   const changes = state.tabs.find(tab => tab.type === "changes")!;
   const reviewing = state.activeId === changes.id;
+  if (find) return <TooltipProvider><DiffWorkerPoolProvider>
+    <div data-zeros-root className="bg-bg1 text-fg1 flex h-screen justify-center">
+      <div className="border-border1 flex w-full max-w-xl flex-col border-x">
+        <ChangesSurface tab={changes} active scope={root} cwd={root} workspaceId={root} folder={root} baseBranch="main" refreshKey={0} onChanged={noop} retryReview={async () => {}} />
+      </div>
+    </div>
+  </DiffWorkerPoolProvider></TooltipProvider>;
   return <TooltipProvider><ActionsCtx.Provider value={{} as never}><DiffWorkerPoolProvider>
     <div data-zeros-root className="bg-bg1 text-fg1 flex h-screen min-w-0 flex-col">
       <div className="border-border1 flex gap-2 border-b p-2">
