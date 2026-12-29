@@ -1452,7 +1452,10 @@ export class LocalOrchestrationService {
         env: resolved.env,
         text: this.fromAgent(ctx.scope.chatId, input.message!),
         turnId,
-        presentation: this.fromAgentPresentation(ctx.scope.chatId, input.message!),
+        presentation: {
+          ...this.fromAgentPresentation(ctx.scope.chatId, input.message!),
+          ...(input.readiness && { waitedForSetup: true }),
+        },
       });
       if (outcome.kind === "accepted") {
         this.grantFromAgentMessage(ctx, chatId, input.owner, input.message!);

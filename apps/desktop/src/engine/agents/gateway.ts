@@ -1,4 +1,5 @@
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { driveFolders } from "../drive/folders";
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
@@ -4269,9 +4270,22 @@ export class AgentGateway {
     }
   }
 
+  private readonly setupNotice: AgentGatewayOptions["setupNotice"];
+  private readonly executionCommands = new Map<string, readonly { name: string }[]>();
+
   constructor(opts: AgentGatewayOptions) {
+    this.setupNotice = opts.setupNotice;
     this.projectRoot = opts.projectRoot;
-    this.events = opts.events;
+    this.events = {
+      ...opts.events,
+      onSessionUpdate: (agentId, notification) => {
+        const { sessionId, executionId, update } = notification;
+        if (this.setupNotice && update.sessionUpdate === "available_commands_update" &&
+            (!executionId || executionId === sessionId) && this.sessionAgentId(sessionId) === agentId)
+          this.executionCommands.set(sessionId, update.availableCommands);
+        opts.events.onSessionUpdate(agentId, notification);
+      },
+    };
     this.executionBoundary =
       opts.executionBoundary ??
       new RoutingExecutionBoundary({
@@ -6708,6 +6722,7 @@ export class AgentGateway {
       return { ...rest, state: "revoked", checkedAt: Date.now() };
     });
     this.executionToAgent.delete(sessionId);
+    this.executionCommands.delete(sessionId);
     this.executionAuthFingerprint.delete(sessionId);
     this.executionConnectionSources.delete(sessionId);
     this.executionToActor.delete(sessionId);
@@ -7185,10 +7200,13 @@ export class AgentGateway {
     }
     if (signal.aborted || desktopSignal?.aborted) return { stopReason: "cancelled" };
     assertDesktopProviderAvailable(agentId);
+    const setup = turnId && !isNativeCommand(prompt, agentId, this.executionCommands.get(sessionId)) && this.setupNotice?.(sessionId, turnId);
+    const prefix: ContentBlock[] = [];
+    if (productInstruction) prefix.push({ type: "text", text: productInstruction });
+    if (setup) prefix.push({ type: "text", text: setup });
     const outgoing = this.withSystemInstruction(
       sessionId,
-      this.withCwdHint(sessionId, adapter.agentId, productInstruction
-        ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
+      this.withCwdHint(sessionId, adapter.agentId, prefix.length ? [...prefix, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
     const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {
@@ -7920,6 +7938,7 @@ export class AgentGateway {
     this.failedBoundaryRetirements.clear();
     this.adapters.clear();
     this.executionToAgent.clear();
+    this.executionCommands.clear();
     this.executionAuthFingerprint.clear();
     this.executionConnectionSources.clear();
     this.executionToActor.clear();

@@ -1012,6 +1012,7 @@ describe("Local CLI workspaces", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(ports.started.at(-1)).toMatchObject({ chatId: result.chat.chatId, agentId: "codex" });
     expect(ports.started.at(-1)!.text).toMatch(/\n\nFix the parser$/);
+    expect(ports.started.at(-1)!.presentation).toMatchObject({ waitedForSetup: true });
     expect(ports.chats.get(result.chat.chatId)).toMatchObject({ agentId: "codex", lastModeId: "auto-edit" });
   });
 });

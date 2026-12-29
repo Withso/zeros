@@ -28,7 +28,10 @@ import type { TransportClient } from "../transport/types";
 
 interface Internals {
   router: { register(client: TransportClient): void };
+  sessionWorkspace: Map<string, string>;
+  workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup> };
   agents: {
+    setupNotice(sessionId: string, turnId: string): string;
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
@@ -114,6 +117,28 @@ afterEach(() => {
 });
 
 describe("Zeros Local CLI in the engine", () => {
+  it.each([false, true])("checks setup for an agent-started chat unless it waited already (waited %s)", async waited => {
+    const { state, repo } = setup(31_100);
+    upsertChat(chatRow("child", repo));
+    vi.spyOn(state.agents, "newSession").mockResolvedValue({ executionId: "exec-child", sessionId: "exec-child" });
+    let note: string | undefined;
+    vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+      state.sessionWorkspace.set("exec-child", "existing");
+      state.workspace.pendingSetup.set("existing", { automatic: { command: "make deps" }, requests: 0 });
+      note = state.agents.setupNotice("exec-child", "first");
+      return { stopReason: "end_turn" };
+    });
+    await state.localOrchestration!.ports.startTurn({
+      chatId: "child", agentId: "claude", folder: repo, env: {}, text: "work", turnId: "first",
+      presentation: { displayText: "work", ...(waited && { waitedForSetup: true }) },
+    });
+    await vi.waitFor(() => expect(note).toBeDefined());
+    const rows = listChatMessagesAfterOrd("child", 0, 10);
+    expect(rows.map(row => JSON.parse(row.payload).text)).toEqual(["work"]);
+    if (waited) expect(note).toBe("");
+    else expect(note).toContain("about to start");
+  });
+
   it("binds and prompts an agent-started chat through the desktop's own handlers", async () => {
     const { state, repo } = setup(31_101);
     upsertChat(chatRow("child", repo));

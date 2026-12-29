@@ -168,10 +168,32 @@ export class WorkspaceSetup {
   private prior?: Promise<SetupStatus | undefined>;
   get repository(): string { return this.options.workspace.repository; }
 
+  private queued = false;
+
+  planStart(createdBranch: boolean): void {
+    this.queued = createdBranch || existsSync(join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required"));
+  }
+
+  get starting(): boolean {
+    return this.queued || (this.running && !this.activeStartedAt && !this.noop) || !!this.admission;
+  }
+
+  get agentCommand(): string | undefined {
+    if (this.unborn) return;
+    const selection = this.selection ?? selectRepositorySetup({
+      setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup,
+    });
+    return selection?.kind === "script" ? selection.path : selection?.command;
+  }
+
   async agentStatus(): Promise<CloudV2SetupStatus | undefined> {
     if (this.noop) return;
     const prior = this.current ?? await (this.prior ??= this.readStatus());
-    const status = this.current ?? prior;
+    return this.liveAgentStatus ?? (prior && !prior.noop && !prior.deferred ? wireStatus(prior, false) : undefined);
+  }
+
+  get liveAgentStatus(): CloudV2SetupStatus | undefined {
+    const status = this.current;
     if (!status || status.noop || status.deferred) return;
     return wireStatus(status, this.running && status.startedAt === this.activeStartedAt);
   }
@@ -206,6 +228,7 @@ export class WorkspaceSetup {
   }
 
   start(createdBranch: boolean): void {
+    this.queued = false;
     if (this.startupOperation || this.manualOperation || this.controller.signal.aborted) return;
     // The control plane can clone a checkout and restore its branch before this worker boots.
     const cloneMarker = join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required");

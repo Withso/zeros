@@ -1,4 +1,5 @@
 import { isConversationReplayPreamble, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
+import { isNativeCommand } from "@zeros/protocol/workspace-read-tools";
 import { BotParentTools, validBotPrompt, type BotParent } from "./bot-parent";
 import { WorkspaceToolError } from "@zeros/protocol/workspace-tools";
 import { expandVisualize } from "@zeros/protocol/visualize-tools";
@@ -65,6 +66,7 @@ interface Runtime {
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
   commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
+  commands?: readonly { name: string }[];
   commandOutput?: CommandOutput;
   configRevision?: number;
   deferredConfig?: boolean;
@@ -169,7 +171,7 @@ export class Agents {
   instructions?: () => Promise<string | undefined>;
   firstWords?: (deliveryId: string) => void;
   reportAgentProgress?: (deliveryId: string) => void;
-  setupNotice?: (previous: readonly string[]) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
+  setupNotice?: (previous: readonly string[], first: boolean) => Promise<import("./workspace/setup-notices").SetupNotice | undefined>;
   reportPlanUsage?: (reading: import("@zeros/protocol/cloud-v2-relay").CloudPlanObservation) => void;
   private outboxDispatch?: OutboxDispatch;
   private contexts?: ExecutionContexts;
@@ -1104,6 +1106,7 @@ export class Agents {
       this.assertCurrent(route);
       const driver = factory();
       route.driver = driver; route.login = key; route.pendingNative = undefined;
+      route.commands = undefined;
       route.tools = new Map();
       route.interactions = this.config.agentInteractions === 1 ? new AgentInteractions(this.store, {
         chatId: route.chatId, executionId: route.id, agentId: route.agentId,
@@ -1126,6 +1129,7 @@ export class Agents {
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
+        if (event.update.sessionUpdate === "available_commands_update") route.commands = event.update.availableCommands;
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
         if (event.update.sessionUpdate === "current_mode_update" &&
             cloudPermissionMode(route.agentId, event.update.currentModeId) !== route.activePermissionMode) route.activePermissionMode = undefined;
@@ -1781,12 +1785,18 @@ export class Agents {
                 route.observeBackgroundChanges = undefined;
                 route.backgroundRefresh = undefined;
               });
-              const notice = await this.setupNotice?.(this.store.setupNotices(route.chatId));
+              const readNotice = () => this.setupNotice?.(this.store.setupNotices(route.chatId),
+                !review && this.store.firstPrompt(route.chatId, turnId));
+              let notice = review ? await readNotice() : undefined;
               // Only the driver's input gets the note. History, replay and handovers use the original entry.
-              const forDriver = <T extends { type: string }>(content: T[]) => {
-                if (!notice) return content;
-                void this.store.update(route.chatId, draft => { draft.setupNotices = notice.keys; }).catch(() => {});
-                return notice.text ? [{ type: "text" as const, text: notice.text }, ...content] : content;
+              const forDriver = <T extends { type: string }>(blocks: T[]) => {
+                if (!notice) return blocks;
+                const command = isNativeCommand(content, route.agentId, route.commands);
+                // An opening command records pending runs across driver changes, but
+                // never acknowledges an outcome the agent hasn't received.
+                const keys = command ? notice.waiting : notice.keys;
+                if (keys) void this.store.update(route.chatId, draft => { draft.setupNotices = keys; }).catch(() => {});
+                return !command && notice.text ? [{ type: "text" as const, text: notice.text }, ...blocks] : blocks;
               };
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
@@ -1848,6 +1858,7 @@ export class Agents {
                       return { completion };
                     }
                   }
+                  if (!review) notice = await readNotice();
                   if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
                       route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
                     return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
