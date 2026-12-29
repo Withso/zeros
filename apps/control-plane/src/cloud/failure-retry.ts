@@ -1,3 +1,4 @@
+import { lastingWorkerRefusals } from "./worker-refusal.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 /** Failures that recovery can get past: the boot deadline, the runtime download, Boat's transient replies and a live
  * connection that did not come back (lifecycle.ts, recovery). A failed restore counts only while its checkpoint
@@ -12,7 +13,7 @@ export const CLOUD_V2_RECOVERABLE_FAILURES: ReadonlySet<string> = new Set([
 
 type FailureRow = {
   state: string; error_code: string | null; running_at?: Date | null; stopped_at?: Date | null; boat_sandbox_id: string | null;
-  checkpoint_object?: string | null;
+  checkpoint_object?: string | null; worker_refusal_code?: string | null;
 };
 
 /** Failed for a recoverable reason after it had run (a create that never reached running may lack its checkout and
@@ -20,7 +21,7 @@ type FailureRow = {
  * locked. */
 export function cloudV2HealableFailure(row: FailureRow): boolean {
   // running_at, not activity: queueing a create's first message sets active_at before any worker starts.
-  if (row.state !== "failed" || !row.error_code || !CLOUD_V2_RECOVERABLE_FAILURES.has(row.error_code) || !row.running_at) return false;
+  if (row.state !== "failed" || !row.error_code || (!CLOUD_V2_RECOVERABLE_FAILURES.has(row.error_code) && row.worker_refusal_code !== row.error_code) || !row.running_at) return false;
   const backup = !!row.checkpoint_object;
   if (row.error_code === "checkpoint_restore_failed") return backup;
   // Loss evidence is not checked: it can describe a VM this workspace has since replaced, and the start itself rebuilds
@@ -28,13 +29,13 @@ export function cloudV2HealableFailure(row: FailureRow): boolean {
   return !!row.boat_sandbox_id || backup;
 }
 
-/** What a person's Start (recover) may restart: everything the heal scan would, and a checkout that failed on a wake.
+/** What a person's Start (recover) may restart: everything the heal scan would, and a checkout or configuration that failed on a wake.
  * The checkout is only a person's: unattended wakes (an app frame, a queued send) would fail the same checkout again
  * after every heal. stopped_at, not running_at, tells a wake from a create: a hello sets running_at before the
  * checkout runs, while only a completed stop sets stopped_at. */
 export function cloudV2RecoverableFailure(row: FailureRow): boolean {
   if (cloudV2HealableFailure(row)) return true;
-  return row.state === "failed" && row.error_code === "cloud_source_checkout_failed" && !!row.running_at && !!row.stopped_at
+  return row.state === "failed" && (row.error_code === "cloud_source_checkout_failed" || lastingWorkerRefusals.has(row.error_code ?? "")) && !!row.running_at && !!row.stopped_at
     && (!!row.boat_sandbox_id || !!row.checkpoint_object);
 }
 
@@ -45,11 +46,11 @@ const CODES = [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => { if (!/^[a-z0-9_]+
 export function cloudV2HealableFailureSql(alias: string): string {
   if (!/^[a-z_]+$/.test(alias)) throw new Error("Invalid alias");
   const w = alias;
-  return `coalesce(${w}.state='failed' AND ${w}.error_code IN (${CODES}) AND ${w}.running_at IS NOT NULL
+  return `coalesce(${w}.state='failed' AND (${w}.error_code IN (${CODES}) OR ${w}.error_code=${w}.worker_refusal_code) AND ${w}.running_at IS NOT NULL
     AND (${w}.checkpoint_object IS NOT NULL OR (${w}.error_code<>'checkpoint_restore_failed' AND ${w}.boat_sandbox_id IS NOT NULL)), false)`;
 }
 
 /** cloudV2HealableFailureSql("w") as a fragment (the sweep probe's heal term); the same text. */
-export const CLOUD_V2_HEALABLE_FAILURE_W = sql`coalesce(w.state='failed' AND w.error_code IN (${SqlFragment.list(
-  [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => SqlFragment.text(code, /^[a-z0-9_]+$/)))}) AND w.running_at IS NOT NULL
+export const CLOUD_V2_HEALABLE_FAILURE_W = sql`coalesce(w.state='failed' AND (w.error_code IN (${SqlFragment.list(
+  [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => SqlFragment.text(code, /^[a-z0-9_]+$/)))}) OR w.error_code=w.worker_refusal_code) AND w.running_at IS NOT NULL
     AND (w.checkpoint_object IS NOT NULL OR (w.error_code<>'checkpoint_restore_failed' AND w.boat_sandbox_id IS NOT NULL)), false)`;
