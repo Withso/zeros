@@ -450,9 +450,10 @@ it("lets other work through while it packs", async () => {
   a.state.room = false;
   for (let id = 0; id < 60; id++) a.open(server.port);
   await pause(400);
-  // All of it waits, and is packed at one go otherwise.
-  let longest = 0, last = performance.now(), looking = true;
-  const look = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
+  // All of it waits, and is packed at one go otherwise. Its own work counts, not what else a busy computer does meanwhile.
+  const worked = () => { const { user, system } = process.cpuUsage(); return (user + system) / 1_000; };
+  let longest = 0, last = worked(), looking = true;
+  const look = () => { const now = worked(); longest = Math.max(longest, now - last); last = now; if (looking) setImmediate(look); };
   a.state.room = true;
   look();
   await vi.waitFor(() => expect(a.said.filter(part => part.kind === "data").length).toBeGreaterThanOrEqual(60), { timeout: 5_000 });
@@ -540,12 +541,12 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
   });
 
   it("counts one whose server is slow with the rest until that closes, and lets it make room", async () => {
-    const slow = await apart("c.pause();c.end('bye')"), { app, previews } = world({ limits: { person: 3, idleMs: 800, lingerMs: 60_000 } }), a = app(), before = sockets();
+    const slow = await apart("c.pause();c.end('bye')"), { app, previews } = world({ limits: { person: 3, idleMs: 60_000, lingerMs: 60_000 } }), a = app(), before = sockets(), now = Date.now;
     const ends = async () => {
       const id = a.open(slow.port, { family: 4 });
       await vi.waitFor(() => expect(a.kinds(id).at(-1)).toBe("end"));
-      // More than the system itself keeps for a server that doesn't read.
-      for (let sent = 0, quiet = 0; quiet < 20;) {
+      // More than the system itself keeps for a server that doesn't read. It may ask that one again after 200 ms.
+      for (let sent = 0, quiet = 0; quiet < 150;) {
         const took = a.said.reduce((sum, part) => sum + (part.id === id && part.kind === "took" ? part.bytes : 0), 0);
         if (sent - took + 60_000 > PREVIEW_LIMITS.window) { quiet++; await pause(2); continue; }
         a.data(id, Buffer.alloc(60_000));
@@ -556,8 +557,9 @@ describe.runIf(process.platform === "linux")("every socket counts for as long as
     for (let count = 0; count < 3; count++) await ends();
     expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
     expect(await a.over(a.open(slow.port, { family: 4 }))).toEqual({ kind: "refused", reason: "too-many" });
-    await pause(850);
-    await ends();
+    // Filling the three takes a slow computer longer than any short idle time, so that passes on the clock alone.
+    const later = vi.spyOn(Date, "now").mockImplementation(() => now() + 60_001);
+    try { await ends(); } finally { later.mockRestore(); }
     expect([sockets() - before, previews.connections.size]).toEqual([3, 3]);
     previews.close();
     expect([sockets() - before, previews.connections.size]).toEqual([0, 0]);
