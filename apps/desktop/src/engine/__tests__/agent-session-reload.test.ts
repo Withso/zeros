@@ -88,7 +88,7 @@ interface TestEngineInternals {
     string,
     { agentId: string; request: RequestPermissionRequest }
   >;
-  workspace: { pendingSetup: Map<string, string | null>; resolveCwd: (workspaceId: string) => string };
+  workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup>; resolveCwd: (workspaceId: string) => string };
   pty: { isWithinAllowed: (dir: string) => boolean };
   agentSpawnOpts(
     message: unknown,
@@ -417,7 +417,7 @@ describe("agent session continuity across a local renderer reload", () => {
     try {
       upsertChat(persistedChat("new-chat", { folder: root }));
       const state = internals(new ZerosEngine({ root, port: 29_904 }));
-      state.workspace.pendingSetup.set("new-workspace", "make deps");
+      state.workspace.pendingSetup.set("new-workspace", { automatic: { command: "make deps" }, requests: 0 });
       const send = (session: string, turnId: string) => {
         state.sessionChat.set(session, "new-chat");
         state.sessionWorkspace.set(session, "new-workspace");

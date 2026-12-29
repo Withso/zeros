@@ -1,5 +1,6 @@
 import { getWorkspaceMeta, SETUP_RESTORE_KEY } from "../git/state";
 import { resolveRepositorySetupCommand } from "../git/setup-hooks";
+import type { PendingSetup } from "../git/setup-runner";
 import { handleDrive } from "../drive/window";
 import { driveFolders } from "../drive/folders";
 import { TranscriptPage, readRowPart } from "./transcript-page";
@@ -1900,8 +1901,23 @@ export class WorkspaceService {
   ): void {
     this.setupRunner = fn;
   }
-  /** Creation command (null while a branch seeds), or a manual run awaiting resolution. */
-  readonly pendingSetup = new Map<string, string | null | { cwd: string; requests: number }>();
+
+  readonly pendingSetup = new Map<string, PendingSetup>();
+
+  /** Counts a run as pending until the returned function is called: `command` for the one after creation, `cwd` for one by hand. */
+  holdSetup(workspaceId: string, run: { command: string | null } | { cwd: string }): () => void {
+    const pending: PendingSetup = this.pendingSetup.get(workspaceId) ?? { requests: 0 };
+    this.pendingSetup.set(workspaceId, pending);
+    if ("cwd" in run) {
+      pending.requests++;
+      pending.cwd = run.cwd;
+    } else pending.automatic = run;
+    return () => {
+      if ("cwd" in run) pending.requests--;
+      else pending.automatic = undefined;
+      if (!pending.requests && !pending.automatic) this.pendingSetup.delete(workspaceId);
+    };
+  }
 
   /** The engine's post-create submodule step (never rejects). Injected like
    *  the setup runner so create-from-branch shares the workspace.create order:
@@ -3421,10 +3437,7 @@ export class WorkspaceService {
             message: "Workspace not found.",
           });
         }
-        const current = this.pendingSetup.get(workspaceId);
-        const pending = current && typeof current === "object" ? current : { cwd: ws?.path ?? localRepoRoot!, requests: 0 };
-        pending.requests++;
-        this.pendingSetup.set(workspaceId, pending);
+        const settled = this.holdSetup(workspaceId, { cwd: ws?.path ?? localRepoRoot! });
         if (id !== undefined) this.restoreSetupStarts.add(workspaceId);
         try {
           const started = ws
@@ -3433,7 +3446,7 @@ export class WorkspaceService {
           return { ok: started, hasCommand: started };
         } finally {
           if (id !== undefined) this.restoreSetupStarts.delete(workspaceId);
-          if (--pending.requests === 0 && this.pendingSetup.get(workspaceId) === pending) this.pendingSetup.delete(workspaceId);
+          settled();
         }
       }
       // ── Setup tab: stop a live setup run (records "stopped", not "failed").
@@ -6221,7 +6234,7 @@ export class WorkspaceService {
           // A bounded create-time seed scan may still be completing. Do not let
           // setup read a half-copied .env/.npmrc, and do not hold the create RPC
           // open while that uncommon cold-disk pass finishes.
-          this.pendingSetup.set(result.workspaceId, null);
+          const settled = this.holdSetup(result.workspaceId, { command: null });
           void whenSeedingSettled(result.workspaceId)
             .then(() => this.submoduleFetcher?.(result.workspaceId))
             .then(async () => {
@@ -6236,9 +6249,7 @@ export class WorkspaceService {
                   err instanceof Error ? err.message : String(err)
                 }`,
               );
-            }).finally(() => {
-              if (this.pendingSetup.get(result.workspaceId) === null) this.pendingSetup.delete(result.workspaceId);
-            });
+            }).finally(settled);
         }
         return result;
       }

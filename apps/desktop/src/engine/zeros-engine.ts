@@ -9091,8 +9091,8 @@ export class ZerosEngine {
         }),
       );
       const created = op === "workspace.create" ? result as CreatedWorkspace | null : null;
-      if (created?.setupCommand && created.automation !== "off")
-        this.workspace.pendingSetup.set(created.workspaceId, created.setupCommand);
+      const setupSettled = created?.setupCommand && created.automation !== "off"
+        ? this.workspace.holdSetup(created.workspaceId, { command: created.setupCommand }) : undefined;
       if (!editing) respond();
       // Kick off BACKGROUND setup for a freshly-created workspace: the
       // worktree already exists (create returned), so a slow `pnpm install` runs
@@ -9136,10 +9136,7 @@ export class ZerosEngine {
                 `[setup] failed to start for ${created.workspaceId}:`,
                 err,
               ),
-            ).finally(() => {
-              if (this.workspace.pendingSetup.get(created.workspaceId) === created.setupCommand)
-                this.workspace.pendingSetup.delete(created.workspaceId);
-            });
+            ).finally(setupSettled);
         }
       }
       // Cross-device live sync: tell the other clients a list changed

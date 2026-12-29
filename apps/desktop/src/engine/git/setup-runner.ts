@@ -82,6 +82,15 @@ export interface SetupTarget {
   baseBranch: string;
 }
 
+/** Runs of one workspace that haven't started yet, whoever asked for them. */
+export interface PendingSetup {
+  /** The run that follows creation. A branch checkout looks up its command later, so it is null until then. */
+  automatic?: { command: string | null };
+  /** Requests by hand, and the checkout they take their command from. */
+  requests: number;
+  cwd?: string;
+}
+
 interface SetupEntry {
   cwd: string;
   exitCode?: number;
@@ -701,18 +710,20 @@ export class SetupManager {
 
   /** During seeding an ordinary checkout already says running on disk, while
    * a branch checkout has no result until its first process starts. */
-  agentSetup(id: string, scheduled?: string | null | { cwd: string }): PromptSetup | undefined {
+  agentSetup(id: string, pending?: PendingSetup): PromptSetup | undefined {
     const ws = getWorkspaceById(id);
     if (ws && (ws.archivedAt != null || ws.placement === "cloud")) return;
     const flight = this.starting.get(id), entry = this.entries.get(id);
     const state = ws ? ws.setupState : entry?.state;
-    const rerun = typeof scheduled === "object" && scheduled !== null;
-    if (state === "passed" && !flight && !rerun) return { state };
     const restored = ws && !state && getWorkspaceMeta(id, SETUP_RESTORE_KEY);
-    if (!state && !flight && scheduled === undefined && !restored) return;
+    // The run after creation is skipped once the workspace was archived and brought back.
+    const automatic = restored || ws?.archivedHead ? undefined : pending?.automatic;
+    const starting = !!flight || !!pending?.requests || (!!automatic && !(state === "running" && entry));
+    if (state === "passed" && !starting) return { state };
+    if (!state && !starting && !restored) return;
     // A completed run's command may since have been removed from the checkout.
-    let command = flight?.command ?? (rerun || restored ? null : (state === "running" && entry?.command) || scheduled);
-    const cwd = rerun ? scheduled.cwd : ws?.path ?? entry?.cwd;
+    let command = flight?.command ?? (pending?.requests || restored ? null : (state === "running" && entry?.command) || automatic?.command);
+    const cwd = pending?.requests ? pending.cwd : ws?.path ?? entry?.cwd;
     if (!command && cwd) {
       command = resolveRepoScript(cwd, "setup");
       if (!command && process.env.ZEROS_AUTORUN_SETUP_SH === "1" && existsSync(path.join(ws?.repoRoot ?? cwd, ".zeros/setup.sh")))
@@ -720,7 +731,7 @@ export class SetupManager {
     }
     if (!command || command === GIT_LFS_SETUP_STEP) return;
     if (command.startsWith(GIT_LFS_SETUP_STEP + "\n")) command = command.slice(GIT_LFS_SETUP_STEP.length + 1);
-    if (flight || rerun || (!state && scheduled !== undefined && !restored) || (state === "running" && !entry))
+    if (starting || (state === "running" && !entry))
       return { state: "starting", command };
     if (state === "running") return { state, command };
     if (state === "failed" && entry?.exitCode != null) return { state, exitCode: entry.exitCode };

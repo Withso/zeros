@@ -42,7 +42,7 @@ export async function setupNotice(setups: WorkspaceSetup[], previous: readonly s
     }
     const subject = several ? `Setup for ${name}` : "Workspace setup";
     if (status.state === "succeeded") {
-      // An old success only closes the wait in a chat that heard about this exact run.
+      // An old success only closes the wait in a chat waiting for this exact run.
       if (previous.includes(pending) || previous.includes(JSON.stringify([name, status.startedAt, "running"]))) finished.push(`${subject} finished.`);
     } else if (status.state === "interrupted") finished.push(`${subject} was interrupted.`);
     else {

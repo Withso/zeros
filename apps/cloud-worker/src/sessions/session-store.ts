@@ -118,7 +118,7 @@ export interface SessionData {
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
-  /** Latest setup phase sent to this chat's driver, without any log or prompt content. */
+  /** Setup phases reported to this chat or pending when it opened with a command. */
   setupNotices?: string[];
   pendingInteractions?: SavedInteraction[];
   /** Owned by the resolver. Never copied from provider output or exposed through legacy worker reads. */

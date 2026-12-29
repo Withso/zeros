@@ -121,7 +121,7 @@ describe("SetupManager", () => {
     const held = new Promise<void>(resolve => { admit = resolve; });
     const queued = new Promise<void>(resolve => { dispatch = resolve; });
     const manager = new SetupManager(svc, () => {}, async () => { await held; return {}; }, testBoundaryFactory);
-    const send = queued.then(() => manager.agentSetup(workspaceId, "make install"));
+    const send = queued.then(() => manager.agentSetup(workspaceId, { automatic: { command: "make install" }, requests: 0 }));
     const start = () => manager.start({ workspaceId, command: "make install" });
     const pending = first === "setup" ? start() : undefined;
     dispatch();
@@ -130,6 +130,8 @@ describe("SetupManager", () => {
     admit();
     await run;
     expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "running" });
+    // A live run stays readable as such while creation's own run still waits.
+    expect(manager.agentSetup(workspaceId, { automatic: { command: "make install" }, requests: 0 })).toEqual({ state: "running", command: "make install" });
     manager.handleExit(created[0]!, 9);
     const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make install");
     try { expect(manager.agentSetup(workspaceId)).toMatchObject({ state: "failed", exitCode: 9 }); } finally { script.mockRestore(); }
@@ -160,7 +162,7 @@ describe("SetupManager", () => {
       setWorkspaceMeta(workspaceId, "setup.restore.v1", "new");
       expect(manager.agentSetup(workspaceId)).toEqual({ state: "not_run" });
       script.mockReturnValue("");
-      expect(manager.agentSetup(workspaceId, "stale install")).toBeUndefined();
+      expect(manager.agentSetup(workspaceId, { automatic: { command: "stale install" }, requests: 0 })).toBeUndefined();
     } finally {
       script.mockRestore();
     }
@@ -171,7 +173,8 @@ describe("SetupManager", () => {
     insertWorkspace(sampleWorkspace(workspaceId, { setupState: "running" }));
     const manager = new SetupManager(fakePty().svc, () => {}, async () => { throw new Error("No shell"); }, testBoundaryFactory);
     await expect(manager.start({ workspaceId, command: "make install" })).rejects.toThrow("No shell");
-    expect(manager.agentSetup(workspaceId, "make install")).toEqual({ state: "failed" });
+    const script = vi.spyOn(repoScripts, "resolveRepoScript").mockReturnValue("make install");
+    try { expect(manager.agentSetup(workspaceId)).toEqual({ state: "failed" }); } finally { script.mockRestore(); }
   });
 
   it("forgets the previous checkout's setup output and ignores stale restore buttons", async () => {

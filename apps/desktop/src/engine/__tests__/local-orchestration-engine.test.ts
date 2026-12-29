@@ -29,7 +29,7 @@ import type { TransportClient } from "../transport/types";
 interface Internals {
   router: { register(client: TransportClient): void };
   sessionWorkspace: Map<string, string>;
-  workspace: { pendingSetup: Map<string, string | null> };
+  workspace: { pendingSetup: Map<string, import("../git/setup-runner").PendingSetup> };
   agents: {
     setupNotice(sessionId: string, turnId: string): string;
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
@@ -124,7 +124,7 @@ describe("Zeros Local CLI in the engine", () => {
     let note: string | undefined;
     vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
       state.sessionWorkspace.set("exec-child", "existing");
-      state.workspace.pendingSetup.set("existing", "make deps");
+      state.workspace.pendingSetup.set("existing", { automatic: { command: "make deps" }, requests: 0 });
       note = state.agents.setupNotice("exec-child", "first");
       return { stopReason: "end_turn" };
     });
