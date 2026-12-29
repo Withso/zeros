@@ -5724,6 +5724,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       });
       const paint = () => {
         for (const start of painted) {
+          if (!start.overlay?.isConnected) {
+            start.overlay = frameElementsRef.current.get(frame.file)?.querySelector<HTMLElement>(
+              `[data-design-element-overlay="${CSS.escape(start.nodeId)}"]`,
+            ) ?? null;
+          }
           if (!start.overlay) continue;
           start.overlay.style.left = `${start.overlayFrame.left + delta.x}px`;
           start.overlay.style.top = `${start.overlayFrame.top + delta.y}px`;
@@ -5797,7 +5802,9 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           });
         savedEditingSession?.retain(measured);
       };
+      let lastPointer: PointerEvent | null = null;
       const move = (pointerEvent: PointerEvent) => {
+        lastPointer = pointerEvent;
         if (waiting) {
           waiting.pointer = pointerEvent;
           return;
@@ -5861,6 +5868,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         paint();
         loop.author({});
       };
+      // A replacement document has no preview. Replay the held position
+      // through the same group measurement and conflict checks as a move.
+      const stopFollowing = useDesignRuntimeStore.subscribe(({ byWorkspace }) => {
+        if (!moved || waiting || !lastPointer || !isOwned()) return;
+        const next = byWorkspace[workspaceId]?.frames[frame.file]?.snapshot;
+        if (next && next.sourceVersion !== frame.sourceVersion &&
+          next.sourceVersion === designFrameRuntime(workspaceId, frame.file)?.sourceVersion) move(lastPointer);
+      });
       const cleanup = (committing = false) => {
         if (committing) loop.finish();
         else loop.stop();
@@ -6038,8 +6053,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         pointerId: event.pointerId,
         cursor: DESIGN_ARROW_CURSOR,
         onMove: move,
-        onFinish: finish,
-        onCancel: cancel,
+        onFinish: () => { stopFollowing(); finish(); },
+        onCancel: () => { stopFollowing(); cancel(); },
       });
       return true;
     },
