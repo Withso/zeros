@@ -2,7 +2,7 @@ import { ChevronRight, TriangleAlert } from "./design-icons";
 import type React from "react";
 import type { DesignLintViolationWire } from "../../platform/git";
 import { cn } from "../../shared/ui/cn";
-import { Button, Popover, PopoverContent, PopoverTrigger } from "../../shared/ui/primitives";
+import { Button, Popover, PopoverAnchor, PopoverContent, PopoverTrigger, Tooltip } from "../../shared/ui/primitives";
 import { designFrameLintBadgeLabel, groupDesignLintViolations } from "./design-lint-summary";
 
 /** Runtime audits report one finding per layer; a frame can carry hundreds. */
@@ -11,33 +11,50 @@ const ROWS_PER_RULE = 20;
 const stop = (event: React.SyntheticEvent) => event.stopPropagation();
 
 /** A frame's findings as one quiet row under the panel header (S4): its
- * tone glyph and count, opening the list of findings. */
-export function DesignFrameLintBadge({ title, violations, onSelectLayer }: {
+ * tone glyph and count, opening the list of findings. In the head of the full
+ * panel an icon with the number, so that no row moves when they come and go. */
+export function DesignFrameLintBadge({ title, icon = false, violations, onSelectLayer }: {
   title: string;
+  icon?: boolean;
   violations: readonly DesignLintViolationWire[];
   onSelectLayer: (oid: string) => void;
 }) {
   if (violations.length === 0) return null;
   const errors = violations.some((violation) => violation.severity === "error");
   const label = designFrameLintBadgeLabel(violations);
+  const trigger = (
+    <PopoverTrigger asChild>
+      <Button
+        type="button"
+        variant="ghost"
+        data-design-frame-lint=""
+        data-severity={errors ? "error" : "warning"}
+        aria-label={`${label} in ${title}`}
+        className={cn("text-fg2 text-xs leading-4.5 font-normal", icon ? "h-6 shrink-0 gap-1 rounded-md px-1"
+          : "h-8 w-full min-w-0 justify-start gap-2 rounded-none pr-1.5 pl-3 text-left")}
+        onPointerDown={stop}
+        onDoubleClick={stop}
+      >
+        <TriangleAlert className={cn("shrink-0", icon ? "size-3.5" : "size-4", errors ? "text-red-text" : "text-yellow-text")} aria-hidden="true" />
+        {icon ? violations.length : (
+          <>
+            <span className="min-w-0 flex-1 truncate">{label}</span>
+            <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+          </>
+        )}
+      </Button>
+    </PopoverTrigger>
+  );
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          data-design-frame-lint=""
-          data-severity={errors ? "error" : "warning"}
-          aria-label={`${label} in ${title}`}
-          className="text-fg2 h-8 w-full min-w-0 justify-start gap-2 rounded-none pr-1.5 pl-3 text-left text-xs leading-4.5 font-normal"
-          onPointerDown={stop}
-          onDoubleClick={stop}
-        >
-          <TriangleAlert className={cn("size-4 shrink-0", errors ? "text-red-text" : "text-yellow-text")} aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
-        </Button>
-      </PopoverTrigger>
+      {icon ? (
+        <>
+          <Tooltip label={label}>{trigger}</Tooltip>
+          {/* The list opens beside the panel, not over it. The anchor that
+            * mounts last counts, so this one stands behind the trigger. */}
+          <PopoverAnchor className="pointer-events-none absolute inset-0" />
+        </>
+      ) : trigger}
       <PopoverContent
         aria-label={`Findings in ${title}`}
         align="start"
