@@ -70,6 +70,15 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_PLANS_ENABLED: "maybe" })).toThrow(/ORGANIZATION_PLANS_ENABLED/);
   });
 
+  it("leaves the limits off, and can note but not refuse", () => {
+    expect(loadConfig(baseEnv()).organizationLimits).toBe("off");
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: "" }).organizationLimits).toBe("off");
+    expect(loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: " Note " }).organizationLimits).toBe("note");
+    for (const value of ["refuse", "on", "true"]) {
+      expect(() => loadConfig({ ...baseEnv(), ORGANIZATION_LIMITS: value })).toThrow(/ORGANIZATION_LIMITS/);
+    }
+  });
+
   it("supports a dedicated direct event listener using runtime privileges", () => {
     const config = loadConfig({...baseEnv(), DATABASE_URL: "postgres://app@primary.test:5432/zeros",
       DATABASE_LISTEN_URL: "postgres://app@primary.test:5432/zeros"});
