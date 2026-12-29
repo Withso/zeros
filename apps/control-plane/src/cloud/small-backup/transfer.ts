@@ -1,4 +1,5 @@
-import { openArchive, sealArchive } from "./archive.js";
+import { createHash } from "node:crypto";
+import { openArchive, openList, sealArchive } from "./archive.js";
 import { captureBefore } from "./capture.js";
 import { withinBudget } from "./deadline.js";
 import type { SmallBackup, Source } from "./format.js";
@@ -13,9 +14,17 @@ type Options = {
 };
 
 // Machine side. Only this side sees either manifest or compares file names.
-async function download(session: Session, object: string): Promise<SmallBackup> {
-  const { address, bytes, key } = await session.load(object);
-  try { return await openArchive(bytes, address, key); }
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+function download(session: Session, object: string, part: "list"): ReturnType<typeof openList>;
+function download(session: Session, object: string, part: "full"): Promise<SmallBackup>;
+async function download(session: Session, object: string, part: "list" | "full") {
+  const grant = await session.load(object, part === "list");
+  const bytes = await grant.get();
+  check(bytes.length === grant.size && (part === "list" || digest(bytes) === grant.digest));
+  const decode = part === "list" ? openList : openArchive;
+  const key = await grant.unlock();
+  try { return await decode(bytes, grant.address, key); }
   finally { key.fill(0); }
 }
 
@@ -26,9 +35,9 @@ export async function readSmallBackup(service: BackupService, access: Access): P
     const session = service(access, budget);
     const snapshot = await session.snapshot();
     check(snapshot.latest);
-    const saves: Recovery = { olderUnavailable: false, latest: await download(session, snapshot.latest), expiresAt: expiresAfterUse(snapshot.lastUse) };
+    const saves: Recovery = { olderUnavailable: false, latest: await download(session, snapshot.latest, "full"), expiresAt: expiresAfterUse(snapshot.lastUse) };
     if (snapshot.older) {
-      try { saves.older = await download(session, snapshot.older); }
+      try { saves.older = await download(session, snapshot.older, "full"); }
       catch { saves.olderUnavailable = true; }
     }
     // Revocation, expiry or replacement must still reject the entire read.
@@ -44,7 +53,7 @@ export async function writeSmallBackup(service: BackupService, options: Options)
     const snapshot = await session.snapshot();
     const save = await captureBefore(options.sources, options.projectRoot, budget);
     async function compare(object: string) {
-      try { return await download(session, object); }
+      try { return await download(session, object, "list"); }
       catch {
         // A missing object or retired key must not poison later stops.
         // The time limit, access and stop claim still apply to this write.
@@ -72,7 +81,9 @@ export async function writeSmallBackup(service: BackupService, options: Options)
       // Verify the exact representation before the service confirms the
       // stored ciphertext. A writer/reader mismatch cannot displace a save.
       check((await openArchive(bytes, ticket.address, ticket.key)).fingerprint === save.fingerprint);
-      await ticket.upload(bytes, keep);
+      const upload = ticket.prepare({ size: bytes.length, listBytes: bytes.readUInt32BE(), digest: digest(bytes) }, keep);
+      await upload.put(bytes);
+      await upload.confirm();
     } finally { ticket.key.fill(0); }
     return "saved";
   });

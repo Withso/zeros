@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { CloudAgentCredentialKeys } from "../../agent-credentials/agent-credential-envelope.js";
 import { FRAME_BYTES, WORKSPACE_LIMIT } from "./format.js";
 import type { Budget } from "./deadline.js";
@@ -9,7 +9,9 @@ import { expiresAfterUse } from "./retention.js";
 
 export type Access = { workspace: string; accessEpoch: string };
 export type Stop = { machine: string; generation: string; attempt: string };
-type Pointer = Address & { envelope: Envelope; size: number; digest: string };
+type Receipt = { size: number; listBytes: number; digest: string };
+type Pointer = Address & Receipt & { envelope: Envelope };
+type UploadHeaders = { IfNoneMatch: "*"; ChecksumSHA256?: string };
 type Snapshot = { latest: string | undefined; older: string | undefined; lastUse: number };
 export type Row = Access & {
   authorized: boolean; deleted?: boolean; wakeWaiting?: boolean; lastUse: number; stop?: Stop;
@@ -22,15 +24,25 @@ export type Row = Access & {
 // with the callback. A pending object is registered before allowing a PUT.
 export interface Storage {
   atomic<T>(workspace: string, signal: AbortSignal, use: (row: Row | undefined) => T): Promise<T>;
-  put(object: string, bytes: Buffer, signal: AbortSignal): Promise<void>;
-  get(object: string, signal: AbortSignal): Promise<Buffer>;
+  // Require both PUT validation and HEAD with a full SHA-256 before opting in.
+  signedSha256?: boolean;
+  head(object: string, signal: AbortSignal): Promise<{ size: number; checksum?: string }>;
+  put(object: string, bytes: Buffer, signal: AbortSignal, signed: UploadHeaders): Promise<void>;
+  get(object: string, signal: AbortSignal, prefixBytes?: number): Promise<Buffer>;
   isRetired(workspace: string, object: string): Promise<boolean>;
   remove(object: string): Promise<void>;
 }
 
-function verify(bytes: Buffer, pointer: Pointer) {
-  check(bytes.length === pointer.size && bytes.length <= WORKSPACE_LIMIT &&
-    createHash("sha256").update(bytes).digest("hex") === pointer.digest);
+function validate({ size, listBytes, digest }: Receipt) {
+  check(Number.isInteger(size) && size > FRAME_BYTES && size <= WORKSPACE_LIMIT);
+  check(Number.isInteger(listBytes) && listBytes > 72 && listBytes < size - 28);
+  check(/^[a-f0-9]{64}$/.test(digest));
+}
+
+async function verify(storage: Storage, pointer: Pointer, signal: AbortSignal) {
+  const { size, checksum } = await storage.head(pointer.object, signal);
+  check(size === pointer.size);
+  if (storage.signedSha256 || checksum !== undefined) check(checksum === Buffer.from(pointer.digest, "hex").toString("base64"));
 }
 
 // Resuming use after a full idle period must not bring back an object
@@ -49,8 +61,8 @@ function addressOf({ workspace, object, version, madeAt }: Address): Address {
   return { workspace, object, version, madeAt };
 }
 
-// Server side. Only ciphertext, object identities and a choice between the
-// two known slots cross back from the machine.
+// The get and put closures stand in for scoped machine-to-storage requests.
+// The server handles only metadata, key grants and the choice of prior slot.
 export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) {
   function session(access: Access, budget: Budget, claim?: Stop) {
     const stop = claim && { ...claim };
@@ -68,22 +80,27 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
       });
     }
 
-    async function load(object: string) {
+    async function load(object: string, listOnly: boolean) {
       const pointer = await atomic(row => {
         const slots = active(row);
         const slot = slots?.latest.object === object ? slots.latest : slots?.older;
         check(slot && slot.object === object && slot.workspace === workspace);
         binding(slot);
+        validate(slot);
         return slot;
       });
       budget.check();
-      const bytes = await storage.get(object, signal);
-      verify(bytes, pointer);
-      return atomic(row => {
-        const slots = active(row);
-        check(slots?.latest.object === object || slots?.older?.object === object);
-        return { address: addressOf(pointer), key: unlockKey(pointer, pointer.envelope, keys), bytes };
-      });
+      if (listOnly) await verify(storage, pointer, signal);
+      budget.check();
+      return {
+        address: addressOf(pointer), digest: pointer.digest, size: listOnly ? pointer.listBytes : pointer.size,
+        get: () => storage.get(object, signal, listOnly ? pointer.listBytes : undefined),
+        unlock: () => atomic(row => {
+          const slots = active(row);
+          check(slots?.latest.object === object || slots?.older?.object === object);
+          return unlockKey(pointer, pointer.envelope, keys);
+        }),
+      };
     }
 
     async function begin(snapshot: Snapshot) {
@@ -98,23 +115,29 @@ export function backupService(storage: Storage, keys: CloudAgentCredentialKeys) 
       const envelope = issueKey(address, keys);
       return {
         address: addressOf(address), key: unlockKey(address, envelope, keys),
-        async upload(bytes: Buffer, keep?: string) {
+        prepare({ size, listBytes, digest }: Receipt, keep?: string) {
           budget.check();
-          check(bytes.length > FRAME_BYTES && bytes.length <= WORKSPACE_LIMIT);
-          const pointer = { ...address, envelope, size: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") };
-          await storage.put(address.object, bytes, signal);
-          budget.check();
-          verify(await storage.get(address.object, signal), pointer);
-          await atomic(row => {
-            current(row, snapshot);
-            check(row.pending?.object === pointer.object);
-            const slots = active(row);
-            const older = keep === snapshot.latest ? slots?.latest : slots?.older;
-            check(keep === undefined || (older && keep === older.object));
-            row.slots = { latest: pointer, ...(keep && older && { older }), expiresAt: expiresAfterUse(row.lastUse) };
-            row.publishedAttempt = stop.attempt;
-            delete row.pending;
-          });
+          const pointer = { ...address, envelope, size, listBytes, digest };
+          validate(pointer);
+          const signed: UploadHeaders = { IfNoneMatch: "*" };
+          if (storage.signedSha256) signed.ChecksumSHA256 = Buffer.from(digest, "hex").toString("base64");
+          return {
+            put: (bytes: Buffer) => storage.put(address.object, bytes, signal, signed),
+            async confirm() {
+              budget.check();
+              await verify(storage, pointer, signal);
+              await atomic(row => {
+                current(row, snapshot);
+                check(row.pending?.object === pointer.object);
+                const slots = active(row);
+                const older = keep === snapshot.latest ? slots?.latest : slots?.older;
+                check(keep === undefined || (older && keep === older.object));
+                row.slots = { latest: pointer, ...(keep && older && { older }), expiresAt: expiresAfterUse(row.lastUse) };
+                row.publishedAttempt = stop.attempt;
+                delete row.pending;
+              });
+            },
+          };
         },
       };
     }

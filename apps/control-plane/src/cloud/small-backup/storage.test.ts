@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -24,14 +24,25 @@ function setup() {
       for (const object of before) if (object && !after.has(object)) retired.add(object);
       return result;
     },
-    async put(object, bytes) {
+    signedSha256: true,
+    async put(object, bytes, signal, headers) {
+      signal.throwIfAborted();
+      if (headers.IfNoneMatch !== "*") throw new Error("mutable object");
+      if (storage.signedSha256 && headers.ChecksumSHA256 !== createHash("sha256").update(bytes).digest("base64")) {
+        throw new Error("checksum mismatch");
+      }
       if (objects.has(object) || row.pending?.object !== object) throw new Error("unregistered upload");
       objects.set(object, Buffer.from(bytes));
     },
-    async get(object) {
+    async head(object) {
       const bytes = objects.get(object);
       if (!bytes) throw new Error("missing object");
-      return Buffer.from(bytes);
+      return { size: bytes.length, ...(storage.signedSha256 && { checksum: createHash("sha256").update(bytes).digest("base64") }) };
+    },
+    async get(object, _signal, count) {
+      const bytes = objects.get(object);
+      if (!bytes) throw new Error("missing object");
+      return Buffer.from(bytes.subarray(0, count));
     },
     async isRetired(id, object) { return id === workspace && retired.has(object); },
     async remove(object) { objects.delete(object); },
@@ -152,11 +163,10 @@ it("rejects corrupted confirmation and hides storage errors while keeping the pr
   const object = f.row.slots!.latest.object;
   f.next();
   writeFileSync(join(f.main, "private-name"), "changed");
-  const get = f.storage.get;
-  vi.spyOn(f.storage, "get").mockImplementation(async (id, signal) => {
-    const bytes = await get(id, signal);
-    if (id !== object) bytes[42] = bytes[42]! ^ 1;
-    return bytes;
+  const head = f.storage.head;
+  vi.spyOn(f.storage, "head").mockImplementation(async (id, signal) => {
+    const result = await head(id, signal);
+    return id === object ? result : { ...result, checksum: "wrong" };
   });
   await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
   expect(f.row.slots!.latest.object).toBe(object);
@@ -364,4 +374,79 @@ it("prefers an older readable save that fills a gap to an unreadable latest", as
   expect(await f.write()).toBe("saved");
   expect(f.row.slots!.older?.object).toBe(first);
   expect((await f.read()).olderUnavailable).toBe(false);
+});
+
+it("compares only sealed lists and confirms uploads with metadata alone", async () => {
+  const f = setup();
+  const get = vi.spyOn(f.storage, "get");
+  const put = vi.spyOn(f.storage, "put");
+  writeFileSync(join(f.main, "note"), randomBytes(1_000_000));
+  await f.write();
+  expect(get).not.toHaveBeenCalled();
+  const first = f.row.slots!.latest;
+  expect(first.listBytes).toBeLessThan(4096);
+  expect(first.size).toBeGreaterThan(1_000_000);
+  f.next();
+  expect(await f.write()).toBe("unchanged");
+  expect(get.mock.calls.map(c => c[2])).toEqual([first.listBytes]);
+  expect(put).toHaveBeenCalledTimes(1);
+  f.next();
+  writeFileSync(join(f.main, "note"), Buffer.alloc(5_100_000));
+  await f.write();
+  const second = f.row.slots!.latest;
+  get.mockClear();
+  writeFileSync(join(f.main, "file"), "new work");
+  f.next();
+  await f.write();
+  expect(get.mock.calls.map(c => c[2])).toEqual([second.listBytes, first.listBytes]);
+  get.mockClear();
+  expect((await f.read()).olderUnavailable).toBe(false);
+  expect(get.mock.calls.map(c => c[2])).toEqual([undefined, undefined]);
+});
+
+it("detects damage outside the list when storage verifies full checksums", async () => {
+  const f = setup();
+  writeFileSync(join(f.main, "file"), "same");
+  await f.write();
+  const bytes = f.objects.get(f.row.slots!.latest.object)!;
+  bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+  f.next();
+  expect(await f.write()).toBe("saved");
+  expect((await f.read()).latest.omitted.length).toBe(0);
+});
+
+it("can confirm size alone, still checks every byte at recovery and refuses a short upload", async () => {
+  const f = setup();
+  f.storage.signedSha256 = false;
+  const put = vi.spyOn(f.storage, "put");
+  await f.write();
+  expect(put.mock.calls[0]![3].ChecksumSHA256).toBeUndefined();
+  const old = f.row.slots!.latest.object;
+  const bytes = f.objects.get(old)!;
+  bytes[bytes.length - 1] = bytes[bytes.length - 1]! ^ 1;
+  await expect(f.read()).rejects.toThrow(/^backup_inconsistent$/);
+  f.next();
+  writeFileSync(join(f.main, "file"), "changed");
+  const head = f.storage.head;
+  vi.spyOn(f.storage, "head").mockImplementation(async (...args) => {
+    const details = await head(...args);
+    return args[0] === old ? details : { size: details.size - 1 };
+  });
+  await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
+  expect(f.row.slots!.latest.object).toBe(old);
+});
+
+it("keeps the old save and refuses a changed access epoch during comparison", async () => {
+  const f = setup();
+  await f.write();
+  const old = f.row.slots!.latest.object;
+  f.next();
+  writeFileSync(join(f.main, "file"), "changed");
+  vi.spyOn(f.storage, "get").mockImplementationOnce(async () => {
+    f.row.accessEpoch = "2";
+    throw new Error("access changed");
+  });
+  await expect(f.write()).rejects.toThrow(/^backup_inconsistent$/);
+  expect(f.row.slots!.latest.object).toBe(old);
+  expect(f.objects.size).toBe(1);
 });
