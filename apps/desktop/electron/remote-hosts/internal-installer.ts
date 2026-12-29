@@ -805,7 +805,6 @@ function nextFiles(root: string) {
   };
   const { newer, contents } = signed(next("bootstrap.json"));
   const { first, program, files } = parseBootstrap(contents, newer), manager = next("manager.cjs", PROGRAM_LIMIT, "zeros.cjs");
-  if (digest(manager) !== program) throw unavailable();
   return { first, files: [...files, { name: "manager.cjs", bytes: manager.length, digest: program }] };
 }
 
@@ -824,9 +823,7 @@ function tryInstallationHere(root: string, target: number) {
   if (files.length !== pins?.length) throw unavailable();
   for (const pin of pins) {
     const file = files.find(item => item.name === pin.name);
-    if (pin.name === "manager.cjs") {
-      if (pin.digest !== program) throw unavailable();
-    } else if (!file || file.digest !== pin.digest || file.bytes !== pin.bytes) throw unavailable();
+    if (file?.digest !== pin.digest || file.bytes !== pin.bytes || (pin.name === "manager.cjs" && pin.digest !== program)) throw unavailable();
     const waiting = waitingFile(pin.name);
     checked(root, { ...pin, name: lstatSync(join(root, waiting), { throwIfNoEntry: false }) ? waiting :
       pin.name === "manager.cjs" ? "zeros.cjs" : pin.name });

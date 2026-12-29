@@ -274,6 +274,14 @@ unix.each([1, 2] as const)("tries both installed versions and their native files
     expect(run).toThrow();
     fs.writeFileSync(path, original);
   }
+  // Signed, and with the same files, but for another program.
+  const list = fs.readFileSync(waiting("bootstrap.json"), "utf8"), said = JSON.parse(list) as { payload: string; signatures?: object[] };
+  const payload = said.payload.replace(files.find(file => file.name === "manager.cjs")!.digest, "0".repeat(64)), signature = sign(null, Buffer.from(payload), privateKey).toString("base64url");
+  expect(payload).not.toBe(said.payload);
+  fs.writeFileSync(waiting("bootstrap.json"), JSON.stringify(said.signatures ? { payload, signatures: [{ ...said.signatures[0], signature }] } : { payload, signature }));
+  expect(run).toThrow();
+  fs.writeFileSync(waiting("bootstrap.json"), list);
+  expect(run()).toBeUndefined();
   expect(() => tryInstallation(root, files, [6, 8])).toThrow();
   fs.writeFileSync(waiting("attempt"), String(Date.now()), { mode: 0o600 });
   const exchange = () => cli(waiting("manager.cjs"), "--exchange-installation");
