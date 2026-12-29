@@ -120,8 +120,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
 
   // A notification names one account's chat; it must not stay clickable, or
   // open that chat in the window, after another account signs in.
-  const syncAccount = () => {
-    const next = getSessionUserForMain()?.accountId ?? null;
+  const syncAccount = (next: string | null) => {
     if (next === account) return;
     if (mac) center.setChatsInView([]);
     account = next;
@@ -131,7 +130,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     badgeCount = 0;
     applyBadge();
   };
-  const stopSessionWatch = onMainAuthSessionChanged(syncAccount);
+  const stopSessionWatch = onMainAuthSessionChanged(() => syncAccount(getSessionUserForMain()?.accountId ?? null));
 
   const remote: RemoteNoticeSink = {
     show: ({ chatId, workspaceName, kind, about }) => {
@@ -261,17 +260,30 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   };
   setCommand("notify_user_view", (args, event) => {
     const win = requireMainFrame(event);
-    // A sibling development copy can change the shared login without a session event here.
-    if (mac && !app.isPackaged) syncAccount();
-    const unverified = mac && args.accountId !== account;
-    if (unverified && (account !== null || app.isPackaged)) return false;
+    if (mac && app.isPackaged && args.accountId !== account) return false;
     if (!Array.isArray(args.chats) || args.chats.length > 64) throw new Error("Invalid chats in view.");
     const keys = args.chats.map(chat => text(chat, 600));
-    // An unsigned development session can suppress banners but cannot prove ownership.
-    const ready = unverified ? [] : args.ready ?? keys;
+    const ready = args.ready ?? keys;
     if (!Array.isArray(ready) || ready.length > 64) throw new Error("Invalid readable chats.");
     watchPage(win);
-    center.setChatsInView(keys, ready.map(chat => text(chat, 600)));
+    const readable = ready.map(chat => text(chat, 600));
+    if (mac && !app.isPackaged) {
+      center.retainVisits(keys, readable);
+      // A sibling can change the shared login without a session event. A failed or
+      // empty read permits banner suppression but is never proof of sign-out.
+      let next: string | undefined;
+      try { next = getSessionUserForMain()?.accountId; } catch { /* Shared login unavailable. */ }
+      if (!next) {
+        center.setChatsInView(keys, []);
+        return true;
+      }
+      syncAccount(next);
+      if (args.accountId !== account) {
+        center.setChatsInView([]);
+        return false;
+      }
+    }
+    center.setChatsInView(keys, readable);
     return true;
   });
   setCommand("notify_user_badge", (args, event) => {

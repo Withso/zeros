@@ -43,6 +43,11 @@ export class NotifyUserCenter {
     this.refreshFocus();
   }
 
+  // Stop departed panes before checking the shared login. No new visit starts until it is verified.
+  retainVisits(keys: readonly string[], ready: readonly string[]): void {
+    this.setChatsInView(keys, ready.filter(key => this.visits.has(key)));
+  }
+
   refreshFocus(active = this.readable.size > 0 && this.deps.focused()): void {
     if (!this.deps.dismiss) return;
     for (const [key, timer] of this.visits) {

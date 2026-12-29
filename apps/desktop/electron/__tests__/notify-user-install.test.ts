@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   notificationSupported: vi.fn(() => true),
   focused: false,
   profile: "installed",
+  packaged: false,
   remove: vi.fn(),
   power: null as unknown as EventEmitter,
   permission: vi.fn(async (_request?: boolean): Promise<string> => "authorized"),
@@ -36,7 +37,7 @@ vi.mock("../ipc/commands/app", () => ({
   setAppSetting: (key: string, value: string) => h.settings.set(key, value),
 }));
 vi.mock("electron", () => ({
-  app: { setBadgeCount: h.badge, getPath: () => h.profile },
+  app: { get isPackaged() { return h.packaged; }, setBadgeCount: h.badge, getPath: () => h.profile },
   get powerMonitor() { return h.power; },
   BrowserWindow: { getFocusedWindow: () => h.focused ? h.window : null },
   shell: { openExternal: h.openSettings },
@@ -54,12 +55,13 @@ vi.mock("../notify-user/mac-permission", () => ({ macNotificationPermission: h.p
 vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.window, openMainWindowForNavigation: vi.fn() }));
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
-  getSessionUserForMain: () => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null,
+  getSessionUserForMain: vi.fn(() => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null),
   getValidAccessTokenForMain: vi.fn(),
   onBeforeMainSignOut: () => () => {},
   onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
 }));
 
+import { getSessionUserForMain } from "../ipc/commands/auth-session";
 import { RemoteNotices } from "../remote-hosts/notices";
 import { installNotifyUser } from "../notify-user/install";
 import { installLocalCommands } from "../local-commands/install";
@@ -84,6 +86,7 @@ function invoke(name: string, args: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  h.packaged = false;
   h.remove.mockClear();
 });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -485,6 +488,54 @@ describe("Mac alerts for seen chats", () => {
     expect(await send("a")).toBe(false);
     vi.advanceTimersByTime(500);
     expect(h.remove).toHaveBeenCalledTimes(account ? 1 : 0);
+  });
+
+  it("keeps every alert when the shared account reads empty, even for the last known account", async () => {
+    await send("a");
+    await send("b");
+    h.focused = true;
+    h.account = null;
+    invoke("notify_user_view", { chats: ["local:a"], accountId: "account-a" });
+    vi.advanceTimersByTime(500);
+    expect(h.open.map(n => n.closed)).toEqual([false, false]);
+    expect(await send("a")).toBe(false);
+    expect(h.remove).not.toHaveBeenCalled();
+    h.account = "account-a";
+    view("local:a");
+    vi.advanceTimersByTime(500);
+    expect(h.open.map(n => n.closed)).toEqual([true, false]);
+  });
+
+  it("stops the previous chat's timer before a shared account read throws", async () => {
+    await send("a");
+    await send("b");
+    h.focused = true;
+    view("local:a");
+    vi.advanceTimersByTime(250);
+    vi.mocked(getSessionUserForMain).mockImplementationOnce(() => {
+      vi.advanceTimersByTime(250);
+      throw new Error("Shared login unavailable");
+    });
+    expect.soft(() => view("local:b")).not.toThrow();
+    vi.advanceTimersByTime(500);
+    expect(h.open.map(n => n.closed)).toEqual([false, false]);
+    expect(await send("b")).toBe(false);
+    expect(h.remove).not.toHaveBeenCalled();
+  });
+
+  it("uses session events alone in the installed app, including a confirmed sign-out", async () => {
+    h.packaged = true;
+    await send("a");
+    await send("b");
+    h.focused = true;
+    vi.mocked(getSessionUserForMain).mockClear();
+    h.account = null;
+    invoke("notify_user_view", { chats: ["local:a"], accountId: "account-a" });
+    expect(getSessionUserForMain).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    expect(h.open.map(n => n.closed)).toEqual([true, false]);
+    sessionChanged(null);
+    expect(h.open.map(n => n.closed)).toEqual([true, true]);
   });
 
   it("keeps a newer remote question and its pending click when an older one settles", async () => {
