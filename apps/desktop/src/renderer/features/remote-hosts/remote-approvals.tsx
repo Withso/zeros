@@ -79,6 +79,9 @@ function questionReply(prompt: Extract<RemoteHostPromptView, { kind: "question" 
   return { answers: outcome.answers.map(({ selectedOptionIds, freeText }) => ({ choices: selectedOptionIds.map(Number), ...(freeText?.trim() && { text: freeText }) })) };
 }
 
+const hasNoteField = (asked: RemoteHostPromptView) =>
+  asked.kind === "question" && asked.questions?.some(question => question.other && question.choices.length);
+
 /** What an agent on another computer asks this person in one of its chats, one request at a time, and how it is answered. */
 export function useRemoteAsk(chatId: string) {
   const target = useMemo(() => parseRemoteScopedId(chatId), [chatId]);
@@ -106,7 +109,7 @@ export function useRemoteAsk(chatId: string) {
       });
     if (tooLong) return again(`Keep it under ${MAX_ANSWER.toLocaleString("en")} characters.`);
     // Keep the draft mounted until an acknowledgement so a retry has the same picks and words.
-    const keepDraft = "answers" in response && questions?.some(question => question.other && question.choices.length);
+    const keepDraft = hasNoteField(asked);
     const hide = () => setSending(current => new Set(current).add(requestId));
     if (keepDraft) setPendingNote(requestId);
     else hide();
@@ -131,11 +134,19 @@ export function useRemoteAsk(chatId: string) {
       if (keepDraft) setPendingNote(current => current === requestId ? undefined : current);
     });
   }, [pendingNote, showAgain, target]);
-  /** The agent is stopped instead of answered. The request is gone at once, and back if that fails. */
-  const stopAt = useCallback(async ({ requestId }: RemoteHostPromptView, stop: () => Promise<boolean>) => {
+  const stopAt = useCallback(async (asked: RemoteHostPromptView, stop: () => Promise<boolean>) => {
+    const { requestId } = asked;
+    if (pendingNote === requestId) return;
+    if (hasNoteField(asked)) {
+      setPendingNote(requestId);
+      const stopped = await stop();
+      setPendingNote(current => current === requestId ? undefined : current);
+      if (stopped) setSending(current => new Set(current).add(requestId));
+      return;
+    }
     setSending(current => new Set(current).add(requestId));
     if (!await stop()) showAgain(requestId);
-  }, [showAgain]);
+  }, [pendingNote, showAgain]);
   return useMemo(() => ({ prompt, answer, stopAt, pendingNote }), [prompt, answer, stopAt, pendingNote]);
 }
 

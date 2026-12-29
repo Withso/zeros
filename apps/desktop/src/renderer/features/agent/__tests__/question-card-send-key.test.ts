@@ -143,3 +143,15 @@ it("keeps the entire note editable when the answer would exceed the bridge limit
   press("Enter", { metaKey: true });
   expect(answers).toHaveLength(1);
 });
+
+it("counts only the note against the limit when several picks are allowed", () => {
+  ask({ multiSelect: true });
+  press("1"); press("2"); press("0");
+  const text = "x".repeat(1024 * 1024);
+  write(text + "x");
+  press("Enter", { metaKey: true });
+  expect(answers).toHaveLength(0);
+  write(text);
+  press("Enter", { metaKey: true });
+  expect(answers).toHaveLength(1);
+});

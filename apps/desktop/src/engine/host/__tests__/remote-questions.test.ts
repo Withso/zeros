@@ -57,6 +57,14 @@ describe("a person's answer", () => {
     });
   });
 
+  it("accepts an older app's full-length note alongside multiple choices", () => {
+    const asked = request([question({ multiSelect: true, allowOther: true })]);
+    const text = "x".repeat(REMOTE_QUESTION_LIMITS.answer);
+    expect(questionResponse(asked, { answers: [{ choices: [0, 1], text }] })).toEqual({
+      outcome: { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["o1", "o2"], freeText: text }] },
+    });
+  });
+
   it("counts only when it answers every question as it was asked", () => {
     const one = { prompt: "?", choices: [{ label: "A" }, { label: "B" }], several: false, other: false };
     const fits = (questions: Array<Partial<typeof one>>, answers: Parameters<typeof answersRemoteQuestions>[1]) => answersRemoteQuestions(questions.map(over => ({ ...one, ...over })), answers);

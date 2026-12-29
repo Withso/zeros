@@ -61,11 +61,11 @@ it("closes the question as before while the box has no Stop", async () => {
   expect(answer.mock.calls.map(call => call[2])).toEqual([{ text: "" }]);
 });
 
-it("checks the whole answer before sending and keeps the card intact for retry", async () => {
+async function pickAndOpenNote(several = false) {
   dock = await openDock({ queue: { turnId: TURN }, commands: { answer } });
   await dock.event({ kind: "question", requestId: "88888888-8888-4888-8888-888888888888", resolverEpoch: 1,
     expiresAt: Date.now() + 60_000, prompt: "Database?", questions: [
-      { prompt: "Database?", choices: [{ label: "Postgres" }], several: false, other: true },
+      { prompt: "Database?", choices: [{ label: "Postgres" }], several, other: true },
     ] });
   await act(async () => card()!.querySelector<HTMLButtonElement>("[data-question-option]")!.click());
   await act(async () => card()!.querySelector<HTMLButtonElement>("[data-question-other] button")!.click());
@@ -74,7 +74,39 @@ it("checks the whole answer before sending and keeps the card intact for retry",
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  const submit = () => act(async () => inCard("Submit answer")!.click());
+  return write;
+}
+const submit = () => act(async () => inCard("Submit answer")!.click());
+
+it("lets a multi-select note use the whole text limit", async () => {
+  const write = await pickAndOpenNote(true);
+  const text = "x".repeat(4096);
+  await write(text + "x");
+  await submit();
+  expect(answer).not.toHaveBeenCalled();
+  await write(text);
+  await submit();
+  expect(answer.mock.calls[0]?.[2]).toEqual({ answers: [{ choices: [0], text }] });
+});
+
+it.each(["Skip and let the agent decide", "Stop agent"])("keeps both parts when %s fails", async action => {
+  const write = await pickAndOpenNote();
+  await write("only for new tables");
+  let fail!: () => void;
+  const pending = new Promise<never>((_, reject) => { fail = () => reject(new RemoteRefusedError("not-available")); });
+  if (action === "Stop agent") vi.spyOn(dock.bridge.queues, "stop").mockReturnValueOnce(pending);
+  else answer.mockReturnValueOnce(pending);
+  await act(async () => inCard(action)!.click());
+  await act(async () => fail());
+  await dock.settle();
+  expect(card()?.querySelector("textarea")?.value).toBe("only for new tables");
+  expect(card()?.textContent).toContain("Add a note…");
+  await submit();
+  expect(answer.mock.calls.at(-1)?.[2]).toEqual({ answers: [{ choices: [0], text: "only for new tables" }] });
+});
+
+it("checks the whole answer before sending and keeps the card intact for retry", async () => {
+  const write = await pickAndOpenNote();
   await write("x".repeat(4087));
   await submit();
   expect(answer).not.toHaveBeenCalled();

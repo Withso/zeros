@@ -518,6 +518,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
     if (notesAllowed && values.some(({ selectedOptionIds, freeText }, i) => {
       const question = questions[i];
       if (!freeText || !takesNote(question)) return false;
+      if (isMulti(question)) return freeText.length > MAX_QUESTION_FREE_TEXT_CODE_UNITS;
       const labels = selectedOptionIds.map(id => question.options.find(option => option.id === id)?.label ?? id);
       return [...labels, freeText].join(", ").length > MAX_QUESTION_FREE_TEXT_CODE_UNITS;
     })) {
@@ -768,7 +769,7 @@ function StructuredQuestionCard({ request, onRespond: respond, onStop, expirySto
                   {i + 1}
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="text-fg1 text-xs leading-4.5">{opt.label}</span>
+                  <span className="text-fg1 text-xs leading-4.5 wrap-anywhere">{opt.label}</span>
                   {opt.description ? (
                     <span className="text-fg2 text-xs leading-4.5">{opt.description}</span>
                   ) : null}
