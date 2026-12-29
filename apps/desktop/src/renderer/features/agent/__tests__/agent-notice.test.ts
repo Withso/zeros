@@ -171,7 +171,7 @@ describe("chat notices", () => {
     }));
     const html = card(true);
     expect(surfaceOf(html)).toEqual(expect.arrayContaining(["border", "border-border1", "bg-bg1-raised", "px-3", "py-2", PROMPT_SURFACE_RADIUS]));
-    expect(surfaceOf(html).filter((name) => /^bg-|m[xytblr]?-/.test(name))).toEqual(["bg-bg1-raised"]);
+    expect(surfaceOf(html).filter((name) => /^(\w+:)?(bg|m[xytblr]?)-/.test(name))).toEqual(["bg-bg1-raised"]);
     expect(html).not.toContain("role=");
     const [signIn, retry] = [...html.matchAll(/<button[^>]*>/g)].map(([tag]) => classList(tag));
     expect(signIn).toContain("text-accent-text");
