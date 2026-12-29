@@ -317,6 +317,8 @@ it("removes vacated parents after agent changes, preserving intentional empty fo
     writeFileSync(join(dir, sub, "a"), sub);
   }
   await settle();
+  writeFileSync(join(finder, "plans/.DS_Store"), "");
+  writeFileSync(join(b, ".context/drive/old/.localized"), "");
   rmSync(join(dir, "plans"), { recursive: true });
   renameSync(join(dir, "old"), join(dir, "new"));
   await ask("delete", { files: [file!] });

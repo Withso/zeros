@@ -22,7 +22,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Bot, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
+import { Bot, HardDrive, Check, ChevronDown, FolderGit2, House, Plus, Server, Settings, X, type LucideIcon } from "lucide-react";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { AgentActivityIndicator } from "../features/agent/agent-activity-indicator";
@@ -180,9 +180,10 @@ const TAB_CLOSE_CLS =
 const STRIP_BUTTON_CLS = "shrink-0 text-fg3 hover:bg-nav-bg-hover hover:text-fg1";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 
-const PAGE_TABS: Record<"dashboard" | "customize" | "bots" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
+const PAGE_TABS: Record<"dashboard" | "customize" | "drive" | "bots" | "create" | "settings", { label: string; icon: LucideIcon | typeof CustomizeIcon }> = {
   dashboard: { label: "Home", icon: House },
   customize: { label: "Customize", icon: CustomizeIcon },
+  drive: { label: "Drive", icon: HardDrive },
   bots: { label: "Bots", icon: Bot },
   create: { label: "New tab", icon: Plus },
   settings: { label: "Settings", icon: Settings },

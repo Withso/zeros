@@ -222,11 +222,12 @@ export async function removeVacant(root: string, path: string, explicit = false)
   let parent;
   try {
     parent = openBoundedDirectorySync(join(root, dirname(path)));
-    if (explicit) {
+    {
       const held = openBoundedDirectorySync(join(root, path));
       try {
         for (const item of await readdir(held.path, { withFileTypes: true })) {
           if (!ignored(item.name) || !item.isFile()) continue;
+          if (!explicit && ![".DS_Store", ".localized"].includes(item.name)) continue;
           const target = join(held.path, item.name);
           const stat = await lstat(target);
           if (same(stat, lstatSync(target))) unlinkSync(target);

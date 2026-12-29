@@ -13,7 +13,7 @@
 // that has one, and returns to the last workspace tab from one that does not.
 
 import { forwardRef, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bot, House, Plus, Search, Settings } from "lucide-react";
+import { Bot, HardDrive, House, Plus, Search, Settings } from "lucide-react";
 import { CustomizeIcon } from "../shared/ui/customize-icon";
 
 import { cn } from "../shared/ui/cn";
@@ -50,7 +50,7 @@ export function WorkspacesIcon({ className }: { className?: string }) {
   );
 }
 
-export type RailPage = "dashboard" | "customize" | "workspaces" | "bots" | "settings" | null;
+export type RailPage = "dashboard" | "customize" | "workspaces" | "bots" | "drive" | "settings" | null;
 
 interface RailItemProps {
   label: string;
@@ -153,6 +153,7 @@ export function ShellRail({
   onWorkspacesPointerEnter,
   onWorkspacesPointerLeave,
   onBots,
+  onDrive,
   onSearch,
   onSettings,
 }: {
@@ -177,6 +178,7 @@ export function ShellRail({
   onWorkspacesPointerLeave?: () => void;
   /** Present only where this organization offers Bots. */
   onBots?: () => void;
+  onDrive?: () => void;
   onSearch: () => void;
   onSettings: () => void;
 }) {
@@ -231,6 +233,11 @@ export function ShellRail({
         {onBots && (
           <RailItem {...item} label="Bots" selected={page === "bots"} onClick={onBots} data-rail-bots="">
             <Bot strokeWidth={1.5} />
+          </RailItem>
+        )}
+        {onDrive && (
+          <RailItem {...item} label="Drive" selected={page === "drive"} onClick={onDrive} data-rail-drive="">
+            <HardDrive strokeWidth={1.5} />
           </RailItem>
         )}
         <RailItem {...item} {...search} label="Search" onClick={onSearch} data-sidebar-search="">
