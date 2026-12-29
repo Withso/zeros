@@ -7,6 +7,14 @@ const said = (id: string, text = id, more: object = {}): AgentMessage => ({ id, 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
+it("keeps the interruption with its prompt in a text-only offline copy", () => {
+  const page = savedPage([said("a", "go", { role: "user", turnSummary: { remoteInterruption: "restart-saved" } }), said("b")]);
+  expect(savedMessages(page)).toMatchObject([
+    { id: "a", text: "go", turnSummary: { remoteInterruption: "restart-saved" } },
+    { id: "b", text: "b" },
+  ]);
+});
+
 it("keeps the newest of what was said, within a page", () => {
   const many = Array.from({ length: 130 }, (_, index) => said(`m${index}`));
   expect(savedPage(many)).toMatchObject({ messages: { length: 100 }, before: "0", shown: { 0: { msgId: "m30" } } });

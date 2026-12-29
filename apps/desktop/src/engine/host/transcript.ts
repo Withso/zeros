@@ -23,10 +23,12 @@ import { openSqlite } from "../db/sqlite";
  * entries. Nothing here names a native id or a host path.
  */
 
+export type HostInterruption = "restart" | "recovered" | "unknown";
+
 export type HostTranscriptEntry =
   | { seq: number; turnId: string; kind: "user"; text: string; sender?: RemoteSender | null; recordedAt: number }
   | { seq: number; turnId: string; kind: "text"; text: string; recordedAt: number }
-  | { seq: number; turnId: string; kind: "done"; stopReason: string; recordedAt: number }
+  | { seq: number; turnId: string; kind: "done"; interruption?: HostInterruption; stopReason: string; recordedAt: number }
   /** The agent asked for a capability its turn's owner isn't granted, so the host never offered it (schema 8). */
   | { seq: number; turnId: string; kind: "refused"; capability: "edit"; reason: "capability-not-granted"; recordedAt: number }
   /** A provider session's activity in full (schema 15); sessions that don't speak agent sessions see its text or nothing. */
@@ -38,7 +40,7 @@ export type HostTranscriptEntry =
 export type HostTranscriptEntryInput =
   | { kind: "user"; text: string; sender?: HostSender }
   | { kind: "text"; text: string }
-  | { kind: "done"; stopReason: string }
+  | { kind: "done"; interruption?: HostInterruption; stopReason: string }
   | { kind: "update"; update: RemoteAgentUpdate }
   | { kind: "refused"; capability: "edit"; reason: "capability-not-granted" };
 
@@ -135,6 +137,8 @@ export class HostTranscript {
         seq += 1;
       }
       insert.run(input.workspaceId, input.bindingGeneration, input.chatId, seq, input.turnId, input.kind, body, now);
+      if (input.kind === "done" && input.interruption)
+        this.db.prepare("INSERT INTO host_turn_interruptions (turn_id, reason) VALUES (?, ?)").run(input.turnId, input.interruption);
       if (input.kind === "user" && input.sender) {
         if (!this.senders) throw new Error("Transcript sender storage unavailable");
         this.senders.set(input.turnId, seq, input.sender);
@@ -286,6 +290,10 @@ export class HostTranscript {
     return {
       entries: picked.reverse().map(row => {
         const entry = entryOf(row);
+        if (entry.kind === "done" && entry.stopReason === "interrupted") {
+          const reason = this.db.prepare("SELECT reason FROM host_turn_interruptions WHERE turn_id = ?").pluck().get(entry.turnId);
+          if (reason !== undefined) entry.interruption = reason === "restart" || reason === "recovered" ? reason : "unknown";
+        }
         if (entry.kind === "user" && this.senders) entry.sender = this.senders.get(entry.turnId, entry.seq);
         return entry;
       }),

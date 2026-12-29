@@ -109,7 +109,7 @@ import { hostOperationCatalog, type HostFeature } from "./operation-catalog";
 import { RepositoryPrepareRefused, type PreparedRepository, type PrepareRepositoryRequest } from "./repository-preparation";
 import type { MacActivityView } from "./mac-activity";
 import type { HostRewinds } from "./rewinds";
-import type { HostFixtureEdits, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
+import type { HostFixtureEdits, HostInterruption, HostTranscript, HostTranscriptEntryInput, HostTranscriptWindow } from "./transcript";
 
 /**
  * The gate 1 host adapter: the only path from an authenticated controller to
@@ -455,7 +455,7 @@ export type RemoteHostEvent =
   /** A provider session's activity. Recorded in full; a session that doesn't speak agent sessions sees its reply text or nothing. */
   | { kind: "update"; workspaceId: string; chatId: string; turnId: string; update: RemoteAgentUpdate }
   /** `failed` and `interrupted` reach a session that doesn't speak agent sessions as `cancelled`. */
-  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: RemoteStopReason }
+  | { kind: "done"; workspaceId: string; chatId: string; turnId: string; stopReason: RemoteStopReason; interruption?: HostInterruption }
   /** The agent asked for something the turn's owner isn't granted, so the host never offered it. Visible like text. */
   | { kind: "refused"; workspaceId: string; chatId: string; turnId: string; capability: "edit"; reason: "capability-not-granted" };
 
@@ -465,6 +465,8 @@ export type RemoteHostEvent =
  * the grant epoch of the request that started it.
  */
 export interface HostEventRouting {
+  /** Failed starts had no live ending before interruption reasons. */
+  interruptionOnly?: boolean;
   /** Host-only replay accounting. Never part of the transcript or the wire event. */
   replayUnits?: number;
   /** A slow batch is recorded in full. Its last entry tells a live viewer to read the batch. */
@@ -652,6 +654,7 @@ type Turn = {
   sender: HostSender;
   queued?: RunningPrompt;
   interrupted?: boolean;
+  missingOutput?: boolean;
   grantEpoch: number;
   /** The receipt of the operation that started the turn. */
   operationId: string;
@@ -822,8 +825,15 @@ export class HostAdapter {
         return true;
       },
       publish: ({ message, state, turnId }) => this.publishMessage(message, state, turnId),
-      interrupted: message => this.recordTranscript({ ...message, bindingGeneration: message.target.bindingGeneration },
-        { kind: "done", stopReason: "interrupted" }),
+      interrupted: (message, interruption) => {
+        const { workspaceId, chatId, turnId, target, sender } = message;
+        const end = { kind: "done", stopReason: "interrupted", interruption } as const;
+        this.recordTranscript({ workspaceId, chatId, turnId, bindingGeneration: target.bindingGeneration }, end);
+        if (interruption === "unknown") this.deps.publish?.({
+          hostId: deps.hostId, profileId: deps.profileId, repositoryId: target.repositoryId, kind: "transcript", turnOwnerId: sender.controllerId,
+        }, { kind: "done", workspaceId, chatId, turnId, stopReason: "interrupted", interruption },
+        { interruptionOnly: true, workspaceId, bindingGeneration: target.bindingGeneration, turnGrantEpoch: message.grantEpoch });
+      },
     });
     deps.port.watchAgents?.(() => { queueMicrotask(() => this.prompts?.recheck()); });
   }
@@ -1605,10 +1615,15 @@ export class HostAdapter {
     }
     const turn = this.turns.get(event.turnId);
     if (!turn) return;
-    // Nobody stopped a turn that ends because this host does.
-    if (event.kind === "done" && !turn.local && (turn.interrupted || this.directoryPending(turn.sender.controllerId) ||
-        (this.queueClosed && event.stopReason === "cancelled" && !this.prompts?.stopped(turn.turnId))))
-      event = { ...event, stopReason: "interrupted" };
+    let interruption: HostInterruption | undefined;
+    if (event.kind === "done" && !turn.local && !this.prompts?.stopped(turn.turnId)) {
+      if (turn.interrupted || this.directoryPending(turn.sender.controllerId))
+        event = { ...event, stopReason: "interrupted" };
+      else if (this.queueClosed && event.stopReason === "cancelled") {
+        interruption = "restart";
+        event = { ...event, stopReason: "interrupted" };
+      }
+    }
     // Whoever handed this work over must not take that for a stop, or for an ordinary end.
     if (event.kind === "done" && event.stopReason === "cancelled" && !turn.local) {
       this.turnCutOff(turn);
@@ -1637,7 +1652,9 @@ export class HostAdapter {
       if (payload.kind === "text") this.recordTranscript(turn, { kind: "text", text: payload.text });
       else if (payload.kind === "update") this.recordTranscript(turn, { kind: "update", update: payload.update });
       else if (payload.kind === "done") {
-        this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason });
+        const reason = payload.interruption === "restart" && turn.missingOutput ? "recovered" : payload.interruption;
+        this.recordTranscript(turn, { kind: "done", stopReason: payload.stopReason, ...(reason && { interruption: reason }) });
+        if (reason !== payload.interruption) payload = { ...payload, interruption: reason };
         this.turnChanged(turn);
       }
       else if (payload.kind === "refused")
@@ -1746,7 +1763,8 @@ export class HostAdapter {
         this.prompts?.announce({ workspaceId: turn.workspaceId, chatId: turn.chatId, target: { kind: "workspace", repositoryId: turn.repositoryId, nativeWorkspaceId: turn.nativeWorkspaceId, bindingGeneration: turn.bindingGeneration } });
         return;
       case "done":
-        publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason });
+        publish(scope("transcript"), { kind: "done", ...base, stopReason: event.stopReason,
+          ...(event.stopReason === "interrupted" && { interruption: interruption ?? "unknown" }) });
     }
   }
 
@@ -1866,7 +1884,7 @@ export class HostAdapter {
    * written records it as a gap first.
    */
   private recordTranscript(
-    turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId">,
+    turn: Pick<Turn, "workspaceId" | "bindingGeneration" | "chatId" | "turnId" | "missingOutput">,
     entry: HostTranscriptEntryInput,
   ): void {
     if (!this.deps.transcript) return;
@@ -1881,6 +1899,7 @@ export class HostAdapter {
       this.unrecorded.delete(key);
       this.endedUnrecorded.delete(key);
     } catch {
+      turn.missingOutput = true;
       this.unrecorded.set(key, missing + 1);
       // The turn's open record stays, so a restart before the next recorded
       // entry still shows this chat's history as incomplete.
@@ -2001,7 +2020,10 @@ export class HostAdapter {
       if (controllerId !== undefined && turn.sender.controllerId !== controllerId) continue;
       if (!this.turnAuthorized(turn)) {
         if (this.directoryPending(turn.sender.controllerId)) turn.interrupted = true;
-        else this.turnCutOff(turn);
+        else {
+          this.turnCutOff(turn);
+          turn.interrupted ||= this.nobodyStopped(turn);
+        }
         await this.endTurnQuietly(turn.turnId, turn.chatId, turn.nativeWorkspaceId);
       }
     }

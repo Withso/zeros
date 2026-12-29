@@ -107,7 +107,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   const hash = (value: string) => createHash("sha256").update(value).digest("base64url");
   const remote: RemoteNoticeSink = {
     show: ({ chatId, workspaceName, kind, about }) => {
-      void show({ chatId }, workspaceName.slice(0, 120), agentMessages[kind], hash(about)).catch(() => {});
+      void show({ chatId }, workspaceName.slice(0, 120), kind === "interrupted" ? "This reply stopped before it finished." : agentMessages[kind], hash(about)).catch(() => {});
     },
     close: prefix => {
       const from = notifyUserViewKey({ chatId: prefix });

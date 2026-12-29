@@ -47,7 +47,7 @@ type QueueHooks = {
   start(message: RunningPrompt, dispatch: (record?: () => void) => boolean): Promise<boolean>;
   /** Whether it can start now. `others`: once other agents on this host are done. The next recheck asks again. */
   available?(message: HostPrompt): boolean | "others";
-  interrupted(message: RunningPrompt): void;
+  interrupted(message: RunningPrompt, cause: "recovered" | "unknown"): void;
   publish(change: Change): void;
   now?(): number;
   pauseChanged?(chat: PromptChat, paused: RemoteChatQueue["paused"]): void;
@@ -349,7 +349,7 @@ export class HostPromptQueue {
     for (const [key, chat] of [...this.chats]) {
       try {
         if (this.recovering.has(key)) {
-          if (chat.active) this.hooks.interrupted(chat.active);
+          if (chat.active) this.hooks.interrupted(chat.active, "recovered");
           this.recovering.delete(key);
           if (chat.active) this.finishing.add(chat.active.turnId);
         }
@@ -421,7 +421,7 @@ export class HostPromptQueue {
           try { this.remove(chat, message.sender.operationId, message.sender, true); } catch { this.revoked.add(message.sender.operationId); }
         } else if (incoming === message && this.chats.get(key)?.waiting.includes(message)) this.publish({ message, state: "queued", turnId: null });
       } else if (!ok && !this.closed) {
-        this.hooks.interrupted(turn);
+        this.hooks.interrupted(turn, "unknown");
         this.finish(turn);
       }
     });

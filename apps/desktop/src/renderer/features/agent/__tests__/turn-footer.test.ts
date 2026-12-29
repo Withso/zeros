@@ -787,6 +787,14 @@ describe("turn footer first paint after a reopen", () => {
     expect(turnCheckpointsAvailable(chatId)).toBe(false);
   });
 
+  it.each(["cancelled", "failed"] as const)("replaces only the remote %s label with one notice", status => {
+    const recordedSummary = { ...row({ status }), remoteInterruption: "unknown" as const };
+    const html = renderFooter({ chatId: remoteScopedId({ hostId: HOST, workspaceId: PLACE }, CHAT), recordedSummary, readOnly: true });
+    expect(html).toContain("This reply stopped before it finished.");
+    expect(html).not.toMatch(/STOPPED BY USER|AGENT STOPPED/);
+    expect(renderFooter({ recordedSummary })).not.toContain("This reply stopped");
+  });
+
   it("without a cached row there is nothing to paint — hence the cache", () => {
     expect(renderFooter()).not.toContain("STOPPED BY USER");
   });

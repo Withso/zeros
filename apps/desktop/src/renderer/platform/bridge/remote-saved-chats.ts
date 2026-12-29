@@ -15,14 +15,19 @@ const SAVE_GAP_MS = 2_000;
 
 /** The newest messages that fit. Only what was said: a tool's work is read again from the host. */
 export function savedPage(messages: readonly AgentMessage[]): RemoteSavedPage {
-  const kept: Omit<RemoteSavedPage["messages"][number], "id">[] = [], shown: RemoteSavedPage["shown"] = [];
+  const kept: RemoteSavedPage["messages"] = [], shown: RemoteSavedPage["shown"] = [];
   const size = new TextEncoder();
   let bytes = 0, all = true;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.kind !== "text" || message.queued || !message.text) continue;
     const text = message.text.length > MESSAGE_LENGTH ? `${message.text.slice(0, MESSAGE_LENGTH).replace(/[\uD800-\uDBFF]$/, "")}…` : message.text;
-    const said = { role: message.role === "user" ? "user" as const : "agent" as const, text };
+    // Old readers use shown for identity and ignore the page-local id. Its
+    // suffix keeps a prompt's interruption without changing the strict page shape.
+    const summary = message.turnSummary;
+    const code = message.role === "user" && summary && "remoteInterruption" in summary ? summary.remoteInterruption : null;
+    const suffix = code === "unknown" || code === "restart" || code === "restart-saved" ? "." + code : "";
+    const said = { id: suffix, role: message.role === "user" ? "user" as const : "agent" as const, text };
     const row = { msgId: message.id, createdAt: Math.max(0, Math.floor(message.createdAt)) };
     bytes += size.encode(JSON.stringify([said, row])).byteLength + 16;
     if (kept.length === MESSAGES || bytes > PAGE_BYTES) {
@@ -32,14 +37,21 @@ export function savedPage(messages: readonly AgentMessage[]): RemoteSavedPage {
     kept.unshift(said);
     shown.unshift(row);
   }
-  return { method: "history", messages: kept.map((said, index) => ({ id: `${index}`, ...said })), shown, before: all ? null : "0" };
+  return { method: "history", messages: kept.map((said, index) => ({ ...said, id: `${index}${said.id}` })), shown, before: all ? null : "0" };
 }
 
 export function savedMessages(value: unknown): AgentMessage[] | null {
   const page = PageSchema.safeParse(value);
   if (!page.success || page.data.shown.length !== page.data.messages.length) return null;
-  return page.data.messages.map(({ role, text }, index) => {
+  return page.data.messages.map(({ id: local, role, text }, index) => {
     const { msgId: id, createdAt } = page.data.shown[index]!;
+    const code = role === "user" && local.startsWith(index + ".") ? local.slice(String(index).length + 1) : "";
+    if (code === "unknown" || code === "restart" || code === "restart-saved") {
+      return { id, kind: "text", role: "user", text, createdAt, turnSummary: {
+        remoteInterruption: code, agentId: null, ord: 0, summary: null, startedAt: createdAt,
+        endedAt: null, stopReason: null, status: "failed", files: [],
+      } };
+    }
     return { id, kind: "text", role: role === "user" ? "user" : "agent", text, createdAt };
   });
 }

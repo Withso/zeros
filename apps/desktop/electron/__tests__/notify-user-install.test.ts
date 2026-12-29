@@ -401,3 +401,10 @@ it.each([
   expect(h.open).toHaveLength(1);
   notify.dispose();
 });
+
+it("uses the general interruption sentence only for a remote interruption", async () => {
+  const notify = installNotifyUser();
+  notify.remote.show({ chatId: "remote:a:b:c", workspaceName: "Project", kind: "interrupted", about: "turn" });
+  await vi.waitFor(() => expect(h.open[0]?.body).toBe("This reply stopped before it finished."));
+  notify.dispose();
+});
