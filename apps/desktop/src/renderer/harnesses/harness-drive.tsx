@@ -417,7 +417,8 @@ const { RuntimeClient: Client } = await import("../platform/bridge/ws-client");
 const { setActiveBridge } = await import("../platform/bridge/active-bridge");
 const requests: { op: string; params: unknown }[] = [];
 const failures = new Set<string>();
-Object.assign(window, { __drive: { requests: () => requests, failures } });
+const { refreshDrive } = await import("../features/drive/drive-data");
+Object.assign(window, { __drive: { requests: () => requests, failures, refreshDrive } });
 const failOnce = new Set(params.getAll("fail"));
 if (params.has("fail-save")) failOnce.add("drive.save");
 const request = async (message: { op: string; params?: Record<string, unknown> }) => {

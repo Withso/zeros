@@ -171,7 +171,22 @@ export async function runDriveSmoke({ page, harnessBase, check }) {
   await retry.click();
   await expect(dialog.getByText("old-plan.md")).toBeVisible();
   await page.keyboard.press("Escape");
-  await row("MEMORY.md").click();
+  const beforeRefresh = (await requests()).filter((r) => r.op === "drive.folder").length;
+  await page.evaluate(() => {
+    window.__drive.failures.add("drive.folder");
+    window.__drive.refreshDrive();
+  });
+  await expect.poll(async () => (await requests()).filter((r) => r.op === "drive.folder").length).toBeGreaterThan(beforeRefresh);
+  await expect(row("notes")).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await row("notes").click();
+  await expect(page.getByText("Couldn’t load this folder.")).toBeVisible();
+  await expect(retry).toHaveCount(1);
+  await tree("MEMORY.md").click();
+  await expect(sidebar.getByText("Couldn’t load", { exact: true })).toBeVisible();
+  await page.evaluate(() => window.__drive.failures.clear());
+  await button(sidebar, "Retry").click();
+  await expect(tree("notes/launch-plan.md")).toBeVisible();
   await expect(page.getByText("Couldn’t open this file.")).toBeVisible();
   await retry.click();
   await expect(button(page, "Show code")).toBeVisible();
