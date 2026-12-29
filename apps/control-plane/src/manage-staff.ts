@@ -255,7 +255,7 @@ async function staffTransaction<T extends { state: string }>(
 
     // Serialize the staff check with every operator role change. A waiter reads
     // the staff list in a new statement after the previous writer has committed.
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('zeros.staff.roles', 0))");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('zeros.staff.roles', 0)) /*lock_purpose='staff-role-change'*/");
     const result = await run(client, owner.principal);
     await client.query(result.state === "changed" ? "COMMIT" : "ROLLBACK");
     return result;
