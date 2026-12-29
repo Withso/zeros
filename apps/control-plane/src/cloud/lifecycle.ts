@@ -13,7 +13,7 @@ import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
 import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatNotReadyError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
-import { installRuntimeCommand, prepareRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
+import { SERVICES_UNFINISHED, installRuntimeCommand, prepareRuntimeCommand, switchOnLater, type CloudV2Runtime } from "./runtime.js";
 import { GIT_LFS_INSTALL_COMMAND } from "./computer.js";
 import { pruneCloudRepositories } from "./source-authority.js";
 import type { PendingSourceOutcome } from "./pending-create.js";
@@ -162,6 +162,8 @@ const HELD_SUBMODULES_SECONDS = 300;
 export const CLOUD_V2_WORKER_TOKEN_PATH = "/home/user/.config/zeros/worker-token";
 /** Non-secret boot settings for the worker's systemd unit (EnvironmentFile). */
 export const CLOUD_V2_WORKER_ENV_PATH = "/home/user/.config/zeros/worker.env";
+/** There while a wake's services are being switched on behind its worker, and afterwards if that did not finish. */
+const SERVICES_PENDING = "/home/user/.config/zeros/services-pending";
 
 type LifecyclePhase = "boat_create" | "boat_resume" | "source_resolve" | "source_authorize" | "runtime_install" | "image_prepare" | "repository_prepare" | "protected_route" | "token_delivery" | "checkpoint" | "checkpoint_restore" | "maintenance_wake" | "maintenance_backlog" | "archive_scan" | "total";
 export type CloudV2TimingRecord = {
@@ -387,8 +389,9 @@ export const CHECKOUT_WARMUP_SCRIPT = `${READ_ONLY_GIT} ls-tree -r -z HEAD >/dev
  * the unit a stop disabled so a reboot keeps it, then restarts the worker.
  * Values are single-quoted base64 literals the shell never expands. Boat's
  * sandbox environment does not reach systemd, so the boot settings travel with
- * the credential. */
-export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}): string {
+ * the credential. With `later` (a plain wake, CLOUD_V2_FAST_WAKE_ENABLED) the
+ * worker starts first; its unit and the watchdog are switched on behind it. */
+export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Record<string, string>> = {}, later?: { watchdog: boolean }): string {
   if (!/^zw2w_[A-Za-z0-9_-]{43}$/.test(token)) throw new Error("Invalid worker token");
   for (const [name, value] of Object.entries(bootEnv))
     if (!["CLOUD_V2_API_URL", "CLOUD_V2_RUNTIME_SHA256", "ZEROS_WORKSPACE_ID", "CLOUD_V2_LINK_SCHEME"].includes(name) || !/^[\x21-\x7e]{1,2048}$/.test(value)) throw new Error("Invalid worker boot setting");
@@ -399,10 +402,13 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     `sudo -n rm -f /opt/zeros/worker-runtime.env && ` +
     `printf %s '${b64(envFile)}' | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH} && ` +
     `printf %s '${b64(token)}' | base64 -d > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH} && ` +
-    `(systemctl is-enabled --quiet zeros-worker.service || sudo -n systemctl enable zeros-worker.service >/dev/null 2>&1 || true) && ` +
+    (later ? `{ [ ! -e ${SERVICES_PENDING} ] || echo ${SERVICES_UNFINISHED}; } && : > ${SERVICES_PENDING} && `
+      : `(systemctl is-enabled --quiet zeros-worker.service || sudo -n systemctl enable zeros-worker.service >/dev/null 2>&1 || true) && `) +
     // Each delivery gets a fresh start limit, so a worker the unit stopped retrying starts again.
     `(sudo -n systemctl reset-failed zeros-worker.service >/dev/null 2>&1 || true) && ` +
-    `(sudo -n systemctl restart zeros-worker.service || true))`;
+    `(sudo -n systemctl restart zeros-worker.service || true)` +
+    // Boat answered at once for a detached child in braces with an echo behind it, and late for a trailing `&`.
+    (later ? ` && ${switchOnLater(SERVICES_PENDING, later.watchdog)} && echo zeros-worker-started)` : ")");
 }
 
 /** The sweep probe's terms for the lease scan and the failed-workspace heal scan, from their statements' sources. */
@@ -1060,7 +1066,9 @@ export class CloudV2Lifecycle {
         const previous = restoring ? undefined : this.keepableRuntime(workspace, boot.runtime);
         // The release before may not know the command this wake is for.
         const keep = previous && await this.deps.commandWaits?.(workspace.id) ? undefined : previous;
-        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep),
+        // A plain wake starts the worker before it switches services on. A restore starts as it always has.
+        const later = this.deps.fastWake === true && !restoring;
+        const installed = await this.measure(workspace, "runtime_install", () => this.ensureRuntime(sandboxId, boot.runtime, keep, later),
           result => ({ runtimeChanged: result.changed, ...(result.kept ? { runtimeKept: true } : {}) }));
         // As on create, the route is inert until token delivery starts the worker, and is asked for once the machine has
         // accepted a command (the install above). A rare restore asks for it after the checkpoint is applied.
@@ -1086,7 +1094,7 @@ export class CloudV2Lifecycle {
           if (incomplete) this.deps.logger?.warn(`[cloud-v2] restored an earlier backup or incomplete checkpoint workspace=${workspace.id.slice(0, 8)}`);
         } else if (workspace.submodulesUnrestored?.length) await this.applyHeldSubmodules(workspace, sandboxId);
         if (!await (routed ?? route())) return;
-        const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, bootEnv));
+        const delivered = await this.measure(workspace, "token_delivery", () => this.deliverToken(workspace, sandboxId, bootEnv, later));
         if (installed.kept && delivered) this.stageRuntime(sandboxId, boot.runtime);
         await store.defer(workspace.id, "starting", HELLO_POLL_MS);
         return;
@@ -2092,14 +2100,17 @@ export class CloudV2Lifecycle {
   }
 
   /** False when a worker already holds this start (hello bound its boot). */
-  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>): Promise<boolean> {
+  private async deliverToken(workspace: CloudV2LifecycleWorkspace, sandboxId: string, bootEnv: Record<string, string>, later = false): Promise<boolean> {
     await this.deps.authorizeWorkspace?.(workspace);
     const token = await this.deps.store.rotateWorkerToken(workspace.id, { state: workspace.state, sandboxId, stopGeneration: workspace.stopGeneration });
     if (!token) return false;
     await this.deps.assertExecution?.(workspace);
-    const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv), 30);
+    const result = await this.execWhenReady(sandboxId, deliverWorkerTokenCommand(token, bootEnv,
+      later ? { watchdog: this.deps.workerWatchdog === true } : undefined), 30);
     await this.deps.assertExecution?.(workspace);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("token delivery failed"), { code: "worker_token_delivery_failed" });
+    if (later && result.stdout.split(/\r?\n/).includes(SERVICES_UNFINISHED))
+      this.deps.logger?.warn(`[cloud-v2] an earlier start did not finish switching its services on; trying again workspace=${workspace.id.slice(0, 8)}`);
     return true;
   }
 
@@ -2112,9 +2123,9 @@ export class CloudV2Lifecycle {
 
   /** Quick when the VM already has the runtime (or may keep `keep`); otherwise
    * downloads it. Token delivery restarts the worker, so this never does. */
-  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string): Promise<{ changed: boolean; kept: boolean }> {
+  private async ensureRuntime(sandboxId: string, runtime: CloudV2Runtime, keep?: string, later = false): Promise<{ changed: boolean; kept: boolean }> {
     const result = await this.execWhenReady(sandboxId, installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(), publicKeys: this.deps.publicKeys },
-      { ...(keep ? { keep } : {}), restart: false, watchdog: this.deps.workerWatchdog === true }), 300);
+      { ...(keep ? { keep } : {}), restart: false, watchdog: later ? "later" : this.deps.workerWatchdog === true }), 300);
     if (result.exitCode !== 0 || result.timedOut) throw Object.assign(new Error("runtime install failed"), { code: "worker_runtime_install_failed" });
     const lines = result.stdout.split(/\r?\n/);
     return { changed: lines.includes("runtime-changed"), kept: !!keep && lines.includes("runtime-kept") };
