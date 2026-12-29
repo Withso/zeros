@@ -25,6 +25,22 @@ d("installed worker releases", () => {
     await candidate(older);
   });
 
+  it("a new copy must have the exact release chosen for it, even during rollout", async () => {
+    await pool.query("UPDATE cloud_v2_workspaces SET state='creating', worker_runtime_sha256=NULL WHERE id=$1", [id]);
+    expect(await select(id, false, { sha256: previous, features: new Set(features) })).toBeUndefined();
+    await recordReleasedRuntime(pool, older);
+    await age(6);
+    expect(await select(id, false, { installed: older })).toBe(older);
+    await candidate(older);
+    expect(await select(id, false, { sha256: previous, features: new Set(features) })).toBeUndefined();
+    expect(await select(id, false, { sha256: older, features: new Set(features) })).toBe(older);
+    await age(15);
+    expect(await select(id, false, { installed: older })).toBeUndefined();
+    await age(6);
+    await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=now() WHERE sha256=$1", [older]);
+    expect(await select(id, false, { installed: older })).toBeUndefined();
+  });
+
   it("checks age, membership and a new block on each call, even with a warm feature cache", async () => {
     expect(await select(id, false)).toBeUndefined();
     expect(read).not.toHaveBeenCalled();

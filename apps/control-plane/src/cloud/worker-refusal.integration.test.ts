@@ -80,6 +80,24 @@ database("configuration refusals on a bound cloud boot", () => {
     return { store, user, id, state, hello, read, compute, warn, timeout, config, boot, token, refuse: (code: string | null) => { reason = code; } };
   }
 
+  it.each([false, true])("binds the first hello to the installed release and checks a late block (%s)", async block => {
+    const f = await fixture("copy", true), older = "d".repeat(64);
+    f.refuse(null);
+    await recordReleasedRuntime(pool, older);
+    const { stop_generation: stopGeneration } = (await pool.query("SELECT stop_generation::text FROM cloud_v2_workspaces WHERE id=$1", [f.id])).rows[0];
+    const token = await f.store.rotateWorkerToken(f.id, { state: "creating", stopGeneration,
+      sandboxId: "bx_machine", creationRuntimeSha256: older });
+    expect(token).toBeTruthy();
+    if (block) await pool.query("UPDATE cloud_v2_released_runtimes SET blocked_at=now() WHERE sha256=$1", [older]);
+    expect((await f.hello(f.boot, older, token!)).status).toBe(block ? 409 : 200);
+    if (block) {
+      expect(await f.read()).toMatchObject({ state: "creating", errorCode: "worker_runtime_mismatch" });
+      const now = await f.store.rotateWorkerToken(f.id, { state: "creating", stopGeneration, sandboxId: "bx_machine" });
+      expect((await f.hello(randomUUID(), current, now!)).status).toBe(200);
+    }
+    expect((await f.read()).state).toBe("running");
+  });
+
   it("admits a new boot and its replay after a service or VM restart, then replaces a blocked release at once", async () => {
     const f = await fixture("wake", true), older = "d".repeat(64);
     f.refuse(null);

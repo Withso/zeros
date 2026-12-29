@@ -263,7 +263,7 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
   });
 }
 
-export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; first?: { portKeyVersion: number } };
+export type CloudV2TokenDelivery = { state: CloudV2WorkspaceState; sandboxId: string; stopGeneration: string; creationRuntimeSha256?: string; first?: { portKeyVersion: number } };
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
   startRequestedAt?: number; priorStopAt?: number;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
@@ -1888,8 +1888,8 @@ export class CloudV2Store {
     }
     await withSystemTx(this.pool, tx => tx.query(`WITH refused AS (UPDATE cloud_v2_workspaces
         SET error_code='worker_runtime_mismatch', next_attempt_at=clock_timestamp()
-        WHERE worker_token_hash=$1 AND state='starting' AND worker_boot_id IS NULL
-          AND error_code IS DISTINCT FROM 'worker_runtime_mismatch' RETURNING id)
+        WHERE worker_token_hash=$1 AND (state='starting' OR (state='creating' AND worker_runtime_sha256 IS NOT NULL))
+          AND worker_boot_id IS NULL AND error_code IS DISTINCT FROM 'worker_runtime_mismatch' RETURNING id)
       SELECT pg_notify('zeros_cloud_v2_lifecycle', '') FROM refused`, [hashCloudV2Token(token)]));
   }
 
@@ -3095,18 +3095,21 @@ export class CloudV2Store {
   }
 
   /** Replaces the worker credential; the plaintext goes only to the VM. `first`: only for a start that has none yet, on a
-   * machine whose stored address is sealed with that key. */
+   * machine whose stored address is sealed with that key.
+   * On creation, pair a selected installed digest with the new credential. Only
+   * worker_runtime_boot_id, recorded at successful hello, proves that it ran. */
   async rotateWorkerToken(id: string): Promise<string>;
   async rotateWorkerToken(id: string, delivery: CloudV2TokenDelivery): Promise<string | null>;
   async rotateWorkerToken(id: string, delivery?: CloudV2TokenDelivery): Promise<string | null> {
     const worker = newCloudV2Token("worker");
     const changed = await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL
+      `UPDATE cloud_v2_workspaces w SET worker_token_hash = $2, worker_boot_id = NULL, worker_refusal_code=NULL, worker_refused_at=NULL,
+         worker_runtime_sha256=CASE WHEN state='creating' THEN $7::text ELSE worker_runtime_sha256 END
        WHERE id = $1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
          AND ($3::text IS NULL OR (state=$3 AND state IN ('creating','starting') AND boat_sandbox_id=$4
            AND stop_generation=$5::bigint AND worker_boot_id IS NULL
            AND ($6::int IS NULL OR worker_token_hash IS NULL AND worker_route_url IS NOT NULL AND worker_port_token->>'keyVersion'=$6::text)))`,
-      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null, delivery?.first?.portKeyVersion ?? null],
+      [id, worker.hash, delivery?.state ?? null, delivery?.sandboxId ?? null, delivery?.stopGeneration ?? null, delivery?.first?.portKeyVersion ?? null, delivery?.creationRuntimeSha256 ?? null],
     ));
     if (!changed.rowCount) { if (delivery) return null; throw notFound(); }
     return worker.token;

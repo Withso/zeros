@@ -13,20 +13,26 @@ const parent = [...common, "bot-parent-v1", "agent-interactions-v1", "bot-claude
 export const requiredWakeFeatures = (bot: boolean): readonly string[] => bot ? parent : common;
 
 type Hello = { sha256: string; features: ReadonlySet<string> };
-export type InstalledRuntime = (id: string, bot: boolean, hello?: Hello) => Promise<string | undefined>;
+export type InstalledRuntime = (id: string, bot: boolean, evidence?: Hello | { installed: string }) => Promise<string | undefined>;
 
 /** Only immutable feature records are cached. A block between wake and hello takes effect at hello. */
 export function installedRuntime(pool: pg.Pool, runtime: { sha256: string; previousSha256?: string },
   read: (pin: string) => Promise<readonly string[] | undefined>): InstalledRuntime {
   const records = new Map<string, Promise<readonly string[] | undefined>>();
   const previous = runtime.previousSha256 ? SqlFragment.text(runtime.previousSha256, /^[a-f0-9]{64}$/) : sql`NULL::text`;
-  return async (id, bot, hello) => {
+  return async (id, bot, evidence) => {
     try {
+      const hello = evidence && "features" in evidence ? evidence : undefined;
+      // A create first reports the verified link. At hello trust only the selection
+      // stored with that credential, never a missing pin on a new machine.
+      const source = evidence && "installed" in evidence
+        ? SqlFragment.text(evidence.installed, /^[a-f0-9]{64}$/)
+        : sql`CASE WHEN state='creating' THEN worker_runtime_sha256 ELSE coalesce(worker_runtime_sha256, ${previous}) END`;
       // The rollout exception only covers the previous channel pin. After the first
       // block (including a date cut), even that pin must have a positive record.
       const result = await withSystemStatement<{ pin: string }>(pool, sql`
         SELECT candidate.pin FROM (
-          SELECT coalesce(worker_runtime_sha256, ${previous}) AS pin
+          SELECT ${source} AS pin
           FROM cloud_v2_workspaces WHERE id=${SqlFragment.uuid(id.toLowerCase())}
         ) candidate LEFT JOIN cloud_v2_released_runtimes r ON r.sha256=candidate.pin
         WHERE r.blocked_at IS NULL AND (r.last_current_at >= statement_timestamp()-interval '14 days'

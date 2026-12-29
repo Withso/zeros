@@ -675,7 +675,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     // A block or feature requirement may have changed since the machine started.
     const older = channel && !identity?.botParent?.projectless && input.runtimeSha256 !== runtimeSha256;
     const installed = older && deps.installedRuntime && identity &&
-      (identity.state === "starting" || identity.state === "running") &&
+      (identity.state === "creating" || identity.state === "starting" || identity.state === "running") &&
       !identity.executionTransitionId && !identity.recoveryAttemptId ? identity : null;
     const previous = deps.installedRuntime
       ? installed !== null && installed.errorCode !== "worker_runtime_mismatch" &&
