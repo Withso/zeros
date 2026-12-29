@@ -19,6 +19,7 @@ describe("findCountLabel", () => {
     ["login", { position: 0, total: 0, searching: true }, ""],
     ["the", { position: 1_000, total: 4_310 }, "1,000 of 1,000+"],
     ["the", { position: 1_204, total: 4_310 }, "1,000+"],
+    ["the", { position: 1_204, total: 4_310, exact: true }, "1,204 of 4,310"],
   ])("%j with %j reads %j", (query, result, label) => {
     expect(findCountLabel(query, result)).toBe(label);
   });
@@ -76,6 +77,12 @@ describe("FindBar", () => {
     document.removeEventListener("keydown", outside);
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([[1, "1 file not searched"], [2, "2 files not searched"]] as const)("reports %i skipped files next to the count", (skipped, label) => {
+    render({ result: { ...props.result, skipped } });
+    expect(host.textContent).toContain(label);
+    expect(spoken()).toContain(label);
   });
 
   it("takes focus with its text selected, again on each request", () => {

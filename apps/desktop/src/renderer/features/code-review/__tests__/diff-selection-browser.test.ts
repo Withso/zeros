@@ -618,3 +618,278 @@ it("copies 20,000 lines without holding up the window", async () => {
   console.info(`20,000 lines copied in ${took.toFixed(1)} ms`);
   expect(took).toBeLessThan(500);
 }, 90_000);
+
+describe("Find in Changes", () => {
+  async function openFind(width = 1200, skipped = 0) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width, height: 800 });
+    await page.route("https://**", route => route.abort());
+    await page.goto(origin + PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=" + skipped));
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("deleteUser");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toContain("1 of 12");
+    return page;
+  }
+
+  it("comments on the exact found line after Escape", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/jobs/inactive.ts");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Meta+Shift+m");
+    const composer = page.locator("[data-review-composer]");
+    await composer.waitFor({ timeout: 4000 });
+    expect(await composer.evaluate(node => [
+      node.closest("diffs-container")?.querySelector("[data-file-path]")?.getAttribute("data-file-path"),
+      node.getAttribute("aria-label"),
+    ])).toEqual(["src/jobs/inactive.ts", "Comment on New line 3"]);
+  });
+
+  it("forgets the found line after the agent changes its diff", async () => {
+    const page = await open("files=measures&lines=12");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("price3 =");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toBe("1 of 1");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.diffSelection.edit("src/prices.ts", "above"));
+    await expect.poll(() => page.locator('[data-line="6"]').first().textContent()).toContain("price3 =");
+    await page.keyboard.press("Meta+Shift+m");
+    const composer = page.locator("[data-review-composer]");
+    await composer.waitFor({ timeout: 4000 });
+    expect(await composer.getAttribute("aria-label")).toBe("Comment on New line 1");
+  });
+
+  const removeFile = (page: Page, path: string) => page.evaluate(path =>
+    (window as unknown as { __turnChanges: { removeFile(path: string): void } }).__turnChanges.removeFile(path), path);
+  const visible = (page: Page) => page.evaluate(() => {
+    const mark = CSS.highlights.get("zeros-find-current")?.values().next().value;
+    const rect = mark?.startContainer.parentElement?.getBoundingClientRect();
+    return !!rect && rect.top > 100 && rect.bottom < innerHeight;
+  });
+
+  it("reveals the new last hit when the current file disappears", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/users/users.ts");
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("10 of 10");
+    await settle(page);
+    expect(await page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/todos/archive.ts");
+    expect(await visible(page)).toBe(true);
+  });
+
+  it("stays by the end when the only matching file disappears", async () => {
+    const page = await openFind();
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("done: true");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toBe("1 of 1");
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/users/users.ts");
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("No matches");
+    await settle(page);
+    const end = await spot(page, { path: "src/todos/archive.ts", line: 9 });
+    expect(end?.y).toBeGreaterThan(100);
+    expect(end?.y).toBeLessThan(800);
+  });
+
+  it("keeps the last hit on screen when the old sidebar selection disappears", async () => {
+    const page = await openFind();
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(() => visible(page)).toBe(true);
+    await removeFile(page, "src/api/users.ts");
+    await expect.poll(() => page.locator("[data-find-count]").innerText(), { timeout: 4000 }).toBe("10 of 10");
+    await settle(page);
+    expect(await visible(page)).toBe(true);
+    expect(await page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file")).toBe("src/users/users.ts");
+  });
+
+  it("disables stepping when an edit removes the only hit", async () => {
+    const page = await open("files=short");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("tiny6");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.innerText()).toBe("1 of 1");
+    await page.evaluate(() => window.diffSelection.edit("src/tiny.ts", "inside", 6));
+    await expect.poll(() => count.innerText(), { timeout: 4000 }).toBe("No matches");
+    expect(await page.getByRole("button", { name: "Next match" }).isDisabled()).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await count.innerText()).toBe("No matches");
+  });
+
+  it("counts the file recovered by Retry without another keystroke", async () => {
+    const page = await open("files=retry&fail");
+    const retry = page.getByRole("button", { name: "Retry src/refunds.ts" });
+    await retry.waitFor({ timeout: 4000 });
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("refund");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.textContent()).toContain("1 file not searched");
+    await page.evaluate(() => window.diffSelection.fail(false));
+    await retry.click();
+    await expect.poll(() => count.textContent(), { timeout: 4000 }).toBe("1 of 200");
+  });
+
+  it("keeps the input and controls usable when the skipped count cannot fit", async () => {
+    const page = await openFind(435, 2);
+    const bar = page.locator("[data-find-bar]");
+    await expect.poll(() => bar.locator('[role="status"]').textContent()).toContain("2 files not searched");
+    expect(await bar.evaluate(node => node.querySelector("input")!.clientWidth)).toBeGreaterThanOrEqual(64);
+    expect(await bar.evaluate(node => [...node.querySelectorAll("button")].every(button =>
+      button.getBoundingClientRect().right <= node.getBoundingClientRect().right))).toBe(true);
+    const count = bar.locator("[data-find-count]");
+    expect(await count.innerText()).toBe("1 of 12");
+    await count.hover();
+    await page.getByRole("tooltip", { name: /2 files not searched/ }).waitFor({ timeout: 3000 });
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ width: 360, height: 800 });
+    await expect.poll(() => count.isVisible()).toBe(false);
+    expect(await bar.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await bar.locator("span").first().hover();
+    await page.getByRole("tooltip", { name: /2 files not searched/ }).waitFor({ timeout: 3000 });
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect.poll(() => count.innerText()).toContain("2 files not searched");
+  });
+
+  it("follows the found file in the list through Escape and still selects a different row", async () => {
+    const page = await context.newPage();
+    await page.route("https://**", route => route.abort());
+    await page.goto(origin + PAGE.replace("diff-selection.html", "turn-changes.html?find&skipped=2"));
+    await page.getByRole("button", { name: "Collapse src/jobs/inactive.ts", exact: true }).click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("deleteUser");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.innerText()).toContain("2 files not searched");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    const current = () => page.locator("[data-change-file][aria-current=true]").getAttribute("data-change-file");
+    await expect.poll(current).toBe("src/jobs/inactive.ts");
+    await page.keyboard.press("Escape");
+    expect(await current()).toBe("src/jobs/inactive.ts");
+    await page.locator('[data-change-file="src/api/users.ts"]').click();
+    await expect.poll(current).toBe("src/api/users.ts");
+  });
+
+  it("reveals an unmounted lazy hit and keeps the same occurrence when lines above it change", async () => {
+    const page = await open("files=long");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    await page.getByRole("textbox", { name: "Find in Changes" }).fill("refund");
+    const row = () => page.evaluate(() => CSS.highlights.get("zeros-find-current")?.values().next().value
+      ?.startContainer.parentElement?.closest<HTMLElement>("[data-line]")?.textContent);
+    await expect.poll(row).toContain("refund1 ");
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(row).toContain("refund200 ");
+    await page.evaluate(() => window.diffSelection.edit("src/refunds.ts", "above"));
+    await page.waitForFunction(() => document.querySelector("[data-find-bar]")?.getAttribute("aria-busy") === "false" &&
+      CSS.highlights.get("zeros-find-current")?.values().next().value?.startContainer.parentElement?.closest("[data-line]")?.getAttribute("data-line") === "203",
+      undefined, { timeout: 5000 });
+    expect(await row()).toContain("refund200 ");
+  });
+
+  it.each(PLACEMENTS)("finds folded lines, leaving copy and scroll intact in %s", async placement => {
+    const page = await open("files=short", placement);
+    await page.getByRole("button", { name: "Collapse src/tiny.ts", exact: true }).click();
+    await page.keyboard.press("Meta+f");
+    const field = page.getByRole("textbox", { name: "Find in Changes" });
+    await field.fill("6 = ", { timeout: 4000 });
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.innerText()).toBe("1 of 2");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => count.innerText()).toBe("2 of 2");
+    await page.getByRole("button", { name: "Collapse src/tiny.ts", exact: true }).waitFor();
+    await settle(page);
+    const marked = () => page.evaluate(() => CSS.highlights.get("zeros-find-current")?.size ?? 0);
+    await expect.poll(marked).toBe(1);
+    const line = await reveal(page, { path: "src/tiny.ts", line: 6 });
+    // Drag across the mark, clear of the comment button by the first letter.
+    await page.mouse.move(line.left + 6 * line.letter + 1, line.y);
+    await page.mouse.down();
+    await page.mouse.move(line.left + 21 * line.letter + 1, line.y, { steps: 6 });
+    await page.mouse.up();
+    const expected = (await text(page, "src/tiny.ts")).split("\n")[5];
+    await expect.poll(() => painted(page)).toEqual([6, 6]);
+    expect(await copy(page)).toBe(expected.slice(6, 21));
+    // Select the whole rendered line, including every syntax span.
+    await page.evaluate(() => {
+      const mark = CSS.highlights.get("zeros-find-current")!.values().next().value!;
+      const range = new Range();
+      range.selectNodeContents(mark.startContainer.parentElement!.closest("[data-line]")!);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+    });
+    expect((await copy(page)).replace(/\n$/, "")).toBe(expected);
+    const viewed = page.getByRole("checkbox", { name: "Viewed src/tiny.ts", exact: true });
+    await viewed.locator("xpath=ancestor::label[1]").click();
+    await expect.poll(() => viewed.isChecked()).toBe(true);
+    await expect.poll(marked).toBe(1);
+    if (placement === "local") {
+      await page.mouse.move(line.left + 55, line.y);
+      await page.locator("[data-utility-button]:visible").first().click({ timeout: 3000 });
+      await expect.poll(() => page.locator("textarea:visible").count()).toBe(1);
+      await expect.poll(marked).toBe(1);
+    }
+    await field.focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(marked).toBe(0);
+    expect(await page.getByRole("button", { name: "Collapse src/tiny.ts", exact: true }).count()).toBe(1);
+    await page.evaluate(() => window.diffSelection.show(false));
+    await page.keyboard.press("Meta+f");
+    expect(await field.count()).toBe(0);
+  });
+
+  it("finds a removed line, follows expanded context and keeps the count across layouts", async () => {
+    const page = await open("files=folds");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    const field = page.getByRole("textbox", { name: "Find in Changes" });
+    await field.fill("cents * 20;");
+    const count = page.locator("[data-find-count]");
+    await expect.poll(() => count.innerText()).toBe("1 of 1");
+    await expect.poll(() => page.evaluate(() => CSS.highlights.get("zeros-find-current")?.values().next().value
+      ?.startContainer.parentElement?.closest<HTMLElement>("[data-line]")?.dataset.lineType)).toBe("change-deletion");
+    await field.fill("export const");
+    await expect.poll(() => count.innerText()).toBe("1 of 16");
+    await page.evaluate(() => window.diffSelection.layout("split"));
+    await expect.poll(() => page.locator("[data-deletions]").count()).toBeGreaterThan(0);
+    await page.locator("[data-expand-button]").first().click();
+    await expect.poll(() => count.innerText(), { timeout: 4000 }).toBe("17 of 32");
+  });
+
+  it("navigates inside a wrapped row and removes only the marks on Escape", async () => {
+    const page = await open("files=wrapped");
+    await page.locator("[data-line]").first().click();
+    await page.keyboard.press("Meta+f");
+    const field = page.getByRole("textbox", { name: "Find in Changes" });
+    await field.fill("needle");
+    await expect.poll(() => page.locator("[data-find-count]").innerText()).toBe("1 of 2");
+    await page.keyboard.press("Enter");
+    const top = () => page.evaluate(() => {
+      const range = CSS.highlights.get("zeros-find-current")?.values().next().value;
+      if (!range) return -1;
+      const box = new Range();
+      box.setStart(range.startContainer, range.startOffset);
+      box.setEnd(range.endContainer, range.endOffset);
+      return box.getBoundingClientRect().top;
+    });
+    await expect.poll(async () => { const y = await top(); return y > 130 && y < 780; }).toBe(true);
+    await settle(page);
+    const y = await top();
+    await page.keyboard.press("Escape");
+    await settle(page);
+    expect(await top()).toBe(-1);
+    const line = page.locator("[data-line]").filter({ hasText: "needle" }).last();
+    const after = await line.evaluate(row => {
+      const node = row.firstChild!.firstChild ?? row.firstChild!;
+      const range = new Range();
+      range.setStart(node, node.textContent!.lastIndexOf("needle"));
+      range.setEnd(node, node.textContent!.lastIndexOf("needle") + 6);
+      return range.getBoundingClientRect().top;
+    });
+    expect(Math.abs(after - y)).toBeLessThan(2);
+  });
+});

@@ -378,7 +378,7 @@ export async function resolveSetupCommand(opts: {
   return command ? `${GIT_LFS_SETUP_STEP}\n${command}` : GIT_LFS_SETUP_STEP;
 }
 
-async function resolveRepositorySetupCommand(opts: {
+export async function resolveRepositorySetupCommand(opts: {
   repoRoot: string;
   setupScript?: string;
   inlineCommand?: string;

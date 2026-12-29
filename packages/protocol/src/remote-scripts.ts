@@ -24,6 +24,7 @@ export type RemoteScriptLog = z.infer<typeof RemoteScriptLogSchema>;
 
 const page = z.strictObject({ operationId, cursor: count.optional() });
 const setup = z.strictObject({
+  setupRestoreId: z.uuid().optional(),
   hasCommand: z.boolean(),
   latest: z.strictObject({ operationId, mayStop: z.boolean(), state: z.enum(['running', 'passed', 'failed', 'stopped']) }).nullable(),
   output: RemoteScriptLogSchema.optional(),
@@ -44,7 +45,7 @@ const distinct = (ids: string[]) => new Set(ids).size === ids.length;
 export const REMOTE_SCRIPT_READS = {
   'workspace.setupInfo': {
     launch: 'setup',
-    params: z.union([z.strictObject({ statusOnly: z.boolean().optional(), omitLog: z.boolean().optional() }), page]),
+    params: z.union([z.strictObject({ includeRestore: z.literal(true).optional(), statusOnly: z.boolean().optional(), omitLog: z.boolean().optional() }), page]),
     result: setup,
   },
   'workspace.runInfo': {
@@ -72,7 +73,7 @@ const start = z.discriminatedUnion('alreadyRunning', [
 ]);
 const stopped = z.strictObject({ operationId, stopped: z.boolean() });
 export const REMOTE_SCRIPT_CHANGES = {
-  'workspace.rerunSetup': { launch: 'setup', params: empty, result: start },
+  'workspace.rerunSetup': { launch: 'setup', params: z.strictObject({ setupRestoreId: z.uuid().optional() }), result: start },
   'workspace.stopSetup': { launch: 'setup', params: z.strictObject({ operationId }), result: stopped },
   'workspace.startRun': { launch: 'run', params: z.strictObject({ actionId }), result: start },
   'workspace.stopRun': { launch: 'run', params: z.strictObject({ actionId, operationId }), result: stopped },

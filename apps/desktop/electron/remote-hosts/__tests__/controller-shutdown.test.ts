@@ -5,7 +5,7 @@
 // uncertain-send notices). A connect right after it admits afresh.
 
 import { readdirSync, rmSync } from "node:fs";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FULL, HOST, repoDestination, settle, startHarness, tempDir, type Harness } from "../../../src/engine/transport/__tests__/remote-host-fixtures";
 import type { ConnectOutcome, RemoteHostSession } from "../controller";
 import { readSshHostPin } from "../ssh-carrier";
@@ -342,4 +342,35 @@ describe("controller shutdown", () => {
     expect(c.controller.abandonPairing(waiting!.alias)).toBe(true);
     expect(await c.controller.recoverPairing(waiting!.alias, "00000000-0000-4000-8000-0000000000c1")).toEqual({ ok: false, reason: "not-pending" });
   });
+});
+
+it.each(["drop", "shutdown", "disconnect"])("records the last connection end on %s", async how => {
+  const { h, c } = await paired();
+  const session = await connected(c);
+  h.clock.now += 15_000;
+  if (how === "drop") session.close();
+  else if (how === "shutdown") c.controller.shutdown();
+  else c.controller.disconnect(HOST);
+  await session.ended;
+  expect(c.store.get(HOST)?.lastSeen).toBe(h.clock.now);
+});
+
+it("checkpoints a long connection once in five minutes and keeps the end time through a write failure", async () => {
+  const { h, c } = await paired();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const writes = vi.spyOn(c.store, "checkpoint");
+    const session = await connected(c);
+    h.clock.now += 300_000;
+    vi.advanceTimersByTime(299_999);
+    expect(writes).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(c.store.get(HOST)?.lastSeen).toBe(h.clock.now);
+    writes.mockImplementationOnce(() => { throw new Error("unavailable"); });
+    h.clock.now += 60_000;
+    session.close();
+    await session.ended;
+    expect(c.controller.paired()[0]?.lastSeen).toBe(h.clock.now);
+  } finally { vi.useRealTimers(); }
 });
