@@ -25,6 +25,7 @@ const projects: Project[] = [["lantern", "Lantern"], ["harbor", "Harbor"], ["fie
   id: `project-${slug}`, name: name!, repoRoot: `/fixture/${slug}`, repoSlug: slug!,
   originUrl: `https://github.com/example/${slug}.git`, isGitRepository: true, addedAt: index + 1,
 }));
+if (scene.startsWith("tab")) projects.push({ id: "project-compass", name: "Compass", repoRoot: "/fixture/compass", isGitRepository: false, addedAt: 4 } as Project);
 localStorage.setItem("zeros-projects-v1", JSON.stringify(projects));
 localStorage.setItem("zeros.internalFeatures", JSON.stringify({ drive: !params.has("today") }));
 const rows: Workspace[] = ([
@@ -234,6 +235,55 @@ const auth = { status: "unauthenticated", session: null, userId: null, email: nu
   startBrowserSignIn: async () => ({ ok: false }), oauthError: null, clearOAuthError() {}, cancelPendingOAuth() {},
   signOut: async () => {}, signOutEverywhere: async () => {} } as unknown as AuthContextValue;
 
+// ?scene=tab-…: the drawing of the tab "Drive" in the left bar.
+const drawing = scene.startsWith("tab") ? scene.slice(4) || "list" : null;
+if (drawing) useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "drive" });
+const { useDriveDrawing } = await import("./drawing-drive");
+const drawn = (path: string, bytes: number, age: number, who = "person") => ({ path, bytes, when: now - age, who });
+const project = (index: number) => ({ id: projects[index]!.id, kind: "project" as const, name: projects[index]!.name, owner: projects[index]!.name, project: projects[index]! });
+const drives: import("./drawing-drive").DriveEntry[] = [
+  { ...project(0), files: [...all.map((entry) => drawn(entry.path, entry.bytes, now - entry.when, entry.who)),
+    drawn("handoffs/offline-maps.md", 4_300, 20 * HOUR, "claude"), drawn("handoffs/sign-up.md", 3_100, 2 * DAY, "claude"), drawn("handoffs/trip-prices.md", 5_800, 4 * DAY, "codex"),
+    drawn("notes/interviews/lisbon-trip.md", 8_200, 3 * DAY), drawn("notes/interviews/oslo-trip.md", 7_400, 5 * DAY)] },
+  { ...project(1), files: [drawn("MEMORY.md", 512, 6 * HOUR, "claude"), drawn("berths/calendar.csv", 38_400, 2 * DAY, "codex"), drawn("berths/prices.csv", 12_900, 3 * DAY, "codex"), drawn("harbor-map.png", 2_210_000, 8 * DAY)] },
+  { ...project(2), files: [drawn("MEMORY.md", 300, 4 * DAY, "claude"), drawn("birds-2026.csv", 22_100, 4 * DAY)] },
+  { ...project(3), files: [] },
+];
+const northwind: typeof drives = [
+  drives[0]!,
+  { id: "private", kind: "private", name: "Your drive", owner: "", files: [drawn("a.md", 6_300, 3 * DAY)] },
+  { id: "private-lantern", kind: "private-project", name: "Your drive in Lantern", owner: "Lantern", files: [] },
+  { id: "bot", kind: "bot", name: "Pip", owner: "Pip", files: [drawn("a.md", 900, HOUR, "claude"), drawn("b.md", 82_000, DAY, "claude")] },
+  { id: "organization", kind: "organization", name: "Northwind", owner: "Northwind", files: [drawn("a.pdf", 1_900_000, 9 * DAY), drawn("b.md", 4_000, 9 * DAY)] },
+];
+const total = northwind.flatMap((entry) => entry.files).reduce((sum, entry) => sum + entry.bytes, 0);
+const lantern = projects[0]!.id, tree = [lantern, `${lantern}:notes`];
+const scenes: Record<string, Partial<import("./drawing-drive").DriveDrawing>> = {
+  "all": { entries: northwind, limit: { used: total, bytes: 10e9, label: `${Math.round(total / 1e6)} MB of 10 GB` } },
+  "none": { entries: [] },
+  "org": { note: "Drives for organizations come later." },
+  "drive": { place: { drive: lantern, path: "" }, opened: tree },
+  "folder": { place: { drive: lantern, path: "notes" }, opened: tree },
+  "empty": { place: { drive: projects[3]?.id ?? "", path: "" }, opened: [] },
+  "filter": { place: { drive: lantern, path: "" }, opened: tree, query: "price" },
+  "nohit": { place: { drive: lantern, path: "" }, opened: tree, query: "invoice" },
+  "file": { place: { drive: lantern, path: "MEMORY.md" }, opened: tree },
+  "history": { place: { drive: lantern, path: "MEMORY.md", history: true }, opened: tree },
+  "picture": { place: { drive: lantern, path: "pictures/sign-up-dark.png" }, opened: [lantern, `${lantern}:pictures`] },
+};
+function DriveWindow() {
+  const { column, page } = useDriveDrawing({ entries: drives, bin: bin.map((entry) => drawn(entry.path, entry.bytes, now - entry.when, entry.who)), ...scenes[drawing!] });
+  return (
+    <div data-zeros-root="" className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
+      <Toaster />
+      <ShellFrame sidebar={<><AppSidebar hidden />{column ? <div className="absolute inset-0 flex min-w-0">{column}</div> : null}</>} sidebarNavActive={false}
+        sidebarAvailable={!!column} tabStrip={<ShellTabStrip />}>
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{page}</main>
+      </ShellFrame>
+    </div>
+  );
+}
+
 function Window() {
   const { projects: registered } = useProjects();
   const id = useWorkspaceStore((value) => value.activeRepoId);
@@ -259,7 +309,7 @@ createRoot(document.getElementById("root")!).render(
     <BridgeProvider>
       <ActionsCtx.Provider value={sessions}>
         <TooltipProvider>
-          <AddProjectProvider><Window /></AddProjectProvider>
+          <AddProjectProvider>{drawing ? <DriveWindow /> : <Window />}</AddProjectProvider>
         </TooltipProvider>
       </ActionsCtx.Provider>
     </BridgeProvider>

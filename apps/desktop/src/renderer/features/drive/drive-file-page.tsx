@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { CodeView, type CodeViewItem } from "@pierre/diffs/react";
-import { FileX2, FolderOpen, RotateCcw } from "lucide-react";
+import { FileX2, FolderOpen, RotateCcw, X } from "lucide-react";
 
 import { revealInFinder } from "../../platform/app";
 import { drive, type DriveFile, type DrivePreview, type DriveVersion } from "../../platform/drive";
@@ -178,7 +178,8 @@ function DriveFileContent({ repoRoot, opened, active }: { repoRoot: string; open
   );
 }
 
-function DriveHistory({ listRef, fileId, versions, more, failed, onRetry, shown, titles, onPick, onRestore }: {
+export function DriveHistory({ listRef, fileId, versions, more, failed, onRetry, shown, titles, onPick, onRestore, onClose }: {
+  onClose?: () => void;
   fileId: string;
   versions: DriveVersion[];
   more: boolean;
@@ -206,7 +207,10 @@ function DriveHistory({ listRef, fileId, versions, more, failed, onRetry, shown,
         </section>
       ) : null}
       <section className="flex flex-col px-1.5 py-1.5">
-        <h3 className="text-fg3 text-3xxs m-0 flex h-7 items-center px-2 font-medium">Versions</h3>
+        <div className="flex h-7 items-center justify-between pl-2">
+          <h3 className="text-fg3 text-3xxs m-0 font-medium">Versions</h3>
+          {onClose ? <IconButton size="compact" label="Close history" onClick={onClose}><X /></IconButton> : null}
+        </div>
         {failed ? (
           <MessageRow tone="error" actions={<Button variant="ghost" size="compact" onClick={onRetry}>Retry</Button>}>
             Couldn’t load versions.
@@ -266,7 +270,7 @@ function versionNote(version: DriveVersion, titles: ReadonlyMap<string, string>)
   return (version.chatId && titles.get(version.chatId)) || (version.number === 1 ? "Created" : "");
 }
 
-function DrivePreviewBody({ preview, active, actions }: {
+export function DrivePreviewBody({ preview, active, actions }: {
   preview: DrivePreview;
   active: boolean;
   actions: HTMLElement | null;
@@ -336,7 +340,7 @@ function DriveMedia({ preview, kind, active, actions }: {
   ) : null;
 }
 
-function PreviewSkeleton() {
+export function PreviewSkeleton() {
   return (
     <div aria-busy="true" aria-label="File" className="flex flex-col gap-3 px-6 py-6">
       {["w-40", "w-80", "w-72", "w-64"].map((width) => <SkeletonLine key={width} className={width} />)}

@@ -54,6 +54,7 @@ const VALID_PAGES = new Set<WorkspacePage>([
   "dashboard",
   "customize",
   "bots",
+  "drive",
   "repo",
 ]);
 const VALID_REPO_VIEWS = new Set<RepoPageView>([
