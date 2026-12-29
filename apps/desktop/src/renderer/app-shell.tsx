@@ -63,7 +63,6 @@ import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
 import { useFavoritesSync } from "./features/agent/connected-agent-models";
 import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
-import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { RemoteAttention } from "./features/remote-hosts/remote-attention";
 import { RemoteWorkspacesSync } from "./features/remote-hosts/remote-workspaces-sync";
 import { CloudHandoutHost } from "./features/remote-hosts/cloud-handouts";
@@ -1028,7 +1027,6 @@ function MainShellBody({
   const botsActive = activeHomePageId === "bots";
   const driveTab = useDriveTab(
     activeHomePageId === "drive",
-    isRemoteDestinationValue(activeWorkspaceFolder),
     useActiveOrganization()?.isPersonal,
   );
   // Home and Customize have no sidebar (Shell-Icon-Rail, 16 Dec): the island
@@ -1417,7 +1415,6 @@ export function AppShell() {
             renderer; useAnyAgentRunning reads a global Zustand store, so no
             provider below the gate is required. */}
         <UpdateNotifications />
-        <ReleaseCandidatesSync />
         <RemoteWorkspacesSync />
         <RemoteAttention />
         <KeepAwakeController />

@@ -12,7 +12,7 @@ import { PassPublisher, type Pass } from "@zeros/protocol/relay/passes";
 import { encoded, randomToken } from "@zeros/protocol/relay/credentials";
 import {
   engineCommand, keyOf, localFrames, MAX_PACKET, MAX_QUEUED, openPrivateLink, packetRoute, records,
-  HOST_RELAY_FEATURES, relayStreams, roomNotice, sendLocal, sendPacket, type StreamInfo,
+  HOST_RELAY_FEATURES, relayRequestLimit, relayStreams, roomNotice, sendLocal, sendPacket, type StreamInfo,
 } from "../../src/engine/transport/relay-link";
 
 export interface DevConnectorOptions extends TestRelayTarget {
@@ -86,8 +86,20 @@ function completion() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-type Link = { info: StreamInfo; socket: Duplex; first?: Buffer; attached: boolean; admitted?: boolean; queued: Write[] };
+type Link = {
+  info: StreamInfo;
+  socket: Duplex;
+  first?: Buffer;
+  attached: boolean;
+  admitted?: boolean;
+  queued: Write[];
+  queuedBytes: number;
+  final?: "close" | "ending";
+};
 type Write = { value: string | Buffer; link?: Link; bytes: number; lane: "control" | "bulk" };
+
+// These streams carry a final signed reply, never an admitted session's workspace data.
+const replyOnly = ({ info }: Link) => info.scope === "pairing" || info.scope === "reentry";
 
 /** One connector run. Closing either side ends every associated stream.
  * The supervisor must explicitly authorize a fresh run after any failure. */
@@ -198,10 +210,15 @@ export class RelayConnector {
     this.waitingBytes += item.bytes;
     // Only the first record of a stream competes for either lane. One local
     // read can contain several, and a control record must not overtake its own data.
-    if (link && link.queued.push(item) > 1) return;
+    if (link) {
+      link.queuedBytes += item.bytes;
+      if (link.queued.push(item) > 1) return;
+    }
     this.waiting[item.lane].add(item);
     this.flush();
-    if (link?.queued.length) link.socket.pause();
+    // Bun can close a paused socket without delivering the last record. Read through
+    // the close on a reply-only stream, still bounded by its own byte limit.
+    if (link?.queued.length && !replyOnly(link)) link.socket.pause();
   }
 
   // Only the connector sees the whole socket. Commands and handshakes spend the
@@ -234,8 +251,10 @@ export class RelayConnector {
         const link = next.link;
         if (link) {
           link.queued.shift();
+          link.queuedBytes -= next.bytes;
           const following = link.queued[0];
           if (following) this.waiting[following.lane].add(following);
+          else if (link.final === "ending") this.links.delete(keyOf(link.info));
           else link.socket.resume();
         }
         wait = 0;
@@ -263,7 +282,7 @@ export class RelayConnector {
       this.waiting[item.lane].delete(item);
       this.waitingBytes -= item.bytes;
     }
-    link.queued.length = 0;
+    link.queued.length = link.queuedBytes = 0;
     this.flush();
   }
 
@@ -400,8 +419,7 @@ export class RelayConnector {
       else sendLocal(this.control!, { kind: "refused", id: reply.id });
       return;
     }
-    // Keep the last place for the host's serial revocation drain.
-    const limit = this.manyPasses && !key.startsWith("revoked:") ? 31 : 32;
+    const limit = relayRequestLimit(this.manyPasses, key.startsWith("revoked:"));
     if (this.replies.size >= limit) return sendLocal(this.control!, { kind: "refused", id: reply.id });
     this.replies.set(key, { command: wire, waiting: [reply] });
     this.send(wire, link);
@@ -421,16 +439,31 @@ export class RelayConnector {
       if (link.first) sendPacket(s, info, link.first);
       link.first = undefined;
     });
-    const link: Link = { info, socket, attached: false, queued: [] };
+    const link: Link = { info, socket, attached: false, queued: [], queuedBytes: 0 };
     this.links.set(key, link);
     socket.on("data", records(socket, packet => {
       if (keyOf(packetRoute(packet)) !== key) throw unavailable();
+      if (replyOnly(link) && link.queuedBytes + packet.length > MAX_QUEUED) throw unavailable();
+      // RelayStream.finish emits kind 3. A socket closing by itself is not proof
+      // the engine finished, and Bun can omit the socket's end event.
+      if (replyOnly(link) && packet[1] === 3) {
+        if (packet.length !== 296 || packet[2] !== 1 || packet[3] || packet.readBigUInt64BE(16)) throw unavailable();
+        link.final = "close";
+      }
       this.send(packet, link);
-    }));
-    socket.once("close", () => {
+    }, () => !!link.final));
+    socket.once("close", (failed?: boolean) => {
       if (this.links.get(key) !== link) return;
+      const ended = JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation });
+      if (!failed && !socket.errored && link.final === "close" && link.queued.length) {
+        // Keep the slot and its bytes until the pacer sends the reply, close and
+        // ended in order. The device leaving still cancels all three immediately.
+        link.final = "ending";
+        this.send(ended, link);
+        return;
+      }
       this.remove(key);
-      if (!this.stopped) this.send(JSON.stringify({ kind: "ended", stream: info.stream, generation: info.generation }));
+      if (!this.stopped) this.send(ended);
     });
   }
 }
