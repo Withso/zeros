@@ -1,4 +1,4 @@
-import { candidate, exchangeInstallation, interruptedExchange, stageInstallationFile, tryInstallation } from "../../src/engine/host/installation-exchange";
+import { candidate, exchangeInstallation, interruptedExchange, removeWindowsWorker, stageInstallationFile, tryInstallation } from "../../src/engine/host/installation-exchange";
 import { transitionFile } from "../../../../scripts/internal-release/standalone.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
@@ -754,7 +754,7 @@ function installUser() {
     try {
       check(base, true);
       check(root, true);
-      if (!windows && read(join(root, launcher), 64 * 1024).includes("# zeros-exchange ")) finishInstallation(root, source);
+      if (interruptedExchange(read(join(root, launcher), 64 * 1024).toString())) finishInstallation(root, source);
       const { latest } = installedVersions(root);
       bootstrap(root, null, read(join(root, "zeros.cjs"), 8 * 1024 * 1024));
       current = latest;
@@ -881,8 +881,7 @@ function replaceInstallation(root: string) {
 function finishInstallation(root: string, source?: string) {
   const unlock = updateLock(root);
   try {
-    const held = lockHostInstallation(root, false);
-    try {
+    const finish = (owned: () => void) => {
       const current = read(join(root, launcher), 64 * 1024).toString();
       const pending = interruptedExchange(current);
       if (!pending) return;
@@ -902,15 +901,26 @@ function finishInstallation(root: string, source?: string) {
         const support = bootstrap(source, () => build.record, read(join(source, "manager.cjs"), 8 * 1024 * 1024));
         for (const file of files) {
           try { candidate(root, file); } catch {
-            held.owned();
+            owned();
             stageInstallationFile(root, file.name, checked(source, file));
           }
         }
-        held.owned();
+        owned();
         stageInstallationFile(root, "bootstrap.json", support[0]!.data);
       }
-      exchangeInstallation({ root, files, versions, target, before, owned: held.owned });
-    } finally { held.lock.release(); }
+      exchangeInstallation({ root, files, versions, target, before, owned });
+    };
+    if (windows) {
+      // A service may already have come back on the mixed pair after a reboot.
+      resumeServices(root);
+      serviceAwareUpdate(root, () => locked(root, (owned, latest) => {
+        finish(owned);
+        return { version: latest, reject() { throw unavailable(); } };
+      }), { byItself: true, installationFiles: true });
+    } else {
+      const held = lockHostInstallation(root, false);
+      try { finish(held.owned); } finally { held.lock.release(); }
+    }
   } finally { unlock(); }
 }
 
@@ -919,7 +929,7 @@ function resumeServices(root: string) {
   serviceAwareUpdate(root, () => { throw unavailable(); }, { installationFiles: true, recoverOnly: true });
 }
 
-/** systemd's exit hook and the detached Mac parent outlive the worker.
+/** systemd's exit hook and the detached Mac or Windows parent outlive the worker.
  * An explicit stop may get the update lock first. Let it finish recording
  * that choice before reading the list of services to bring back. */
 function restoreInstallation(root: string) {
@@ -942,24 +952,33 @@ function main(args: string[]) {
   const [action, dest, source] = args;
   if (standalone && action === "--restore-installation" && args.length === 1 && basename(__filename) === waitingFile("restart-program"))
     return restoreInstallation(dirname(__filename));
-  if (standalone && !windows && action === "--exchange-installation" && args.length === 2 && dest === "--supervise" &&
-      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs")) {
-    const child = spawnSync(process.execPath, ["--no-global-search-paths", __filename, action], { stdio: "inherit" });
-    if (child.status !== 0) {
-      restoreInstallation(dirname(__filename));
-      process.exitCode = child.status ?? 1;
+  const program = basename(__filename);
+  const staged = program === waitingFile("manager.cjs") || program === "zeros.cjs";
+  const worker = windows ? program === waitingFile("worker-program") : staged;
+  if (standalone && worker) {
+    const verb = windows && action === "--finish" ? "--finish-installation" : action;
+    if (verb === "--exchange-installation" || verb === "--finish-installation") {
+      if ((args.length === 2 && dest === "--supervise") || (args.length === 1 && action === "--finish")) {
+        const child = spawnSync(process.execPath, ["--no-global-search-paths", __filename, verb], { stdio: "inherit", windowsHide: true });
+        if (child.status !== 0) {
+          restoreInstallation(dirname(__filename));
+          process.exitCode = child.status ?? 1;
+        }
+        return;
+      }
+      if (args.length === 1) return verb === "--exchange-installation"
+        ? replaceInstallation(dirname(__filename)) : finishInstallation(dirname(__filename));
     }
-    return;
   }
-  if (standalone && !windows && action === "--exchange-installation" && args.length === 1 &&
-      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
-    return replaceInstallation(dirname(__filename));
-  if (standalone && !windows && action === "--finish-installation" && args.length === 1 &&
-      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
-    return finishInstallation(dirname(__filename));
-  if (standalone && action === "--try-installation" && args.length === 1 &&
-      (basename(__filename) === waitingFile("manager.cjs") || basename(__filename) === "zeros.cjs"))
+  if (standalone && staged && action === "--try-installation" && args.length === 1)
     return tryInstallationHere(dirname(__filename));
+  if (standalone && windows && program === "zeros.cjs" && lstatSync(join(dirname(__filename), waitingFile("worker-node")), { throwIfNoEntry: false })) {
+    const root = dirname(__filename);
+    try {
+      const unlock = updateLock(root);
+      try { removeWindowsWorker(root); } finally { unlock(); }
+    } catch { /* The worker may still be running. Retry on the next command. */ }
+  }
   if (action === "update" && __filename === join(dirname(__filename), "zeros.cjs")) {
     const root = dirname(__filename);
     if (dest === "--automatic") {

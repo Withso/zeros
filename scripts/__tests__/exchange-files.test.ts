@@ -50,3 +50,16 @@ it.skipIf(process.platform === "win32")("starts each mix on Unix and refuses a t
     else expect([result.status, result.stdout]).toEqual([0, program(manager)]);
   }
 });
+
+it("keeps Windows command offsets through recovery and pins both worker files", () => {
+  const before = pair(1), after = pair(2);
+  const stable = startFile("win32", before.node, before.program).split("\r\n");
+  const temporary = transitionFile("win32", before, after, 1234567890123456).split("\r\n");
+  expect(temporary.map(line => line.length)).toEqual(stable.map(line => line.length));
+  expect(temporary[9]).toContain("call :verify");
+  expect(temporary[9]).toContain(after.node);
+  expect(temporary[9]).toContain(after.program);
+  expect(temporary[9]).toContain("--finish");
+  expect(temporary.filter(line => line.includes("%*"))).toHaveLength(1);
+  expect(temporary.join("\r\n")).toContain("rem zeros-exchange 1234567890123456");
+});

@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { beforeWindowsExchange, replaceOnWindows } from "./windows-exchange";
 import { readPrivateFile, removePrivateFile } from "./private-file";
 import { transitionFile } from "../../../../../scripts/internal-release/standalone.mjs";
 import { waitingFile, type ExchangeFile } from "../../../../../scripts/internal-release/exchange-files.mjs";
@@ -49,6 +50,40 @@ export function stageInstallationFile(root: string, name: string, bytes: Buffer)
   try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
+const workers = [["node.exe", "worker-node"], [program, "worker-program"]] as const;
+
+/** Windows holds a running executable open. Neither the worker nor the parent
+ * that watches it may run from the installed Node or the file replacing it. */
+export function prepareWindowsWorker(root: string, files: ExchangeFile[], available?: number): [string, string] {
+  const paths: string[] = [];
+  const disk = statfsSync(root);
+  let space = available ?? disk.bavail * disk.bsize;
+  for (const [name, slot] of workers) {
+    const file = files.find(entry => entry.name === name)!;
+    const path = join(root, waitingFile(slot));
+    const check = () => candidate(root, { ...file, name: slot }) === path;
+    let ready = false;
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      try { ready = check(); } catch { /* Replace an interrupted copy. */ }
+    }
+    if (!ready) {
+      space -= file.bytes;
+      if (space < 0) throw Error("Not enough space for the installation worker.");
+      stageInstallationFile(root, slot, readFileSync(candidate(root, file)));
+      if (!check()) throw Error("Missing installation worker.");
+    }
+    paths.push(path);
+  }
+  return [paths[0]!, paths[1]!];
+}
+
+/** Called with the update lock. As long as the last rename is outstanding
+ * the command file can still need these copies. */
+export function removeWindowsWorker(root: string) {
+  if (lstatSync(join(root, waitingFile("zeros.cmd")), { throwIfNoEntry: false })) return;
+  for (const [, slot] of workers) removePrivateFile(root, waitingFile(slot));
+}
+
 type Exchange = {
   root: string;
   files: ExchangeFile[];
@@ -62,7 +97,7 @@ type Exchange = {
 /** The caller holds both locks and supplies the authenticated release and
  * original pair. A consumed staging slot means its destination must now
  * match the new release. The signed start file is always the final rename. */
-export function exchangeInstallation({ root, files, versions, target = versions.at(-1), before, owned, replace = renameSync }: Exchange): void {
+export function exchangeInstallation({ root, files, versions, target = versions.at(-1), before, owned, replace = process.platform === "win32" ? replaceOnWindows : renameSync }: Exchange): void {
   const start = process.platform === "win32" ? "zeros.cmd" : "zeros";
   const pin = (name: string) => files.find(file => file.name === name)!.digest;
   const after = { node: pin(runtime), program: pin(program) };
@@ -78,6 +113,10 @@ export function exchangeInstallation({ root, files, versions, target = versions.
   if (!lstatSync(join(root, waitingFile(start)), { throwIfNoEntry: false })) {
     if (present(start) !== pin(start) || files.some(file => present(installed(file.name)) !== file.digest)) throw Error("Incomplete installation.");
     return;
+  }
+  if (process.platform === "win32") {
+    prepareWindowsWorker(root, files);
+    beforeWindowsExchange(join(root, runtime));
   }
   if (present(start) !== digest(bridge)) {
     if (present(runtime) !== before.node || present("zeros.cjs") !== before.program) throw Error("Installation changed.");
@@ -113,6 +152,10 @@ export async function stageExchange(root: string, files: ExchangeFile[], release
       try { candidate(root, file); ready.add(file.name); } catch { unlinkSync(waiting); }
     }
     if (missing.has(file.name) && !ready.has(file.name)) required += file.bytes;
+    if (process.platform === "win32" && (file.name === runtime || file.name === program)) {
+      const slot = file.name === runtime ? "worker-node" : "worker-program";
+      if (!lstatSync(join(root, waitingFile(slot)), { throwIfNoEntry: false })) required += file.bytes;
+    }
   }
   if (!missing.size) return false;
   // The bootstrap signs the list itself. This receipt avoids another fetch
@@ -144,6 +187,11 @@ export async function stageExchange(root: string, files: ExchangeFile[], release
 /** The temporary launcher names the signed version whose files are waiting.
  * An update may have become current since its first rename. */
 export function interruptedExchange(start: string) {
+  const windows = /^rem zeros-exchange ([1-9][0-9]*) *$/m.exec(start);
+  if (windows && Number.isSafeInteger(Number(windows[1]))) {
+    const [node, program] = [...start.matchAll(/^call :verify "[^"]+" ([0-9a-f]{64}) [0-9a-f]{64} /gm)];
+    if (node && program) return { target: Number(windows[1]), before: { node: node[1]!, program: program[1]! } };
+  }
   const match = /^# zeros-exchange ([1-9][0-9]*) ([0-9a-f]{64}) ([0-9a-f]{64})$/m.exec(start);
   if (!match || !Number.isSafeInteger(Number(match[1]))) return null;
   return { target: Number(match[1]), before: { node: match[2]!, program: match[3]! } };

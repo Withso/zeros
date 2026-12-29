@@ -101,12 +101,13 @@ it.skipIf(process.platform === "win32")("checks every host's policy and a ready 
   mkdirSync(profile, { mode: 0o700 });
   onTestFinished(() => rmSync(profile, { recursive: true, force: true }));
   const inventory = {
-    platform: "linux" as const, readDir: () => ["build.zeros.host.another.service"],
+    platform: "linux" as const, readDir: vi.fn(() => ["build.zeros.host.another.service"]),
     readFile: () => 'ExecStart="/bin/node" "--no-global-search-paths" "' + join(h.root, "zeros.cjs") + '" "host" "service" "run" "--profile" "' + profile + '"',
   };
   keepUpdatesOff(profile, true);
   const stop = h.start(h.launch, inventory);
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(3600_000);
+  expect(inventory.readDir).toHaveBeenCalledOnce();
   expect(h.load).not.toHaveBeenCalled();
   keepUpdatesOff(profile, false);
   mkdirSync(join(h.root, ".update-ready"));
