@@ -3030,13 +3030,18 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     });
   }, [workspaceId]);
 
-  const pressWaitingKeys = useCallback((keys: KeyboardEvent[]) => {
-    // An arrow pressed after them is about what they make.
-    const later = queuedNudgeRef.current;
-    queuedNudgeRef.current = null;
-    for (const key of keys.splice(0)) viewportRef.current?.dispatchEvent(key);
-    if (later && !queuedNudgeRef.current) queuedNudgeRef.current = { ...later, follows: followedCopyRef.current ?? undefined };
-  }, []);
+  const pressWaitingKeys = useCallback((keys: KeyboardEvent[], after: Promise<void> | null, selection?: DesignWorkspaceViewState) => {
+    const lifetime = canvasLifetimeRef.current;
+    keysAfterArrowRef.current = keys;
+    void Promise.resolve(after).then(() => {
+      if (!keys.length || keysAfterArrowRef.current !== keys) return;
+      if (lifetime !== canvasLifetimeRef.current || (selection && (!workspaceId || !designSelectionUnchangedSince(workspaceId, selection)))) {
+        keys.length = 0;
+        return;
+      }
+      for (const key of keys.splice(0)) viewportRef.current?.dispatchEvent(key);
+    });
+  }, [workspaceId]);
 
   const nodeCommands = useRef(new AbortController());
   const cancelWaitingCommands = useCallback(() => {
@@ -3740,10 +3745,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     if (resize && nudgeSelectedNode(queued.dw, queued.dh, "resize") && queued.released) finishNodeNudge();
     // An arrow still held goes on, so the other key has to be pressed again.
     if (stack.length && !nudgeGestureRef.current && nudgeSelectedNode(0, 0, stack)) finishNodeNudge();
-    if (queued.then?.length) {
-      const keys = keysAfterArrowRef.current = queued.then;
-      void Promise.resolve(nudgeCommitRef.current).then(() => pressWaitingKeys(keys));
-    }
+    if (queued.then?.length) pressWaitingKeys(queued.then, nudgeCommitRef.current, selection);
   }, [active, workspaceId, nudgeCommitVersion, selectedDescription, selectedFrame, selectedNodeDetailsList, pendingEdits, nudgeSelectedNode, finishNodeNudge, pressWaitingKeys]);
 
   // A drag of several layers, let go while a save before it still ran.
@@ -3757,9 +3759,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
   // same goes for a drag that waits.
   useEffect(() => {
     if (!active || !workspaceId) return;
+    const undoKey = (keys: KeyboardEvent[]) => {
+      if (keys.pop()?.type === "keyup") keys.pop();
+    };
     return answerWaitingDesignHistory(workspaceId, (direction) => {
       if (keysAfterArrowRef.current.length) {
-        if (direction === "undo") keysAfterArrowRef.current.pop();
+        if (direction === "undo") undoKey(keysAfterArrowRef.current);
         return true;
       }
       if (dropWaitingMoveRef.current) {
@@ -3773,7 +3778,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (!queued || !isCurrentDesignPageOwner(queued.owner) || queued.lifetime !== nudgeLifetimeRef.current ||
         queued.selectionEvent !== designWorkspaceView(workspaceId).selectionEvent) return false;
       if (direction === "undo") {
-        if (queued.then?.length) queued.then.pop();
+        if (queued.then?.length) undoKey(queued.then);
         else queuedNudgeRef.current = null;
       }
       return true;
@@ -7602,13 +7607,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         }));
         return;
       }
+      const selectionShortcut = resolveDesignSelectionShortcut(
+        event,
+        editableTarget,
+        designSurfaceFocused && (selectedNodeIsTarget || selectedFrameIsTarget),
+      );
+      // An arrow owns its preview before it submits a save. Copy already
+      // waits for that save while keeping the clipboard gesture synchronous.
+      if (selectionShortcut && nudgeGestureRef.current) finishNodeNudge();
+      const move = waitedMoveRef.current ?? (selectionShortcut ? nudgeCommitRef.current : null);
       const arrow = queuedNudgeRef.current?.selectionEvent === shortcutView.selectionEvent ? queuedNudgeRef.current : null;
-      if ((arrow || keysAfterArrowRef.current.length || waitedMoveRef.current) && !editableTarget && designSurfaceFocused && designLayersShortcut(event) && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
+      if ((arrow || keysAfterArrowRef.current.length || move) && !editableTarget && designSurfaceFocused &&
+        (designLayersShortcut(event) || selectionShortcut === "cut") && !(arrow && !arrow.then?.length && designStackShortcut(event))) {
         event.preventDefault();
         const again = new KeyboardEvent("keydown", event);
         if (!arrow) {
-          const keys = keysAfterArrowRef.current;
-          if (keys.push(again) === 1) void waitedMoveRef.current?.then(() => pressWaitingKeys(keys));
+          if (keysAfterArrowRef.current.length) keysAfterArrowRef.current.push(again);
+          else pressWaitingKeys([again], move, waitedMoveRef.current ? undefined : shortcutView);
         } else {
           arrow.released = true;
           (arrow.then ??= []).push(again);
@@ -7734,11 +7749,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         void wrapping.done.catch(error => { if (current()) toast.error("Couldn’t wrap selection in flow", { description: errorMessage(error) }); });
         return;
       }
-      const selectionShortcut = resolveDesignSelectionShortcut(
-        event,
-        editableTarget,
-        designSurfaceFocused && (selectedNodeIsTarget || selectedFrameIsTarget),
-      );
       if (selectionShortcut) {
         if (selectionShortcut === "copy") {
           if (window.getSelection()?.toString()) return;
@@ -7748,11 +7758,6 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         event.preventDefault();
-        if (waitedMoveRef.current) {
-          const again = new KeyboardEvent("keydown", event);
-          void waitedMoveRef.current.then(() => viewportRef.current?.dispatchEvent(again));
-          return;
-        }
         if (newDesignTab && workspaceId && selectionShortcut !== "cut" && shortcutView.selectedTargets.length > 1) {
           const across = designAcrossSelection(workspaceId);
           const checking = across && waitForDesignNodeFrames(workspaceId, across.partly.map(({ frame }) => frame), nodeCommands.current.signal);
@@ -7785,11 +7790,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (editableTarget) return;
-      const arrowShortcut =
-        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key) &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey;
+      const arrowKey = !event.altKey && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key);
+      const arrowShortcut = arrowKey && !event.metaKey && !event.ctrlKey;
       const escapeShortcut = event.key === "Escape";
       const toolShortcut =
         !event.metaKey &&
@@ -7824,6 +7826,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !panelControlKeepsArrows &&
         !(arrowShortcut && (keyboardTreeFocus || (keyboardSegmentFocus && !event.shiftKey)));
       if (!viewport.contains(document.activeElement) && !panelShortcutFocus) return;
+      // A second arrow may already be waiting before Duplicate. Keep any
+      // following presses on the other side of the command.
+      const waiting = arrow?.then ?? keysAfterArrowRef.current;
+      if (arrowKey && waiting.length) {
+        event.preventDefault();
+        waiting.push(new KeyboardEvent("keydown", event));
+        return;
+      }
       if (event.key === "Escape" && (nudgeGestureRef.current || queuedNudgeRef.current)) {
         event.preventDefault();
         finishNodeNudge(true);
@@ -8104,13 +8114,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // Releases are not filtered by target: a key held on the canvas may be let
     // go inside Ask agent's composer.
     const keyUp = (event: KeyboardEvent) => {
-      if (
-        ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(
-          event.key,
-        ) &&
-        (nudgeGestureRef.current || queuedNudgeRef.current)
-      ) {
-        finishNodeNudge();
+      if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        const waiting = queuedNudgeRef.current?.then ?? keysAfterArrowRef.current;
+        const last = waiting.at(-1);
+        if (last?.type === "keydown" && last.key === event.key) waiting.push(new KeyboardEvent("keyup", event));
+        else if (nudgeGestureRef.current || queuedNudgeRef.current) finishNodeNudge();
       }
       if (event.code === "Space") {
         spacePressedRef.current = false;
