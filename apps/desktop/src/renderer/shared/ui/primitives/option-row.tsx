@@ -255,6 +255,7 @@ function PulledRangeRow({ label, name = label, value, min, max, openEnded = fals
     row.addEventListener("pointermove", move);
     row.addEventListener("pointerup", up);
     row.addEventListener("pointercancel", lost);
+    row.addEventListener("lostpointercapture", lost);
     window.addEventListener("blur", lost);
     window.addEventListener("keydown", key, true);
     letGo.current = () => {
@@ -262,6 +263,7 @@ function PulledRangeRow({ label, name = label, value, min, max, openEnded = fals
       row.removeEventListener("pointermove", move);
       row.removeEventListener("pointerup", up);
       row.removeEventListener("pointercancel", lost);
+      row.removeEventListener("lostpointercapture", lost);
       window.removeEventListener("blur", lost);
       window.removeEventListener("keydown", key, true);
       if (row.hasPointerCapture?.(pointer)) row.releasePointerCapture(pointer);
