@@ -56,6 +56,12 @@ database("organization plan lookups", () => {
     "SELECT (seq_scan + idx_scan)::int AS n FROM pg_stat_xact_user_tables WHERE relname='organization_plans'",
   )).rows[0]!.n;
 
+  it("keeps one query plan for the primary-key lookup across different organizations", async () => {
+    const { rows } = await pool.query(`SELECT proconfig FROM pg_proc
+      WHERE oid = 'public.organization_plan_at(uuid,timestamptz)'::regprocedure`);
+    expect(rows[0].proconfig).toContain("plan_cache_mode=force_generic_plan");
+  });
+
   it("checks the workspace's own organization and creator for live access", async () => {
     const id = (await pool.query("SELECT id FROM cloud_v2_workspaces LIMIT 1")).rows[0].id;
     await withSystemTx(pool, async tx => {
