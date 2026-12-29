@@ -3201,9 +3201,18 @@ async function main() {
       }
       return { type: "WORKSPACE_RESPONSE", result: { ok: true } };
     };
+      // An offset that can resize a frame travels as a transaction. Let
+      // the shortcut fixture hold and observe that write just like a style edit.
+      const delay = (window as Window & { __zerosHarnessTransactionDelay?: number }).__zerosHarnessTransactionDelay;
+      const held = delay !== undefined && message.op === "design.transaction.apply";
       try {
+        if (held) {
+          designShortcutOperations.push("transaction:start");
+          await new Promise((resolve) => window.setTimeout(resolve, delay));
+        }
         return await respond(message);
       } finally {
+        if (held) designShortcutOperations.push("transaction:end");
         // Smokes wait for a layout save to settle, not merely to start.
         if (layoutGestureHarness && message.op === "design.transaction.apply")
           designShortcutOperations.push("transaction:end");
