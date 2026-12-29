@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteAgentModel, RemoteAgentRow } from "@zeros/protocol/remote-agents";
 import { HOST_SESSION_PROVIDERS } from "../../../../engine/host/operation-params";
+import { catalogModels } from "../../../../engine/host/catalog-models";
 import { hostModes } from "../../../../engine/host/session-modes";
 import { coerceModeIdForModel, modelsForAgent, permissionMenuItems, resolveModelOption } from "../../agent/model-catalog";
 import { getModelPreference, setModelPreference } from "../../agent/model-preferences";
@@ -16,6 +17,16 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
 });
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it("keeps Cursor's default beside the computer's choices and shows the model that took over", () => {
+  const initial = agent("cursor", ...catalogModels("cursor", null));
+  const confirmed = agent("cursor", { id: "composer-2.5", name: "Composer 2.5" });
+  const menu = (row: RemoteAgentRow) => offeredAgents([row])[0]!.models.map(model => model.label);
+  expect(menu(initial)).toEqual(["Default model", "Auto", "Grok 4.7", "Grok 4.6", "Composer 2.5"]);
+  expect(menu(confirmed)).toEqual(["Default model", "Composer 2.5"]);
+  expect(menu(agent("cursor"))).toEqual(["Default model"]);
+  expect(shownModel(confirmed, { modeId: null, modelId: "composer-2.5" }).model).toBe("composer-2.5");
+});
 
 it("gives the menu what the computer lists, and nothing of this app's own catalog", () => {
   const [offered] = offeredAgents([claude]);
