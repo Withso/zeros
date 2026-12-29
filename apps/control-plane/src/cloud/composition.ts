@@ -25,6 +25,7 @@ import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import { startSessionVerdicts } from "../session-verdicts.js";
 import type { Config } from "../config.js";
+import { OrganizationLimits } from "../organization-limits.js";
 import { HttpError } from "../authz.js";
 import { recordWorkerPullRequest } from "./github-worker-pr.js";
 import { isGithubAccessRevoked } from "../github-availability.js";
@@ -222,7 +223,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const starts = new CloudStartRecords(pool);
-  const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
+  const organizationLimits = config.organizationLimits === "note" ? new OrganizationLimits(pool, console) : undefined;
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe, organizationLimits);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const installed = v2.installedRuntimes && !preview && (config.deploymentChannel === "alpha" || config.deploymentChannel === "production")
@@ -1388,6 +1390,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     processLease, deployDrain, fileLinkPasses,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
+    organizationLimits,
+    startOrganizationLimits: () => organizationLimits?.start({ count: roles.lifecycle }) ?? (async () => {}),
     startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true,devicePairings);

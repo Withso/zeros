@@ -93,6 +93,7 @@ beforeEach(() => {
     runtimeUpdates: f.runtimeUpdates, stopLiveRecovery: f.stopLiveRecovery,
     startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals, stopHandoverSignals: f.stopHandoverSignals,
     startAuthority: () => async () => {},
+    startOrganizationLimits: () => async () => {},
     teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease || config.cloudV2.relayClientLease ? { processLease: f.processLease } : {}),
     ...(config.cloudV2.deployDrain ? { deployDrain: f.drain } : {}),
     promptChanges: config.cloudV2.promptOutbox ? f.promptChanges : null, promptSignals: f.promptSignals,

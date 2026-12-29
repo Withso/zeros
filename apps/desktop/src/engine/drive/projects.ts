@@ -16,7 +16,7 @@ interface Identity {
   rowid: number;
 }
 
-function githubName(origin: string | null) {
+export function githubName(origin: string | null) {
   if (!origin) return null;
   try {
     const { owner, repo } = parseGitHubRemote(
@@ -62,10 +62,14 @@ function absorb(db: Db, keep: string, other: string) {
     `UPDATE drive_additions SET snapshot=json_set(snapshot,'$.change',json_extract(snapshot,'$.change')+?)
     WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)`,
   ).run(counter, other);
+  db.prepare(
+    "UPDATE drive_renames SET change=change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)",
+  ).run(counter, other);
   db.prepare("UPDATE drive_files SET change=change+? WHERE drive_id=?").run(counter, other);
   db.prepare("UPDATE drives SET counter=counter+(SELECT counter FROM drives WHERE id=?) WHERE id=?").run(other, keep);
-  db.prepare("UPDATE drive_turns SET first_change=first_change+?,last_change=last_change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)")
-    .run(counter, counter, other);
+  db.prepare(
+    "UPDATE drive_turns SET first_change=first_change+?,last_change=last_change+? WHERE file_id IN (SELECT id FROM drive_files WHERE drive_id=?)",
+  ).run(counter, counter, other);
   db.prepare("UPDATE drive_saves SET drive_id=? WHERE drive_id=?").run(keep, other);
   const move = db.prepare("UPDATE drive_files SET drive_id=?, path=?, path_key=? WHERE id=?");
   for (const file of files) {
@@ -79,6 +83,7 @@ function absorb(db: Db, keep: string, other: string) {
   db.prepare("UPDATE drive_redirects SET drive_id=? WHERE drive_id=?").run(keep, other);
   db.prepare("INSERT INTO drive_redirects SELECT id,?,finder_name,finder_key FROM drives WHERE id=?").run(keep, other);
   db.prepare("DELETE FROM drives WHERE id=?").run(other);
+  updateTotals(db, keep, 0, 0, Date.now(), -1);
   driveChanged();
   return true;
 }
@@ -154,4 +159,21 @@ export function resolveDrive(
   }
   if (!bound) db.prepare("INSERT INTO drive_projects(canonical_id,drive_id) VALUES (?,?)").run(canonicalId, id);
   return id;
+}
+
+// A previous app may have written files without touching the totals. Only
+// apply a delta when the counters match, otherwise rebuild this Drive once.
+export function updateTotals(db: Db, drive: string, files: number, bytes: number, now: number, steps: number) {
+  const counter = db.prepare("SELECT counter FROM drives WHERE id=?").pluck().get(drive) as number;
+  if (
+    steps >= 0 &&
+    db
+      .prepare("UPDATE drive_totals SET files=files+?,bytes=bytes+?,changed=?,counter=? WHERE drive_id=? AND counter=?")
+      .run(files, bytes, now, counter, drive, counter - steps).changes
+  )
+    return;
+  db.prepare(
+    `INSERT OR REPLACE INTO drive_totals SELECT ?,?,count(*),coalesce(sum(v.bytes),0),?
+   FROM drive_files f JOIN drive_versions v ON v.id=f.newest_id WHERE f.drive_id=? AND f.deleted_at IS NULL`,
+  ).run(drive, counter, now, drive);
 }

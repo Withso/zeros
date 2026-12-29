@@ -111,6 +111,10 @@ export async function inspect(roomId: string) {
     /** Lets it go again from where it stopped. */
     run(): Promise<void>;
     /** Stores `count` recovery passes of an earlier registration, expiring a day apart from two days on. */
+    replaceRecovery(first: string, replacements: number, interval: number): Promise<string>;
+    rollback(id: string): Promise<void>;
+    miscount(): Promise<void>;
+    ledger(): Promise<{ live: number; revoked: number; scans: number }>;
     fill(count: number, revoked: boolean): Promise<void>;
     /** Each stored pass ID and whether it is revoked. */
     passes(): Promise<Record<string, boolean>>;

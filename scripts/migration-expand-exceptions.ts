@@ -2,13 +2,19 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0395_organization_limits.sql": {
+    "privilege-tightening": [
+      `REVOKE ALL ON organization_cloud_usage, organization_limit_notes FROM PUBLIC, zeros_app;`,
+      `REVOKE ALL ON FUNCTION cloud_usage_periods(uuid,timestamptz,timestamptz,interval,boolean), organization_cloud_count(uuid,jsonb), organization_cloud_counts(uuid[],jsonb), organization_work_check(uuid,jsonb,jsonb) FROM PUBLIC;`,
+    ],
+  },
   "0388_organization_usage.sql": {
     "privilege-tightening": [
       `REVOKE ALL ON organization_usage FROM PUBLIC, zeros_app;`,
       `REVOKE ALL ON FUNCTION record_usage(uuid,text,uuid,numeric,timestamptz) FROM PUBLIC;`,
     ],
   },
-  "0396_cloud_v2_small_backups.sql": {
+  "0397_cloud_v2_small_backups.sql": {
     "privilege-tightening": [`REVOKE ALL ON FUNCTION retire_cloud_v2_small_backups() FROM PUBLIC;`],
   },
   "0390_cloud_awake_observations.sql": {

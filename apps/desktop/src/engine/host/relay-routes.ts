@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { REMOTE_PAIRING_TTL_MS } from "@zeros/protocol/remote-pairing";
 import { type CommittedCode, pairingInvitationId } from "@zeros/protocol/relay/credentials";
 import type { Pass } from "@zeros/protocol/relay/passes";
-import { RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
+import { RelayPassLimit, type HeldPair, RelayRestoreRefused, type RestoreRefusal } from "../transport/relay-link";
 import { withImmediate } from "./host-db";
 import { type HostRelayEnvironment } from "@zeros/protocol/relay/environments";
 
@@ -27,6 +27,7 @@ export const RECOVERY_RESTORE_MARGIN_MS = 60 * minute;
 
 export interface RelayBroker {
   issue(scope: Pass["scope"], until?: number): Promise<Pass>;
+  keep?(pair: HeldPair): Promise<{ session: Pass; reentry: Pass }>;
   revoke(id: string): Promise<void>;
   /** Brings a recovery pass of an earlier registration into the connected room; throws RelayRestoreRefused when the room names why not. */
   restore?(pass: { passId: string; epoch: number; exp: number }): Promise<void>;
@@ -194,13 +195,43 @@ export class RelayRoutes {
 
   /** Issue privately. Neither pass can be delivered before the final grant
    * check and the two local bindings commit together. */
-  async issue(controllerId: string, until: number | undefined, validate: () => void) {
+  async issue(controllerId: string, until: number | undefined, validate: () => void, currentSession?: string) {
+    try {
+      return await this.issuePair(controllerId, until, validate);
+    } catch (error) {
+      if (!(error instanceof RelayPassLimit)) throw error;
+    }
+    await this.flush();
+    validate();
+    try {
+      return await this.issuePair(controllerId, until, validate);
+    } catch (error) {
+      if (!(error instanceof RelayPassLimit) || !currentSession || !this.broker.keep) throw error;
+      // Only the verified session and its own live partner. Never turn a recovery or re-entry into a session.
+      const session = this.find(currentSession);
+      if (!session || session.scope !== "session" || session.controller_id !== controllerId) throw error;
+      const reentry = this.db.prepare(`SELECT pass_id, expires_at FROM host_relay_routes WHERE room_id = ?
+        AND controller_id = ? AND issue_set = ? AND scope = 'reentry' AND revoked = 0 AND expires_at > ?`)
+        .get(this.roomId, controllerId, session.issue_set, this.now()) as Pick<Route, "pass_id" | "expires_at"> | undefined;
+      if (!reentry || (until !== undefined && Math.max(session.expires_at, reentry.expires_at) > until)) throw error;
+      const pair = await this.broker.keep({ session: { passId: currentSession, exp: session.expires_at },
+        reentry: { passId: reentry.pass_id, exp: reentry.expires_at } });
+      validate();
+      if (!this.find(currentSession) || !this.find(reentry.pass_id)) throw error;
+      return pair;
+    }
+  }
+
+  private async issuePair(controllerId: string, until: number | undefined, validate: () => void) {
     const issued = await Promise.allSettled([
       this.broker.issue("session", until), this.broker.issue("reentry", until),
     ]);
     try {
       const [session, reentry] = issued.map(r => {
-        if (r.status !== "fulfilled") throw new Error("pass-unavailable");
+        if (r.status === "rejected") {
+          if (r.reason instanceof RelayPassLimit) throw r.reason;
+          throw new Error("pass-unavailable");
+        }
         return r.value;
       });
       if (session.scope !== "session" || reentry.scope !== "reentry" || session.epoch !== reentry.epoch)

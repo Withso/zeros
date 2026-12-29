@@ -113,7 +113,35 @@ export async function start(
       freeze(){ this.clock=Date.now(); }
       later(ms){ this.clock=this.now()+ms; }
       run(){ this.ahead=this.now()-Date.now();this.clock=undefined; }
+      allPasses(){ this.scans=(this.scans??0)+1; return super.allPasses(); }
+      ledger(){ return {...this.ctx.storage.kv.get("pass-count"), scans:this.scans??0}; }
+      // A single controller replacing a lost recovery pass as often as its computer allows.
+      replaceRecovery(first, replacements, interval){
+        let previous=first;
+        for(let i=1;i<=replacements;i++){
+          const now=this.now()+i*interval;
+          const id="replacement"+String(i).padStart(11,"0");
+          const next={exp:now+365*86400000,scope:"recovery",epoch:1,opens:0,attempts:[],revoked:false};
+          if(!this.addPass(id,next,now)) throw Error("room full");
+          this.removePass(previous,now,true);
+          previous=id;
+        }
+        return previous;
+      }
+      rollback(id){
+        try {
+          this.ctx.storage.transactionSync(()=>{
+            this.removePass(id,this.now(),true);
+            throw Error("interrupted");
+          });
+        } catch(error) { if(error.message!=="interrupted") throw error; }
+      }
+      miscount(){
+        const kv=this.ctx.storage.kv;
+        kv.put("pass-count",{...kv.get("pass-count"),live:4000});
+      }
       fill(count,revoked){
+        this.ctx.storage.kv.delete("pass-count");
         const now=Date.now();
         for(let i=0;i<count;i++)
           this.ctx.storage.kv.put("pass:fill"+(revoked?"R":"L")+String(i).padStart(3,"0")+"A".repeat(14),
