@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { captureSmallBackup } from "./capture.js";
@@ -84,4 +84,18 @@ it("keeps the index version when the working copy alone is over the limit", asyn
   const save = await captureSmallBackup([source]);
   expect(save.omitted).toEqual([{ repository: "repo", tree: "main", path: "file", reason: "file_limit" }]);
   expect(save.data.has(git(main, "rev-parse", ":file"))).toBe(true);
+});
+
+it("prioritizes the most recently edited linked checkout when only one has room", async () => {
+  const { main, second, source, root } = fixture();
+  const third = join(root, "third");
+  git(main, "worktree", "add", "-q", "-b", "third", third);
+  for (let i = 0; i < 3; i++) writeFileSync(join(main, String(i)), Buffer.alloc(FILE_LIMIT, i));
+  writeFileSync(join(second, "edit"), Buffer.alloc(FILE_LIMIT, 4));
+  writeFileSync(join(third, "edit"), Buffer.alloc(FILE_LIMIT, 5));
+  utimesSync(join(second, "edit"), 100, 100);
+  utimesSync(join(third, "edit"), 200, 200);
+  const save = await captureSmallBackup([source]);
+  expect(save.omitted).toEqual([{ repository: "repo", tree: "topic", path: "edit", reason: "workspace_limit" }]);
+  expect(save.packed.length).toBeLessThanOrEqual(20_000_000);
 });

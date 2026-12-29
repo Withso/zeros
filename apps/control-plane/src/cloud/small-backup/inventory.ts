@@ -1,9 +1,9 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { check, git, paths } from "./git.js";
 import type { IndexEntry, Source } from "./format.js";
 import { drive } from "./format.js";
-import { inspectFile } from "./files.js";
+import { inspectFile, readFile } from "./files.js";
 
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const lines = (buffer: Buffer) => buffer.toString().trimEnd().split("\n").filter(Boolean);
@@ -32,9 +32,12 @@ async function changes(root: string, head: string, signal: AbortSignal) {
 }
 
 export async function inventory(source: Source, signal: AbortSignal) {
+  const inside = (path: string) => (path === source.workspaceRoot || path.startsWith(source.workspaceRoot + "/")) &&
+    realpathSync(path) === path;
+  check(inside(source.root));
   const run = git(source.root, signal);
   const common = (await run(["rev-parse", "--path-format=absolute", "--git-common-dir"])).toString().trimEnd();
-  check(source.bases.every(base => oid.test(base)) && !existsSync(join(common, "packed-refs.lock")));
+  check(inside(common) && source.bases.every(base => oid.test(base)) && !existsSync(join(common, "packed-refs.lock")));
   const refs = lines(await run(["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/zeros/archived", "refs/stash"]));
   const branches: [string, string][] = [];
   for (const ref of refs) {
@@ -52,14 +55,20 @@ export async function inventory(source: Source, signal: AbortSignal) {
     const group = records.slice(i, end);
     i = end + 1;
     const root = group[0]!.slice("worktree ".length), head = group[1]!.slice("HEAD ".length);
-    check((root === source.workspaceRoot || root.startsWith(source.workspaceRoot + "/")) && realpathSync(root) === root && oid.test(head));
+    check(inside(root) && oid.test(head));
     const local = git(root, signal);
     const dir = (await local(["rev-parse", "--absolute-git-dir"])).toString().trimEnd();
     check((await local(["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])).toString() === common + "\n" + root + "\n");
+    check(inside(dir) && (dir === common || dir.startsWith(common + "/worktrees/")));
     check(!existsSync(join(dir, "index.lock")) && !existsSync(join(dir, "HEAD.lock")));
-    const originalPath = ["rebase-merge", "rebase-apply"].map(p => join(dir, p, "orig-head")).find(p => existsSync(p));
-    const original = originalPath && readFileSync(originalPath, "utf8").trim();
-    check(!originalPath || (original && oid.test(original)));
+    let original: string | undefined;
+    for (const marker of ["rebase-merge/orig-head", "rebase-apply/orig-head"]) {
+      const info = inspectFile(dir, marker);
+      if (!info) continue;
+      check(typeof info === "object" && info.size <= 65n);
+      original = readFile(dir, marker, info).toString().trim();
+      check(oid.test(original));
+    }
     const name = group.find(line => line.startsWith("branch refs/heads/"))?.slice(18) ?? "detached-" + head.slice(0, 12);
     const files = await changes(root, head, signal);
     const changed = files.reduce((last, item) => typeof item.file === "object" && item.file.changed > last ? item.file.changed : last, 0n);

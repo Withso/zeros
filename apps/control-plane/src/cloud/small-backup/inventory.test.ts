@@ -39,3 +39,11 @@ it("keeps a nested linked tree separate and leaves an independent clone alone", 
   const { trees } = await inventory(source, new AbortController().signal);
   expect(trees.map(t => [t.name, ...t.files.map(f => f.path)])).toEqual([["main"], ["topic", ".env"]]);
 });
+
+it("refuses a rebase marker reached through a link", async () => {
+  const { main, source } = fixture();
+  const state = join(main, ".git/rebase-merge");
+  mkdirSync(state);
+  symlinkSync(join(main, ".git/refs/heads/main"), join(state, "orig-head"));
+  await expect(inventory(source, new AbortController().signal)).rejects.toThrow();
+});
