@@ -612,3 +612,144 @@ it("does not reclaim another shell after a pending request loses access", async 
   await expect(fifth).rejects.toThrow("terminal-unavailable");
   expect(shells.some(shell => shell.kill.mock.calls.length)).toBe(false);
 });
+
+it.skipIf(process.platform === "win32")("delivers one MiB from a real shell, each line exactly once and in order", async () => {
+  const { spawnPty } = await import("../host-pty");
+  const { readyShell } = await import("../workspace-shell");
+  const pool = new HostTerminals((cwd, size) => readyShell(spawnPty("/bin/bash", ["--noprofile", "--norc", "-c",
+    "stty -echo -onlcr; printf ZEROS_READY; read -r line; awk 'BEGIN { for(i=0;i<8192;i++) printf \"%0127d\\n\",i }'; read -r line"],
+  { cwd, ...size, env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } })));
+  onTestFinished(() => pool.stop());
+  const user = scope();
+  pool.connectionChanged(user.controllerId, true);
+  const shell = await pool.open(user, tmpdir(), { cols: 80, rows: 24 }, () => true);
+  const read = (after: number) => {
+    const page = pool.list(user, { ...shell, after });
+    if (!("output" in page)) throw new Error("Missing terminal page");
+    return page;
+  };
+  expect(read(0).output).toBe("");
+  pool.control(user, terminalChange({ ...shell, data: "start\r" }));
+  const expected = Array.from({ length: 8192 }, (_, i) => String(i).padStart(127, "0") + "\n").join("");
+  let received = "";
+  for (let i = 0; i < 100 && received.length < expected.length; i++) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const page = read(received.length);
+    expect(page.gap).toBe(false);
+    received += page.output;
+  }
+  expect(received.length).toBe(1024 * 1024);
+  expect(received === expected).toBe(true);
+  expect(read(received.length).output).toBe("");
+}, 15_000);
+
+async function watchedShell(readFirst = true) {
+  vi.useFakeTimers();
+  let exit!: () => void, print!: (text: string) => void;
+  const paused = vi.fn(), resumed = vi.fn(), write = vi.fn();
+  const kill = vi.fn(() => exit());
+  const pool = new HostTerminals(() => ({
+    onExit: cb => { exit = cb; }, onData: cb => { print = cb; }, write, resize() {}, kill, pause: paused, resume: resumed,
+  }));
+  const user = scope();
+  pool.connectionChanged(user.controllerId, true);
+  onTestFinished(async () => { vi.useRealTimers(); await pool.stop(); });
+  const shell = await pool.open(user, "checkout", { cols: 80, rows: 24 }, () => true);
+  const read = (after: number) => pool.list(user, { ...shell, after });
+  if (readFirst) read(0);
+  print("x".repeat(128 * 1024));
+  expect(paused).toHaveBeenCalledOnce();
+  return { pool, user, shell, read, exit, print, kill, paused, resumed, write };
+}
+
+it.each(["exit", "kill", "stop", "disconnect"])("releases paused terminal output on %s", async end => {
+  const { pool, user, shell, kill, exit, resumed } = await watchedShell();
+  if (end === "exit") exit();
+  if (end === "kill") pool.control(user, { operation: "PTY_KILL", params: shell });
+  if (end === "stop") await pool.stop();
+  if (end === "disconnect") pool.connectionChanged(user.controllerId, false);
+  expect(resumed).toHaveBeenCalledOnce();
+  if (end === "kill" || end === "stop") expect(resumed).toHaveBeenCalledBefore(kill);
+  vi.advanceTimersByTime(10_000);
+  expect(resumed).toHaveBeenCalledOnce();
+});
+
+it("takes input while paused and releases a vanished window five seconds after the last answer", async () => {
+  const { pool, user, shell, write, paused, resumed, read, print } = await watchedShell();
+  pool.control(user, terminalChange({ ...shell, data: "a\x03" }));
+  expect(write).toHaveBeenCalledWith("a\x03");
+  vi.advanceTimersByTime(4_999);
+  expect(resumed).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(resumed).toHaveBeenCalledOnce();
+  for (let i = 0; i < 16; i++) print("z".repeat(32_768));
+  expect(paused).toHaveBeenCalledOnce();
+  expect(read(0)).toMatchObject({ gap: true, next: (128 + 512 - 256 + 32) * 1024 });
+});
+
+it("lets the slower of two windows catch up, but releases it when only the fast one still reads", async () => {
+  const { read, resumed } = await watchedShell();
+  read(0);
+  read(0);
+  for (const n of [1, 2, 3, 4]) read(n * 32_768);
+  expect(resumed).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(4_000);
+  read(32_768);
+  read(128 * 1024);
+  vi.advanceTimersByTime(4_999);
+  expect(resumed).not.toHaveBeenCalled();
+  read(128 * 1024);
+  vi.advanceTimersByTime(1);
+  expect(resumed).toHaveBeenCalledOnce();
+});
+
+it("keeps the shell paused while a full answer waits for transfer credit, then allows five seconds to read again", async () => {
+  const { pool, user, shell, resumed } = await watchedShell();
+  let sent!: () => void;
+  const answer = new Promise<void>(resolve => { sent = resolve; });
+  pool.list({ ...user, answer }, { ...shell, after: 0 });
+  await vi.advanceTimersByTimeAsync(7000);
+  expect(resumed).not.toHaveBeenCalled();
+  sent();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(resumed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(resumed).toHaveBeenCalledOnce();
+});
+
+it("never pauses for a vanished reader again, even when an old paced reply completes after disconnect", async () => {
+  const { pool, user, shell, paused, resumed, print, read } = await watchedShell();
+  let sent!: () => void;
+  const answer = new Promise<void>(resolve => { sent = resolve; });
+  pool.list({ ...user, answer }, { ...shell, after: 0 });
+  pool.connectionChanged(user.controllerId, false);
+  expect(resumed).toHaveBeenCalledOnce();
+  pool.connectionChanged(user.controllerId, true);
+  sent();
+  await vi.advanceTimersByTimeAsync(1);
+  for (let i = 0; i < 100; i++) print("x".repeat(32_768));
+  expect(paused).toHaveBeenCalledOnce();
+  expect(read(0)).toMatchObject({ gap: true });
+  expect(paused).toHaveBeenCalledTimes(2);
+  vi.advanceTimersByTime(5_000);
+  expect(resumed).toHaveBeenCalledTimes(2);
+});
+
+it("does not refresh a reader's deadline when more output arrives or a terminal is listed", async () => {
+  const { pool, user, print, resumed } = await watchedShell();
+  for (let i = 0; i < 50; i++) {
+    pool.list(user, {});
+    print("more");
+    expect(resumed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(100);
+  }
+  expect(resumed).toHaveBeenCalledOnce();
+});
+
+it("holds startup output until the opening window can ask for its first page, for at most five seconds", async () => {
+  const { resumed } = await watchedShell(false);
+  vi.advanceTimersByTime(4_999);
+  expect(resumed).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(resumed).toHaveBeenCalledOnce();
+});

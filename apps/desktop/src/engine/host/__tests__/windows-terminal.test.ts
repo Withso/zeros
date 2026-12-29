@@ -65,6 +65,30 @@ describe.runIf(!!helper)("a Windows terminal for an installed host", () => {
     return { pool, owner };
   }
 
+  it.each(["shell exit", "terminal close", "host stop"])("drains paused ConPTY output on %s", async how => {
+    const home = ordinaryFolder(), root = checkout(home), SystemRoot = process.env.SystemRoot!;
+    const start = windowsAccountShell(helper!, { USERPROFILE: home, SystemRoot, PATH: join(SystemRoot, "System32") });
+    const { pool, owner } = terminals();
+    pool.connectionChanged(owner.controllerId, true);
+    writeFileSync(join(root, "many.txt"), Array.from({ length: 8192 }, (_, i) => String(i).padStart(75, "x") + "\r\n").join(""));
+    let paused = false, drained = false;
+    const { terminalId } = await pool.open(owner, root, { cols: 100, rows: 30 }, () => true, {
+      spawn: (...args) => {
+        const shell = start(...args);
+        return { ...shell, pause() { shell.pause!(); paused = true; }, resume() { shell.resume!(); drained = true; } };
+      },
+    });
+    pool.list(owner, { terminalId, after: 0 });
+    pool.control(owner, { operation: "PTY_WRITE", params: { terminalId, data: "type many.txt & exit\r" } });
+    await expect.poll(() => paused, { timeout: 5_000 }).toBe(true);
+    expect(drained).toBe(false);
+    if (how === "terminal close") pool.control(owner, { operation: "PTY_KILL", params: { terminalId } });
+    if (how === "host stop") await pool.stop();
+    // The unobserved shell must finish on its own, even if Windows waits for the pipe before closing.
+    await expect.poll(() => pool.usesDirectory(root), { timeout: 12_000 }).toBe(false);
+    expect(drained).toBe(true);
+  }, 30_000);
+
   it("keeps the existing checkout ACLs while a full terminal reads its account home", async () => {
     const home = ordinaryFolder(), profile = join(home, "private");
     createPrivateWindowsProfile(profile);

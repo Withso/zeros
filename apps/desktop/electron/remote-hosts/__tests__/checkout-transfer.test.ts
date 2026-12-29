@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { base64Bytes } from "../../../shared/remote-checkout-contract";
-import { downloadFile, readPiece, sendPiece, TransferPacer, uploadFile, type DownloadCheckpoint, type UploadCheckpoint } from "../checkout-transfer";
+import { downloadFile, readPiece, readTerminal, sendPiece, TransferPacer, uploadFile, type DownloadCheckpoint, type UploadCheckpoint } from "../checkout-transfer";
 import type { RemoteCallResult } from "../controller";
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -242,5 +242,47 @@ it("moves ten MiB intact each way while the Relay asks for slow transfers", asyn
     await vi.advanceTimersByTimeAsync(55_000);
     const received = await down;
     expect(received.ok && received.bytes.equals(bytes)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("charges full terminal pages as JSON on the same pacer as files and only delays the next read of that shell", async () => {
+  const terminalId = randomUUID(), other = randomUUID();
+  const page = { output: "\x1b".repeat(32_768), next: 32_768, gap: false, terminalId };
+  const read = vi.fn().mockResolvedValue({ ok: true, result: { output: "$ " } })
+    .mockResolvedValueOnce({ ok: true, result: page });
+  const session = { ...fakeHost().session, read, host: { carrier: "relay" } };
+  let release!: () => void;
+  const take = vi.spyOn(TransferPacer.prototype, "take").mockResolvedValue(undefined)
+    .mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  try {
+    await readTerminal(session, destination, { terminalId, after: 0 });
+    expect(take).toHaveBeenCalledWith(Buffer.byteLength(JSON.stringify(page)), "read-ahead");
+    const pending = readTerminal(session, destination, { terminalId, after: page.next });
+    await readTerminal(session, destination, { terminalId: other, after: 0 });
+    await readTerminal(session, destination, {});
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(take).toHaveBeenCalledOnce();
+    await readPiece(session, "checkout.read", destination, { maxBytes: 100 });
+    expect(take.mock.contexts[1]).toBe(take.mock.contexts[0]);
+    release();
+    await pending;
+    expect(read).toHaveBeenCalledTimes(5);
+    await readTerminal({ ...session, host: { carrier: "direct" } }, destination, { terminalId });
+    expect(take).toHaveBeenCalledTimes(2);
+  } finally { release(); take.mockRestore(); }
+});
+
+it("keeps reading from an older slow computer at least as often as the old 50 ms loop", async () => {
+  vi.useFakeTimers();
+  try {
+    const terminalId = randomUUID();
+    const read = vi.fn().mockResolvedValue({ ok: true, result: { output: "x".repeat(32_768) } });
+    const session = { ...fakeHost().session, read, slow: true, host: { carrier: "relay" } };
+    await readTerminal(session, destination, { terminalId, after: 0 });
+    const next = readTerminal(session, destination, { terminalId, after: 32_768 });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(read).toHaveBeenCalledTimes(2);
+    await next;
+    await vi.runAllTimersAsync();
   } finally { vi.useRealTimers(); }
 });
