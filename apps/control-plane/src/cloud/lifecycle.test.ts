@@ -1183,7 +1183,8 @@ describe("cloud v2 lifecycle", () => {
       vi.mocked(f.store.rotateWorkerToken).mockImplementation(note("sign-in", token) as never);
       vi.mocked(f.compute.exec).mockImplementation(async (_id, text) => { order.push(kind(text)); return { exitCode: 0, stdout: "zeros-wake-started-pin\n", timedOut: false }; });
       await f.lifecycle.tick();
-      expect(order).toEqual(["resume", "command waits", "authorize", "sign-in", "assert", "one command", "assert"]);
+      // The first right check belongs to the step itself, before the machine is touched.
+      expect(order).toEqual(["authorize", "resume", "command waits", "authorize", "sign-in", "assert", "one command", "assert"]);
       expect(f.store.rotateWorkerToken).toHaveBeenCalledExactlyOnceWith(WS, { state: "starting", sandboxId: "bx_test", stopGeneration: "7", first: { portKeyVersion: 3 } });
       expect(f.compute.exec).toHaveBeenCalledExactlyOnceWith("bx_test", wakeWorkerCommand({ token, number: "14", sha256: PIN, publicKeys, watchdog: false,
         bootEnv: { CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: WS },
@@ -1214,14 +1215,17 @@ describe("cloud v2 lifecycle", () => {
       answering(f, answer);
       await f.lifecycle.tick();
       expect(kinds(f)).toEqual(["one command", "install", "sign-in"]);
-      expect(authorizeWorkspace).toHaveBeenCalledTimes(2);
+      // The step's own check, then one right before each sign-in.
+      expect(authorizeWorkspace).toHaveBeenCalledTimes(3);
+      const [step, one, two] = authorizeWorkspace.mock.invocationCallOrder, [first, second] = vi.mocked(f.store.rotateWorkerToken).mock.invocationCallOrder;
+      expect([step, one, first, two, second]).toEqual([step, one, first, two, second].sort((a, b) => a! - b!));
       expect(vi.mocked(f.store.rotateWorkerToken).mock.calls.map(([, delivery]) => "first" in delivery!)).toEqual([true, false]);
       expect(f.compute.hostPort).toHaveBeenCalledOnce();
       const [, , signIn] = vi.mocked(f.compute.exec).mock.calls;
       // Always the higher number, so the first command can never follow it.
       expect(signIn![1]).toContain("printf '%s\\n' 15 >");
       // Only the sign-in that was delivered counts as one.
-      expect(timing.mock.calls.map(([record]) => record.phase)).toEqual(["boat_resume", "runtime_install", "runtime_install", "protected_route", "token_delivery", "total"]);
+      expect(timing.mock.calls.map(([record]) => record.phase)).toEqual(["source_authorize", "boat_resume", "runtime_install", "runtime_install", "protected_route", "token_delivery", "total"]);
     });
 
     it("leaves a step whose answers were all lost to the next one, which takes the two commands", async () => {
@@ -1272,9 +1276,31 @@ describe("cloud v2 lifecycle", () => {
       expect(kinds(created)).not.toContain("one command");
       const lost = setup([workspace("starting", { ...woken, checkpoint: SAVED })], { ...on, checkpoints: checkpointsFake() });
       vi.mocked(lost.compute.resume).mockRejectedValue(new BoatSnapshotExpiredError());
+      vi.mocked(lost.compute.inspect).mockResolvedValue({ name: null, state: "archived", snapshotAvailable: false });
       vmCommands(lost);
-      await lost.lifecycle.tick(); await lost.lifecycle.tick();
+      await lost.lifecycle.tick();
+      expect(lost.store.beginRestore).toHaveBeenCalledOnce();
       expect(kinds(lost)).not.toContain("one command");
+      expect(kinds(lost)).toEqual(expect.arrayContaining(["install", "sign-in"]));
+    });
+
+    it("keeps the two commands for a new machine without a backup, whatever the store answers", async () => {
+      const f = setup([workspace("starting", woken)], { ...on, retention: true, checkpoints: checkpointsFake(), prepareRepository: async () => {} } as never);
+      Object.assign(f.store, { pinRestoreImage: vi.fn(async () => ({ from: "bx_image", prune: [], checkout: false })), workspaceBranches: vi.fn(async () => []), replaceLostSandbox: vi.fn(async () => true) });
+      vi.mocked(f.compute.resume).mockRejectedValue(new BoatSnapshotExpiredError());
+      vi.mocked(f.compute.inspect).mockResolvedValue({ name: null, state: "archived", snapshotAvailable: false });
+      vmCommands(f);
+      await f.lifecycle.tick();
+      expect((f.store as unknown as { replaceLostSandbox: ReturnType<typeof vi.fn> }).replaceLostSandbox).toHaveBeenCalledOnce();
+      expect(kinds(f)).not.toContain("one command");
+      expect(kinds(f)).toEqual(expect.arrayContaining(["install", "sign-in"]));
+    });
+
+    it("reads an answer whose lines end as a terminal's do", async () => {
+      const f = setup([workspace("starting", woken)], on);
+      answering(f, { stdout: "zeros-services-unfinished\r\nzeros-wake-started-pin\r\n" });
+      await f.lifecycle.tick();
+      expect(kinds(f)).toEqual(["one command"]);
     });
 
     it("asks the provider two things in a plain wake, and four without the switch, beside the label", async () => {

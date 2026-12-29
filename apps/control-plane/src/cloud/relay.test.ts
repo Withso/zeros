@@ -187,7 +187,13 @@ describe("cloud v2 relay", () => {
   describe("a stored address (CLOUD_V2_FAST_WAKE_ENABLED)", () => {
     const refusing = (status: number | "hangs") => {
       let healed = false; const dials: number[] = [];
-      workerServer.options.verifyClient = (_info, done) => { dials.push(Date.now()); if (healed) done(true); else if (status !== "hangs") done(false, status); };
+      workerServer.options.verifyClient = ({ req }, done) => {
+        dials.push(Date.now());
+        if (healed) done(true);
+        else if (status !== "hangs") done(false, status);
+        // Never answered, but closed with the dial: an upgrade's half-open socket would keep the server from closing.
+        else req.socket.on("end", () => req.socket.destroy());
+      };
       deps.reroute = vi.fn(async () => { healed = true; return true; });
       return dials;
     };
@@ -223,14 +229,15 @@ describe("cloud v2 relay", () => {
       client.terminate();
     });
 
-    it("never asks for a Stop", async () => {
-      state = "stopping";
-      Object.assign(deps, { rerouteStored: true, stopUnreachableMs: 100, refusedRereadMs: 20 });
-      const dials = refusing(404);
-      await relay.stopWorkspace(workspace("stopping"));
-      expect(dials.length).toBeGreaterThan(0);
-      expect(deps.reroute).not.toHaveBeenCalled();
-    });
+    it.each((["running", "stopping"] as const).flatMap(at => ([302, 403, 404, "hangs"] as const).map(status => [at, status] as const)))(
+      "never asks for a Stop of a %s workspace when it answers %s", async (at, status) => {
+        state = at;
+        Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, dialTimeoutMs: 30, stopUnreachableMs: 100, refusedRereadMs: 20 });
+        const dials = refusing(status);
+        expect(await relay.stopWorkspace(workspace(at), 400)).toBe(false);
+        expect(dials.length).toBeGreaterThan(0);
+        expect(deps.reroute).not.toHaveBeenCalled();
+      });
   });
 
   it("does not configure a carrier whose boot changed during the gateway wait", async () => {

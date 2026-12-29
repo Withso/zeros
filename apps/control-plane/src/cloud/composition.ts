@@ -837,6 +837,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(appAccessCache ? { appAccess: appAccessReader(pool, store, appAccessCache.cache) } : {}),
     runtimeAdmission: runtimeHandoffs,
     ...(liveRecovery ? { liveRecovery } : {}),
+    rerouteStored: v2.fastWake === true,
     reroute: workerReroute({ compute, store, sealPortToken: (token, id) => sealPortToken(token, id, keys) }),
     config: workerConfig,
     workerRoute,
@@ -1201,7 +1202,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   if (roles.lifecycle) void prepareProjects(pool, v2.readyCopies === true, console);
   const lifecycle = roles.lifecycle ? new CloudV2Lifecycle({
-    fastWake: v2.fastWake === true,
+    fastWake: v2.fastWake === true, portKeyVersion: keys.currentKeyVersion,
     starts,
     ...(providerStop ? { providerStop } : {}),
     ...(recovery ? { recovery } : {}),
