@@ -95,7 +95,10 @@ export interface DriveEntry {
   /** The organization it lies in. The Mac's own have none. */
   organization?: string;
   organizationId?: string;
+  /** Projects of organizations with the same repository, while this Mac's drive is separate and has files. */
+  share?: { answered: boolean; targets: DriveShareTarget[] };
 }
+export type DriveShareTarget = { id: string; name: string; organization: string };
 export type DriveFolder = { path: string; files: number };
 export type DriveHit = { id: string; path: string; kind: "folder" | "file" };
 type DriveId = { id: string };

@@ -18,7 +18,7 @@ import { DriveTree, type Naming } from "./drive-tree";
 import { DriveBin, FolderContents, undo } from "./drive-folder";
 import { DriveNameDialog } from "./drive-name-dialog";
 import { FilePanel } from "./drive-file-page";
-import { DriveEnded, DriveOffline, DriveOrganization, StorageRow } from "./drive-cloud-state";
+import { DriveEnded, DriveOffline, DriveOrganization, ShareRow, StorageRow, shareLabel } from "./drive-cloud-state";
 
 export function useDriveTab(active: boolean, remote: boolean, personal: boolean | undefined) {
   const enabled = useInternalFeatureActive("drive");
@@ -72,6 +72,7 @@ function LocalDrives({
   const [opened, setOpened] = useState(() => new Set<string>(readTree().opened));
   const [naming, setNaming] = useState<Naming | null>(null);
   const [bin, setBin] = useState(false);
+  const [asking, setAsking] = useState<Record<string, boolean>>({});
   const [existing, setExisting] = useState<{ id: string; files: DriveUpload[] } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const order = (id: string) => projects.findIndex((p) => p.canonicalId === id || p.id === id);
@@ -85,6 +86,9 @@ function LocalDrives({
       return rank(a) - rank(b);
     });
   const entry = entries.find((e) => selection?.id === e.id);
+  const share = entry?.share;
+  const asks = !!share && (asking[entry!.id] ?? !share.answered);
+  const ask = (on: boolean) => setAsking((current) => ({ ...current, [entry!.id]: on }));
   useEffect(() => {
     remember(selection, opened);
   }, [selection, opened]);
@@ -276,6 +280,11 @@ function LocalDrives({
         setNaming(null);
       }}
       onBin={() => setBin(true)}
+      share={
+        share && !asks
+          ? { label: shareLabel(share.targets), run: () => (go({ id: entry!.id, folder: "" }), ask(true)) }
+          : undefined
+      }
       onUpload={onUpload}
       closed={!entry}
     />
@@ -343,6 +352,16 @@ function LocalDrives({
         <>
           <PathHeader parts={parts} />
           {full}
+          {asks && !folder ? (
+            <ShareRow
+              targets={share!.targets}
+              onKeep={() => ask(false)}
+              onShare={({ organization }) => {
+                ask(false);
+                toast(`Sharing with ${organization}`, { action: { label: "Undo", onClick: () => ask(true) } });
+              }}
+            />
+          ) : null}
           <FolderContents entry={entry} folder={folder} actions={actions} onUpload={onUpload} />
         </>
       )}

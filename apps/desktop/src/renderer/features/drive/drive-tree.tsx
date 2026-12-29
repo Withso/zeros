@@ -9,6 +9,7 @@ import {
   type RefObject,
 } from "react";
 import {
+  Building2,
   FilePlus,
   FileText,
   Folder,
@@ -68,6 +69,8 @@ interface TreeProps {
   onQuery: (query: string) => void;
   onBin: () => void;
   onUpload: () => void;
+  /** Asks again after "Keep separate". */
+  share?: { label: string; run: () => void };
   /** The chosen drive is gone: nothing can be added. */
   closed?: boolean;
 }
@@ -433,6 +436,12 @@ export function DriveTree(tree: TreeProps) {
                 </IconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {tree.share ? (
+                  <DropdownMenuItem onSelect={tree.share.run}>
+                    <Building2 />
+                    {tree.share.label}
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem onSelect={onBin}>
                   <Trash2 />
                   Deleted files

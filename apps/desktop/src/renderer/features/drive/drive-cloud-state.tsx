@@ -1,8 +1,14 @@
 import { createContext, useContext } from "react";
-import { ArrowUpRight, File, Lock, WifiOff } from "lucide-react";
-import type { DriveFile, DrivePreview } from "../../platform/drive";
+import { ArrowUpRight, ChevronDown, File, Lock, WifiOff } from "lucide-react";
+import type { DriveFile, DrivePreview, DriveShareTarget } from "../../platform/drive";
 import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { Button } from "../../shared/ui/primitives";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../../shared/ui/primitives/dropdown-menu";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import { useMyUserId } from "../../platform/team-sharing-state";
@@ -64,6 +70,62 @@ export function StorageRow({ upgrade }: { upgrade?: () => void }) {
           Delete files or ask an owner<span className="@max-lg/drive-file:hidden"> to upgrade</span>.
         </>
       )}
+    </MessageRow>
+  );
+}
+
+const oneOrganization = (targets: DriveShareTarget[]) =>
+  targets.every(({ organization }) => organization === targets[0]!.organization) ? targets[0]!.organization : null;
+export const shareLabel = (targets: DriveShareTarget[]) =>
+  oneOrganization(targets) ? `Share with ${targets[0]!.organization}` : "Share files";
+
+/** Asked once for each project. With several that fit, the menu under "Share" is the choice. */
+export function ShareRow({
+  targets,
+  onShare,
+  onKeep,
+}: {
+  targets: DriveShareTarget[];
+  onShare: (target: DriveShareTarget) => void;
+  onKeep: () => void;
+}) {
+  const [first] = targets;
+  return (
+    <MessageRow
+      bar
+      data-drive-share=""
+      actions={
+        <>
+          {targets.length === 1 ? (
+            <Button variant="ghost" size="compact" onClick={() => onShare(first!)}>
+              Share
+            </Button>
+          ) : (
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="compact">
+                  Share
+                  <ChevronDown aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {targets.map((target) => (
+                  <DropdownMenuItem key={target.id} onSelect={() => onShare(target)}>
+                    {target.name}
+                    <span className="text-fg3 ml-auto pl-6">{target.organization}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          <Button variant="ghost" size="compact" onClick={onKeep}>
+            Keep separate
+          </Button>
+        </>
+      }
+    >
+      Share this project’s files with {oneOrganization(targets) ?? "an organization"}?
+      <span className="text-fg3 @max-lg/drive-file:hidden"> Everybody there will see them.</span>
     </MessageRow>
   );
 }
