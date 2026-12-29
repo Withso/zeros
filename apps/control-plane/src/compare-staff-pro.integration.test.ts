@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { constants, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
@@ -163,10 +163,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("read-only staff Pro comparison"
       expect(result).toEqual({ benefits: 1, individualChangesWithLosses: 1,
         together: { people: 1, rights: { previewSignIn: 1 }, workspaces: 0, turns: 0 } });
       expect(await runComparison(args, env)).toEqual(result);
-      expect((await stat(path)).mode & 0o777).toBe(0o600);
-      const file = await readFile(path, "utf8");
-      expect(file).toContain(userId);
-      expect(file).not.toMatch(/Private Name|@example/);
+      const report = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        expect((await report.stat()).mode & 0o777).toBe(0o600);
+        const file = await report.readFile("utf8");
+        expect(file).toContain(userId);
+        expect(file).not.toMatch(/Private Name|@example/);
+      } finally { await report.close(); }
       await expect(runComparison(details, env)).rejects.toMatchObject({ code: "EEXIST" });
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
