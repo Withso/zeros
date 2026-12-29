@@ -569,7 +569,7 @@ export function WorkbenchPane({
     // browser tab's iframe don't bubble out, but the iframe keeps its state
     // across a tab switch anyway.
     <DiffWorkerPoolProvider>
-      <ActivityScope.Provider value={folderKey && !isCloudWorkspace(folderKey) ? surfaceActive && !collapsed : undefined}>
+      <ActivityScope.Provider value={surfaceActive && !collapsed}>
       <div
         ref={workbenchRef}
         data-zeros-column-3=""

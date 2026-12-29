@@ -1010,6 +1010,60 @@ it.each(["codex", "claude", "cursor"] as const)("preserves the right result when
   expect(f.driver.prompts).toHaveLength(1);
 });
 
+/** A chat whose turn waits for the person's approval, with a follow-up on its way. */
+async function askedDuring(agent: "codex" | "claude" | "cursor", when: "before the hand-over" | "during the hand-over") {
+  const relay = new PullRelay(), dispatch = defer<unknown>(), f = await setup({ relay, agent, interactions: true });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", agent)], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const card = () => f.driver.opened!.onPermission!({ sessionId: f.driver.opened!.sessionId, nativeRequestId: "card", toolCall: { toolCallId: "card", title: "Run", kind: "execute", status: "pending" },
+    options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }] });
+  const second = delivery(randomUUID(), "chat", "0", "2", agent), begins = () => relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === second.receipt.userMessageId).length;
+  const waiting = async () => (await persisted(f.directory))[0].inbox[1];
+  const follow = () => relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
+  let asked: ReturnType<typeof card>;
+  if (when === "before the hand-over") {
+    asked = card(); await until(() => relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+    follow(); await until(async () => (await waiting())?.outbox.acknowledged).toBe(true);
+  } else {
+    relay.onBegin = () => dispatch.promise; follow(); await until(begins).toBe(1);
+    asked = card(); await until(() => relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
+    dispatch.resolve({ dispatch: true, state: "dispatching" }); await until(async () => (await waiting()).state).toBe("queued");
+  }
+  expect(f.driver.steers).toHaveLength(0);
+  return { ...f, begins, waiting, answer: async () => {
+    const { frame } = relay.bridge("AGENT_PERMISSION_REQUEST")[0]!; if (frame.type !== "AGENT_PERMISSION_REQUEST") throw new Error("Missing approval request");
+    await relay.request(CLIENT_A, browserFrame("AGENT_PERMISSION_RESPONSE", { chatId: "chat", executionId: f.driver.opened!.sessionId,
+      permissionId: frame.permissionId, response: { outcome: { outcome: "selected", optionId: "allow_once" } } }));
+    await expect(asked).resolves.toMatchObject({ outcome: { outcome: "selected" } });
+  } };
+}
+/** Longer than an unwanted hand-over takes. */
+const settles = () => new Promise(resolve => setTimeout(resolve, 100));
+
+it("hands a message that came during an open approval to Claude as soon as that is answered", async () => {
+  const f = await askedDuring("claude", "before the hand-over");
+  expect(f.begins()).toBe(0); await f.answer();
+  await until(() => f.driver.steers.length).toBe(1); await until(async () => (await f.waiting()).state).toBe("completed");
+  expect(f.begins()).toBe(1); expect(f.driver.prompts).toHaveLength(1); f.driver.complete();
+});
+
+it("hands a message over only once in a turn: an approval that opens meanwhile leaves it to the next one", async () => {
+  const f = await askedDuring("claude", "during the hand-over");
+  await f.answer(); await settles();
+  expect(f.begins()).toBe(1); expect(f.driver.steers).toHaveLength(0);
+  f.driver.complete(); await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.steers).toHaveLength(0); f.driver.complete();
+});
+
+it.each(["codex", "cursor"] as const)("leaves a message that came during an open approval to %s's next turn", async agent => {
+  const f = await askedDuring(agent, "before the hand-over");
+  await f.answer(); await settles();
+  expect(f.begins()).toBe(0); expect(f.driver.steers).toHaveLength(0);
+  f.driver.complete(); await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.steers).toHaveLength(0); f.driver.complete();
+});
+
 it.each(["delivered", "queued"] as const)("durably steers an active turn, retaining a %s provider response without a second attempt", async outcome => {
   const f = await setup(), first = delivery();
   f.driver.steerResult = outcome;
@@ -1018,6 +1072,8 @@ it.each(["delivered", "queued"] as const)("durably steers an active turn, retain
   const second = delivery(randomUUID(), "chat", "0", "2");
   f.relay.enqueue({ prompts: [{ ...second, payload: { ...second.payload, mode: "steer" } } as Delivery], stops: [] });
   await until(() => f.driver.steers.length).toBe(1);
+  // Every message that asks to be read now, from the app or through the API, is a Send now.
+  expect(f.driver.steerOptions).toEqual([{ sendNow: true }]);
   expect(f.driver.prompts).toHaveLength(1);
   if (outcome === "delivered") {
     await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.userMessageId === second.receipt.userMessageId && call.body.state === "completed")).toBe(true);

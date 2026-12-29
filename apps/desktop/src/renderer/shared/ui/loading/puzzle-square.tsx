@@ -41,12 +41,12 @@ import { usePrefersReducedMotion } from "./use-prefers-reduced-motion";
 /** Run a board's hands in the shared loader loop, drawing each move. The
  *  loop skips hidden retained surfaces (background chats, collapsed panels),
  *  so their hands wait until the surface is visible again. */
-function startPuzzle(host: Element, board: PuzzleBoard, draw: (moves: PuzzleMove[]) => void, local: boolean) {
+function startPuzzle(host: Element, board: PuzzleBoard, draw: (moves: PuzzleMove[]) => void, observed: boolean) {
   board.start(performance.now());
   return startLoaderRun({
     host,
-    local,
-    onActivity: local ? active => {
+    observed,
+    onActivity: observed ? active => {
       if (active) board.start(performance.now());
       else for (const animation of host.getAnimations?.({ subtree: true }) ?? []) {
         try { animation.finish(); } catch { /* Only finite tile transitions. */ }

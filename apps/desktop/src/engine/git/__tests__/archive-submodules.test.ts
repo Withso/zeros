@@ -327,7 +327,8 @@ local("rechecks work created by a hook, then accepts the new answer without repe
   await expect(archiveWorkspace(args)).rejects.toMatchObject({ context: { unsavedSubmodules: ["backend"] } });
   expect(getWorkspaceLifecycle(workspaceId)).toBeNull();
   expect(existsSync(folder)).toBe(true);
-  await archiveWorkspace({ ...args, confirmedSubmodules: ["backend"] });
+  await archiveWorkspace({ ...args, confirmedSubmodules: ["backend"],
+    confirmedLoss: { files: 1, commits: 0, unchecked: 0, unreadable: 0 } });
   expect(runScript).toHaveBeenCalledTimes(1);
   expect(existsSync(folder)).toBe(false);
 });

@@ -209,10 +209,12 @@ export async function transfer(
     try {
       if (request.headers.get("Content-Length") !== String(info.bytes)) return new Response(null, { status: 400 });
       await upload(env.FILES, drive, info, request.body);
-      const answer = await room.finish(ticket, id, info.attempt);
+      const current = env.ROOMS.getByName(drive);
+      const answer = await current.finish(ticket, id, info.attempt);
+      if (!answer && (await current.isClosed())) await env.FILES.delete(key(drive, info));
       return answer ? Response.json(answer) : missing();
     } finally {
-      await room.release(info.attempt, info.sha256);
+      await env.ROOMS.getByName(drive).release(info.attempt, info.sha256);
     }
   } catch (e) {
     if (e instanceof Refusal) return Response.json({ result: "refused", code: e.code }, { status: 422 });

@@ -5025,7 +5025,8 @@ export function AgentSessionsProvider({
         void deliverOptionalAnswer({
           queued: () => sendQueueRef.current.get(chatId) ?? [],
           send: () => { void sendPromptRef.current?.(chatId, answer); },
-          steer: (bubbleId) => steerQueuedRef.current?.(chatId, bubbleId),
+          // An answer Claude didn't wait for is no Send now: its commands stay where they are.
+          steer: (bubbleId) => steerQueuedRef.current?.(chatId, bubbleId, false, undefined, false),
           drain: () => drainNextQueued(chatId),
         });
       };
@@ -5685,7 +5686,7 @@ export function AgentSessionsProvider({
   }, [getStore, syncQueuedOrder]);
 
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
-    async (chatId, messageId, explicit, prepareAttachments) => {
+    async (chatId, messageId, explicit, prepareAttachments, sendNow = true) => {
       if (refuseRemoteSession(chatId, ...slotIdentities(getStore().sessions[chatId]))) return false;
       if (!bridge) return false;
       const q = sendQueueRef.current.get(chatId);
@@ -5933,6 +5934,7 @@ export function AgentSessionsProvider({
             userMessageId: messageId,
             attemptId: route.attemptId,
             ...(entry.receiptOnly ? { receiptOnly: true } : {}),
+            ...(sendNow ? { sendNow } : {}),
             ...(wireBubble ? { bubble: wireBubble } : {}),
           },
           // This receipt waits for native consumption, which can take longer

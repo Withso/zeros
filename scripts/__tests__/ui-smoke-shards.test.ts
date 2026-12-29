@@ -44,6 +44,7 @@ const originalOrder = [
   "simulator-tab",
   "chat-redraws",
   "live-answer",
+  "resting-words",
   "context-gauge",
   "remote-chat-dock",
   "remote-create",

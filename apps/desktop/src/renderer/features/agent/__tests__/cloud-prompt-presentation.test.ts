@@ -9,6 +9,7 @@ import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-f
 import { turnFailureForCard } from "../turn-failure";
 import { settledFirstPromptForTitle } from "../chat-title";
 import type { AgentSessionState } from "../use-agent-session";
+import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 const cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 function journal(): PromptJournalRecord {
   const record = emptyPromptJournal({ backend: "https://api.example.test", accountId: "account", organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat" });
@@ -31,6 +32,31 @@ it("keeps a pending Codex steer in Waiting for agent across reload until read", 
   }
   steer.state = "completed";
   expect(cloudPromptView(record, "busy").rows[1].queued).toBeUndefined();
+});
+
+it("dims a Send now message in the chat until Claude has read it, also after a reload", () => {
+  const record = journal(), [head, steer] = record.entries;
+  head.payload.agentId = steer.payload.agentId = "claude"; head.state = "accepted"; steer.payload.mode = "steer";
+  const slot = { ...BLANK, cwd, agentId: "claude", messages: [{ id: "one", kind: "text" as const, role: "user" as const, text: "one", createdAt: 1 }] };
+  const shown = (status = "busy") => {
+    const session = projectCloudPromptSession({ ...slot, ...cloudPromptSessionPatch(slot, cloudPromptView(record, status)) });
+    return queuedTranscriptPresentation(session.messages, session);
+  };
+  for (const state of ["queued", "inboxed", "dispatching"] as const) {
+    steer.state = state;
+    expect(shown().queuedMessages).toEqual([]);
+    expect(shown().visibleMessages.at(-1)).toMatchObject({ id: "two", queued: true, queuedDelivery: "sending", queuedEditable: false, steeredTurnId: "one" });
+  }
+  // The running line stays one line, counting from the turn's own start.
+  const session = projectCloudPromptSession({ ...slot, ...cloudPromptSessionPatch(slot, cloudPromptView(record, "busy")) }), turns = groupMessagesIntoTurns(session.messages);
+  expect(turns.map((_turn, index) => cloudPromptTurnActivity(session, turns, index))).toMatchObject([{ activityTail: false }, { activityTail: true, state: "accepted", startedAt: 1 }]);
+  steer.state = "inboxed"; expect(shown("waking").visibleMessages.map(row => row.id)).toEqual(["one"]);
+  // The worker reports the message as completed once Claude has read it, and records it in the same turn.
+  steer.state = "completed";
+  expect(shown().visibleMessages.at(-1)).toMatchObject({ id: "two" }); expect(shown().visibleMessages.at(-1)).not.toHaveProperty("queued");
+  // Without a running turn the message starts one, and waits for nothing.
+  head.state = "completed"; steer.state = "dispatching";
+  expect(shown().visibleMessages.at(-1)).not.toHaveProperty("queued"); expect(shown().visibleMessages.at(-1)).not.toHaveProperty("steeredTurnId");
 });
 
 it.each(["codex", "claude"] as const)("retains a stopped %s outbox correction exactly as a cancelled waiting prompt", agent => {

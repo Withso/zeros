@@ -594,7 +594,7 @@ export class Agents {
           const joined = !this.acting || await this.leaseSteer(route, entry, assigned);
           if (route.closed || stopping !== route.stopping) outcome = "interrupted";
           else if (!joined || route.active !== active || !route.nativeRunning || !matchesActiveSettings() || route.interactions?.blocking) outcome = "queued";
-          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)));
+          else outcome = await route.driver!.steer(this.withSender(entry, expandVisualize(content)), { sendNow: true });
         }
         await this.store.finishOutboxSteer(chatId, entry.requestId, outcome, active.userMessageId, revoked);
         if (outcome === "delivered") await this.update(route, { sessionId: route.id,
@@ -1106,7 +1106,13 @@ export class Agents {
           route.events = task.catch(() => { this.cancelForInput(route, INPUT_CANCELLED); });
           return task;
         },
-        publish: frame => this.broadcast(frame), update: event => this.update(route, event), activity: () => this.activity(),
+        publish: frame => this.broadcast(frame), update: event => this.update(route, event),
+        activity: () => {
+          this.activity();
+          // Claude reads a message that came while the person was asked after the answer, not after the turn.
+          if (route.agentId === "claude" && route.active && !route.closed && !this.chatMutations.has(route.chatId) && !route.interactions?.blocking)
+            this.resumeOutbox(route.chatId);
+        },
         timeout: reason => this.cancelForInput(route, reason),
       }) : undefined;
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set(); route.mcpServers = undefined; route.mcpConnections = new Map(); route.mcpCalls = new Map();
@@ -2043,7 +2049,7 @@ export class Agents {
             let outcome: SteerOutcome = "queued";
             if (route.closed) outcome = "interrupted";
             else if (accepting && route.active === accepting && route.stopping === stopping && route.driver) {
-              try { outcome = await route.driver.steer(expandVisualize(message.prompt)); } catch { outcome = "interrupted"; }
+              try { outcome = await route.driver.steer(expandVisualize(message.prompt), { sendNow: message.sendNow === true }); } catch { outcome = "interrupted"; }
             }
             await this.store.update(route.chatId, (draft) => {
               draft.steers.find((value) => value.executionId === route.id && value.attemptId === attemptId)!.outcome = outcome;

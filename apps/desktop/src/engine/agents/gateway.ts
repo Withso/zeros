@@ -7310,6 +7310,7 @@ export class AgentGateway {
     sessionId: string,
     prompt: ContentBlock[],
     isCurrent?: () => boolean,
+    sendNow = false,
   ): Promise<import("@zeros/protocol/messages").SteerOutcome | void> {
     await this.awaitAdapterStartupSettled(sessionId);
     // Admission may outlive Stop or the accepting turn. The engine owns this
@@ -7335,6 +7336,7 @@ export class AgentGateway {
     return steer({
       sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt,
       ...(instruction && adapter.acceptsGatewayPrefixLength ? { gatewayPrefixLength: 1 } : {}),
+      ...(sendNow ? { sendNow } : {}),
     });
   }
 

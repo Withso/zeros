@@ -413,8 +413,6 @@ export function SidebarWorkspaceRow({
   // unified-workspaces lists Local and cloud rows together. Compact rows carry
   // the placement beside the name; two-line rows on line 2.
   const placementMark = compact && (!!machine || localWorkShowsEverywhere());
-  // Cloud agents and another computer's run remotely: their loader is not local activity.
-  const localActivity = cloudRow || machine ? undefined : true;
   // One hover/focus action per row: Archive for a managed worktree, folder
   // settings for a legacy plain folder, nothing for a primary checkout.
   const action =
@@ -525,10 +523,10 @@ export function SidebarWorkspaceRow({
         })}
         disabled={archiving}
       />
+      <ActivityScope.Provider value={true}>
       <span
         className={cn(SIDEBAR_WORKSPACE_CONTENT_CLS, twoLine && "h-auto items-start", archiving && "opacity-50")}
       >
-        <ActivityScope.Provider value={localActivity}>
           {parentToggle ? (
             <IconButton
               type="button"
@@ -550,7 +548,6 @@ export function SidebarWorkspaceRow({
               {leadMark}
             </span>
           )}
-        </ActivityScope.Provider>
         <span className={twoLine ? "flex min-w-0 flex-1 flex-col gap-0.5" : "contents"}>
         <span className={twoLine ? "flex h-4.5 min-w-0 items-center gap-2" : "contents"}>
         {/* Only the name truncates; everything after it is shrink-0. Rename
@@ -588,11 +585,9 @@ export function SidebarWorkspaceRow({
               hover's Archive covers, so Archive never lands on a PR control. */}
           <span className={compact && pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>
             {endMark === "loader" ? (
-              <ActivityScope.Provider value={localActivity}>
-                <span className={TRAILING_SLOT_CLS} data-sidebar-end-mark="loader">
-                  <AgentActivityIndicator activity={activity} />
-                </span>
-              </ActivityScope.Provider>
+              <span className={TRAILING_SLOT_CLS} data-sidebar-end-mark="loader">
+                <AgentActivityIndicator activity={activity} />
+              </span>
             ) : endMark === "dot" ? (
               <span className={TRAILING_SLOT_CLS} role="img" aria-label={statusDotLabel} data-sidebar-end-mark="dot">
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
@@ -622,6 +617,7 @@ export function SidebarWorkspaceRow({
         )}
         </span>
       </span>
+      </ActivityScope.Provider>
       {rowAction}
     </div>
   );

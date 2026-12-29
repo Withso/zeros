@@ -171,6 +171,19 @@ export class Room extends Real {
   private high = false;
   private barrier?: () => void;
   private gets = 0;
+  async remaining() {
+    const s = this.ctx.storage;
+    return {
+      tables: s.sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE '_cf%' AND name!='__miniflare_do_name'",
+        )
+        .toArray()
+        .map((row) => row.name),
+      keys: Array.from(s.kv.list(), ([k]) => k),
+      alarm: await s.getAlarm(),
+    };
+  }
   crash() {
     this.ctx.abort("Simulated room restart");
   }
@@ -243,6 +256,10 @@ export class Room extends Real {
     while ((await this.nextPage(now)) === null) {
       // The next alarm would resume at the saved cursor.
     }
+  }
+  async fireAlarm(now: number) {
+    await this.ctx.storage.deleteAlarm();
+    await this.runAlarm(now);
   }
   trigger(now: number) {
     return this.runAlarm(now);

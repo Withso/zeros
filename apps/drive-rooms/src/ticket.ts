@@ -114,3 +114,18 @@ export function spaceChange(key: string | undefined, value: string | null, now: 
   )
     return r;
 }
+
+type Empty = { drive: string; org: string; step: "close" | "objects" | "room"; expires: number };
+export function emptyCommand(key: string | undefined, value: string | null, now: number) {
+  const r = signed<Empty>(key, value, "drive-empty-v1.");
+  if (
+    r &&
+    name(r.drive) &&
+    name(r.org) &&
+    ["close", "objects", "room"].includes(r.step) &&
+    Number.isSafeInteger(r.expires) &&
+    r.expires > now &&
+    r.expires <= now + 300000
+  )
+    return r;
+}

@@ -34,6 +34,7 @@ import {
   type TerminalTabIndicator,
 } from "../terminal/terminal-tab-indicators";
 import { RunStream } from "../../shared/ui/loading";
+import { SweepText } from "../../shared/ui/loading/sweep-text";
 import { CloudTerminalIndicator } from "../terminal/cloud-terminal-indicator";
 import { cn } from "../../shared/ui/cn";
 import { DynamicIcon } from "../../shared/ui/icon-registry";
@@ -338,6 +339,7 @@ function TabPill({
   );
   const browserWaiting =
     tab.type === "browser" && browserSessionAwaitingApproval(browserActivity);
+  const Label = browserWorking && !browserWaiting ? SweepText : "span";
   const browserMark =
     tab.type === "browser"
       ? browserTabPillMark({
@@ -467,17 +469,12 @@ function TabPill({
       )}
       {showLabel && (
         // The name keeps the tab colour; only the status letter is tinted.
-        <span
-          className={[
-            "truncate",
-            browserWorking && !browserWaiting ? "zeros-browser-tab-working" : "",
-          ].join(" ")}
-        >
+        <Label className={cn("truncate", Label === SweepText && "zeros-browser-tab-working")}>
           {label}
           {terminalIndicator?.exited && (
             <span className="ml-1 opacity-70">(exited)</span>
           )}
-        </span>
+        </Label>
       )}
       <TabFileMarks fileStatus={fileStatus} dirty={dirty} />
       {terminalIndicator?.dot && (
