@@ -262,6 +262,7 @@ function unrestoredSubmodules(value: unknown): CloudV2UnrestoredSubmodule[] {
 }
 
 export type CloudV2LifecycleWorkspace = CloudV2Workspace & {
+  startRequestedAt?: number; priorStopAt?: number;
   /** C4B: the recorded unrestored submodules, with their places: a later start puts their held parts back. */
   submodulesUnrestored?: CloudV2UnrestoredSubmodule[];
   /** C4: the submodules it fetched (its 'fetch' rows); absent when none, so its checkouts need no query for them. */
@@ -370,6 +371,7 @@ const COLUMNS = WORKSPACE_COLUMNS_SQL.text;
 export const CLOUD_V2_WORKSPACE_COLUMNS = COLUMNS.split(",").map(value => value.trim());
 
 type LifecycleRow = Row & {
+  start_requested_at?: Date | null;
   /** C4: its 'fetch' submodule rows, counted in the statement that loads it (lifecycleSubmodules). */
   submodule_fetches?: number;
   base_ready_at?: Date | null;
@@ -392,7 +394,7 @@ type LifecycleRow = Row & {
  * `table` names the workspace row in that statement. */
 export const lifecycleSubmodules = (table: string) =>
   `(SELECT count(*)::int FROM cloud_v2_workspace_submodules s WHERE s.workspace_id=${table}.id AND s.status='fetch') AS submodule_fetches`;
-const LIFECYCLE_COLUMNS = `${COLUMNS}, lease_renewed_at, base_commit, restore_pending, restore_attempt, restore_create, checkpoint_uploads,
+const LIFECYCLE_COLUMNS = `${COLUMNS}, start_requested_at, lease_renewed_at, base_commit, restore_pending, restore_attempt, restore_create, checkpoint_uploads,
   execution_mode, execution_transition_id, execution_restore_claimed_at, execution_initiator_user_id, execution_intent_id, execution_intent_authority, access_epoch,
   stop_generation, checkpoint_stop_generation,
   checkpoint_object, checkpoint_key, checkpoint_sha256, checkpoint_bytes, checkpoint_reuse, checkpoint_retry_fork,
@@ -432,7 +434,11 @@ export function cloudV2LifecycleWorkspaceFromRow(row: LifecycleRow): CloudV2Life
     ? { object: row.checkpoint_object, key: row.checkpoint_key, sha256: row.checkpoint_sha256, bytes: Number(row.checkpoint_bytes),
         savedAt: row.checkpoint_saved_at.toISOString(), stopGeneration: row.checkpoint_stop_generation, ...(reuse ? { reuse } : {}) }
     : null;
-  return { ...workspace(row), leaseRenewedAt: row.lease_renewed_at?.toISOString() ?? null, baseCommit: row.base_commit,
+  // Boat's warm disk window includes upkeep. Only a person's stop moves the app's wake deadline.
+  const priorStopAt = Math.max(row.machine_stopped_at?.getTime() ?? 0, row.stopped_at?.getTime() ?? 0);
+  return { ...workspace(row),
+    ...(row.start_requested_at && { startRequestedAt: row.start_requested_at.getTime(), ...(priorStopAt && { priorStopAt }) }),
+    leaseRenewedAt: row.lease_renewed_at?.toISOString() ?? null, baseCommit: row.base_commit,
     ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}),
     ...(row.execution_mode === "active" && row.execution_restore_claimed_at ? { executionRestoreClaimed: true as const } : {}),
     ...(row.execution_mode === "active" ? { executionIntent: { id: row.execution_intent_id, userId: row.execution_initiator_user_id,
@@ -2249,13 +2255,14 @@ export class CloudV2Store {
   }
 
   /** Leases up to `limit` workspaces in a transitional state to one lifecycle
-   * worker. A crashed worker's lease simply expires. */
+   * worker. A crashed worker's lease simply expires. NO KEY: a row being inserted for a workspace, such as its start
+   * record, holds the workspace's key until it commits, and never makes a claim pass the workspace by. */
   async claimPending(limit: number, leaseMs: number, excludeIds: readonly string[] = [],
     states: readonly CloudV2WorkspaceState[] = ["creating", "starting", "stopping", "deleting"]): Promise<(CloudV2LifecycleWorkspace & { attempts: number })[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<LifecycleRow & { attempts: number }>(
       `WITH claimed AS MATERIALIZED (
          SELECT id ${cloudV2ClaimableWorkspaces(sql`$4::text[]`, sql`$3::uuid[]`).text}
-         ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR UPDATE SKIP LOCKED)
+         ORDER BY coalesce(next_attempt_at, updated_at) LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET attempts = w.attempts + 1,
          next_attempt_at = clock_timestamp() + make_interval(secs => $2::double precision / 1000)
        FROM claimed WHERE w.id = claimed.id

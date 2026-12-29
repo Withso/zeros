@@ -21,6 +21,8 @@ const passing = new Set([
   "github_refresh_pending", "github_refresh_uncertain", "github_authorization_failed", "github_bad_response", "github_oauth_failed",
 ]);
 
+export const workerRefusalCodes = [...lastingWorkerRefusals, ...runtimeRequired, ...passing, "worker_configuration_failed"];
+
 /** No error messages or unrecognized codes cross into the workspace document. */
 export function workerRefusal(error: unknown, previousRuntime: boolean) {
   const code = error instanceof HttpError ? error.code : "";
