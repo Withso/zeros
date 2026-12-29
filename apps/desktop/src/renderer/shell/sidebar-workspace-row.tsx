@@ -361,7 +361,7 @@ export function SidebarWorkspaceRow({
   // An agent finished while its chat wasn't on screen (chat-unread.ts).
   const unread = useAnyChatUnread(chatIds);
   const editing = useAnyQueuedEdit(chatIds);
-  const note = useStatusNoteOf(chatIds);
+  const note = useStatusNoteOf(chatIds, workspace.path);
   // Its chats usually aren't loaded here, so no chat id says it.
   const remoteUnread = useRemoteWorkspaceUnread(workspace.path);
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
