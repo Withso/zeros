@@ -1,5 +1,5 @@
 import { driveExamples, type ExampleStore } from "@zeros/protocol/drive/examples";
-import { Storage, content } from "../src/storage";
+import { Storage, content, type Sweep } from "../src/storage";
 import type { Operation } from "@zeros/protocol/drive/rules";
 
 export async function example(sql: SqlStorage, name: string) {
@@ -29,13 +29,14 @@ export async function example(sql: SqlStorage, name: string) {
       pins.set(key, id);
     },
     cleanup: () => {
-      let cursor = 0;
+      let cursor: Sweep | undefined;
       do {
         cursor = storage.collect(now, cursor, new Set(pins.values())).cursor;
       } while (cursor);
+      let offset = "";
       do {
-        cursor = storage.collectReceipts(now, cursor).offset;
-      } while (cursor);
+        offset = storage.collectReceipts(now, offset).offset;
+      } while (offset);
     },
     restart: () => {
       storage = new Storage(sql);

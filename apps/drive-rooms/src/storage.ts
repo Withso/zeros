@@ -1,3 +1,4 @@
+import { encodeReceipt, findReceipt, keyBytes, pack, records, split, timestamp } from "./receipts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
@@ -10,7 +11,7 @@ import {
   type Answer,
 } from "@zeros/protocol/drive/rules";
 import { checkContent, pathKey, Refusal } from "@zeros/protocol/drive/names";
-import { retainFile, retainVersion, receiptCutoff, budgetRemovals } from "@zeros/protocol/drive/retention";
+import { retainFile, retainVersion, receiptCutoff, overBudget } from "@zeros/protocol/drive/retention";
 import type { Entry, Version } from "@zeros/protocol/drive/decide";
 
 export const limits = { bytes: 65536, textBytes: 65536, files: 100000 };
@@ -33,17 +34,18 @@ const day = 86400000;
 export const content = (data: Uint8Array) => ({ sha256: hash(data), bytes: data.length });
 export type Start = { version: Version; data: Uint8Array };
 
-// A shard holds full UUIDs. The hash chooses a page only, never identity.
-// Split full pages instead of growing a single SQL value indefinitely.
-function shard(key: string) {
-  return parseInt(key[0], 16) % 4;
+export interface Sweep {
+  file: string;
+  seq: number;
+  number?: number;
+  newer?: number;
+  drop?: boolean;
+  expiring?: number;
+  hours: Record<number, number>;
+  total: number;
+  border?: number;
 }
-function tag(key: string) {
-  return parseInt(key.slice(1, 6), 16);
-}
-function tags(items: Saved[]) {
-  return items.map((item) => tag(item.key)).join(",");
-}
+
 export class Storage implements DriveView {
   writes = 0;
   reads = 0;
@@ -59,8 +61,8 @@ export class Storage implements DriveView {
       "CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY,k TEXT,path TEXT NOT NULL,seq INTEGER NOT NULL,deleted_at INTEGER,bulk INTEGER DEFAULT 0) WITHOUT ROWID",
       "CREATE UNIQUE INDEX IF NOT EXISTS live ON files(k) WHERE k IS NOT NULL",
       "CREATE INDEX IF NOT EXISTS changed ON files(seq)",
-      "CREATE TABLE IF NOT EXISTS versions(file TEXT,seq INTEGER,number INTEGER,meta TEXT,data BLOB,fragment INTEGER,PRIMARY KEY(file,seq)) WITHOUT ROWID",
-      "CREATE TABLE IF NOT EXISTS receipts(shard INTEGER,part INTEGER,tags TEXT,items TEXT,PRIMARY KEY(shard,part)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS versions(file TEXT,seq INTEGER,number INTEGER,meta TEXT,data BLOB,fragment INTEGER,anchor BLOB,PRIMARY KEY(file,seq)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS receipts(lower TEXT PRIMARY KEY,items BLOB NOT NULL) WITHOUT ROWID",
       "CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY,sign TEXT,forgotten INTEGER)",
     ])
       sql.exec(q);
@@ -107,60 +109,46 @@ export class Storage implements DriveView {
       if (v.id === id) return v;
     }
   }
-  // Negative cache only. Stale bits after expiry cost a lookup, never a lost save.
-  private seen?: Uint8Array;
-  private remember(n: number) {
-    this.seen![n >> 3] |= 1 << (n & 7);
+  private page(key: string) {
+    return this.run<{ lower: string; items: ArrayBuffer }>(
+      "SELECT lower,items FROM receipts WHERE lower<=? ORDER BY lower DESC LIMIT 1",
+      key.replaceAll("-", ""),
+    )[0];
   }
-  private receipts(key: string) {
-    if (!this.seen) {
-      this.seen = new Uint8Array(1 << 17);
-      for (const row of this.sql.exec("SELECT tags FROM receipts"))
-        for (const n of String(row.tags).split(",")) this.remember(Number(n));
-    }
-    const n = tag(key);
-    if (!(this.seen[n >> 3] & (1 << (n & 7)))) return [];
-
-    return this.run("SELECT items FROM receipts WHERE shard=? AND instr(items,?)>0", shard(key), key);
-  }
-  save(key: string) {
-    const waiting = this.pending.get(key);
-    if (waiting) return waiting.receipt;
-    for (const row of this.receipts(key)) {
-      const saved = (JSON.parse(String(row.items)) as Saved[]).find((s) => s.key === key);
-      if (saved) return saved.receipt;
-    }
+  save(key: string, request = "", drive = "") {
+    if (!/^[0-9a-f]{32}$/.test(key.replaceAll("-", ""))) return;
+    const pending = this.pending.get(key);
+    if (pending) return pending.receipt;
+    const page = this.page(key);
+    if (!page) return;
+    return findReceipt(new Uint8Array(page.items), keyBytes(key), request, drive, (file, seq) => {
+      const row = this.run<{ id: string }>(
+        "SELECT json_extract(meta,'$.id') id FROM versions WHERE file=? AND seq=?",
+        file,
+        seq,
+      )[0];
+      return row?.id ?? null;
+    });
   }
   flush() {
-    const groups = new Map<number, Saved[]>();
+    const groups = new Map<string, Uint8Array[]>();
     for (const item of this.pending.values()) {
-      this.remember(tag(item.key));
-      const k = shard(item.key);
-      const g = groups.get(k) ?? [];
-      g.push(item);
-      groups.set(k, g);
+      const page = this.page(item.key);
+      const lower = page?.lower ?? "";
+      const group = groups.get(lower) ?? (page ? [new Uint8Array(page.items)] : []);
+      group.push(encodeReceipt(item.key, item.receipt, item.at));
+      groups.set(lower, group);
     }
-    for (const [k, items] of groups) {
-      const last = this.run(
-        "SELECT part,length(items) size FROM receipts WHERE shard=? ORDER BY part DESC LIMIT 1",
-        k,
-      )[0];
-      const part = last ? Number(last.part) + (Number(last.size) > 64000 ? 1 : 0) : 0;
-      const pack = JSON.stringify(items);
-      this.run(
-        "INSERT INTO receipts VALUES(?,?,?,?) ON CONFLICT(shard,part) DO UPDATE SET tags=tags||','||excluded.tags,items=substr(items,1,length(items)-1)||','||substr(excluded.items,2)",
-        k,
-        part,
-        tags(items),
-        pack,
-      );
-    }
+    for (const [lower, items] of groups)
+      split(lower, items, (key, data) => this.run("INSERT OR REPLACE INTO receipts VALUES(?,?)", key, data));
     this.pending.clear();
   }
   prior(file: string, base: string | null, sha: string) {
+    const after = base?.startsWith(file + ":") ? Number(base.split(":")[1]) : 0;
     const row = this.run(
-      "SELECT meta FROM versions WHERE file=? AND json_extract(meta,'$.parent_id') IS ? AND json_extract(meta,'$.sha256')=? AND json_extract(meta,'$.kind')='saved' LIMIT 1",
+      "SELECT meta FROM versions WHERE file=? AND seq>? AND json_extract(meta,'$.parent_id') IS ? AND json_extract(meta,'$.sha256')=? AND json_extract(meta,'$.kind')='saved' LIMIT 1",
       file,
+      Number.isSafeInteger(after) ? after : 0,
       base,
       sha,
     )[0];
@@ -168,7 +156,8 @@ export class Storage implements DriveView {
   }
   group(v: Entry) {
     const first = this.run(
-      "SELECT meta,length(data) n FROM versions WHERE file=? AND number=? ORDER BY seq LIMIT 1",
+      "SELECT meta,length(data) n FROM versions WHERE file=? AND seq>coalesce((SELECT seq FROM versions WHERE file=? AND number<>? ORDER BY seq DESC LIMIT 1),0) ORDER BY seq LIMIT 1",
+      v.file_id,
       v.file_id,
       v.number,
     )[0];
@@ -183,7 +172,7 @@ export class Storage implements DriveView {
     const bytes = new Uint8Array(v.bytes);
     let remaining = v.bytes;
     const rows = this.sql.exec<Snapshot>(
-      "SELECT * FROM versions WHERE file=? AND seq<=? ORDER BY seq DESC",
+      "SELECT coalesce(anchor,data) data,fragment FROM versions WHERE file=? AND seq<=? ORDER BY seq DESC",
       v.file_id,
       v.change,
     );
@@ -219,11 +208,7 @@ export class Storage implements DriveView {
     try {
       if (bytes.length > limits.bytes) throw new Refusal("size", "Large file.");
       checkContent(bytes);
-      if (
-        (op.operation === "save" || op.operation === "add") &&
-        (op.content.bytes !== bytes.length || op.content.sha256 !== hash(bytes))
-      )
-        throw Error("digest");
+      // The wire adapter has already computed op.content from these bytes.
       const prepared = prepare(this, op, now, limits);
       if ("answer" in prepared) return prepared.answer;
       const { head: current, merge, read } = prepared;
@@ -253,14 +238,25 @@ export class Storage implements DriveView {
               : v.kind === "restored" || v.kind === "deleted" || (v.kind === "beside" && v.parent_id === current?.id)
                 ? (previous ?? this.read(current!.id))
                 : bytes;
+        // Bound reconstruction even when a retained minute has thousands
+        // of tiny fragments. Keep the original fragment for the audit.
+        const depth =
+          v.kind === "added"
+            ? 1 +
+              Number(
+                this.run("SELECT fragment FROM versions WHERE file=? ORDER BY seq DESC LIMIT 1", v.file_id)[0]
+                  ?.fragment ?? 0,
+              )
+            : 0;
         this.run(
-          "INSERT INTO versions VALUES(?,?,?,?,?,?)",
+          "INSERT INTO versions VALUES(?,?,?,?,?,?,?)",
           v.file_id,
           v.change,
           v.number,
           JSON.stringify(v),
           payload.slice().buffer as ArrayBuffer,
-          v.kind === "added" ? 1 : 0,
+          depth % 32,
+          depth === 32 ? (combined!.bytes.slice().buffer as ArrayBuffer) : null,
         );
         if (v.replaced_at !== null) continue;
         const path = paths.get(v.file_id) ?? current!.path;
@@ -307,112 +303,141 @@ export class Storage implements DriveView {
       this.supplied = undefined;
     }
   }
-  // One bounded page per alarm. The following version supplies the
-  // replacement time without a write to the old row on every save.
-  collect(now: number, cursor = 0, pins = new Set<string>()) {
-    const page = this.run<Row>("SELECT file,seq,deleted_at,bulk FROM files WHERE seq>? ORDER BY seq LIMIT 32", cursor);
+  // Descend the existing primary key, including through a single very long
+  // file. Carry the newer group's date and the decision for an unfinished
+  // append group across alarms. No OFFSET, aggregate or per-file sort.
+  collect(now: number, cursor?: Sweep, pins = new Set<string>(), limit = 5_000_000_000) {
+    const s: Sweep = cursor ?? { file: "~", seq: 0, hours: {}, total: 0 };
+    const rows = this.run<{
+      file: string;
+      seq: number;
+      meta: string;
+      deleted_at: number | null;
+      bulk: number;
+      latest: number;
+    }>(
+      `
+      SELECT v.file,v.seq,v.meta,f.deleted_at,f.bulk,f.seq latest FROM versions v
+      CROSS JOIN files f ON f.file=v.file WHERE (v.file,v.seq)<(?,?)
+      ORDER BY v.file DESC,v.seq DESC LIMIT 80`,
+      s.file,
+      s.seq,
+    );
     let next = Infinity;
-    for (const row of page) {
-      const file = String(row.file);
-      const deleted_at = row.deleted_at as number | null;
-      const rule = retainFile({ deleted_at, bulk: Number(row.bulk) }, now);
-      if (rule === "protect") {
-        next = Math.min(next, deleted_at! + 30 * day);
+    const finish = () => {
+      if (s.expiring === undefined) return;
+      // Keep the tombstone and its head together until the final slice.
+      const seq = s.expiring;
+      delete s.expiring;
+      if (!this.run("SELECT 1 FROM files WHERE file=? AND seq=?", s.file, seq).length) return;
+      this.run("DELETE FROM versions WHERE file=? AND seq=?", s.file, seq);
+      this.run("DELETE FROM files WHERE file=?", s.file);
+      this.forgotten = Math.max(this.forgotten, seq);
+      this.run("UPDATE state SET forgotten=?", this.forgotten);
+    };
+    for (const row of rows) {
+      if (row.file !== s.file) {
+        finish();
+        s.file = row.file;
+        s.number = undefined;
+        s.newer = undefined;
+        s.drop = false;
+      }
+      s.seq = row.seq;
+      const rule = retainFile(row, now);
+      if (row.deleted_at !== null && rule !== "expire") next = Math.min(next, row.deleted_at + 30 * day);
+      if (rule === "protect") continue;
+      if (rule === "expire" && row.seq === row.latest) {
+        s.expiring = row.seq;
         continue;
       }
-      const expire = rule === "expire";
-      const history = this.history(file, undefined, Number.MAX_SAFE_INTEGER);
-      let replacement: number | null = null;
-
-      const removals: Version[] = [];
-      for (const v of history) {
+      const v = JSON.parse(row.meta) as Version;
+      if (s.number !== v.number) {
+        const replacement = v.replaced_at ?? s.newer ?? null;
         const pinned =
           pins.has(v.id) ||
           (v.kind === "added" &&
-            Array.from(pins).some((id) => id.startsWith(file + ":") && this.version(id)?.number === v.number));
+            Array.from(pins).some((id) => id.startsWith(s.file + ":") && this.version(id)?.number === v.number));
         const verdict = retainVersion({ ...v, replaced_at: replacement, pinned }, now);
-        if (expire || verdict === "remove") removals.push(v);
-        else if (replacement !== null && !pinned)
-          next = Math.min(
-            next,
-            replacement + (Math.floor(replacement / day) > Math.floor(v.created_at / day) ? 30 * day : day + 1),
-          );
-        replacement = v.created_at;
+        let remove = rule === "expire" || verdict === "remove";
+        if (!remove && verdict === "budget" && replacement !== null) {
+          const hour = Math.floor(replacement / 3600000);
+          if (s.border === undefined) {
+            s.hours[hour] = (s.hours[hour] ?? 0) + v.bytes;
+            s.total += v.bytes;
+          } else if (hour < s.border || (hour === s.border && s.total > 0)) {
+            remove = true;
+            if (hour === s.border) s.total -= v.bytes;
+          }
+          if (!remove)
+            next = Math.min(
+              next,
+              replacement + (Math.floor(replacement / day) > Math.floor(v.created_at / day) ? 30 * day : day + 1),
+            );
+        }
+        if (remove && !s.drop && rule !== "expire") {
+          // Detach the nearest surviving prefix before deleting its base.
+          const child = this.run(
+            "SELECT seq,fragment,meta FROM versions WHERE file=? AND seq>? ORDER BY seq LIMIT 1",
+            s.file,
+            s.seq,
+          )[0];
+          if (child?.fragment) {
+            const first = JSON.parse(String(child.meta)) as Version;
+            this.run(
+              "UPDATE versions SET anchor=?,fragment=0 WHERE file=? AND seq=?",
+              this.read(first.id).buffer as ArrayBuffer,
+              s.file,
+              first.change,
+            );
+          }
+        }
+        s.drop = remove;
+        s.number = v.number;
+        s.newer = v.created_at;
       }
-      if (expire) {
-        this.run("DELETE FROM versions WHERE file=?", file);
-        this.run("DELETE FROM files WHERE file=?", file);
-        this.forgotten = Math.max(this.forgotten, Number(row.seq));
-        this.run("UPDATE state SET forgotten=?", this.forgotten);
-        continue;
+      if (s.drop) this.run("DELETE FROM versions WHERE file=? AND seq=?", s.file, s.seq);
+    }
+    if (rows.length === 80) return { cursor: s, next };
+    finish();
+    // Only one second pass if necessary. The hourly histogram is bounded
+    // by the thirty-day retention window, independent of version count.
+    if (s.border === undefined && overBudget(s.total, limit)) {
+      let excess = s.total - limit;
+      for (const hour of Object.keys(s.hours)
+        .map(Number)
+        .sort((a, b) => a - b)) {
+        if (excess <= s.hours[hour]) {
+          const trim: Sweep = { file: "~", seq: 0, hours: {}, total: excess, border: hour };
+          return { cursor: trim, next };
+        }
+        excess -= s.hours[hour];
       }
-      if (deleted_at !== null) next = Math.min(next, deleted_at + 30 * day);
-      if (removals.length) this.remove(file, history, new Set(removals.map((v) => v.number)));
     }
-    return { cursor: page.length === 32 ? Number(page.at(-1)!.seq) : 0, next };
+    return { cursor: undefined, next };
   }
-  private remove(file: string, history: Version[], removed: Set<number>) {
-    let olderRemoved = false;
-    // Before dropping a base, move its bytes to the next surviving
-    // fragment. Prefixes in a retained minute remain addressable.
-    for (const v of history.reverse()) {
-      if (!removed.has(v.number) && olderRemoved && v.kind === "added") {
-        const first = this.run(
-          "SELECT meta FROM versions WHERE file=? AND number=? ORDER BY seq LIMIT 1",
-          file,
-          v.number,
-        )[0];
-        const firstVersion = JSON.parse(String(first.meta)) as Version;
-        this.run(
-          "UPDATE versions SET data=?,fragment=0 WHERE file=? AND seq=?",
-          this.read(firstVersion.id).buffer as ArrayBuffer,
-          file,
-          firstVersion.change,
-        );
-      }
-      olderRemoved = removed.has(v.number);
-    }
-    for (const number of removed) this.run("DELETE FROM versions WHERE file=? AND number=?", file, number);
-  }
-  // Only inspect the global order when the entire SQLite database could
-  // plausibly exceed the history budget. Never evict a current or bulk row.
-  trim(limit = 5_000_000_000) {
-    if (this.sql.databaseSize <= limit) return false;
-    const candidates = this.run<{ file: string; number: number; bytes: number; total: number }>(`
- WITH groups AS (
- SELECT v.file,v.number,json_extract(v.meta,'$.bytes') bytes,
- json_extract(v.meta,'$.created_at') created,max(v.seq) seq
- FROM versions v JOIN files f ON f.file=v.file WHERE f.bulk=0 GROUP BY v.file,v.number
- ), history AS (
- SELECT *,lead(created) OVER (PARTITION BY file ORDER BY number) replaced FROM groups
- )
- SELECT file,number,bytes,sum(bytes) OVER () total FROM history
- WHERE replaced IS NOT NULL ORDER BY replaced,seq LIMIT 32`);
-    const removals = budgetRemovals(candidates, candidates[0]?.total ?? 0, limit);
-    const files = new Map<string, Set<number>>();
-    for (const row of removals) {
-      const group = files.get(row.file) ?? new Set<number>();
-      group.add(row.number);
-      files.set(row.file, group);
-    }
-    for (const [file, removed] of files)
-      this.remove(file, this.history(file, undefined, Number.MAX_SAFE_INTEGER), removed);
-    return removals.length === 32;
-  }
-  collectReceipts(now: number, offset = 0) {
-    const page = this.run("SELECT * FROM receipts WHERE shard*1000000+part>=? ORDER BY shard,part LIMIT 32", offset);
+  collectReceipts(now: number, offset = "") {
+    const page = this.run<{ lower: string; items: ArrayBuffer }>(
+      "SELECT lower,items FROM receipts WHERE lower>=? ORDER BY lower LIMIT 4",
+      offset,
+    );
     let next = Infinity;
     for (const row of page) {
-      const records = JSON.parse(String(row.items)) as Saved[];
-      const keep = records.filter((r) => r.at > receiptCutoff(now, 30));
-      if (keep.length) next = Math.min(next, keep[0].at + 30 * day);
-      if (!keep.length) this.run("DELETE FROM receipts WHERE shard=? AND part=?", row.shard, row.part);
-      else if (keep.length < records.length)
-        this.run("UPDATE receipts SET items=? WHERE shard=? AND part=?", JSON.stringify(keep), row.shard, row.part);
+      const keep: Uint8Array[] = [];
+      let changed = false;
+      for (const record of records(new Uint8Array(row.items))) {
+        const at = timestamp(record);
+        if (at <= receiptCutoff(now, 30)) {
+          changed = true;
+          continue;
+        }
+        keep.push(record);
+        next = Math.min(next, at + 30 * day);
+      }
+      if (!changed) continue;
+      if (!keep.length) this.run("DELETE FROM receipts WHERE lower=?", row.lower);
+      else this.run("UPDATE receipts SET items=? WHERE lower=?", pack(keep), row.lower);
     }
-    return {
-      offset: page.length === 32 ? Number(page.at(-1)!.shard) * 1000000 + Number(page.at(-1)!.part) + 1 : 0,
-      next,
-    };
+    return { offset: page.length === 4 ? page.at(-1)!.lower + "!" : "", next };
   }
 }

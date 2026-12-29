@@ -225,7 +225,9 @@ it("protects bulk history and trims the oldest ordinary history to the byte budg
       .map((v) => ({ operation: "delete", fileId: v.newest.file_id, base: v.newest.id, saveId: crypto.randomUUID() })),
   });
   await c.next("answers");
-  await room.trim(1);
+  while ((await room.trim(1)).more) {
+    /* continue */
+  }
   c.send("history", { fileId: a[0].newest.file_id });
   expect((await c.next("history")).versions.length).toBe(1);
   await room.cleanup(Date.now() + 2 * 86400000);
@@ -253,3 +255,93 @@ it("recovers the counter and replays receipts after replacing the entire runtime
     await local.close();
   }
 });
+
+it("packs receipts below 60 bytes and seeks a full UUID even after restart and a bogus cursor", async () => {
+  const id = "receipts",
+    room = h.inspect(id);
+  const c = await connect(h, id, "writer");
+  const first = entry("note", "a", null, "12345678-0000-4000-8000-000000000001");
+  c.send("save", { entries: [first] });
+  const v = (await c.next("answers")).answers[0].newest;
+  const retry = { ...first, knownCounter: Number.MAX_SAFE_INTEGER };
+  const size = (await room.stats()).size;
+  let active: Awaited<ReturnType<typeof connect>> | undefined;
+  for (let i = 0; i < 80; i++) {
+    const client = i % 10 === 0 ? await connect(h, id, "m" + i) : undefined;
+    if (client) {
+      active?.close();
+      active = client;
+    }
+    active!.send("save", {
+      entries: Array.from({ length: 100 }, (_, j) => ({
+        ...first,
+        saveId: "12345678-0000-4000-8000-" + String(2 + i * 100 + j).padStart(12, "0"),
+      })),
+    });
+    const response = await active!.next("answers");
+    expect(response.answers.every((a) => a.result === "same")).toBe(true);
+  }
+  active!.close();
+  expect(((await room.stats()).size - size) / 8000).toBeLessThanOrEqual(60);
+  await room.restart();
+  await c.closed;
+  const d = await connect(h, id, "other", {}, 1, c.welcome.sign);
+  const reads = (await room.stats()).reads;
+  d.send("save", { entries: [retry, entry("note", "b", v.id)] });
+  const answer = await d.next("answers");
+  expect(answer.counter).toBe(2);
+  expect(answer.answers[0].saved).toBe(v.id);
+  expect((await room.stats()).reads - reads).toBeLessThan(32);
+  d.close();
+}, 30000);
+
+it("reads only the edits after a save's base, independent of file age", async () => {
+  const id = "old",
+    room = h.inspect(id);
+  await room.seed(8);
+  await room.many("note5", 4000);
+  const c = await connect(h, id, "a");
+  c.send("list");
+  const v = (await c.next("list")).files.find((f) => f.path === "note5")!;
+  const reads = (await room.stats()).reads;
+  c.send("save", { entries: [entry("note5", "new", v.id)] });
+  const result = (await c.next("answers")).answers[0];
+  expect(result.result).toBe("saved");
+  expect((await room.stats()).reads - reads).toBeLessThan(20);
+  c.close();
+});
+it("bounds a cleanup and a budget step even in a single long history", async () => {
+  const room = h.inspect("trim");
+  await room.seed(6);
+  await room.many("note6", 4000);
+  const phases = new Set<string>();
+  for (;;) {
+    const step = await room.trim(1);
+    phases.add(step.phase);
+    expect(step.reads).toBeLessThan(320);
+    if (!step.more) break;
+  }
+  expect(phases.size).toBe(2);
+});
+it("allows five minutes of ticket skew and still checks the expiry ceiling", async () => {
+  const expires = Date.now() + 65 * 60000;
+  const c = await connect(h, "skew", "fast", { expires });
+  expect((await h.upgrade("skew", ticket("skew", "faster", { expires: expires + 60000 }))).status).toBe(403);
+  c.close();
+});
+it("bounds combined read traffic per machine without stopping saves or peers", async () => {
+  const c = await connect(h, "limit", "busy");
+  for (let i = 0; i < 1200; i++) c.send("list");
+  for (let i = 0; i < 1200; i++) await c.next("list");
+  for (const type of ["list", "history", "read"]) {
+    c.send(type, { fileId: "a", path: "b" });
+    await c.next("slow");
+  }
+  c.send("save", { entries: [entry("b", "one")] });
+  expect((await c.next("answers")).counter).toBe(1);
+  const d = await connect(h, "limit", "other");
+  d.send("read", { path: "b" });
+  expect((await d.next("read")).text).toBe("one");
+  c.close();
+  d.close();
+}, 15000);

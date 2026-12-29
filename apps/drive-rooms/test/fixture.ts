@@ -1,5 +1,5 @@
 import { Room as Real } from "../src/index";
-import { Storage, content } from "../src/storage";
+import { Storage, content, type Sweep } from "../src/storage";
 import { example } from "./examples";
 import type { Version } from "@zeros/protocol/drive/decide";
 export { default } from "../src/index";
@@ -20,26 +20,32 @@ export class Room extends Real {
   async stats() {
     return {
       counter: this.store.counter,
+      reads: this.store.reads,
       writes: this.writes + this.store.writes,
       size: this.ctx.storage.sql.databaseSize,
       alarm: await this.ctx.storage.getAlarm(),
       timed: !!this.wake,
     };
   }
+  private cursor?: Sweep;
   trim(bytes: number) {
-    this.store.trim(bytes);
+    const start = this.store.reads;
+    const phase = this.cursor?.border === undefined ? "count" : "trim";
+    this.cursor = this.store.collect(Date.now(), this.cursor, undefined, bytes).cursor;
+    return { phase, more: !!this.cursor, reads: this.store.reads - start };
   }
   trigger(now: number) {
     return this.runAlarm(now);
   }
   cleanup(now: number) {
-    let n = 0;
+    let n: Sweep | undefined;
     do {
       n = this.store.collect(now, n).cursor;
     } while (n);
+    let offset = "";
     do {
-      n = this.store.collectReceipts(now, n).offset;
-    } while (n);
+      offset = this.store.collectReceipts(now, offset).offset;
+    } while (offset);
   }
   restart() {
     this.pages.clear();
@@ -79,11 +85,36 @@ export class Room extends Real {
           who: "person",
           ...digest,
         };
-        sql.exec("INSERT INTO versions VALUES(?,?,?,?,?,0)", file, n, 1, JSON.stringify(v), bytes);
+        sql.exec("INSERT INTO versions VALUES(?,?,?,?,?,0,NULL)", file, n, 1, JSON.stringify(v), bytes);
         sql.exec("INSERT INTO files VALUES(?,?,?,?,NULL,0)", file, path.toLowerCase(), path, n);
       }
     });
     this.restart();
+  }
+  many(path: string, count: number) {
+    const sql = this.ctx.storage.sql;
+    const v = this.store.fileAt(path)!;
+    const data = this.store.read(v.id);
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      for (let i = 0; i < count; i++) {
+        v.parent_id = v.id;
+        v.change = ++this.store.counter;
+        v.id = v.file_id + ":" + v.change + ":" + v.sha256;
+        v.number++;
+        v.created_at = now;
+        v.save_id = crypto.randomUUID();
+        sql.exec(
+          "INSERT INTO versions VALUES(?,?,?,?,?,0,NULL)",
+          v.file_id,
+          v.change,
+          v.number,
+          JSON.stringify(v),
+          data,
+        );
+      }
+      sql.exec("UPDATE files SET seq=? WHERE file=?", v.change, v.file_id);
+    });
   }
   audit() {
     const rows = this.ctx.storage.sql.exec("SELECT seq,data,meta FROM versions ORDER BY seq");

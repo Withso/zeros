@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { checkPath, pathKey, Refusal } from "@zeros/protocol/drive/names";
 import type { Entry, Writer } from "@zeros/protocol/drive/decide";
 import type { Operation } from "@zeros/protocol/drive/rules";
-import { Storage, limits, content, hash, type Start } from "./storage";
+import { Storage, limits, content, type Sweep, type Start } from "./storage";
 import { verify, type Ticket } from "./ticket";
 
 interface Env {
@@ -36,6 +36,7 @@ type Session = Omit<Ticket, "drives"> & {
   ready: boolean;
   window: number;
   count: number;
+  queries: number;
 };
 function session(ws: WebSocket) {
   return ws.deserializeAttachment() as Session;
@@ -84,15 +85,20 @@ export class Room extends DurableObject<Env> {
   private total = 0;
   private since = 0;
   private cleanupAt = Infinity;
-  private page = 0;
-  private receipts = 0;
+  private page: Sweep | null | undefined;
+  private receipts: string | null = "";
   private cleanupNext = Infinity;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.store = new Storage(ctx.storage.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
-      const state = await ctx.storage.get<{ at: number; page: number; receipts: number; next: number }>("cleanup");
+      const state = await ctx.storage.get<{
+        at: number;
+        page: Sweep | null | undefined;
+        receipts: string | null;
+        next: number;
+      }>("cleanup");
       if (state) {
         this.cleanupAt = state.at;
         this.page = state.page;
@@ -110,7 +116,7 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) ws.close(1012, "compare");
   }
   revoke(machine: string) {
-    this.ctx.storage.kv.put("revoked:" + machine, Date.now() + 3600000);
+    this.ctx.storage.kv.put("revoked:" + machine, Date.now() + 65 * minute);
     for (const ws of this.ctx.getWebSockets(machine)) ws.close(4003, "removed");
   }
   protected writeTime(now: number) {
@@ -124,14 +130,23 @@ export class Room extends DurableObject<Env> {
     if (revoked && revoked > Date.now()) return deny();
     if (revoked) this.ctx.storage.kv.delete("revoked:" + ticket.machine);
     let window = Date.now(),
-      count = 0;
+      count = 0,
+      queries = 0;
     for (const old of this.ctx.getWebSockets(ticket.machine)) {
-      ({ window, count } = session(old));
+      ({ window, count, queries } = session(old));
       old.close(4001, "replaced");
     }
     const [client, ws] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(ws, [ticket.machine]);
-    ws.serializeAttachment({ ...grant(ticket), drive, cursor: 0, ready: false, window, count } satisfies Session);
+    ws.serializeAttachment({
+      ...grant(ticket),
+      drive,
+      cursor: 0,
+      ready: false,
+      window,
+      count,
+      queries,
+    } satisfies Session);
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -154,19 +169,22 @@ export class Room extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets()) if (session(ws).expires <= now) ws.close(4003, "expired");
     if (this.cleanupAt <= now) {
       this.ctx.storage.transactionSync(() => {
-        if (this.page !== -1) {
+        if (this.page !== null) {
           const files = this.store.collect(now, this.page);
-          this.page = files.cursor || -1;
+          this.page = files.cursor ?? null;
           this.cleanupNext = Math.min(this.cleanupNext, files.next);
         }
-        if (this.receipts !== -1) {
+        if (this.receipts !== null) {
           const part = this.store.collectReceipts(now, this.receipts);
-          this.receipts = part.offset || -1;
+          this.receipts = part.offset || null;
           this.cleanupNext = Math.min(this.cleanupNext, part.next);
         }
-        if (this.page === -1 && this.receipts === -1 && !this.store.trim()) {
-          this.page = this.receipts = 0;
-          const next = this.cleanupNext;
+        if (this.page === null && this.receipts === null) {
+          this.page = undefined;
+          this.receipts = "";
+          // A growing room has an expiry every few milliseconds. Coalesce
+          // deadlines to a daily sweep, including saves behind the cursor.
+          const next = Math.max(now + 86400000, this.cleanupNext);
           this.cleanupNext = Infinity;
           if (next === Infinity) {
             this.cleanupAt = Infinity;
@@ -281,16 +299,17 @@ export class Room extends DurableObject<Env> {
           if (start === undefined) return { result: "need", id, saveId };
           if (start) {
             const original = body(start.text);
+            if (original.length > 65536) return refused("base");
+            const digest = content(original);
             const current = this.store.fileAt(pathKey(path));
             if (
-              original.length > 65536 ||
-              hash(original) !== start.sha256 ||
+              digest.sha256 !== start.sha256 ||
               !current ||
               !id.startsWith(current.file_id + ":") ||
               !id.endsWith(":" + start.sha256)
             )
               return refused("base");
-            base = { version: { ...current, id, kind: "saved", ...content(original) }, data: original };
+            base = { version: { ...current, id, kind: "saved", ...digest }, data: original };
           }
         }
       }
@@ -349,6 +368,16 @@ export class Room extends DurableObject<Env> {
         }
         return;
       }
+      if (now - s.window >= minute) {
+        s.window = now;
+        s.count = 0;
+        s.queries = 0;
+      }
+      if (msg.type === "list" || msg.type === "history" || msg.type === "read") {
+        if (s.queries >= 1200) return send(ws, "slow", { retryMs: s.window + minute - now });
+        s.queries++;
+        ws.serializeAttachment(s);
+      }
       if (msg.type === "list") {
         const files = this.pageOf(this.store.list(msg.bin === true, number(msg.after ?? 0)));
         return send(ws, "list", { files, counter: this.store.counter, next: files.at(-1)?.change ?? null });
@@ -385,10 +414,6 @@ export class Room extends DurableObject<Env> {
         this.since = now;
         this.total = 0;
       }
-      if (now - s.window >= minute) {
-        s.count = 0;
-        s.window = now;
-      }
       if (s.count + entries.length > 1200) return send(ws, "slow", { retryMs: s.window + minute - now });
       s.count += entries.length;
       this.total += entries.length;
@@ -424,6 +449,8 @@ export class Room extends DurableObject<Env> {
       const gatherMs = this.total > gatherAt ? 10000 : 1000;
       send(ws, "answers", { answers, counter: this.store.counter, gatherMs });
       if (this.store.counter !== counter) this.notify();
+      if (this.page !== undefined || this.receipts !== "")
+        this.cleanupNext = Math.min(this.cleanupNext, now + 86400001);
       if (this.cleanupAt > now + 86400001) {
         this.plan(now + 86400001);
         await this.schedule();

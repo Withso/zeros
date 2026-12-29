@@ -28,15 +28,23 @@ export function entry(path: string, text: string, base: string | null = null, sa
 }
 export type Inspector = {
   example: (name: string) => Promise<void>;
-  stats: () => Promise<{ counter: number; writes: number; size: number; alarm: number | null; timed: boolean }>;
+  stats: () => Promise<{
+    counter: number;
+    reads: number;
+    writes: number;
+    size: number;
+    alarm: number | null;
+    timed: boolean;
+  }>;
   setTime: (when: number) => Promise<void>;
   revoke: (machine: string) => Promise<void>;
-  trim: (bytes: number) => Promise<void>;
+  trim: (bytes: number) => Promise<{ phase: string; more: boolean; reads: number }>;
   trigger: (when: number) => Promise<void>;
   cleanup: (when: number) => Promise<void>;
   rotate: () => Promise<void>;
   restart: () => Promise<void>;
   seed: (n: number) => Promise<void>;
+  many: (path: string, count: number) => Promise<void>;
   audit: () => Promise<string[]>;
   snapshot: (restore: boolean) => Promise<void>;
 };

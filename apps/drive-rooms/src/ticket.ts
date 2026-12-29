@@ -39,7 +39,7 @@ export function verify(key: string | undefined, value: string | null, drive: str
       typeof t.person !== "boolean" ||
       !Number.isSafeInteger(t.expires) ||
       t.expires <= now ||
-      t.expires > now + 3600000
+      t.expires > now + 65 * 60000
     )
       return;
     return t;
