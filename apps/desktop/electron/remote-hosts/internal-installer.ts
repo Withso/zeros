@@ -10,7 +10,7 @@ import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
-import { exchangeList, waitingFile } from "../../../../scripts/internal-release/exchange-files.mjs";
+import { exchangeList, waitingFile, type ExchangeFile } from "../../../../scripts/internal-release/exchange-files.mjs";
 import { diskRefused, ownerAlive } from "../../../../scripts/exclusive-file-lock.mjs";
 import { commandHere, nameCommands, removeStartFile } from "../../src/cli-name";
 import { hostApprovalCode } from "../../src/engine/host/approval-args";
@@ -795,21 +795,33 @@ function installUser() {
   console.log(`${did} Zeros. Next run ${windows ? "& " : ""}${quote(join(root, launcher))} host ${verb} --profile ${quote(profile)}`);
 }
 
+const PROGRAM_LIMIT = 8 * 1024 * 1024;
+
+/** The files that belong to the signed list which will count once an exchange has ended. */
+function nextFiles(root: string) {
+  const next = (name: string, max?: number, installed = name) => {
+    const staged = join(root, waitingFile(name));
+    return read(lstatSync(staged, { throwIfNoEntry: false }) ? staged : join(root, installed), max);
+  };
+  const { newer, contents } = signed(next("bootstrap.json"));
+  const { first, program, files } = parseBootstrap(contents, newer), manager = next("manager.cjs", PROGRAM_LIMIT, "zeros.cjs");
+  if (digest(manager) !== program) throw unavailable();
+  return { first, files: [...files, { name: "manager.cjs", bytes: manager.length, digest: program }] };
+}
+
 /** A staged manager uses its own issuers to read the proposed installation. The
- * caller owns the installation lock and kills this process after one minute. */
-function tryInstallationHere(root: string) {
+ * caller owns the installation lock and kills this process after one minute.
+ * `target`: the version whose files these are. An install line can bring them before the version itself. */
+function tryInstallationHere(root: string, target: number) {
   const { versions, latest } = installedVersions(root);
-  const target = interruptedExchange(read(join(root, launcher), 64 * 1024).toString())?.target ?? latest;
-  if (!versions.includes(target)) throw unavailable();
-  const dir = join(root, "build-" + target);
-  const release = digest(inspect(dir, true).record);
-  const pins = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
-  if (!pins) throw unavailable();
-  const staged = join(root, waitingFile("bootstrap.json"));
-  const { newer, contents } = signed(read(lstatSync(staged, { throwIfNoEntry: false }) ? staged : join(root, "bootstrap.json")));
-  const { first, program, files } = parseBootstrap(contents, newer);
-  if ((first && first !== release) || files.length + 1 !== pins.length || digest(read(__filename, 8 * 1024 * 1024)) !== program)
-    throw unavailable();
+  const { first, files } = nextFiles(root), program = digest(read(__filename, PROGRAM_LIMIT));
+  let pins: ExchangeFile[] | null = files;
+  if (versions.includes(target)) {
+    const dir = join(root, "build-" + target);
+    if (first && first !== digest(inspect(dir, true).record)) throw unavailable();
+    pins = exchangeList(read(join(dir, "zeros.cjs"), PROGRAM_LIMIT), process.platform);
+  }
+  if (files.length !== pins?.length) throw unavailable();
   for (const pin of pins) {
     const file = files.find(item => item.name === pin.name);
     if (pin.name === "manager.cjs") {
@@ -880,43 +892,69 @@ function replaceInstallation(root: string) {
 }
 
 /**
- * `source`: a package that can supply what is missing. `services`: the worker of a host, which may stop the services on Windows, where
- * they hold Node. Whoever types a command never stops them: then it is finished only if nothing runs, or once Node is exchanged.
+ * What an interrupted exchange still has to do. `source`: a package that can help where files are lost or damaged. The version whose
+ * exchange it is supplies those. A newer one puts all of its own files in place, since those of two versions never go together.
+ */
+function remaining(root: string, source?: string) {
+  const current = read(join(root, launcher), 64 * 1024).toString(), pending = interruptedExchange(current);
+  if (!pending) return;
+  const { target, before, after } = pending, { versions, latest, digest: newest } = installedVersions(root);
+  if (current !== transitionFile(process.platform, before, after, target) || lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) throw unavailable();
+  const loaded = source ? { dir: source, ...inspect(source, false) } : undefined;
+  const there = (file: ExchangeFile) => { try { return !!candidate(root, file); } catch { return false; } };
+  const supplies = new Map<string, Buffer>();
+  const supply = (from: NonNullable<typeof loaded>, files: ExchangeFile[]) => {
+    const [record] = bootstrap(from.dir, () => from.record, read(join(from.dir, "manager.cjs"), PROGRAM_LIMIT));
+    for (const file of files) {
+      const data = checked(from.dir, file);
+      if (!there(file)) supplies.set(file.name, data);
+    }
+    supplies.set("bootstrap.json", record!.data);
+  };
+  const same = (files: ExchangeFile[]) => files.find(file => file.name === runtime)?.digest === after.node && files.find(file => file.name === "manager.cjs")?.digest === after.program;
+
+  let files: ExchangeFile[] | null = null;
+  if (versions.includes(target)) {
+    const dir = join(root, "build-" + target), build = inspect(dir, true);
+    files = exchangeList(read(join(dir, "zeros.cjs"), PROGRAM_LIMIT), process.platform);
+    if (build.version !== target || !files || !same(files)) throw unavailable();
+    if (loaded?.record.equals(build.record)) supply(loaded, files);
+  }
+  try {
+    const next = nextFiles(root).files;
+    // A newer package began this one, or that version is no longer kept. Its list is signed as well.
+    if (!files && same(next)) files = next;
+    if (files?.every(file => there(file) && next.some(({ name, digest }) => name === file.name && digest === file.digest))) return { files, versions, target, before, supplies };
+  } catch { /* The list itself is lost or damaged. */ }
+  if (supplies.size) return { files: files!, versions, target, before, supplies };
+
+  const own = loaded && exchangeList(read(join(loaded.dir, "zeros.cjs"), PROGRAM_LIMIT), process.platform);
+  if (!own || (loaded.version <= latest && digest(loaded.record) !== newest)) throw unavailable();
+  const pair = { node: digest(read(join(root, runtime), 512 * 1024 * 1024)), program: digest(read(join(root, "zeros.cjs"), PROGRAM_LIMIT)) };
+  if (![before.node, after.node].includes(pair.node) || ![before.program, after.program].includes(pair.program)) throw unavailable();
+  supply(loaded, own);
+  return { files: own, versions, target: loaded.version, before: pair, supplies };
+}
+
+/**
+ * `source`: as above. `services`: the worker of a host, which may stop the services on Windows, where they hold Node. Whoever types a
+ * command never stops them: then it is finished only if nothing runs, or once Node is exchanged.
  */
 function finishInstallation(root: string, { source, services }: { source?: string; services?: boolean } = {}) {
   const unlock = updateLock(root), patience = services ? undefined : 1_000;
   try {
+    const rest = remaining(root, source);
+    if (!rest) return;
+    const { supplies, ...exchange } = rest;
     const finish = (owned: () => void) => {
-      const current = read(join(root, launcher), 64 * 1024).toString();
-      const pending = interruptedExchange(current);
-      if (!pending) return;
-      const { target, before } = pending;
-      const { versions } = installedVersions(root);
-      if (!versions.includes(target) || lstatSync(join(root, PENDING_UPDATE), { throwIfNoEntry: false })) throw unavailable();
-      const dir = join(root, "build-" + target);
-      const build = inspect(dir, true);
-      if (build.version !== target) throw unavailable();
-      const files = exchangeList(read(join(dir, "zeros.cjs"), 8 * 1024 * 1024), process.platform);
-      if (!files) throw unavailable();
-      const after = { node: files.find(f => f.name === runtime)!.digest, program: files.find(f => f.name === "manager.cjs")!.digest };
-      if (current !== transitionFile(process.platform, before, after, target)) throw unavailable();
-      // Re-running the install line can supply a missing staging file.
-      // Never mix a different release's bootstrap into an active exchange.
-      if (source && read(join(source, "release.json"), RECORD_LIMIT).equals(build.record)) {
-        const support = bootstrap(source, () => build.record, read(join(source, "manager.cjs"), 8 * 1024 * 1024));
-        for (const file of files) {
-          try { candidate(root, file); } catch {
-            owned();
-            stageInstallationFile(root, file.name, checked(source, file));
-          }
-        }
+      for (const [name, data] of supplies) {
         owned();
-        stageInstallationFile(root, "bootstrap.json", support[0]!.data);
+        stageInstallationFile(root, name, data);
       }
-      exchangeInstallation({ root, files, versions, target, before, owned, patience });
+      exchangeInstallation({ root, ...exchange, owned, patience });
     };
     // Once Node is exchanged, nothing has to stop for the rest.
-    const waiting = windows && lstatSync(join(root, waitingFile(runtime)), { throwIfNoEntry: false });
+    const waiting = windows && (supplies.has(runtime) || lstatSync(join(root, waitingFile(runtime)), { throwIfNoEntry: false }));
     if (waiting && services) {
       // A service may already have come back on the mixed pair after a reboot.
       resumeServices(root);
@@ -983,8 +1021,8 @@ function main(args: string[]) {
       if (args.length === 1) return action === "--exchange-installation" ? replaceInstallation(root) : finishInstallation(root, { services: true });
     }
   }
-  if (standalone && staged && action === "--try-installation" && args.length === 1)
-    return tryInstallationHere(dirname(__filename));
+  if (standalone && staged && action === "--try-installation" && args.length === 2 && /^[1-9][0-9]*$/.test(dest!))
+    return tryInstallationHere(dirname(__filename), Number(dest));
   if (standalone && windows && program === "zeros.cjs" && lstatSync(join(dirname(__filename), waitingFile("worker-node")), { throwIfNoEntry: false })) {
     const root = dirname(__filename);
     try {

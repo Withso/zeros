@@ -71,7 +71,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     const env: NodeJS.ProcessEnv = { ...process.env, USERPROFILE: home, HOME: home };
     delete env.NODE_OPTIONS;
     const packaged = (version: number) => {
-      const from = at(`.install-zeros.${version}`), later = version === 8, files = ["host.cjs", "sqlite.node", "terminal.exe", "zeros.cjs"], kept = ["node.exe", "NODE-LICENSE", "zeros.cmd", "zeros-start.exe"];
+      const from = at(`.install-zeros.${version}`), later = version > 7, files = ["host.cjs", "sqlite.node", "terminal.exe", "zeros.cjs"], kept = ["node.exe", "NODE-LICENSE", "zeros.cmd", "zeros-start.exe"];
       fs.mkdirSync(from);
       const put = (name: string, data: string | Uint8Array, more = "") => { fs.writeFileSync(join(from, name), data); if (later && more) fs.appendFileSync(join(from, name), more); };
       put("host.cjs", `// ${version}`);
@@ -81,7 +81,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
         (() => {
           if (args.join(" ") === "agents --help") {
             fs.appendFileSync(${JSON.stringify(at("tried"))}, "${version}");
-            ${later ? TRIED[tried].replace("LEFT", () => JSON.stringify(at("left"))) : ""}
+            ${version === 8 ? TRIED[tried].replace("LEFT", () => JSON.stringify(at("left"))) : ""}
             console.log("Usage: zeros agents list [--json]");
           }
           if (args.join(" ") === "host relay") console.log("serving");
@@ -90,9 +90,9 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
           console.log(JSON.stringify(args));
           process.exitCode = Number(args[1]);
         })();`);
-      put("node.exe", fs.readFileSync(process.execPath), "next runtime");
-      put("manager.cjs", manager, "\n// next program");
-      put("zeros-start.exe", programs[0]!, "next start");
+      put("node.exe", fs.readFileSync(process.execPath), `runtime ${version}`);
+      put("manager.cjs", manager, `\n// program ${version}`);
+      put("zeros-start.exe", programs[0]!, `start ${version}`);
       put("NODE-LICENSE", `license ${version}`);
       put("zeros.cmd", startFile("win32", hash(join(from, "node.exe")), hash(join(from, "manager.cjs"))));
       addExchangeList(from, "win32", later);
@@ -101,8 +101,8 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       signStandalone(from, { platform, arch, release, files: kept }, privateKey);
       return from;
     };
-    const install = (from: string) => {
-      const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env, encoding: "utf8", timeout: 100_000 });
+    const install = (from: string, more?: NodeJS.ProcessEnv) => {
+      const run = spawnSync(process.execPath, [join(from, "manager.cjs"), "install-user"], { cwd: home, env: { ...env, ...more }, encoding: "utf8", timeout: 100_000 });
       return { status: run.status, said: (run.stdout + run.stderr).trim() };
     };
     const [first, second] = [packaged(7), packaged(8)];
@@ -115,14 +115,17 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     prepareWindowsWorker(root, pins);
 
     const digests = () => NAMES.map(name => hash(join(root, name)));
-    const old = digests(), next = NAMES.map(name => hash(join(second, name === "zeros.cjs" ? "manager.cjs" : name)));
+    const own = (from: string) => NAMES.map(name => hash(join(from, name === "zeros.cjs" ? "manager.cjs" : name)));
+    const old = digests(), next = own(second);
+    let third: string | undefined;
+    const newer = () => third ??= packaged(9);
     const copy = (from: string, to: string) => { for (const name of fs.readdirSync(from)) fs.cpSync(join(from, name), join(to, name), { recursive: true }); };
     const keep = (name: string) => { fs.rmSync(at(name), { recursive: true, force: true }); fs.mkdirSync(at(name)); copy(root, at(name)); };
-    /** A file takes its rights from its folder. That one, and each version's, are made as the installer makes them. No exchange changes a version. */
+    /** A file takes its rights from its folder. That one, and each version's, are made as the installer makes them. A version that is there stays, since no exchange changes one. */
     const restore = (name = "ready") => {
       const version = (entry: string) => entry.startsWith("build-");
       if (!fs.existsSync(root)) createPrivateWindowsProfile(root);
-      for (const entry of fs.readdirSync(root)) if (!version(entry)) fs.rmSync(join(root, entry), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+      for (const entry of fs.readdirSync(root)) if (!version(entry) || !fs.existsSync(join(at(name), entry))) fs.rmSync(join(root, entry), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
       for (const entry of fs.readdirSync(at(name))) {
         const from = join(at(name), entry), to = join(root, entry);
         if (!version(entry)) fs.copyFileSync(from, to);
@@ -211,7 +214,7 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
       }
     };
     const dieAt = (point: string) => fs.writeFileSync(at("point"), point);
-    const made = { home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated };
+    const made = { home, base, root, at, slot, pins, old, next, digests, keep, restore, service, running, worker, typed, window, read, end, dieAt, install, second, simulated, own, newer };
     computers.push(made);
     return made;
   }
@@ -342,6 +345,57 @@ describe.runIf(process.platform === "win32" && process.versions.node.startsWith(
     fs.rmSync(pc.slot("node.exe"));
     expect(pc.install(pc.second)).toEqual({ status: 0, said: expect.stringMatching(/^Reused /) });
     expect(pc.digests()).toEqual(pc.next);
+  });
+
+  const cut = (pc: ReturnType<typeof ready>, point: string) => {
+    pc.dieAt(point);
+    const { said } = pc.worker("--exchange-installation");
+    expect(pc.read("point"), said).toBe("");
+  };
+  const served = (pc: ReturnType<typeof ready>) => spawnSync(join(pc.root, "node.exe"), ["--no-global-search-paths", join(pc.root, "zeros.cjs"), "host", "relay"], { encoding: "utf8" }).stdout.trim();
+  const NINE = { status: 0, said: expect.stringMatching(/Updated Zeros Alpha 0\.4\.1-alpha\.9\. /) };
+
+  it.each([["1", "node.exe"], ["2", "manager.cjs"], ["3", "zeros-start.exe"], ["4", "NODE-LICENSE"], ["5", "bootstrap.json"], ["6", "zeros.cmd"]] as const)(
+    "is repaired by a newer package when it was cut off at step %s and its %s is lost or damaged", (point, name) => {
+      const pc = ready();
+      cut(pc, point);
+      if (Number(point) % 2) fs.rmSync(pc.slot(name));
+      else fs.writeFileSync(pc.slot(name), "damaged");
+      const between = pc.digests();
+      expect([pc.typed("cmd", ...SAY), pc.digests(), served(pc)]).toEqual([[JSON.stringify(SAY), "code 3"], between, "serving"]);
+      expect(pc.install(pc.newer())).toEqual(NINE);
+      expect([pc.digests(), served(pc)]).toEqual([pc.own(pc.newer()), "serving"]);
+      expect(pc.typed("powershell", "build-version")).toEqual(["Zeros Alpha 0.4.1-alpha.9", "code 0"]);
+      expect(left(pc.root).filter(file => file !== waitingFile("restart"))).toEqual([]);
+      expect(pc.typed("cmd", "uninstall")).toEqual([expect.stringMatching(/^Uninstalled Zeros Alpha\./), "code 0"]);
+      expect(fs.readdirSync(pc.base)).toEqual(["kept"]);
+    });
+
+  it("changes nothing for a newer package while something runs from Node, also from the one that was exchanged already, or when that package is damaged", async () => {
+    const pc = ready(), all = () => fs.readdirSync(pc.root).filter(name => /\.tmp$/.test(name) || NAMES.includes(name)).map(name => [name, hash(join(pc.root, name))]);
+    cut(pc, "3");
+    fs.rmSync(pc.slot("zeros-start.exe"));
+    const between = all(), busy = await pc.window();
+    expect([pc.install(pc.newer()), all()]).toEqual([{ status: 1, said: expect.stringMatching(/^An update of Zeros isn't finished\./) }, between]);
+    await ended(busy);
+    const damaged = pc.at("damaged");
+    fs.cpSync(pc.newer(), damaged, { recursive: true });
+    fs.appendFileSync(join(damaged, "zeros-start.exe"), "x");
+    expect([pc.install(damaged), all()]).toEqual([{ status: 1, said: expect.stringMatching(/^Installation in progress or existing folder unverified\./) }, between]);
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect(pc.install(pc.newer())).toEqual(NINE);
+  });
+
+  it.each(["1", "2", "4", "7"])("finishes that repair with the next command after a power cut at its step %s", point => {
+    const pc = ready();
+    cut(pc, "3");
+    fs.rmSync(pc.slot("zeros-start.exe"));
+    pc.dieAt(point);
+    expect(pc.install(pc.newer(), pc.simulated).status).not.toBe(0);
+    expect([pc.read("point"), served(pc)]).toEqual(["", "serving"]);
+    expect(pc.typed("cmd", ...SAY)).toEqual([JSON.stringify(SAY), "code 3"]);
+    expect([pc.digests(), left(pc.root).filter(file => file !== waitingFile("restart"))]).toEqual([pc.own(pc.newer()), []]);
+    expect(pc.install(pc.newer())).toEqual(NINE);
   });
 
   it.each(["hangs", "leaves"] as const)("stops no service and changes nothing for a version that %s in its trial", tried => {
