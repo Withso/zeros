@@ -638,9 +638,12 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   const { workspaceId } = (await session.operate("workspace.create", repoDestination("web"), {})).result as { workspaceId: string };
   const chatId = crypto.randomUUID();
   await session.operate("chats.upsert", workspaceDestination(workspaceId), { chat: { chatId } });
-  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId);
+  const count = vi.fn();
+  const view = () => h.transport.streamView({ hostId: HOST, profileId: session.host.profileId, repositoryId: "web", kind: "transcript" }, workspaceId, chatId, count);
+  expect(h.transport.showingChat()).toBe(false);
   expect(view()).toBe("hidden");
   await session.focus([{ workspaceId, chatId }]);
+  expect(h.transport.showingChat()).toBe(true);
   expect(view()).toBe("visible");
   const other = await testController(socketCarrier(() => h.socketPath));
   await pairWithHarness(h, other, { web: AGENT });
@@ -648,8 +651,22 @@ it("keeps the original cadence for an older viewer alongside a focused one", asy
   if (!older.ok) throw new Error("second device refused");
   sessions.push(older.session);
   expect(view()).toBe("standard");
+  expect(count).toHaveBeenLastCalledWith(2);
   await session.focus([]);
   expect(view()).toBe("standard");
+  expect(count).toHaveBeenLastCalledWith(1);
+  expect(h.transport.showingChat()).toBe(true);
+  const changes: boolean[] = [];
+  h.transport.onChatView = () => changes.push(h.transport.showingChat());
+  older.session.close();
+  await older.session.ended;
+  await expect.poll(() => changes).toEqual([false]);
+  await session.focus([{ workspaceId, chatId }]);
+  expect(changes.pop()).toBe(true);
+  changes.length = 0;
+  session.close();
+  await session.ended;
+  await expect.poll(() => changes).toEqual([false]);
 });
 
 it("gathers while nobody is connected and restores the original cadence and complete history for an older app", async () => {
@@ -722,4 +739,54 @@ it.each([true, false])("keeps slow output in history and sends markers only to c
   const win = await session.read("messages.window", dest, { chatId });
   const { entries } = win.result as { entries: { kind: string; text?: string; update?: { text: string } }[] };
   expect(entries.filter(e => e.kind !== "user").map(e => e.update?.text ?? e.text).join("")).toBe("abcd");
+});
+
+
+it("counts a live app until it explicitly reports an empty selection", async () => {
+  const { h, connect } = await setup();
+  const session = await connect({ announce: APP_SESSION_CAPABILITIES });
+  expect(h.transport.showingChat()).toBe(true);
+  const changes: boolean[] = [];
+  h.transport.onChatView = () => changes.push(h.transport.showingChat());
+  await session.focus([]);
+  expect(changes).toEqual([false]);
+});
+
+it.each(["silent", "unavailable", "renewed", "daily"])("drops the last good monthly pace after an hour (%s)", async mode => {
+  const { DirectoryRequests } = await import("../../../src/engine/host/directory-requests");
+  const { StoredChatHistory } = await import("../../../src/engine/host/stored-history");
+  const { CredentialTripwire } = await import("../../../src/engine/host/credential-tripwire");
+  const { h, connect } = await setup();
+  await connect();
+  const host = h.transport;
+  const history = new StoredChatHistory({ resolve: () => null, tripwire: new CredentialTripwire(), notify() {} });
+  [...host["sessions"].values()][0]!.values().next().value!.history = history;
+  host["dailySlow"] = mode === "daily";
+  const updates = vi.spyOn(h.adapter, "relaySlow");
+  const notices = vi.spyOn(history, "pace");
+  vi.useFakeTimers();
+  const minute = 60_000;
+  const requests = new DirectoryRequests({
+    look() {}, save() {}, pause() {}, take: () => ({ ok: true, changed: false, fresh: true }),
+    question: () => ({ signed: {} }) as never,
+  }, async () => {
+    const elapsed = performance.now();
+    if (!elapsed || (mode === "renewed" && elapsed === 59 * minute))
+      return { answer: {}, pace: "0/1@" + elapsed };
+    if (mode === "silent") throw new Error("offline");
+    return { answer: {}, pace: "unavailable" };
+  }, { chat: host });
+  try {
+    requests.start();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(host["transfers"]).toBeDefined();
+    expect(notices).toHaveBeenLastCalledWith(expect.anything());
+    vi.setSystemTime(Date.now() + 2 * 60 * minute);
+    await vi.advanceTimersByTimeAsync((mode === "renewed" ? 119 : 60) * minute - 2);
+    expect(updates).toHaveBeenLastCalledWith(true, expect.anything());
+    await vi.advanceTimersByTimeAsync(1);
+    expect(updates).toHaveBeenLastCalledWith(mode === "daily");
+    expect(notices).toHaveBeenLastCalledWith(undefined);
+    expect(!!host["transfers"]).toBe(mode === "daily");
+  } finally { await requests.stop(); vi.useRealTimers(); }
 });

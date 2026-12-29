@@ -32,6 +32,7 @@ interface Options {
   runtimeHandoff?: { id: string; bootId: string };
   publicKeys?: readonly string[]; publicKeysFile?: string; port?: number; fetch?: typeof fetch;
   retryBaseMs?: number; retryMaxMs?: number; onStatus?: (status: HybridStatus) => void;
+  wakeSample?: () => Promise<{ loadedMs: number }>;
   /** The reconnect jitter's [0, 1) source; Math.random by default. */
   random?: () => number;
   /** The safety heartbeat's phase (epoch ms); random per boot by default. Tests pin it so no heartbeat lands mid-test. */
@@ -692,6 +693,8 @@ export class HybridTransport implements Transport {
         // Initial configuration and its control barrier are done: a diagnostic hint, never authority.
         this.mark("worker_applied_ready"); this.appliedReady = true;
         if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
+        const report = this.options.wakeSample;
+        if (report) void Promise.resolve().then(report).then(sample => this.request("wake-sample", sample, undefined, 2000)).catch(() => {});
       }
       this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
       // A busy worker's reports were lost while it was away, and the control plane stops a workspace whose worker goes

@@ -33,14 +33,20 @@ function windowsShell(helper: string, account?: Record<string, string>, diagnost
     let receive: ((chunk: string) => void) | undefined;
     let stopped = false;
     const ready = new Promise<void>(resolve => { start = resolve; });
+    let draining = false;
+    const drain = () => { draining = true; child.stdout.resume(); };
+    child.once("exit", drain);
     const close = () => {
       if (stopped) return;
       stopped = true;
+      drain();
       child.stdin.end();
     };
     child.once("error", close);
     child.stdin.once("error", close);
     child.stderr.setEncoding("utf8").on("data", (data: string) => {
+      // The helper writes stderr only on failure or just before closing the console.
+      drain();
       if (/^terminal setup [0-7] \([A-F0-9]{8}\)$/.test(data.trim())) diagnostic?.(data.trim());
     });
     child.stdout.setEncoding("utf8").on("data", (data: string) => {
@@ -66,6 +72,7 @@ function windowsShell(helper: string, account?: Record<string, string>, diagnost
       ready, onExit: cb => { exited = cb; }, onData: cb => { receive = cb; },
       write: value => send("W " + Buffer.from(value).toString("base64")),
       resize: (x, y) => send("S " + x + " " + y),
+      pause() { if (!draining) child.stdout.pause(); }, resume() { child.stdout.resume(); },
       kill: close,
     };
   };
