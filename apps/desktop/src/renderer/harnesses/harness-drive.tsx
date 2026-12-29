@@ -102,7 +102,7 @@ let bin = [
 let all = [...pinned, ...files];
 if (scene === "restart")
   all.push(...Array.from({ length: 75 }, (_, i) => file("notes/test-" + i + ".txt", 1, HOUR, "person")));
-const refusal = ["cloud", "organization", "remote"].find((reason) => reason === scene);
+const refusal = ["cloud", "organization"].find((reason) => reason === scene);
 
 const memory = (lines: string[]) =>
   `# Memory\n\nWhat every agent should know about Lantern.\n\n${lines.map((line) => `- ${line}`).join("\n")}\n`;
@@ -506,7 +506,7 @@ const auth = {
 function Window() {
   const page = useWorkspaceStore((value) => value.activePage);
 
-  const tab = useDriveTab(page === "drive", scene === "remote", scene !== "organization");
+  const tab = useDriveTab(page === "drive", scene !== "organization");
   return (
     <div
       data-zeros-root=""
