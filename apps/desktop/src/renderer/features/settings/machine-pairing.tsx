@@ -59,6 +59,7 @@ function failure(reason: string) {
 /** For one of the person's own computers, which needs no line. */
 function ownFailure(reason: string, name: string) {
   switch (reason) {
+    case "device-limit": return "This computer can't add another device. Remove a device you no longer use, then try again.";
     case "adding-another": return `Another device is being added to ${name}. Try again in a few minutes.`;
     case "too-many-tries": case "too-many-codes": return "Too many tries. Wait ten minutes, or paste its line under Add machine.";
     case "not-seen": return `${name} wasn’t added. Try again, or paste its line under Add machine.`;

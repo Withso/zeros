@@ -399,3 +399,62 @@ it("discards waiting records and commands when their peer goes away", async () =
   wait.mockRestore();
   expect(server.connected).toBe(true);
 });
+
+it.each([false, true])("reports the live count at pairing only with the larger list (%s)", async expanded => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_PASSES: expanded ? "1" : "0" });
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = await inspect(options.roomId);
+  await room.fill(expanded ? 3499 : 255, false);
+  const pass = await server.issue("pairing");
+  const client = await open("/stream", pass);
+  const packet = handshake(await client.json());
+  client.binary(packet);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!;
+  peer.send(packet);
+  await client.receive();
+  expect(await peer.promote("pairing-verified")).toBe(expanded ? 3500 : undefined);
+});
+
+it("answers full publications and still revokes and publishes on the same connection", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_PASSES: "1" });
+  const { options, server, roomTicket, connect } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = await inspect(options.roomId);
+  await room.fill(3999, false);
+  const pass = await server.issue("session");
+  for (let i = 0; i < 33; i++) await expect(server.issue("session")).rejects.toThrow();
+  await server.revoke(pass.passId);
+  expect((await server.issue("session")).scope).toBe("session");
+  expect(server.connected).toBe(true);
+});
+
+it("keeps the exact pair of an admitted device when the room cannot renew it", async () => {
+  await mf.dispose();
+  await start("1", "dev", { MANY_PASSES: "1" });
+  const { options, server, roomTicket, connect, peers, packets } = await fixture();
+  await registerDevRoom(options, roomTicket);
+  await connect();
+  const room = await inspect(options.roomId);
+  await room.fill(3998, false);
+  const session = await server.issue("session"), reentry = await server.issue("reentry");
+  const client = await open("/stream", session);
+  const packet = handshake(await client.json());
+  client.binary(packet);
+  await expect.poll(() => packets.length).toBe(1);
+  const peer = peers[0]!;
+  peer.send(packet);
+  await client.receive();
+  await peer.promote("admitted");
+  await expect(server.issue("session")).rejects.toThrow("relay-pass-limit");
+  const pair = { session: { passId: session.passId, exp: session.exp }, reentry: { passId: reentry.passId, exp: reentry.exp } };
+  expect(await server.keep(pair)).toEqual({ session, reentry });
+  expect(await room.ledger()).toMatchObject({ live: 4000 });
+  expect(peer.closed).toBe(false);
+  expect(client.socket.readyState).toBe(1);
+});

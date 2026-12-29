@@ -148,6 +148,17 @@ that expires first. That record ends with the room, so a host never
 restores a pass it has revoked. Only recovery passes cross a registration, and only this
 way. A stream on a recovery pass reaches only a host that named the feature.
 
+With `MANY_PASSES` set to `1`, the room keeps up to 4,000 live passes and
+separately up to 4,000 revoked recovery passes, evicting the earliest expiry
+first. A host asking for `many-passes` gets the live count when it verifies
+a pairing. It stops adding devices at 700 active devices or 3,500 live passes.
+Known devices can use the remaining places. A full room answers a publication
+with `publish-refused`. The host drains revocations and retries once. A device
+using a valid session can keep its existing pair until the next connection.
+An older host recognizes no refusal. The room closes its connection after
+16 unanswered publications, so it can reconnect and drain revocations.
+With the switch off, the earlier limits and replies apply.
+
 A room admits 4 devices, holds 4 more at their handshake and counts 30 attempts
 of all devices a minute; one owner has 10 rooms and 30 reservations an hour. With
 `MANY_DEVICES` set to `1` an owner has 200 rooms and 400 reservations, and a

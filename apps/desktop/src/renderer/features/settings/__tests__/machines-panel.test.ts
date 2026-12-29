@@ -585,6 +585,7 @@ it("keeps nothing after a No, and starts anew only when asked", async () => {
 it.each([
   ["adding-another", "Another device is being added to studio. Try again in a few minutes."],
   ["too-many-tries", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
+  ["device-limit", "This computer can't add another device. Remove a device you no longer use, then try again."],
   ["too-many-codes", "Too many tries. Wait ten minutes, or paste its line under Add machine."],
   ["wrong-code", "studio refused this Mac. Run the command there and try again."],
   ["expired", "studio wasn’t added within ten minutes. Try again."],
