@@ -184,6 +184,62 @@ describe("cloud v2 relay", () => {
     client.terminate();
   });
 
+  describe("a stored address (CLOUD_V2_FAST_WAKE_ENABLED)", () => {
+    const refusing = (status: number | "hangs") => {
+      let healed = false; const dials: number[] = [];
+      workerServer.options.verifyClient = ({ req }, done) => {
+        dials.push(Date.now());
+        if (healed) done(true);
+        else if (status !== "hangs") done(false, status);
+        // Never answered, but closed with the dial: an upgrade's half-open socket would keep the server from closing.
+        else req.socket.on("end", () => req.socket.destroy());
+      };
+      deps.reroute = vi.fn(async () => { healed = true; return true; });
+      return dials;
+    };
+    it.each([302, 401, 403, 404, "hangs"] as const)("asks for it again once when it answers %s, and connects", async status => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, dialTimeoutMs: 100, refusedRereadMs: 50 });
+      refusing(status);
+      await worker();
+      expect(deps.reroute).toHaveBeenCalledOnce();
+    });
+
+    it("asks once in a connect window, whatever it keeps answering", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, refusedRereadMs: 20 });
+      const dials = refusing(404); deps.reroute = vi.fn(async () => true);
+      const client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(4);
+      expect(deps.reroute).toHaveBeenCalledOnce();
+      client.terminate();
+    });
+
+    it("never asks without the switch", async () => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), refusedRereadMs: 20 });
+      const dials = refusing(404), client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(2);
+      expect(deps.reroute).not.toHaveBeenCalled();
+      client.terminate();
+    });
+
+    it.each([429, 503])("leaves %s to the retries of today", async status => {
+      Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, refusedRereadMs: 20 });
+      const dials = refusing(status), client = await app();
+      await expect.poll(() => dials.length).toBeGreaterThan(1);
+      expect(deps.reroute).not.toHaveBeenCalled();
+      client.terminate();
+    });
+
+    it.each((["running", "stopping"] as const).flatMap(at => ([302, 403, 404, "hangs"] as const).map(status => [at, status] as const)))(
+      "never asks for a Stop of a %s workspace when it answers %s", async (at, status) => {
+        state = at;
+        Object.assign(deps, { waitReady: vi.fn(async () => {}), rerouteStored: true, dialTimeoutMs: 30, stopUnreachableMs: 100, refusedRereadMs: 20 });
+        const dials = refusing(status);
+        expect(await relay.stopWorkspace(workspace(at), 400)).toBe(false);
+        expect(dials.length).toBeGreaterThan(0);
+        expect(deps.reroute).not.toHaveBeenCalled();
+      });
+  });
+
   it("does not configure a carrier whose boot changed during the gateway wait", async () => {
     Object.assign(deps, { waitReady: vi.fn(async () => {}) });
     const route = await deps.workerRoute(workspaceId);
