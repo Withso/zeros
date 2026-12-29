@@ -161,7 +161,7 @@ device too many is closed and the others stay: it hears `full` if it named
 `many`, otherwise `quota`, and the host always hears `quota`.
 The deployment defaults to off. Its outer room limit changes from 30 to
 120 with the same switch. The control plane also defaults to off. Setting
-`MANY_DEVICES=1` there lets a person enroll 200 computers instead of 20.
+`REMOTE_MANY_DEVICES=1` there lets a person enroll 200 computers instead of 20.
 Turning it off preserves existing registrations.
 
 Restores share the host's control rate (20 messages a second, bursts of 40);
