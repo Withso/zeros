@@ -35,9 +35,13 @@ it("opens a file match again after deleting the unmatched suffix of the same men
 });
 
 it.each([
-  ["Check @one @two", "one @two.md", "Check "],
-  ["Check @one @two", "two.md", "Check @one "],
-])("replaces only the matching range in %s for %s", async (typed, name, prefix) => {
+  { first: "ask @one", last: " @two", name: "someone @two.md", prefix: "ask @one ", escape: true },
+  { first: "Check @one", last: " @two", name: "one @two.md", prefix: "Check " },
+  { first: "@./one", last: " @two", name: "one @two.md", prefix: "" },
+  { first: "@one", last: " @to", name: "one @two.md", prefix: "" },
+  { first: "@one", last: " @two", name: "two.md", prefix: "@one " },
+  { first: "", last: "@one @two", name: "one @two.md", prefix: "@one " },
+])("keeps $prefix when picking $name after $first and $last", async ({ first, last, name, prefix, escape }) => {
   const store = new SuggestionStore();
   const pick = vi.fn();
   const file: MentionItem = { id: name, label: name, kind: "file", query: name, token: name, expansion: name };
@@ -45,10 +49,15 @@ it.each([
     store, getMentionItems: () => [file], onPickMention: pick,
   })] });
   try {
-    editor.view.dispatch(editor.state.tr.insertText(typed));
-    await vi.waitFor(() => expect(store.getSnapshot().items).toEqual([file]));
+    if (first) {
+      editor.view.dispatch(editor.state.tr.insertText(first));
+      await vi.waitFor(() => expect(store.getSnapshot().items).toEqual([file]));
+      if (escape) store.dismiss();
+    }
+    editor.view.dispatch(editor.state.tr.insertText(last));
+    await vi.waitFor(() => expect(store.getSnapshot()).toMatchObject({ open: true, items: [file], query: last.split("@").at(-1) }));
     store.choose();
-    expect(pick.mock.calls[0]?.[1]).toEqual({ from: prefix.length + 1, to: typed.length + 1 });
+    expect(pick.mock.calls[0]?.[1]).toEqual({ from: prefix.length + 1, to: first.length + last.length + 1 });
   } finally {
     editor.destroy();
   }

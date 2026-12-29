@@ -91,6 +91,7 @@ const EMPTY_STATE: SuggestionState = {
 /** Per-editor external store the popup subscribes to via useSyncExternalStore. */
 export class SuggestionStore {
   private unmatchedMentionQuery: string | null = null;
+  private mentionStart?: number;
   private placed: object | null = null;
   private placing = false;
   private state: SuggestionState = EMPTY_STATE;
@@ -113,6 +114,7 @@ export class SuggestionStore {
   open(
     trigger: SuggestionTrigger,
     props: {
+      from?: number;
       query: string;
       items: SuggestionItem[];
       status: SuggestionStatus;
@@ -121,6 +123,7 @@ export class SuggestionStore {
     },
   ): void {
     this.unmatchedMentionQuery = null;
+    this.mentionStart = trigger === "@" ? props.from : undefined;
     this.set({
       open: true,
       trigger,
@@ -241,7 +244,18 @@ export class SuggestionStore {
     return !this.placing && doc !== this.placed;
   }
 
+  /** A second " @" moves the plugin's range while the same menu stays open.
+   * Only paths containing that separator can consume the earlier trigger. */
+  mentionRange(range: Range, item: MentionItem): Range {
+    const from = this.mentionStart;
+    this.mentionStart = undefined;
+    return from !== undefined && from < range.from &&
+      (item.kind === "file" || item.kind === "folder") && /\s@/.test(item.query)
+      ? { from, to: range.to } : range;
+  }
+
   close(): void {
+    this.mentionStart = undefined;
     if (this.state.open) this.set({ open: false, command: null, items: [], anchor: null });
   }
 
@@ -267,24 +281,6 @@ export class SuggestionStore {
     const dismissed = this.unmatchedMentionQuery;
     return dismissed !== null && query.length < dismissed.length && dismissed.startsWith(query);
   }
-}
-
-const mentionPrefixes = [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"];
-
-/** The suggestion plugin starts again at " @". Extend its replacement only
- * when the earlier text is part of the chosen path, leaving other prose alone. */
-function mentionRange(editor: Editor, range: Range, item: MentionItem): Range {
-  if (item.kind !== "file" && item.kind !== "folder") return range;
-  const before = editor.state.doc.resolve(range.from).nodeBefore?.text;
-  if (!before || !/\s$/.test(before)) return range;
-  const path = item.query.toLowerCase();
-  const suffix = editor.state.doc.textBetween(range.from, range.to);
-  for (let start = Math.max(0, before.length - item.query.length); start < before.length; start++) {
-    if (before[start] !== "@" || (start && !mentionPrefixes.includes(before[start - 1]!))) continue;
-    const query = before.slice(start + 1) + suffix;
-    if (path.includes(query.toLowerCase())) return { from: range.from - before.length + start, to: range.to };
-  }
-  return range;
 }
 
 function makeRender(
@@ -314,6 +310,7 @@ function makeRender(
       onOpen?.();
       const status = getStatus(trigger);
       store.open(trigger, {
+        from: props.range.from,
         query: props.query,
         items: props.items,
         status,
@@ -432,14 +429,14 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         editor: this.editor,
         char: "@",
         allowSpaces: true,
-        allowedPrefixes: mentionPrefixes,
+        allowedPrefixes: [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"],
         shouldShow: ({ query }) => !/^\s/.test(query),
         shouldResetDismissed: ({ match, transaction }) => transaction.docChanged && o.store.shouldReopenMention(match.query),
         pluginKey: mentionKey,
         allow: ({ state }) => o.store.opensIn(state.doc) && o.mentionsEnabled(),
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>
-          o.onPickMention(editor, mentionRange(editor, range, props), props),
+          o.onPickMention(editor, o.store.mentionRange(range, props), props),
         render: makeRender(o.store, "@", mentionKey, o.getStatus, o.onMentionOpen) as never,
       }),
       Suggestion<AvailableCommand, AvailableCommand>({

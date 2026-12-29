@@ -194,13 +194,23 @@ it("preserves the draft during a queued edit and keeps the pick after a refused 
   expect(box().querySelectorAll("[data-mention-pill]")).toHaveLength(1);
 });
 
-it("replaces the whole filename when a space precedes another @", async () => {
-  list.mockResolvedValue({ files: ["one @two.md"] });
+it.each([
+  { first: "ask @one", last: " @two", name: "someone @two.md", prefix: "ask @one ", escape: true },
+  { first: "See @one", last: " @two", name: "one @two.md", prefix: "See " },
+  { first: "@./one", last: " @two", name: "one @two.md", prefix: "" },
+  { first: "@one", last: " @to", name: "one @two.md", prefix: "" },
+  { first: "@one", last: " @two", name: "two.md", prefix: "@one " },
+])("sends $prefix before $name after $first and $last", async ({ first, last, name, prefix, escape }) => {
+  list.mockResolvedValue({ files: [name] });
   dock = await openDock({});
-  await dock.type("See @one @two");
+  await dock.type(first);
+  expect(menu()).not.toBeNull();
+  if (escape) await key("Escape");
+  for (const letter of last) await dock.type(letter);
+  expect(selected()).toContain(name);
   await key("Enter");
   await dock.press("Send message");
-  expect(dock.sent).toHaveBeenCalledExactlyOnceWith(DOCK_CHAT, expect.objectContaining({ text: "See `one @two.md` " }));
+  expect(dock.sent).toHaveBeenCalledExactlyOnceWith(DOCK_CHAT, expect.objectContaining({ text: prefix + "`" + name + "` " }));
 });
 
 it("keeps picked names for the same account after reconnecting", async () => {
