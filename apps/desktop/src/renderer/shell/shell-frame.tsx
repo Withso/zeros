@@ -33,6 +33,7 @@ import { useShortcut } from "../state/shortcuts";
 import { cn } from "../shared/ui/cn";
 import { useAppSidebarMinPx, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { HOME_SIDEBAR_DEFAULT_PX, setHomeSidebarWidth } from "./home-sidebar-width";
+import { leavesMacCursorKeys } from "./editable-target";
 import { sidebarCollapseAnimates, useSidebarCollapsed } from "./sidebar-collapsed";
 import {
   closeSidebarPeek,
@@ -168,10 +169,10 @@ export function ShellFrame({
     setSidebarOnPage(sidebarAvailable);
     return () => setSidebarOnPage(true);
   }, [sidebarAvailable]);
-  // The sidebar's key toggles it from anywhere, text fields included (Shell
+  // Command+B toggles the sidebar even in text fields (Shell
   // decision 7, 16 Dec). A surface that claims the chord first (the Design
   // canvas bolds selected text) has already prevented its default.
-  useShortcut("toggle-sidebar", toggleSidebar, { once: true });
+  useShortcut("toggle-sidebar", toggleSidebar, { once: true, when: leavesMacCursorKeys });
 
   // The list docked by other means, or Settings took the column: a peek ends.
   useEffect(() => {

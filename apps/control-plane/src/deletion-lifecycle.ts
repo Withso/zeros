@@ -7,7 +7,7 @@ import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import { audit } from "./audit.js";
 import { withSystemTx, type Tx } from "./db.js";
-import { scheduleCloudDeletion } from "./cloud/deletion.js";
+import { erasePromptTexts, scheduleCloudDeletion } from "./cloud/deletion.js";
 import { eraseComputersOf } from "./remote-hosts/removed.js";
 import type { StoredCloudGithubCredential } from "./cloud/github-connections-store.js";
 import {
@@ -2004,6 +2004,7 @@ export class DeletionLifecycleProcessor {
         ]);
       }
       await tx.query("DELETE FROM cloud_v2_workspaces WHERE creator_user_id=$1 AND state='deleted'",[request.target_user_id]);
+      await erasePromptTexts(tx, request.target_user_id!);
       await tx.query("DELETE FROM cloud_agent_credentials WHERE owner_user_id=$1",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_agent_credential_mutations WHERE owner_user_id=$1",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_api_keys WHERE owner_user_id=$1",[request.target_user_id]);

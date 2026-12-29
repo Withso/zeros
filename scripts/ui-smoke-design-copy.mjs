@@ -811,5 +811,23 @@ async function runDesignPasteAfterChangeChecks({ page, check }) {
   await expect(copied.frameLocator("iframe").first().locator('[data-oid="home-copy"]')).toHaveCount(1);
   await settled(page);
   check("a copied frame is pasted as it was when it was copied", true);
+
+  // Duplicate the new copy and paste the original snapshot twice before
+  // that duplicate is saved. All three have the same base title.
+  await expect.poll(() => page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState()
+    .byWorkspace[id].selectedFrame, workspaceId)).toBe("copy-1.html");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.hold("design.frame.duplicate"));
+  await press("ControlOrMeta+d");
+  await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests
+    .some(request => request.op === "design.frame.duplicate" && request.released === null));
+  await page.evaluate(id => window.__zerosHarnessDesignSurface.ui.getState()
+    .setSelection(id, "home.html", null, undefined, { frameSelected: true }), workspaceId);
+  await press("ControlOrMeta+v", "ControlOrMeta+v");
+  await page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.release("design.frame.duplicate"));
+  await expect.poll(() => page.evaluate(() => window.__zerosHarnessDesignSurface.measurement.snapshot().frames
+    .filter(frame => frame.file.startsWith("copy-")).map(frame => frame.title))).toEqual([
+    "Launch home copy", "Launch home copy 2", "Launch home copy 3", "Launch home copy 4",
+  ]);
+  check("two quick pastes count each other and a related copy still saving", true);
   await expect(refused).toHaveCount(0);
 }

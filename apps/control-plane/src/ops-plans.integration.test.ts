@@ -25,11 +25,11 @@ database("organization plan operations", () => {
     const id = randomUUID();
     return ensureUser(pool, { provider: "workos", providerSubject: id, email: id + "@example.test", displayName: "Member" });
   };
-  function request(path: string, body?: object, channel: OpsDeploymentChannel = "alpha", user = actor, db = pool) {
+  function request(path: string, body?: object, channel: OpsDeploymentChannel = "alpha", user = actor, db = pool, enabled = channel !== "production") {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", user); await next(); });
-    app.route("/", createOpsPlanRoutes(db, channel));
-    app.route("/", createOpsRoutes(db, channel));
+    app.route("/", createOpsPlanRoutes(db, enabled));
+    app.route("/", createOpsRoutes(db, channel, { organizationPlanOps: enabled }));
     app.onError((error, c) => {
       if (!(error instanceof HttpError)) throw error;
       return c.json({ error: { code: error.code, details: error.details } }, error.status);
@@ -68,19 +68,50 @@ database("organization plan operations", () => {
     expect((await pool.query("SELECT * FROM organization_plans")).rows).toEqual([]);
   });
 
-  it("offers the page only to platform owners outside production", async () => {
-    const session = async (channel: OpsDeploymentChannel, user: AuthedUser, enabled = false) => {
+  it("advertises the page only for eligible owners when operations are enabled", async () => {
+    const session = async (channel: OpsDeploymentChannel, user: AuthedUser, enabled = false, ops = channel !== "production") => {
       const app = new Hono();
       app.use("*", async (c, next) => { c.set("user", user); await next(); });
-      app.route("/", createOpsRoutes(pool, channel, enabled));
+      app.route("/", createOpsRoutes(pool, channel, { organizationPlans: enabled, organizationPlanOps: ops }));
       return (await app.request("/v1/ops/session")).json();
     };
     expect(await session("production", actor)).not.toHaveProperty("organizationPlans");
+    expect(await session("production", actor, false, true)).toMatchObject({ organizationPlans: { enabled: false } });
+    expect(await session("alpha", actor, true, false)).not.toHaveProperty("organizationPlans");
     expect(await session("alpha", { ...actor, staffRole: "developer" })).not.toHaveProperty("organizationPlans");
     expect(await session("development", actor)).toMatchObject({ organizationPlans: { enabled: false } });
     expect(await session("alpha", actor, true)).toMatchObject({
       organizationPlans: { enabled: true, ids: ["free", "lite", "pro", "max", "ultra", "internal"] },
     });
+  });
+
+  it("returns 404 on all four routes when disabled even outside production", async () => {
+    for (const channel of ["alpha", "development"] as const) {
+      for (const [path, body] of routes) expect((await request(path, body, channel, actor, pool, false)).status).toBe(404);
+    }
+    expect(await history()).toEqual([]);
+  });
+
+  it("keeps role, freshness, ownership, review and history checks in production when enabled", async () => {
+    const production = (path: string, body?: object, user = actor) => request(path, body, "production", user, pool, true);
+    for (const [path, body] of routes) {
+      expect((await production(path, body, { ...actor, staffRole: "developer" })).status).toBe(403);
+      expect((await production(path, body, { ...actor, authentication: { ...actor.authentication, authTime: 1 } })).status).toBe(401);
+    }
+    expect((await production("/find", { id: org })).status).toBe(200);
+    expect((await production("/internal")).status).toBe(200);
+    expect((await production(planPath, change("internal"))).status).toBe(409);
+    expect(await history()).toEqual([]);
+    await pool.query("UPDATE users SET staff_role='developer' WHERE id=$1", [owner.id]);
+    expect((await production(planPath, change("internal"))).status).toBe(200);
+    const review = await (await production(preview, propose("free"))).json();
+    expect(review.lossesDigest).toEqual(expect.any(String));
+    expect((await production(planPath, change("free", 1))).status).toBe(409);
+    expect((await production(planPath, { ...change("free", 1), lossesDigest: review.lossesDigest })).status).toBe(200);
+    expect(await history()).toMatchObject([
+      { actor_user_id: actor.id, next_plan: "internal", reason: "Operator fixture" },
+      { actor_user_id: actor.id, next_plan: "free", reason: "Operator fixture" },
+    ]);
   });
 
   it("finds only the exact live owner's organizations, including Personal", async () => {
@@ -129,6 +160,11 @@ database("organization plan operations", () => {
     const pools = [server.pool, server.cloud, server.advisoryLockPool(), server.leasePool(), server.listenerPool];
     try {
       for (const [path, body] of routes) expect((await request(path, body, "production", actor, server.pool)).status).toBe(404);
+      await expect(withSystemTx(server.pool, async tx => {
+        await tx.query("SELECT set_config('app.user_id',$1,true)", [actor.id]);
+        await tx.query(assign, [org]);
+      })).rejects.toMatchObject({ code: "42501" });
+      expect(await history()).toEqual([]);
       for (const db of pools) {
         expect((await withSystemTx(db, tx => tx.query(mark))).rows[0].mark).toBeNull();
         expect((await withUserTx(db, actor.id, tx => tx.query(mark))).rows[0].mark).toBeNull();

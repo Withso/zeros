@@ -4,13 +4,15 @@ import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../../platform/bridge/design-frame-runtime";
 import type { DesignCanvasFrameWire } from "../../../platform/git";
 import { designFramePreparationProblem, designFrameViews, isPreparedDesignFrame } from "./design-frame-view";
-import { designRuntimeFrameState } from "./design-runtime-store";
+import { designRuntimeFrameState, waitForDesignRuntimeFrame } from "./design-runtime-store";
 import { designWorkspaceSnapshotCache, hasPendingDesignEdits } from "./design-workspace-cache";
 
 /** Most frames have no running document. Few are opened at a time, so that
  * what is on screen keeps its own. */
 const AT_ONCE = 4;
 const OPEN_MS = 10_000;
+/** A person waits for the menu, so the frame gets less time to open. */
+const QUICK_MS = 1_500;
 const LOOK_AGAIN_MS = 1_000;
 const NONE: readonly string[] = Object.freeze([]);
 
@@ -125,4 +127,18 @@ export async function readDesignFrameRoots(workspaceId: string, files: readonly 
   } finally {
     stop.abort();
   }
+}
+
+/** Runs `act` with its frame open: one that only shows its picture is opened
+ * for it. Where that takes too long, `act` runs with the frame closed. */
+export async function whileDesignFrameOpen(workspaceId: string, file: string, isCurrent: () => boolean, act: () => Promise<void>): Promise<void> {
+  if (designFrameRuntime(workspaceId, file)) return act();
+  const until = performance.now() + QUICK_MS;
+  let ran = false;
+  await readOpenedDesignFrame(workspaceId, file, () => isCurrent() && performance.now() < until, async ({ sourceVersion }) => {
+    await waitForDesignRuntimeFrame(workspaceId, file, sourceVersion, until - performance.now());
+    ran = true;
+    await act();
+  });
+  if (!ran && isCurrent()) await act();
 }

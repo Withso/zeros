@@ -1368,6 +1368,9 @@ async function doSpawnEngine(
     },
   );
 
+  // Writes can emit EPIPE asynchronously as the engine exits. The exit handler owns cleanup.
+  child.stdin?.on("error", () => undefined);
+
   // Publish the exact child before attaching fd-3 listeners. The engine emits
   // its authority immediately at start; assigning later risks dropping a
   // legitimate early control message as belonging to no active generation.

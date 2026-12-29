@@ -33,7 +33,7 @@ TERMS-GOVERNED COMPONENTS — RELEASE REVIEW REQUIRED
 - @anthropic-ai/claude-agent-sdk@0.3.356: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 - @cursor/sdk@1.7.0: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 
-PACKAGE INVENTORY (789 resolved package/version records)
+PACKAGE INVENTORY (790 resolved package/version records)
 -----------------
 
 @antfu/install-pkg@2.1.0
@@ -3464,6 +3464,12 @@ jszip@3.10.2
   License documents: 566c953c6090
 
 katex@0.16.47
+  License: MIT
+  Surfaces: root pnpm workspace
+  Source: https://github.com/KaTeX/KaTeX
+  License documents: 766ccc1f306c
+
+katex@0.18.2
   License: MIT
   Surfaces: root pnpm workspace
   Source: https://github.com/KaTeX/KaTeX
@@ -17135,8 +17141,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT 766ccc1f306c
 SHA-256: 766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3
-Applies to: katex@0.16.47
-Source labels: katex@0.16.47 — LICENSE
+Applies to: katex@0.16.47, katex@0.18.2
+Source labels: katex@0.16.47 — LICENSE; katex@0.18.2 — LICENSE
 ================================================================================
 
 The MIT License (MIT)

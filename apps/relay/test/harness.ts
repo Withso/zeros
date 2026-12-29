@@ -53,7 +53,7 @@ export async function start(
       }
     }
     export class Room extends Original{
-      now(){return this.clock??Date.now();}
+      now(){return this.clock??Date.now()+(this.ahead??0);}
       fetch(req){
         this.ctx.storage.kv.put("features:"+new URL(req.url).pathname,req.headers.get("X-Relay-Features")??"none");
         return super.fetch(req);
@@ -111,6 +111,8 @@ export async function start(
         ws.serializeAttachment(a);
       }
       freeze(){ this.clock=Date.now(); }
+      later(ms){ this.clock=this.now()+ms; }
+      run(){ this.ahead=this.now()-Date.now();this.clock=undefined; }
       fill(count,revoked){
         const now=Date.now();
         for(let i=0;i<count;i++)

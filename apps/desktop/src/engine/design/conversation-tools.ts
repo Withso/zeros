@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { DesignHeadlessRenderer } from "@zeros/design-web";
@@ -7,6 +7,9 @@ import {
   type DesignAuthoringMethod,
 } from "@zeros/protocol/composer-mode";
 import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
+import { DESIGN_TOOL_DEFINITIONS, type DesignToolName } from "@zeros/design-runtime/agent-tools";
+import type { DesignAgentCaller, DesignAgentService } from "./agent-service";
+import { callDesignAgentTool, isDesignAgentTool } from "./agent-tool-calls";
 import {
   DesignCodeTools,
   designCodeToolDefinitions,
@@ -156,6 +159,8 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   readonly token = randomBytes(32).toString("hex");
   private readonly abort = new AbortController();
   private turn = new AbortController();
+  /** Names the agent's turn in each change it makes. */
+  private turnId = randomUUID();
   private handler?: DesignCodeTools;
   private ready?: Promise<DesignCodeTools | null>;
   private document = new AbortController();
@@ -176,6 +181,8 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       renderer?: DesignHeadlessRenderer;
       onChanged?: () => void;
       workspaceTools?: AgentWorkspaceTools;
+      /** Lists the four short tools instead of the long list, whose names go on working. */
+      agents?: { service: DesignAgentService; caller: DesignAgentCaller };
     },
   ) {}
 
@@ -203,6 +210,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   }
 
   beginPrompt(): void {
+    this.turnId = randomUUID();
     if (this.turn.signal.aborted) this.turn = new AbortController();
   }
 
@@ -292,10 +300,19 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     return [
       ...(this.options.workspaceTools?.listTools() ?? []),
       ...visualizeDefinitions,
-      ...designCodeToolDefinitions(!!this.options.renderer).filter(
-        (tool) => !deferred.has(tool.name),
-      ),
+      ...(this.options.agents ? DESIGN_TOOL_DEFINITIONS : this.codeTools()),
     ];
+  }
+
+  waitForPlace(name: string): AbortSignal | undefined {
+    if (this.options.agents && isDesignAgentTool(name))
+      return AbortSignal.any([this.abort.signal, this.turn.signal]);
+  }
+
+  private codeTools(): Tool[] {
+    return designCodeToolDefinitions(!!this.options.renderer).filter(
+      (tool) => !deferred.has(tool.name),
+    );
   }
 
   private async target(): Promise<DesignCodeTools | null> {
@@ -325,6 +342,21 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     return this.ready;
   }
 
+  private async callAgentTool(
+    { service, caller }: NonNullable<typeof this.options.agents>,
+    name: DesignToolName,
+    raw: unknown,
+    signal: AbortSignal,
+  ): Promise<CallToolResult> {
+    const assertCurrent = () => {
+      this.assertActive(this.token);
+      signal.throwIfAborted();
+    };
+    const result = await callDesignAgentTool(service, name, raw, { ...caller, turn: this.turnId, assertCurrent }, signal);
+    if (name === "design_change" && !result.isError) this.options.onChanged?.();
+    return result;
+  }
+
   async callTool(
     name: string,
     raw: unknown,
@@ -341,10 +373,12 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     joined.throwIfAborted();
     const visualization = this.visualizations.call(name, raw);
     if (visualization) return visualization;
-    if (!this.listTools().some((tool) => tool.name === name))
-      throw new Error("This Design tool is unavailable.");
     if (this.options.workspaceTools?.listTools().some((tool) => tool.name === name))
       return this.options.workspaceTools.callTool(name, raw, joined);
+    if (this.options.agents && isDesignAgentTool(name))
+      return this.callAgentTool(this.options.agents, name, raw, joined);
+    if (!this.codeTools().some((tool) => tool.name === name))
+      throw new Error("This Design tool is unavailable.");
     const writes = isDesignWriteTool(name, raw);
     let handler: DesignCodeTools | null;
     let pagesError: string | undefined;

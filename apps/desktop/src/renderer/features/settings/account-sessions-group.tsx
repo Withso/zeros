@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Globe2, Laptop, LogOut, Monitor, Smartphone } from "lucide-react";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { badgeVariants } from "../../shared/ui/primitives/badge";
@@ -15,6 +15,19 @@ import { SettingsGroup, SettingsRow } from "./settings-ui";
 const cache = new KeyedAsyncCache<{ sessions: AccountSession[] }>({
   maxEntries: 8,
 });
+let requested: string | null = null;
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function requestAccountSessions(key: string): void {
+  cache.invalidate(key);
+  requested = key;
+  for (const listener of listeners) listener();
+}
+
 const sessionsGroup = {
   title: "Sessions and devices",
   "aria-label": "Sessions and devices",
@@ -56,6 +69,14 @@ export function AccountSessionsGroup({
   );
   const [pending, setPending] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const group = useRef<HTMLElement>(null);
+  const target = useSyncExternalStore(subscribe, () => requested);
+  useLayoutEffect(() => {
+    if (!active || !target || sessionKey !== target) return;
+    requested = null;
+    for (const listener of listeners) listener();
+    group.current?.scrollIntoView({ block: "start" });
+  }, [active, sessionKey, target]);
   if (!sessionKey) return null;
 
   async function run(
@@ -85,7 +106,7 @@ export function AccountSessionsGroup({
   // A device row can land under the pointer where a bulk action used to be.
   if (!read.data && !read.error) {
     return (
-      <SettingsGroup {...sessionsGroup}>
+      <SettingsGroup groupRef={group} {...sessionsGroup}>
         <div
           role="status"
           aria-label="Loading sessions"
@@ -112,7 +133,7 @@ export function AccountSessionsGroup({
     </Button>
   );
   return (
-    <SettingsGroup {...sessionsGroup}>
+    <SettingsGroup groupRef={group} {...sessionsGroup}>
       {read.data?.sessions.map((session) => {
         const { label, Icon } =
           sessionKinds[session.kind] ?? sessionKinds.unknown;

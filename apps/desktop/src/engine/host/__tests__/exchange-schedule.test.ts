@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { addExchangeList } from "../../../../../../scripts/internal-release/exchange-files.mjs";
+import { transitionFile } from "../../../../../../scripts/internal-release/standalone.mjs";
 import { startExchanges, workerLaunch } from "../exchange-schedule";
 import { hostProfileLayout } from "../profile";
 import { acquireHostProfileLock } from "../profile-lock";
@@ -133,7 +134,7 @@ it.skipIf(process.platform === "win32")("reports a missing file in an interrupte
   const h = computer();
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   onTestFinished(() => { error.mockRestore(); });
-  writeFileSync(join(h.root, "zeros"), "# zeros-exchange 1 " + "a".repeat(64) + " " + "b".repeat(64));
+  writeFileSync(join(h.root, "zeros"), transitionFile(process.platform, { node: "a".repeat(64), program: "b".repeat(64) }, { node: "c".repeat(64), program: "d".repeat(64) }, 1));
   const stop = h.start();
   await vi.advanceTimersByTimeAsync(3 * 60_000);
   stop?.();

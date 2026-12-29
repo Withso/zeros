@@ -11,7 +11,7 @@ struct SessionAsleep: View {
     var body: some View {
         Group {
             if model.canWrite {
-                QuietScreen(line: "The workspace is asleep", button: model.wakeTitle, busy: model.work.starting || model.row?.state == .known(.starting)) {
+                QuietScreen(line: "\(line)", button: model.wakeTitle, busy: model.work.starting || model.row?.state == .known(.starting)) {
                     Task { if await model.wake() { await awake() } }
                 }
             } else {
@@ -20,6 +20,8 @@ struct SessionAsleep: View {
         }
         .accessibilityIdentifier("session-asleep")
     }
+
+    private var line: String { model.startFailure ?? String(localized: "The workspace is asleep") }
 }
 
 extension SessionModel {
@@ -30,7 +32,7 @@ extension SessionModel {
         } catch is CancellationError {
             return false
         } catch {}
-        if alerts { work.problem = String(localized: "The workspace didn’t start. Try again.") }
+        if alerts { work.problem = startFailure ?? String(localized: "The workspace didn’t start. Try again.") }
         return false
     }
 }

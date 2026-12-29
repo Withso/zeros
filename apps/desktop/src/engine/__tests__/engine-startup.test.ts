@@ -217,6 +217,7 @@ describe("engine startup readiness", () => {
     const engine = fixture();
     try {
       await engine.start();
+      expect(engine.driveRuntime.start).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
       await visitedLocal;
       expect(maintenance.transition).toHaveBeenCalledExactlyOnceWith("ws_local");
       expect(maintenance.cleanup).toHaveBeenCalledExactlyOnceWith(localPath, expect.any(Function));

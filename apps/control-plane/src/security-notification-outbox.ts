@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 
+import { signInWords, publishSignIn } from "./sign-in-notice.js";
 import { withSystemTx } from "./db.js";
 
 export type SecurityNotificationTemplate =
+  | "signed_in"
   | "account_identity_disabled"
   | "account_recovered"
   | "sessions_revoked"
@@ -52,19 +54,19 @@ function securityEmailHtml(
   title: string,
   paragraphs: readonly string[],
   recoveryCode?: string,
+  showContact = true,
 ): string {
   return `<!doctype html>
 <html><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1b1b22;line-height:1.6;max-width:560px;margin:0 auto;padding:32px 20px">
   <h2 style="margin:0 0 16px;font-size:20px">${title}</h2>
   ${paragraphs.map((paragraph) => `<p style="margin:0 0 16px">${paragraph}</p>`).join("\n  ")}
   ${recoveryCode ? `<p style="margin:20px 0;padding:14px;border:1px solid #d4d4d8;border-radius:8px"><b>Recovery code:</b> <code>${recoveryCode}</code></p>` : ""}
-  <p style="margin:24px 0 0;color:#6b7280;font-size:13px">If you did not expect this change, contact <a href="mailto:hi@zeros.build">hi@zeros.build</a>.</p>
+  ${showContact ? '<p style="margin:24px 0 0;color:#6b7280;font-size:13px">If you did not expect this change, contact <a href="mailto:hi@zeros.build">hi@zeros.build</a>.</p>' : ""}
 </body></html>`;
 }
 
 /** Render only fixed application-authored copy. Outbox payload is metadata, not
- * a template language; the sole reflected value is the validated public
- * recovery locator. */
+ * a template language. Escape the sign-in message before rendering it. */
 export function securityNotificationContent(
   template: SecurityNotificationTemplate,
   payload: Record<string, unknown>,
@@ -76,6 +78,11 @@ export function securityNotificationContent(
       ? deletionCodeCandidate
       : undefined;
   switch (template) {
+    case "signed_in": {
+      const { title, email } = signInWords(payload);
+      const escape = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+      return { subject: title, html: securityEmailHtml(escape(title), [escape(email)], undefined, false) };
+    }
     case "account_identity_disabled":
       return {
         subject: "Your Zeros sign-in identity was disabled",
@@ -247,6 +254,7 @@ export class SecurityNotificationProcessor {
         [this.workerId],
       );
       const row = result.rows[0];
+      if (row?.template === "signed_in" && row.attempt_count === 1) await publishSignIn(tx, row.id, row.payload);
       return row
         ? {
             id: row.id,

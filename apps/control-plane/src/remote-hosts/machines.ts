@@ -139,7 +139,7 @@ const documentOf = (machine: MachineRow, format: RemoteDirectory["format"], fact
 /** Computers people control from another device, who may use each, and the signed directory each one asks for. */
 export class RemoteMachines {
   constructor(readonly pool: pg.Pool, private readonly signer: DirectorySigner, private readonly signals: Pick<RemoteMachineSignals, "open">,
-    private readonly options: { now?: () => number; holdMs?: number } = {}) {}
+    private readonly options: { now?: () => number; holdMs?: number; manyDevices?: boolean } = {}) {}
 
   private now() { return (this.options.now ?? Date.now)(); }
 
@@ -251,7 +251,8 @@ export class RemoteMachines {
       if (existing) throw new HttpError(409, "machine_already_enrolled", "This computer is already enrolled. Release it first.");
       const count = Number((await tx.query<{ n: string }>(`SELECT count(*) AS n FROM remote_machines WHERE released_at IS NULL AND
         (org_id = $1 OR ($1::uuid IS NULL AND owner_user_id = $2))`, [organizationId, userId])).rows[0]!.n);
-      if (count >= (organizationId ? REMOTE_MACHINE_LIMITS.organization : REMOTE_MACHINE_LIMITS.personal))
+      const limit = organizationId || this.options.manyDevices ? REMOTE_MACHINE_LIMITS.organization : REMOTE_MACHINE_LIMITS.personal;
+      if (count >= limit)
         throw new HttpError(409, "machine_limit", "Release a computer before adding another");
       const id = randomUUID();
       await tx.query(`INSERT INTO remote_machines (id, org_id, owner_user_id, host_id, profile_id, host_key, name, offline_history, max_age_ms, enrolled_by)

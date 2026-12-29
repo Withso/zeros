@@ -23,6 +23,8 @@
 // keep working; users just see them grouped under their project.
 // ──────────────────────────────────────────────────────────
 
+import { deriveProjectName, repoSlugFromOriginUrl, repoSlugFromPath } from "./project-slug";
+export { deriveProjectName, repoSlugFromOriginUrl, repoSlugFromPath } from "./project-slug";
 import { forgetRepoHistoryPreference } from "./repo-history-preferences";
 import { forgetSidebarRepositoryFilter } from "./sidebar-list-preferences";
 import { createComposerDrafts } from "./create-composer-drafts";
@@ -84,6 +86,8 @@ export interface Project {
   originRevision?: number;
   /** The engine's original real folder when this entry was added through a link. */
   registeredRoot?: string;
+  /** Managed and adopted paths may still carry the former shared name. */
+  previousRepoSlug?: string;
   /** Last confirmed folder inspection. Absent in older boot caches. */
   isGitRepository?: boolean;
   addedAt: number;
@@ -241,6 +245,7 @@ function pushUpsert(p: Project): void {
       const saved = projects.find(row => row.id === p.id && row.repoRoot === p.repoRoot);
       if (!saved || saved.registeredRoot || revision !== projectGitRevision(p.id)) return;
       saved.registeredRoot = root;
+      applyRegisteredSlug(saved, native);
       if (native.canonicalId) saved.canonicalId = native.canonicalId;
       saveProjects(projects);
     } else if (!applyNativeProjectOrigin(p, revision, native)) return;
@@ -259,6 +264,13 @@ function captureProjectOrigins(projects: Project[]) {
   return new Map(projects.map(project => [project.id, { project, revision: projectGitRevision(project.id) }]));
 }
 
+function applyRegisteredSlug(project: Project, row: Partial<Project>): boolean {
+  if (!row.canonicalId || !row.repoSlug || row.repoSlug === project.repoSlug) return false;
+  project.previousRepoSlug = project.repoSlug;
+  project.repoSlug = row.repoSlug;
+  return true;
+}
+
 function applyNativeProjectOrigins(owners: ReturnType<typeof captureProjectOrigins>, native: Project[]): boolean {
   const origins = new Map(native.map(row => [normalizeProjectRoot(row.repoRoot), row]));
   let changed = false;
@@ -267,8 +279,8 @@ function applyNativeProjectOrigins(owners: ReturnType<typeof captureProjectOrigi
     if (!owner || owner.project.repoRoot !== project.repoRoot || owner.project.originUrl !== project.originUrl ||
         owner.revision !== projectGitRevision(project.id)) return project;
     const row = origins.get(project.registeredRoot ?? project.repoRoot);
-    if (!row || row.originRevision === undefined || row.originRevision < (project.originRevision ?? 0) ||
-        row.originUrl === project.originUrl && row.originRevision === project.originRevision && row.canonicalId === project.canonicalId) return project;
+    if (!row || row.originRevision === undefined || row.originRevision < (project.originRevision ?? 0)) return project;
+    if (!applyRegisteredSlug(project, row) && row.originUrl === project.originUrl && row.originRevision === project.originRevision && row.canonicalId === project.canonicalId) return project;
     changed = true;
     if (project.originUrl !== row.originUrl)
       gitRevisions.set(project.id, projectGitRevision(project.id) + 1);
@@ -312,7 +324,7 @@ export function refreshNativeProjectOrigins(options: { invalidated?: boolean } =
 }
 
 /** Reconcile the Local boot cache with the native registry on connection.
- * Curated names/slugs remain local. Native Origin revisions survive a stale
+ * Curated names remain local. Native Origin revisions survive a stale
  * boot cache, a lost mutation reply, and restart on either side of the bridge. */
 export function syncProjectsToEngine(): Promise<boolean> {
   const bridge = getActiveBridge();
@@ -378,50 +390,6 @@ export function syncProjectsToEngine(): Promise<boolean> {
 
 // ── Pure helpers ─────────────────────────────────────────
 
-/** Derive a project name from the repo root path. Strips trailing
- *  slashes and uses the leaf folder name. */
-export function deriveProjectName(repoRoot: string): string {
-  const trimmed = repoRoot.replace(/\/+$/, "");
-  const idx = trimmed.lastIndexOf("/");
-  const name = idx === -1 ? trimmed : trimmed.slice(idx + 1);
-  return name || repoRoot;
-}
-
-/** Mirror of the engine's `repoSlugFromOriginUrl()`. We re-implement
- *  it here so the renderer can derive slugs without an IPC round-trip
- *  when adding a project. Keep in sync with apps/desktop/src/engine/git/repo.ts. */
-export function repoSlugFromOriginUrl(url: string): string {
-  if (!url) return "";
-  let rest: string;
-  const sshMatch = url.match(/^[^@]+@[^:]+:(.+)$/);
-  if (sshMatch) {
-    rest = sshMatch[1];
-  } else {
-    const httpMatch = url.match(/^https?:\/\/[^/]+\/(.+)$/);
-    rest = httpMatch ? httpMatch[1] : url;
-  }
-  rest = rest.replace(/\.git$/i, "").replace(/^\/+|\/+$/g, "");
-  if (!rest) return "";
-  return rest
-    .toLowerCase()
-    .replace(/[/\\]+/g, "-")
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-/** Fallback slug when there's no origin URL — uses the path's last
- *  segment. Not as stable as origin-derived but lets folder-only
- *  projects coexist with cloned ones in the sidebar. */
-export function repoSlugFromPath(repoRoot: string): string {
-  const name = deriveProjectName(repoRoot);
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
 function projectId(): string {
   return `proj_${crypto.randomUUID()}`;
 }
@@ -457,7 +425,7 @@ export function upsertProject(args: {
       existing.originUrl = args.originUrl;
       changed = true;
     }
-    if (args.repoSlug && existing.repoSlug !== args.repoSlug) {
+    if (args.repoSlug && !existing.repoSlug) {
       existing.repoSlug = args.repoSlug;
       changed = true;
     }
@@ -529,13 +497,13 @@ export function applyProjectGitInspection(
 /** Update both boot copies without re-upserting the engine's own result.
  * Engine IDs may differ from legacy renderer IDs; roots join the two, while
  * the captured renderer ID/revision fence removal, re-add and explicit edits. */
-export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision" | "canonicalId">): boolean {
+export function applyNativeProjectOrigin(owner: Project, revision: number, native: Pick<Project, "repoRoot" | "originUrl" | "originRevision" | "canonicalId"> & { repoSlug?: string }): boolean {
   const projects = loadStoredProjects();
   const project = projects.find(row => row.id === owner.id && row.repoRoot === owner.repoRoot);
   if (!project || normalizeProjectRoot(native.repoRoot) !== owner.repoRoot || projectGitRevision(owner.id) !== revision ||
       native.originRevision === undefined || native.originRevision < (project.originRevision ?? 0) ||
       project.originUrl !== owner.originUrl) return false;
-  if (project.originUrl === native.originUrl && project.originRevision === native.originRevision && (!native.canonicalId || native.canonicalId === project.canonicalId)) return false;
+  if (!applyRegisteredSlug(project, native) && project.originUrl === native.originUrl && project.originRevision === native.originRevision && (!native.canonicalId || native.canonicalId === project.canonicalId)) return false;
   // A revision-only acknowledgement does not invalidate a concurrent repair
   // of the same URL. A changed URL still fences every earlier observation.
   if (project.originUrl !== native.originUrl) gitRevisions.set(project.id, revision + 1);
