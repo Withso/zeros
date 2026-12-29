@@ -3,7 +3,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExtern
 import { getActiveBridge } from "../../../platform/bridge/active-bridge";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { bridgeDesignRecordingsRead, bridgeDesignRecordingsRender } from "../../../platform/bridge/design-bridge";
-
 import { DesignGpuScene, type DesignGpuSceneFrame } from "./design-gpu-scene";
 import { createDesignGpuRuntime, type DesignGpuRuntime } from "./design-gpu-runtime";
 import type { DesignGpuSnapshot } from "./design-gpu-stats";

@@ -806,7 +806,6 @@ export const DesignLayoutTools = React.memo(function DesignLayoutTools({
                 cursor,
               }}
               aria-label={`${designSpacingLabel(band.property)}, ${designSpacingReadout(value)} pixels`}
-
               onPointerEnter={() => setHovered(band.property)}
               onPointerLeave={() =>
                 setHovered((current) =>
