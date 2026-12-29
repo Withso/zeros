@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import { openZerosDb } from "../db/database";
-import { openDriveStore, type DriveStore, type Entry, type Version } from "./store";
-import { mergeLines, maxTextBytes } from "./merge";
+import type { Entry, Version } from "@zeros/protocol/drive/decide";
+import { openDriveStore, type DriveStore } from "./store";
+import { mergeLines, maxTextBytes } from "@zeros/protocol/drive/merge";
 import type { DriveChatChange, DriveReply } from "../../shared/drive";
 
 function describe(path: string, before: Version | undefined, after: Version): DriveChatChange {

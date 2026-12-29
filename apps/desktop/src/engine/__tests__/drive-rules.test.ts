@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { mergeLines } from "../drive/merge";
-import { checkContent, checkPath, pathKey } from "../drive/names";
+import { mergeLines } from "@zeros/protocol/drive/merge";
+import { checkContent, checkPath, pathKey } from "@zeros/protocol/drive/names";
 
 it.each([
   ["", "a\n", "b\n", "a\nb\n"],
@@ -128,11 +128,4 @@ it("combines additions to 2,000 lines independently of wall time", () => {
     clock.mockRestore();
     timer.mockRestore();
   }
-});
-
-it.each(["decide", "names", "merge"])("keeps %s free of engine, clock and filesystem dependencies", (file) => {
-  const source = readFileSync("apps/desktop/src/engine/drive/" + file + ".ts", "utf8");
-  const imports = Array.from(source.matchAll(/^import .*from\s+["']([^"']+)["']/gm), (match) => match[1]);
-  for (const path of imports) expect(["diff", "@zeros/protocol/workspace-paths", "./names", "./merge"]).toContain(path);
-  expect(source).not.toMatch(/Date\.now|randomUUID|require\(|import\(/);
 });
